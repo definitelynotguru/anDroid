@@ -189,4 +189,44 @@ class ConnectionStateTest {
         assertEquals(Transition(Idle), direct.reduce(Idle, SocketFailed("late"), now))
         assertEquals(Transition(Backoff(1, 5, "x")), direct.reduce(Backoff(1, 5, "x"), SocketFailed("late"), now))
     }
+    @Test
+    fun mismatchedHandshakeAndRetryInputsHaveNoEffects() {
+        val states = listOf(
+            Idle, Connecting(2), RelayAuth(2), Authenticating(2), Ready("u", "o"),
+            Backoff(2, 1_002_000, "failed"), Offline(OfflineReason.AuthRejected),
+        )
+        for (reducer in listOf(direct, relay)) {
+            for (state in states) {
+                if (state !is Connecting) assertEquals(Transition(state), reducer.reduce(state, SocketOpened, now))
+                if (state !is RelayAuth) {
+                    assertEquals(Transition(state), reducer.reduce(state, RelayAuthOk, now))
+                    assertEquals(Transition(state), reducer.reduce(state, RelayAuthRejected("late"), now))
+                }
+                if (state !is Authenticating) {
+                    assertEquals(Transition(state), reducer.reduce(state, Authenticated("u", "o"), now))
+                    assertEquals(Transition(state), reducer.reduce(state, AuthFailed(-32001, "late"), now))
+                }
+                if (state !is Backoff) assertEquals(Transition(state), reducer.reduce(state, RetryDue, now))
+                if (state is Connecting || state is RelayAuth || state is Authenticating || state is Ready) {
+                    assertEquals(Transition(state), reducer.reduce(state, Connect, now))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun failingAuthenticationCarriesThePreviousRetryCount() {
+        assertEquals(
+            Transition(
+                Backoff(4, 1_008_000, "auth timed out"),
+                listOf(CloseSocket, FailPending("auth timed out"), ScheduleRetry(8_000)),
+            ),
+            direct.reduce(Authenticating(3), SocketFailed("auth timed out"), now),
+        )
+        assertEquals(
+            Transition(Connecting(3), listOf(CancelRetry, OpenSocket)),
+            direct.reduce(Backoff(3, 1_008_000, "failed"), Connect, now),
+        )
+    }
+
 }

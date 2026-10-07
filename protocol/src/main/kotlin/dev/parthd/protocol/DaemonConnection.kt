@@ -30,7 +30,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -53,6 +53,8 @@ class DaemonConnection(
     private val handlers: ServerRequestHandlers,
     private val scope: CoroutineScope,
     backoff: BackoffPolicy = BackoffPolicy(),
+    /** Caps each queue between the socket and its consumers. Past it the socket drops and reconnects. */
+    private val maxQueuedCharacters: Int = DEFAULT_MAX_QUEUED_CHARACTERS,
     private val clock: () -> Long = System::currentTimeMillis,
     /** Sees every frame as sent or received. Tests use it to record fixtures. */
     private val onFrame: ((FrameDirection, String) -> Unit)? = null,
@@ -62,7 +64,7 @@ class DaemonConnection(
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
-    private val _events = MutableSharedFlow<SessionEvent>(extraBufferCapacity = 256)
+    private val _events = MutableSharedFlow<SessionEvent>()
     val events: SharedFlow<SessionEvent> = _events.asSharedFlow()
 
     /** The `daemon.connection_status` the daemon sends once after connecting. */
@@ -78,7 +80,7 @@ class DaemonConnection(
     private var retryJob: Job? = null
     private var handshakeJob: Job? = null
 
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<Frame.Response>>()
+    private val pending = mutableMapOf<String, CompletableDeferred<Frame.Response>>()
 
     fun connect() = dispatch(ConnectionInput.Connect)
 
@@ -96,27 +98,33 @@ class DaemonConnection(
                 it is ConnectionState.Ready || it is ConnectionState.Idle || it is ConnectionState.Offline
             }
             if (settled !is ConnectionState.Ready) throw NotConnectedException(settled)
-            Box(request(method, params))
+            val gen = synchronized(lock) {
+                if (_state.value !is ConnectionState.Ready) throw ConnectionLostException("connection changed before sending")
+                generation
+            }
+            Box(request(method, params, gen))
         }
         return box?.value ?: throw CallTimeoutException(method.name, timeout)
     }
 
     private class Box<T>(val value: T)
 
-    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P): R {
+    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int): R {
         val id = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Frame.Response>()
-        pending[id] = deferred
+        val encodedParams = FrameCodec.json.encodeToJsonElement(method.params, params).jsonObject
+        val text = FrameCodec.encode(Frame.Request(id, method.name, encodedParams))
         try {
-            val encodedParams = FrameCodec.json.encodeToJsonElement(method.params, params).jsonObject
-            if (!send(FrameCodec.encode(Frame.Request(id, method.name, encodedParams)))) {
-                throw ConnectionLostException("socket is not open")
+            synchronized(lock) {
+                if (gen != generation || socket == null) throw ConnectionLostException("connection changed before sending")
+                pending[id] = deferred
+                if (!send(text)) throw ConnectionLostException("socket is not open")
             }
             val response = deferred.await()
             response.error?.let { throw DaemonError(it.code, it.message, it.data) }
             return FrameCodec.json.decodeFromJsonElement(method.result, response.result ?: JsonObject(emptyMap()))
         } finally {
-            pending.remove(id)
+            synchronized(lock) { pending.remove(id) }
         }
     }
 
@@ -156,7 +164,7 @@ class DaemonConnection(
             }
             ConnectionEffect.SendAuthenticate -> {
                 handshakeJob?.cancel()
-                authenticate(generation)
+                handshakeJob = authenticate(generation)
             }
             ConnectionEffect.CloseSocket -> {
                 handshakeJob?.cancel()
@@ -173,9 +181,10 @@ class DaemonConnection(
             }
             is ConnectionEffect.ScheduleRetry -> {
                 retryJob?.cancel()
+                val gen = generation
                 retryJob = scope.launch {
                     delay(effect.delayMillis)
-                    dispatch(ConnectionInput.RetryDue)
+                    dispatchIfCurrent(gen, ConnectionInput.RetryDue)
                 }
             }
             ConnectionEffect.CancelRetry -> retryJob?.cancel()
@@ -190,7 +199,7 @@ class DaemonConnection(
                     is DaemonCredential.ApiKey -> AuthenticateParams(apiKey = credential.key, connectionId = connectionId)
                     is DaemonCredential.AccessToken -> AuthenticateParams(token = credential.token, connectionId = connectionId)
                 }
-                request(DaemonMethods.Authenticate, params)
+                request(DaemonMethods.Authenticate, params, gen)
             }
             dispatchIfCurrent(gen, ConnectionInput.Authenticated(result.userId, result.orgId))
         } catch (e: DaemonError) {
@@ -202,36 +211,38 @@ class DaemonConnection(
         }
     }
 
-    private suspend fun handleText(gen: Int, text: String) {
+    private fun handleText(gen: Int, text: String) {
         val frame = try {
             FrameCodec.decode(text)
         } catch (e: SerializationException) {
             return
         }
-        if (gen != generation) return
-        when (frame) {
-            is Frame.RelayAuthOk -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthOk)
-            is Frame.RelayAuthError -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthRejected(frame.message))
-            is Frame.Response -> frame.id?.let { pending[it]?.complete(frame) }
-            is Frame.Notification -> handleNotification(frame)
-            is Frame.Request -> handleServerRequest(frame)
+        synchronized(lock) {
+            if (gen != generation) return
+            when (frame) {
+                is Frame.RelayAuthOk -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthOk)
+                is Frame.RelayAuthError -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthRejected(frame.message))
+                is Frame.Response -> frame.id?.let { pending[it]?.complete(frame) }
+                is Frame.Notification -> handleNotification(frame, text.length)
+                is Frame.Request -> handleServerRequest(frame, text.length)
+            }
         }
     }
 
-    private suspend fun handleNotification(frame: Frame.Notification) {
+    private fun handleNotification(frame: Frame.Notification, characters: Int) {
         if (frame.method == SessionEvent.CONNECTION_STATUS) {
             _connectionStatus.value = frame.params?.let { decodeOrNull(ConnectionStatus.serializer(), it) }
             return
         }
-        SessionEvent.fromNotification(frame)?.let { _events.emit(it) }
+        SessionEvent.fromNotification(frame)?.let { publish(it, characters) }
     }
 
-    private suspend fun handleServerRequest(frame: Frame.Request) {
+    private fun handleServerRequest(frame: Frame.Request, characters: Int) {
         val params = JsonObject(frame.params.orEmpty() + ("requestId" to JsonPrimitive(frame.id)))
         when (frame.method) {
             ServerMethods.REQUEST_PERMISSION -> {
                 val request = decodeOrNull(PermissionRequest.serializer(), params) ?: return replyError(frame.id, "bad permission request")
-                _events.emit(request)
+                if (!publish(request, characters)) return
                 reply(frame.id) {
                     val answer = handlers.onPermission(request)
                     val response = PermissionResponse(request.sessionId, answer.selectedOption, answer.comment, answer.editedSpecContent)
@@ -240,7 +251,7 @@ class DaemonConnection(
             }
             ServerMethods.ASK_USER -> {
                 val request = decodeOrNull(AskUserRequest.serializer(), params) ?: return replyError(frame.id, "bad ask_user request")
-                _events.emit(request)
+                if (!publish(request, characters)) return
                 reply(frame.id) {
                     val answer = handlers.onAskUser(request)
                     val response = AskUserResponse(request.sessionId, answer.cancelled, answer.answers)
@@ -253,6 +264,13 @@ class DaemonConnection(
                 ),
             )
         }
+    }
+
+    // A slow collector must not stop the socket reader from correlating responses.
+    private fun publish(event: SessionEvent, characters: Int): Boolean {
+        if (listener?.enqueueEvent(event, characters) == true) return true
+        dispatch(ConnectionInput.SocketFailed("session event inbox character limit exceeded"))
+        return false
     }
 
     // Handlers can wait on the user for minutes, so each answer runs on its own coroutine.
@@ -281,14 +299,38 @@ class DaemonConnection(
 
     /** One per socket. Its reader handles that socket's frames in order and dies with the socket. */
     private inner class Listener(private val gen: Int) : WebSocketListener() {
+        // Bursts of small frames are normal while a session streams, so only total size is capped.
         private val inbox = Channel<String>(Channel.UNLIMITED)
+        private val queuedCharacters = AtomicInteger()
+        private val eventInbox = Channel<Pair<SessionEvent, Int>>(Channel.UNLIMITED)
+        private val eventCharacters = AtomicInteger()
+        private val publisher = scope.launch {
+            for ((event, characters) in eventInbox) {
+                _events.emit(event)
+                eventCharacters.addAndGet(-characters)
+            }
+        }
         private val reader = scope.launch {
-            for (text in inbox) handleText(gen, text)
+            for (text in inbox) {
+                queuedCharacters.addAndGet(-text.length)
+                handleText(gen, text)
+            }
+        }
+
+        fun enqueueEvent(event: SessionEvent, characters: Int): Boolean {
+            if (eventCharacters.addAndGet(characters) > maxQueuedCharacters) {
+                eventCharacters.addAndGet(-characters)
+                return false
+            }
+            eventInbox.trySend(event to characters)
+            return true
         }
 
         fun stop() {
             inbox.cancel()
+            eventInbox.cancel()
             reader.cancel()
+            publisher.cancel()
         }
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -296,6 +338,16 @@ class DaemonConnection(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (gen != generation) return
+            if (text.length > maxQueuedCharacters) {
+                dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket frame exceeds $maxQueuedCharacters characters"))
+                return
+            }
+            if (queuedCharacters.addAndGet(text.length) > maxQueuedCharacters) {
+                queuedCharacters.addAndGet(-text.length)
+                dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket inbox character limit exceeded"))
+                return
+            }
             onFrame?.invoke(FrameDirection.Down, text)
             inbox.trySend(text)
         }
@@ -313,6 +365,7 @@ class DaemonConnection(
     companion object {
         val DEFAULT_CALL_TIMEOUT = 30.seconds
         private val HANDSHAKE_TIMEOUT = 20.seconds
+        const val DEFAULT_MAX_QUEUED_CHARACTERS = 32 * 1024 * 1024
         private const val NORMAL_CLOSURE = 1000
     }
 }

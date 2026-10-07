@@ -3,7 +3,7 @@ package dev.parthd.android.ui.theme
 import androidx.compose.ui.graphics.toArgb
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import java.io.File
+import java.io.IOException
 
 class FactoryThemeTest {
     private fun hex(argb: Int) = "#%08x".format(argb)
@@ -66,8 +66,20 @@ class FactoryThemeTest {
     // The window background shows before Compose draws, so it must match the page token or launch flashes.
     @Test
     fun windowBackgroundMatchesPageToken() {
-        fun xmlPage(dir: String) = Regex("""<color name="page">(#[0-9A-Fa-f]{8})</color>""")
-            .find(File("src/main/res/$dir/colors.xml").readText())!!.groupValues[1].lowercase()
+        fun xmlPage(dir: String): String {
+            val path = "$dir/colors.xml"
+            val stream = javaClass.getResourceAsStream("/$path")
+                ?: throw AssertionError("Missing test resource $path")
+            val xml = try {
+                stream.bufferedReader().use { it.readText() }
+            } catch (e: IOException) {
+                throw AssertionError("Cannot read test resource $path", e)
+            }
+            val color = Regex("""<color name="page">\s*(#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?)\s*</color>""")
+                .find(xml)?.groupValues?.get(1)?.lowercase()
+                ?: throw AssertionError("Missing or invalid page color in $path")
+            return if (color.length == 7) opaque(color) else color
+        }
         assertEquals("#ffffffff", xmlPage("values"))
         assertEquals("#ff060505", xmlPage("values-night"))
         assertEquals(xmlPage("values"), hex(factoryColors(dark = false).page.toArgb()))

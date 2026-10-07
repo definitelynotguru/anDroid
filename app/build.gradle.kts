@@ -33,6 +33,7 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
     }
+    sourceSets.getByName("test").resources.directories += "src/main/res"
 
     lint {
         warningsAsErrors = true

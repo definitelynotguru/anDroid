@@ -1,5 +1,13 @@
 package dev.parthd.protocol
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.encoding.Decoder
+import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -33,6 +41,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -98,6 +107,7 @@ class DaemonConnectionTest {
         scope: CoroutineScope = this.scope,
         backoff: BackoffPolicy = BackoffPolicy(),
         credential: DaemonCredential = DaemonCredential.ApiKey("test-key"),
+        maxQueuedCharacters: Int = DaemonConnection.DEFAULT_MAX_QUEUED_CHARACTERS,
         onFrame: ((FrameDirection, String) -> Unit)? = null,
     ): DaemonConnection {
         server.start()
@@ -113,6 +123,7 @@ class DaemonConnectionTest {
             handlers = handlers,
             scope = scope,
             backoff = backoff,
+            maxQueuedCharacters = maxQueuedCharacters,
             onFrame = onFrame,
         )
         connection.connect()
@@ -163,11 +174,11 @@ class DaemonConnectionTest {
         assertEquals("relay.authenticate", relayAuth["method"]?.jsonPrimitive?.content)
         assertEquals("test-key", relayAuth["token"]?.jsonPrimitive?.content)
         assertEquals(null, relayAuth["jsonrpc"])
+        assertEquals(ConnectionState.RelayAuth(), connection.state.value)
         socket.send(buildJsonObject {
             put("type", "relay.auth_ok")
             put("clientId", "client-1")
         })
-        assertEquals(ConnectionState.RelayAuth(), connection.state.value)
 
         val authenticate = socket.take()
         assertEquals("request", authenticate["type"]?.jsonPrimitive?.content)
@@ -185,6 +196,9 @@ class DaemonConnectionTest {
             assertEquals(ConnectionState.Ready("user_1", "org_1"), connection.state.first { it is ConnectionState.Ready })
         }
 
+        val permission = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(10_000) { connection.events.filterIsInstance<PermissionRequest>().first() }
+        }
         socket.send(buildJsonObject {
             put("type", "request")
             put("id", "req-9")
@@ -195,9 +209,7 @@ class DaemonConnectionTest {
             })
         })
 
-        val request = withTimeout(10_000) {
-            connection.events.filterIsInstance<PermissionRequest>().first()
-        }
+        val request = permission.await()
         assertEquals("session-1", request.sessionId)
         assertEquals("req-9", request.requestId)
 
@@ -460,4 +472,562 @@ class DaemonConnectionTest {
         assertEquals(1, server.requestCount)
         assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.value)
     }
+
+    private fun pendingCount(connection: DaemonConnection): Int {
+        val field = DaemonConnection::class.java.getDeclaredField("pending").apply { isAccessible = true }
+        val lock = DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(connection)
+        return synchronized(lock) { (field.get(connection) as Map<*, *>).size }
+    }
+
+    private fun listener(connection: DaemonConnection): WebSocketListener {
+        val field = DaemonConnection::class.java.getDeclaredField("listener").apply { isAccessible = true }
+        return field.get(connection) as WebSocketListener
+    }
+
+    @Test
+    fun cancelledAndTimedOutCallsRemovePendingEntriesAndIgnoreLateResponses() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val cancelled = scope.async { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
+        val cancelledId = socket.take()["id"]!!.jsonPrimitive.content
+        assertEquals(1, pendingCount(connection))
+        cancelled.cancelAndJoin()
+        assertEquals(0, pendingCount(connection))
+        val timedOut = scope.async {
+            connection.call(DaemonMethods.GetDefaultSettings, NoParams, timeout = 100.milliseconds)
+        }
+        val timedOutId = socket.take()["id"]!!.jsonPrimitive.content
+        try {
+            timedOut.await()
+            throw AssertionError("expected CallTimeoutException")
+        } catch (_: CallTimeoutException) {
+            assertEquals(0, pendingCount(connection))
+        }
+        val next = scope.async {
+            connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main"))
+        }
+        val nextId = socket.take()["id"]!!.jsonPrimitive.content
+        socket.send(divergenceResponse(cancelledId, 99, 99))
+        socket.send(divergenceResponse(timedOutId, 98, 98))
+        socket.send(divergenceResponse(nextId, 2, 3))
+        assertEquals(BranchDivergence("tracked", 2, 3), withTimeout(10_000) { next.await() })
+        assertEquals(0, pendingCount(connection))
+        connection.close()
+    }
+
+    @Test
+    fun callWaitingForReadyTimesOutWithoutSendingARequest() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Relay("", "test-key"), socket)
+        socket.take()
+        try {
+            connection.call(DaemonMethods.GetDefaultSettings, NoParams, timeout = 100.milliseconds)
+            throw AssertionError("expected CallTimeoutException")
+        } catch (_: CallTimeoutException) {
+            assertEquals(ConnectionState.RelayAuth(), connection.state.value)
+            assertEquals(0, pendingCount(connection))
+            assertEquals(0, socket.received.size)
+        }
+        connection.close()
+    }
+
+    @Test
+    fun closeCancelsAuthenticateInsteadOfLeavingAHandshakeChild() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        socket.take()
+        assertEquals(ConnectionState.Authenticating(), connection.state.value)
+        assertEquals(1, pendingCount(connection))
+        val children = scope.coroutineContext.job.children.toList()
+        connection.close()
+        withTimeout(1_000) {
+            while (scope.coroutineContext.job.children.any { it.isActive }) delay(10)
+        }
+        assertTrue("all socket children must be cancelled", children.all { it.isCancelled })
+        assertEquals(0, pendingCount(connection))
+        assertEquals(ConnectionState.Idle, connection.state.value)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun closeCancelsAuthenticationEvenBeforeItsCoroutineStarts() = runBlocking {
+        val scheduler = TestCoroutineScheduler()
+        val connectionScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        try {
+            val socket = ServerSocket()
+            val connection = connect(Endpoint.Direct(""), socket, scope = connectionScope)
+            withTimeout(10_000) { connection.state.first { it is ConnectionState.Authenticating } }
+            assertEquals(0, pendingCount(connection))
+            val children = connectionScope.coroutineContext.job.children.toList()
+            connection.close()
+            assertTrue("close must cancel even queued authentication", children.all { it.isCancelled })
+            scheduler.runCurrent()
+            assertEquals(0, connectionScope.coroutineContext.job.children.count())
+            assertEquals(0, socket.received.size)
+            assertEquals(ConnectionState.Idle, connection.state.value)
+        } finally {
+            connectionScope.cancel()
+        }
+    }
+
+    @Test
+    fun aSlowEventCollectorDoesNotBlockResponsesOrPermissionHandlers() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val subscribed = CompletableDeferred<Unit>()
+        val firstEvent = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val received = Collections.synchronizedList(mutableListOf<SessionEvent>())
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.events.onSubscription { subscribed.complete(Unit) }.collect {
+                received.add(it)
+                firstEvent.complete(Unit)
+                release.await()
+            }
+        }
+        subscribed.await()
+        socket.send(sessionNotification("s-0"))
+        withTimeout(10_000) { firstEvent.await() }
+        repeat(100) { batch ->
+            repeat(20) { socket.send(sessionNotification("s-${batch * 20 + it + 1}")) }
+            delay(20)
+        }
+        socket.send(buildJsonObject {
+            put("type", "request")
+            put("id", "permission-backpressure")
+            put("method", "daemon.request_permission")
+            put("params", buildJsonObject {
+                put("sessionId", "s-1")
+                put("options", kotlinx.serialization.json.JsonArray(emptyList()))
+            })
+        })
+        val result = scope.async {
+            connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main"))
+        }
+        val frames = List(2) { socket.take() }
+        assertEquals("permission-backpressure", frames.single { it["type"]?.jsonPrimitive?.content == "response" }["id"]?.jsonPrimitive?.content)
+        val request = frames.single { it["type"]?.jsonPrimitive?.content == "request" }
+        socket.send(divergenceResponse(request["id"]!!.jsonPrimitive.content, 4, 5))
+        assertEquals(BranchDivergence("tracked", 4, 5), withTimeout(1_000) { result.await() })
+        release.complete(Unit)
+        withTimeout(10_000) { while (received.size < 2_002) delay(10) }
+        assertEquals((0..2_000).map { "s-$it" }, received.filterIsInstance<SessionEvent.Unknown>().map { it.sessionId })
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
+    @Test
+    fun eventBacklogPastTheCharacterBudgetFailsPendingCallsInsteadOfDroppingSessionData() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, maxQueuedCharacters = 4_000)
+        authenticate(connection, socket)
+        val received = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.events.collect { received.complete(Unit); release.await() }
+        }
+        val call = scope.async { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
+        socket.take()
+        socket.send(sessionNotification("s-first"))
+        withTimeout(10_000) { received.await() }
+        repeat(30) { batch ->
+            repeat(20) { socket.send(sessionNotification("s-${batch * 20 + it}")) }
+            delay(20)
+        }
+        withTimeout(1_000) {
+            assertEquals("session event inbox character limit exceeded", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
+        }
+        try {
+            withTimeout(1_000) { call.await() }
+            throw AssertionError("expected ConnectionLostException")
+        } catch (e: ConnectionLostException) {
+            assertEquals("session event inbox character limit exceeded", e.message)
+            assertEquals(0, pendingCount(connection))
+        }
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
+    @Test
+    fun oldListenerCannotPublishOrCompleteANewCallAfterReconnect() = runBlocking {
+        val first = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first)
+        authenticate(connection, first)
+        val oldListener = listener(connection)
+        connection.close()
+        val second = ServerSocket()
+        upgrade(second)
+        connection.connect()
+        authenticate(connection, second)
+        val events = Collections.synchronizedList(mutableListOf<SessionEvent>())
+        val subscribed = CompletableDeferred<Unit>()
+        val collector = launch {
+            connection.events.onSubscription { subscribed.complete(Unit) }.collect { events.add(it) }
+        }
+        subscribed.await()
+        val result = scope.async {
+            connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main"))
+        }
+        val id = second.take()["id"]!!.jsonPrimitive.content
+        val socketField = DaemonConnection::class.java.getDeclaredField("socket").apply { isAccessible = true }
+        val currentSocket = socketField.get(connection) as WebSocket
+        oldListener.onMessage(currentSocket, sessionNotification("s-old").toString())
+        oldListener.onMessage(currentSocket, divergenceResponse(id, 99, 99).toString())
+        second.send(sessionNotification("s-new"))
+        second.send(divergenceResponse(id, 6, 7))
+        assertEquals(BranchDivergence("tracked", 6, 7), withTimeout(10_000) { result.await() })
+        withTimeout(10_000) { while (events.isEmpty()) delay(10) }
+        assertEquals(listOf("s-new"), events.filterIsInstance<SessionEvent.Unknown>().map { it.sessionId })
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
+    @Test
+    fun pendingRegistrationAndDisconnectCleanupCannotInterleave() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val registering = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val clearing = CountDownLatch(1)
+        val pending = object : ConcurrentHashMap<String, CompletableDeferred<Frame.Response>>() {
+            override fun put(key: String, value: CompletableDeferred<Frame.Response>): CompletableDeferred<Frame.Response>? {
+                registering.countDown()
+                assertTrue(release.await(10, TimeUnit.SECONDS))
+                return super.put(key, value)
+            }
+            override fun clear() {
+                clearing.countDown()
+                super.clear()
+            }
+        }
+        val field = DaemonConnection::class.java.getDeclaredField("pending").apply { isAccessible = true }
+        field.set(connection, pending)
+        val call = scope.async { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
+        var closing: kotlinx.coroutines.Deferred<Unit>? = null
+        try {
+            withContext(Dispatchers.IO) { assertTrue(registering.await(10, TimeUnit.SECONDS)) }
+            val closeStarted = CountDownLatch(1)
+            closing = scope.async { closeStarted.countDown(); connection.close() }
+            withContext(Dispatchers.IO) {
+                assertTrue(closeStarted.await(10, TimeUnit.SECONDS))
+                assertEquals("disconnect must wait for registration", false, clearing.await(100, TimeUnit.MILLISECONDS))
+            }
+        } finally {
+            release.countDown()
+            withTimeout(10_000) { closing?.await() }
+            connection.close()
+        }
+        try {
+            withTimeout(1_000) { call.await() }
+            throw AssertionError("expected ConnectionLostException")
+        } catch (_: ConnectionLostException) {
+            assertEquals(0, pendingCount(connection))
+        }
+    }
+
+    @Test
+    fun closeAndReconnectDuringEncodingCannotSendAnOldCallOnTheNewSocket() = runBlocking {
+        val first = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first)
+        authenticate(connection, first)
+        val encoding = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val serializer = object : KSerializer<GetGitBranchDivergenceParams> {
+            private val delegate = GetGitBranchDivergenceParams.serializer()
+            override val descriptor = delegate.descriptor
+            override fun deserialize(decoder: Decoder) = delegate.deserialize(decoder)
+            override fun serialize(encoder: Encoder, value: GetGitBranchDivergenceParams) {
+                encoding.countDown()
+                assertTrue(release.await(10, TimeUnit.SECONDS))
+                delegate.serialize(encoder, value)
+            }
+        }
+        val method = DaemonMethod("test.old_call", serializer, BranchDivergence.serializer())
+        val call = scope.async { connection.call(method, GetGitBranchDivergenceParams("/repo", "main")) }
+        try {
+            withContext(Dispatchers.IO) { assertTrue(encoding.await(10, TimeUnit.SECONDS)) }
+            connection.close()
+            val second = ServerSocket()
+            upgrade(second)
+            connection.connect()
+            authenticate(connection, second)
+            release.countDown()
+            try {
+                withTimeout(1_000) { call.await() }
+                throw AssertionError("expected ConnectionLostException")
+            } catch (_: ConnectionLostException) {
+                assertEquals(0, pendingCount(connection))
+            }
+            delay(100)
+            assertEquals(0, second.received.size)
+        } finally {
+            release.countDown()
+            connection.close()
+        }
+    }
+
+    @Test
+    fun unknownAndMalformedServerRequestsReplyWithErrorsWithoutEvents() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val received = Collections.synchronizedList(mutableListOf<SessionEvent>())
+        val subscribed = CompletableDeferred<Unit>()
+        val collector = launch {
+            connection.events.onSubscription { subscribed.complete(Unit) }.collect { received.add(it) }
+        }
+        subscribed.await()
+        for ((method, code, message) in listOf(
+            Triple("test.unknown", -32601, "unsupported server request test.unknown"),
+            Triple("daemon.request_permission", -32603, "bad permission request"),
+            Triple("daemon.ask_user", -32603, "bad ask_user request"),
+        )) {
+            socket.send(buildJsonObject {
+                put("type", "request")
+                put("id", method)
+                put("method", method)
+                put("params", buildJsonObject {})
+            })
+            val reply = socket.take()
+            assertEquals(method, reply["id"]?.jsonPrimitive?.content)
+            assertEquals(code.toString(), reply["error"]!!.jsonObject["code"]?.jsonPrimitive?.content)
+            assertEquals(message, reply["error"]!!.jsonObject["message"]?.jsonPrimitive?.content)
+        }
+        assertEquals(emptyList<SessionEvent>(), received.toList())
+        assertEquals(ConnectionState.Ready("user_1", "org_1"), connection.state.value)
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun handshakeTimeoutsBackOffAndSuccessfulAuthenticationCancelsTheDeadline() = runBlocking {
+        val testScheduler = TestCoroutineScheduler()
+        fun runCurrent() = testScheduler.runCurrent()
+        fun advanceTimeBy(millis: Long) = testScheduler.advanceTimeBy(millis)
+        suspend fun awaitState(connection: DaemonConnection, predicate: (ConnectionState) -> Boolean) {
+            withTimeout(10_000) {
+                while (!predicate(connection.state.value)) {
+                    runCurrent()
+                    delay(10)
+                }
+            }
+            // StateFlow publishes before dispatch schedules its effects on the virtual clock.
+            val lock = DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(connection)
+            synchronized(lock) { }
+            runCurrent()
+        }
+        val connectionScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        try {
+            val relay = ServerSocket()
+            val connection = connect(Endpoint.Relay("", "test-key"), relay, scope = connectionScope)
+            // Real socket callbacks schedule work on the virtual dispatcher.
+            relay.take()
+            awaitState(connection) { it is ConnectionState.RelayAuth }
+            assertEquals(ConnectionState.RelayAuth(), connection.state.value)
+            advanceTimeBy(19_999)
+            runCurrent()
+            assertEquals(ConnectionState.RelayAuth(), connection.state.value)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals("relay did not answer relay.authenticate", (connection.state.value as ConnectionState.Backoff).cause)
+            assertEquals(1, (connection.state.value as ConnectionState.Backoff).attempt)
+            connection.close()
+
+            val direct = ServerSocket()
+            upgrade(direct)
+            connection.connect()
+            // This connection is still a relay, so finish relay auth and leave daemon auth unanswered.
+            direct.take()
+            direct.send(buildJsonObject { put("type", "relay.auth_ok"); put("clientId", "c2") })
+            awaitState(connection) { it is ConnectionState.Authenticating }
+            runCurrent()
+            direct.take()
+            advanceTimeBy(20_000)
+            runCurrent()
+            assertEquals("daemon.authenticate timed out", (connection.state.value as ConnectionState.Backoff).cause)
+            assertEquals(0, pendingCount(connection))
+            connection.close()
+
+            val ready = ServerSocket()
+            upgrade(ready)
+            connection.connect()
+            ready.take()
+            ready.send(buildJsonObject { put("type", "relay.auth_ok"); put("clientId", "c3") })
+            awaitState(connection) { it is ConnectionState.Authenticating }
+            runCurrent()
+            val auth = ready.take()
+            ready.send(authenticateResponse(auth["id"]!!.jsonPrimitive.content))
+            awaitState(connection) { it is ConnectionState.Ready }
+            assertEquals(ConnectionState.Ready("user_1", "org_1"), connection.state.value)
+            advanceTimeBy(20_001)
+            runCurrent()
+            assertEquals(ConnectionState.Ready("user_1", "org_1"), connection.state.value)
+            connection.close()
+        } finally {
+            connectionScope.cancel()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun retryFiresOnceAndCloseOrConnectCancelsItsDeadline() = runBlocking {
+        val testScheduler = TestCoroutineScheduler()
+        fun runCurrent() = testScheduler.runCurrent()
+        fun advanceTimeBy(millis: Long) = testScheduler.advanceTimeBy(millis)
+        suspend fun awaitState(connection: DaemonConnection, predicate: (ConnectionState) -> Boolean) {
+            withTimeout(10_000) {
+                while (!predicate(connection.state.value)) {
+                    runCurrent()
+                    delay(10)
+                }
+            }
+            // StateFlow publishes before dispatch schedules its effects on the virtual clock.
+            val lock = DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(connection)
+            synchronized(lock) { }
+            runCurrent()
+        }
+        val connectionScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
+        try {
+            val first = ServerSocket()
+            val connection = connect(Endpoint.Relay("", "test-key"), first, scope = connectionScope)
+            first.take()
+            awaitState(connection) { it is ConnectionState.RelayAuth }
+            first.close(1001, "retry")
+            awaitState(connection) { it is ConnectionState.Backoff }
+            runCurrent()
+            val second = ServerSocket()
+            upgrade(second)
+            advanceTimeBy(999)
+            runCurrent()
+            assertEquals(1, server.requestCount)
+            advanceTimeBy(1)
+            runCurrent()
+            second.take()
+            assertEquals(2, server.requestCount)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(2, server.requestCount)
+            second.close(1001, "again")
+            awaitState(connection) { it is ConnectionState.Backoff }
+            runCurrent()
+            assertEquals(2, (connection.state.value as ConnectionState.Backoff).attempt)
+            val third = ServerSocket()
+            upgrade(third)
+            connection.connect()
+            third.take()
+            advanceTimeBy(2_001)
+            runCurrent()
+            assertEquals(3, server.requestCount)
+            third.close(1001, "close")
+            awaitState(connection) { it is ConnectionState.Backoff }
+            runCurrent()
+            connection.close()
+            advanceTimeBy(30_001)
+            runCurrent()
+            assertEquals(ConnectionState.Idle, connection.state.value)
+            assertEquals(3, server.requestCount)
+        } finally {
+            connectionScope.cancel()
+        }
+    }
+
+    @Test
+    fun anOversizedFrameFailsTheConnectionButABurstOfSmallFramesBehindABusyReaderDoesNot() = runBlocking {
+        val first = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first, maxQueuedCharacters = 1_000)
+        authenticate(connection, first)
+        first.sendText("x".repeat(1_001))
+        withTimeout(1_000) {
+            assertEquals("websocket frame exceeds 1000 characters", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
+        }
+        connection.close()
+
+        val executor = Executors.newSingleThreadExecutor()
+        val connectionScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        val release = CountDownLatch(1)
+        try {
+            val second = ServerSocket()
+            upgrade(second)
+            val url = server.url("/").toString().replace("http", "ws")
+            val busy = DaemonConnection(Endpoint.Direct(url), DaemonCredential.ApiKey("test-key"), OkHttpClient(), handlers, connectionScope)
+            busy.connect()
+            authenticate(busy, second)
+            val received = CountDownLatch(2_000)
+            val collector = launch(start = CoroutineStart.UNDISPATCHED) { busy.events.collect { received.countDown() } }
+            val blocked = CountDownLatch(1)
+            connectionScope.launch { blocked.countDown(); release.await() }
+            withContext(Dispatchers.IO) { assertTrue(blocked.await(10, TimeUnit.SECONDS)) }
+            repeat(2_000) { second.send(sessionNotification("s-$it")) }
+            delay(500)
+            assertEquals(ConnectionState.Ready("user_1", "org_1"), busy.state.value)
+            release.countDown()
+            withContext(Dispatchers.IO) { assertTrue(received.await(10, TimeUnit.SECONDS)) }
+            assertEquals(ConnectionState.Ready("user_1", "org_1"), busy.state.value)
+            collector.cancelAndJoin()
+            busy.close()
+        } finally {
+            release.countDown()
+            connectionScope.coroutineContext.job.cancelAndJoin()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun aFewLargeQueuedFramesHitTheCharacterBudget() = runBlocking {
+        val executor = Executors.newSingleThreadExecutor()
+        val connectionScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        val release = CountDownLatch(1)
+        try {
+            val socket = ServerSocket()
+            val connection = connect(Endpoint.Direct(""), socket, scope = connectionScope, maxQueuedCharacters = 1_000)
+            authenticate(connection, socket)
+            val blocked = CountDownLatch(1)
+            connectionScope.launch { blocked.countDown(); release.await() }
+            withContext(Dispatchers.IO) { assertTrue(blocked.await(10, TimeUnit.SECONDS)) }
+            repeat(3) { socket.sendText("x".repeat(400)) }
+            withTimeout(10_000) {
+                assertEquals("websocket inbox character limit exceeded", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
+            }
+            connection.close()
+        } finally {
+            release.countDown()
+            connectionScope.coroutineContext.job.cancelAndJoin()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun aFewLargeEventsHitTheCharacterBudgetWithoutBlockingTheReader() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, maxQueuedCharacters = 1_000)
+        authenticate(connection, socket)
+        val received = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.events.collect { received.complete(Unit); release.await() }
+        }
+        socket.send(sessionNotification("s-first"))
+        withTimeout(10_000) { received.await() }
+        val large = buildJsonObject {
+            put("type", "notification")
+            put("method", "test.event")
+            put("params", buildJsonObject {
+                put("sessionId", "s-large")
+                put("data", "x".repeat(600))
+            })
+        }
+        socket.send(large)
+        delay(100)
+        socket.send(large)
+        withTimeout(10_000) {
+            assertEquals("session event inbox character limit exceeded", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
+        }
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
 }
