@@ -29,6 +29,8 @@ android {
         compose = true
     }
 
+    sourceSets.getByName("test").resources.directories += "src/main/res"
+
     lint {
         warningsAsErrors = true
         // Version-bump nags change daily with no code change, so they must not fail the build.
