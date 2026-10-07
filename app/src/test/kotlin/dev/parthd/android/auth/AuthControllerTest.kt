@@ -4,11 +4,14 @@ import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
@@ -56,10 +59,14 @@ class AuthControllerTest {
         server.close()
     }
 
-    private fun controller(vault: CredentialVault, sleep: suspend (Long) -> Unit = {}) = AuthController(
+    private fun controller(
+        vault: CredentialVault,
+        sleep: suspend (Long) -> Unit = {},
+        validate: suspend (Credential) -> Unit = { FactoryRest(it.bearer, client, base).listComputers() },
+    ) = AuthController(
         vault = vault,
         workOs = WorkOsAuth(client, workOsBaseUrl = "$base/user_management", factoryBaseUrl = base, clock = { now }, sleep = sleep),
-        validate = { FactoryRest(it.bearer, client, base).listComputers() },
+        validate = validate,
         scope = scope,
         clock = { now },
     )
@@ -149,6 +156,64 @@ class AuthControllerTest {
             requests[4].body!!.utf8(),
         )
         assertEquals("Bearer $scoped", requests[5].headers["Authorization"])
+    }
+
+    @Test
+    fun cancellingTheDeviceCodeStopsPollingBeforeALateApproval() = runBlocking {
+        val vault = MemoryVault()
+        val sleeping = CompletableDeferred<Unit>()
+        val resumePolling = CompletableDeferred<Unit>()
+        val auth = controller(vault, sleep = {
+            sleeping.complete(Unit)
+            resumePolling.await()
+        })
+        val scoped = jwt("""{"org_id":"org_A","exp":1790003600}""")
+        enqueue(200, deviceAuthorization)
+        enqueue(400, """{"error":"authorization_pending"}""")
+        enqueue(200, """{"access_token":"$scoped","refresh_token":"refresh-scoped"}""")
+        enqueue(200, """{"computers":[]}""")
+
+        auth.signInWithFactory()
+        withTimeout(10_000) { sleeping.await() }
+        assertEquals(
+            AuthState.DeviceCode("MZLW-FPLC", "https://auth.factory.ai/device?user_code=MZLW-FPLC", 1_790_000_300_000, 5),
+            auth.state.value,
+        )
+        auth.cancel()
+        resumePolling.complete(Unit)
+        withTimeout(10_000) { scope.coroutineContext[Job]!!.children.toList().forEach { it.join() } }
+
+        assertEquals(AuthState.SignedOut, auth.state.value)
+        assertNull(vault.saved)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun cancellingWhileValidationFinishesDoesNotSaveTheDeviceCodeCredential() = runBlocking {
+        val vault = MemoryVault()
+        val validating = CompletableDeferred<Unit>()
+        val finishValidation = CompletableDeferred<Unit>()
+        val auth = controller(vault, validate = {
+            // A response already being read can finish without another cancellable suspension.
+            withContext(NonCancellable) {
+                validating.complete(Unit)
+                finishValidation.await()
+            }
+        })
+        val scoped = jwt("""{"org_id":"org_A","exp":1790003600}""")
+        enqueue(200, deviceAuthorization)
+        enqueue(200, """{"access_token":"$scoped","refresh_token":"refresh-scoped"}""")
+
+        auth.signInWithFactory()
+        withTimeout(10_000) { validating.await() }
+        assertEquals(AuthState.SigningIn, auth.state.value)
+        auth.cancel()
+        finishValidation.complete(Unit)
+        withTimeout(10_000) { scope.coroutineContext[Job]!!.children.toList().forEach { it.join() } }
+
+        assertEquals(AuthState.SignedOut, auth.state.value)
+        assertNull(vault.saved)
+        assertEquals(2, server.requestCount)
     }
 
     @Test

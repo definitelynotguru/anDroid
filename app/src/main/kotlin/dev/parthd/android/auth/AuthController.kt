@@ -4,6 +4,8 @@ import dev.parthd.protocol.FactoryRestException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -103,7 +105,9 @@ class AuthController(
     private suspend fun complete(obtain: suspend () -> Credential) {
         try {
             val credential = obtain()
+            currentCoroutineContext().ensureActive()
             validate(credential)
+            currentCoroutineContext().ensureActive()
             vault.save(credential)
             send(AuthEvent.Succeeded(credential))
         } catch (e: CancellationException) {
