@@ -73,6 +73,8 @@ class MachinesRepositoryTest {
     private val relays = ConcurrentLinkedQueue<FakeRelay>()
     private val aevumAttempts = AtomicInteger()
     private val restarts = AtomicInteger()
+
+    @Volatile private var restartCode = 200
     private lateinit var base: String
     private var repository: MachinesRepository? = null
 
@@ -83,7 +85,7 @@ class MachinesRepositoryTest {
                 "/api/v0/computers" -> json(computers())
                 "/api/v0/computers/$AEVUM/restart" -> {
                     restarts.incrementAndGet()
-                    json("""{"wasRestarted":true}""")
+                    if (restartCode == 200) json("""{"wasRestarted":true}""") else MockResponse.Builder().code(restartCode).body("unavailable").build()
                 }
                 else -> {
                     // aevum starts paused: its first relay attempt closes with 4000.
@@ -166,6 +168,23 @@ class MachinesRepositoryTest {
         assertEquals(2, aevumAttempts.get())
         withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
         Unit
+    }
+
+    @Test
+    fun aFailedWakeNamesTheMachineAndStillConnects() = runBlocking {
+        restartCode = 503
+        val repository = repository(MemoryPrefs())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+        repository.wake(AEVUM)
+
+        assertEquals("Could not wake aevum. Factory returned HTTP 503.", withTimeout(5_000) { repository.notice.first { it != null } })
+        repository.awaitStatus(AEVUM, MachineStatus.Online)
+        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
+        assertEquals(1, restarts.get())
+        assertEquals(2, aevumAttempts.get())
     }
 
     @Test
