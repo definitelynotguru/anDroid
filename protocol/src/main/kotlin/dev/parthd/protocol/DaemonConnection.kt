@@ -53,6 +53,8 @@ class DaemonConnection(
     private val handlers: ServerRequestHandlers,
     private val scope: CoroutineScope,
     backoff: BackoffPolicy = BackoffPolicy(),
+    /** Caps each queue between the socket and its consumers. Past it the socket drops and reconnects. */
+    private val maxQueuedCharacters: Int = DEFAULT_MAX_QUEUED_CHARACTERS,
     private val clock: () -> Long = System::currentTimeMillis,
     /** Sees every frame as sent or received. Tests use it to record fixtures. */
     private val onFrame: ((FrameDirection, String) -> Unit)? = null,
@@ -262,7 +264,7 @@ class DaemonConnection(
     // A slow collector must not stop the socket reader from correlating responses.
     private fun publish(event: SessionEvent, characters: Int): Boolean {
         if (listener?.enqueueEvent(event, characters) == true) return true
-        dispatch(ConnectionInput.SocketFailed("session event inbox is full"))
+        dispatch(ConnectionInput.SocketFailed("session event inbox character limit exceeded"))
         return false
     }
 
@@ -292,9 +294,10 @@ class DaemonConnection(
 
     /** One per socket. Its reader handles that socket's frames in order and dies with the socket. */
     private inner class Listener(private val gen: Int) : WebSocketListener() {
-        private val inbox = Channel<String>(64)
+        // Bursts of small frames are normal while a session streams, so only total size is capped.
+        private val inbox = Channel<String>(Channel.UNLIMITED)
         private val queuedCharacters = AtomicInteger()
-        private val eventInbox = Channel<Pair<SessionEvent, Int>>(512)
+        private val eventInbox = Channel<Pair<SessionEvent, Int>>(Channel.UNLIMITED)
         private val eventCharacters = AtomicInteger()
         private val publisher = scope.launch {
             for ((event, characters) in eventInbox) {
@@ -310,13 +313,12 @@ class DaemonConnection(
         }
 
         fun enqueueEvent(event: SessionEvent, characters: Int): Boolean {
-            if (eventCharacters.addAndGet(characters) > MAX_QUEUED_CHARACTERS) {
+            if (eventCharacters.addAndGet(characters) > maxQueuedCharacters) {
                 eventCharacters.addAndGet(-characters)
                 return false
             }
-            if (eventInbox.trySend(event to characters).isSuccess) return true
-            eventCharacters.addAndGet(-characters)
-            return false
+            eventInbox.trySend(event to characters)
+            return true
         }
 
         fun stop() {
@@ -332,20 +334,17 @@ class DaemonConnection(
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             if (gen != generation) return
-            if (text.length > MAX_QUEUED_CHARACTERS) {
-                dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket frame exceeds $MAX_QUEUED_CHARACTERS characters"))
+            if (text.length > maxQueuedCharacters) {
+                dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket frame exceeds $maxQueuedCharacters characters"))
                 return
             }
-            if (queuedCharacters.addAndGet(text.length) > MAX_QUEUED_CHARACTERS) {
+            if (queuedCharacters.addAndGet(text.length) > maxQueuedCharacters) {
                 queuedCharacters.addAndGet(-text.length)
                 dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket inbox character limit exceeded"))
                 return
             }
             onFrame?.invoke(FrameDirection.Down, text)
-            if (inbox.trySend(text).isFailure) {
-                queuedCharacters.addAndGet(-text.length)
-                dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket inbox is full"))
-            }
+            inbox.trySend(text)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -361,7 +360,7 @@ class DaemonConnection(
     companion object {
         val DEFAULT_CALL_TIMEOUT = 30.seconds
         private val HANDSHAKE_TIMEOUT = 20.seconds
-        private const val MAX_QUEUED_CHARACTERS = 8_388_608
+        const val DEFAULT_MAX_QUEUED_CHARACTERS = 32 * 1024 * 1024
         private const val NORMAL_CLOSURE = 1000
     }
 }

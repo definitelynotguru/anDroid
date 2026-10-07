@@ -106,6 +106,7 @@ class DaemonConnectionTest {
         socket: ServerSocket,
         scope: CoroutineScope = this.scope,
         backoff: BackoffPolicy = BackoffPolicy(),
+        maxQueuedCharacters: Int = DaemonConnection.DEFAULT_MAX_QUEUED_CHARACTERS,
         onFrame: ((FrameDirection, String) -> Unit)? = null,
     ): DaemonConnection {
         server.start()
@@ -121,6 +122,7 @@ class DaemonConnectionTest {
             handlers = handlers,
             scope = scope,
             backoff = backoff,
+            maxQueuedCharacters = maxQueuedCharacters,
             onFrame = onFrame,
         )
         connection.connect()
@@ -576,7 +578,7 @@ class DaemonConnectionTest {
         subscribed.await()
         socket.send(sessionNotification("s-0"))
         withTimeout(10_000) { firstEvent.await() }
-        repeat(14) { batch ->
+        repeat(100) { batch ->
             repeat(20) { socket.send(sessionNotification("s-${batch * 20 + it + 1}")) }
             delay(20)
         }
@@ -598,16 +600,16 @@ class DaemonConnectionTest {
         socket.send(divergenceResponse(request["id"]!!.jsonPrimitive.content, 4, 5))
         assertEquals(BranchDivergence("tracked", 4, 5), withTimeout(1_000) { result.await() })
         release.complete(Unit)
-        withTimeout(10_000) { while (received.size < 282) delay(10) }
-        assertEquals((0..280).map { "s-$it" }, received.filterIsInstance<SessionEvent.Unknown>().map { it.sessionId })
+        withTimeout(10_000) { while (received.size < 2_002) delay(10) }
+        assertEquals((0..2_000).map { "s-$it" }, received.filterIsInstance<SessionEvent.Unknown>().map { it.sessionId })
         collector.cancelAndJoin()
         connection.close()
     }
 
     @Test
-    fun eventBacklogOverflowFailsPendingCallsInsteadOfDroppingSessionData() = runBlocking {
+    fun eventBacklogPastTheCharacterBudgetFailsPendingCallsInsteadOfDroppingSessionData() = runBlocking {
         val socket = ServerSocket()
-        val connection = connect(Endpoint.Direct(""), socket)
+        val connection = connect(Endpoint.Direct(""), socket, maxQueuedCharacters = 4_000)
         authenticate(connection, socket)
         val received = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -623,13 +625,13 @@ class DaemonConnectionTest {
             delay(20)
         }
         withTimeout(1_000) {
-            assertEquals("session event inbox is full", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
+            assertEquals("session event inbox character limit exceeded", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
         }
         try {
             withTimeout(1_000) { call.await() }
             throw AssertionError("expected ConnectionLostException")
         } catch (e: ConnectionLostException) {
-            assertEquals("session event inbox is full", e.message)
+            assertEquals("session event inbox character limit exceeded", e.message)
             assertEquals(0, pendingCount(connection))
         }
         collector.cancelAndJoin()
@@ -922,13 +924,13 @@ class DaemonConnectionTest {
     }
 
     @Test
-    fun oversizedFramesAndAnOverfullInboxFailTheConnectionInsteadOfGrowingWithoutBound() = runBlocking {
+    fun anOversizedFrameFailsTheConnectionButABurstOfSmallFramesBehindABusyReaderDoesNot() = runBlocking {
         val first = ServerSocket()
-        val connection = connect(Endpoint.Direct(""), first)
+        val connection = connect(Endpoint.Direct(""), first, maxQueuedCharacters = 1_000)
         authenticate(connection, first)
-        first.sendText("x".repeat(8_388_609))
+        first.sendText("x".repeat(1_001))
         withTimeout(1_000) {
-            assertEquals("websocket frame exceeds 8388608 characters", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
+            assertEquals("websocket frame exceeds 1000 characters", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
         }
         connection.close()
 
@@ -939,17 +941,22 @@ class DaemonConnectionTest {
             val second = ServerSocket()
             upgrade(second)
             val url = server.url("/").toString().replace("http", "ws")
-            val bounded = DaemonConnection(Endpoint.Direct(url), "test-key", OkHttpClient(), handlers, connectionScope)
-            bounded.connect()
-            authenticate(bounded, second)
+            val busy = DaemonConnection(Endpoint.Direct(url), "test-key", OkHttpClient(), handlers, connectionScope)
+            busy.connect()
+            authenticate(busy, second)
+            val received = CountDownLatch(2_000)
+            val collector = launch(start = CoroutineStart.UNDISPATCHED) { busy.events.collect { received.countDown() } }
             val blocked = CountDownLatch(1)
             connectionScope.launch { blocked.countDown(); release.await() }
             withContext(Dispatchers.IO) { assertTrue(blocked.await(10, TimeUnit.SECONDS)) }
-            repeat(66) { second.send(sessionNotification("s-$it")) }
-            withTimeout(1_000) {
-                assertEquals("websocket inbox is full", (bounded.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
-            }
-            bounded.close()
+            repeat(2_000) { second.send(sessionNotification("s-$it")) }
+            delay(500)
+            assertEquals(ConnectionState.Ready("user_1", "org_1"), busy.state.value)
+            release.countDown()
+            withContext(Dispatchers.IO) { assertTrue(received.await(10, TimeUnit.SECONDS)) }
+            assertEquals(ConnectionState.Ready("user_1", "org_1"), busy.state.value)
+            collector.cancelAndJoin()
+            busy.close()
         } finally {
             release.countDown()
             connectionScope.coroutineContext.job.cancelAndJoin()
@@ -958,18 +965,18 @@ class DaemonConnectionTest {
     }
 
     @Test
-    fun aFewLargeQueuedFramesHitTheCharacterBudgetBeforeTheFrameCountLimit() = runBlocking {
+    fun aFewLargeQueuedFramesHitTheCharacterBudget() = runBlocking {
         val executor = Executors.newSingleThreadExecutor()
         val connectionScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
         val release = CountDownLatch(1)
         try {
             val socket = ServerSocket()
-            val connection = connect(Endpoint.Direct(""), socket, scope = connectionScope)
+            val connection = connect(Endpoint.Direct(""), socket, scope = connectionScope, maxQueuedCharacters = 1_000)
             authenticate(connection, socket)
             val blocked = CountDownLatch(1)
             connectionScope.launch { blocked.countDown(); release.await() }
             withContext(Dispatchers.IO) { assertTrue(blocked.await(10, TimeUnit.SECONDS)) }
-            repeat(3) { socket.sendText("x".repeat(4_194_304)) }
+            repeat(3) { socket.sendText("x".repeat(400)) }
             withTimeout(10_000) {
                 assertEquals("websocket inbox character limit exceeded", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
             }
@@ -984,7 +991,7 @@ class DaemonConnectionTest {
     @Test
     fun aFewLargeEventsHitTheCharacterBudgetWithoutBlockingTheReader() = runBlocking {
         val socket = ServerSocket()
-        val connection = connect(Endpoint.Direct(""), socket)
+        val connection = connect(Endpoint.Direct(""), socket, maxQueuedCharacters = 1_000)
         authenticate(connection, socket)
         val received = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -998,14 +1005,14 @@ class DaemonConnectionTest {
             put("method", "test.event")
             put("params", buildJsonObject {
                 put("sessionId", "s-large")
-                put("data", "x".repeat(4_194_304))
+                put("data", "x".repeat(600))
             })
         }
         socket.send(large)
         delay(100)
         socket.send(large)
         withTimeout(10_000) {
-            assertEquals("session event inbox is full", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
+            assertEquals("session event inbox character limit exceeded", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
         }
         collector.cancelAndJoin()
         connection.close()
