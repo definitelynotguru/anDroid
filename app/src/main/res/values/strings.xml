@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">anDroid</string>
+    <string name="home_empty_title">No sessions yet</string>
+    <string name="home_empty_body">Start a session and it will show up here.</string>
+</resources>

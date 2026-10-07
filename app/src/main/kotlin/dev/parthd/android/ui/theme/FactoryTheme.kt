@@ -1,0 +1,41 @@
+package dev.parthd.android.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.dp
+
+@Immutable
+data class FactoryShapes(
+    val control: RoundedCornerShape = RoundedCornerShape(2.dp),
+    val surface: RoundedCornerShape = RoundedCornerShape(4.dp),
+)
+
+private val LocalFactoryColors = staticCompositionLocalOf { DarkFactoryColors }
+private val LocalFactoryType = staticCompositionLocalOf { DefaultFactoryType }
+private val LocalFactoryShapes = staticCompositionLocalOf { FactoryShapes() }
+
+object FactoryTheme {
+    val colors: FactoryColors
+        @Composable @ReadOnlyComposable get() = LocalFactoryColors.current
+    val type: FactoryType
+        @Composable @ReadOnlyComposable get() = LocalFactoryType.current
+    val shapes: FactoryShapes
+        @Composable @ReadOnlyComposable get() = LocalFactoryShapes.current
+}
+
+fun factoryColors(dark: Boolean): FactoryColors = if (dark) DarkFactoryColors else LightFactoryColors
+
+@Composable
+fun FactoryTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        LocalFactoryColors provides factoryColors(dark),
+        LocalFactoryType provides DefaultFactoryType,
+        LocalFactoryShapes provides FactoryShapes(),
+        content = content,
+    )
+}
