@@ -4,14 +4,18 @@ import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.Dispatcher
@@ -23,11 +27,13 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
@@ -42,7 +48,7 @@ private class MemoryPrefs(private val map: MutableMap<String, MachinePrefs> = mu
 }
 
 /** Plays the relay and the daemon behind it: answers `relay.authenticate`, then `daemon.authenticate`. */
-private class FakeRelay(private val closeWith4000: Boolean) : WebSocketListener() {
+private class FakeRelay(private val closeWith4000: Boolean, private val rejectToken: Boolean = false) : WebSocketListener() {
     val received = ConcurrentLinkedQueue<String>()
 
     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -51,6 +57,8 @@ private class FakeRelay(private val closeWith4000: Boolean) : WebSocketListener(
         when (frame["method"]?.jsonPrimitive?.content) {
             "relay.authenticate" -> if (closeWith4000) {
                 webSocket.close(4000, "computer not connected")
+            } else if (rejectToken) {
+                webSocket.send("""{"type":"relay.auth_error","message":"token rejected"}""")
             } else {
                 webSocket.send("""{"type":"relay.auth_ok","clientId":"client-1"}""")
             }
@@ -75,6 +83,10 @@ class MachinesRepositoryTest {
     private val restarts = AtomicInteger()
 
     @Volatile private var restartCode = 200
+    @Volatile private var computersCode = 200
+    @Volatile private var rejectToken = false
+    @Volatile private var cachyosOnly = false
+    private val loads = AtomicInteger()
     private lateinit var base: String
     private var repository: MachinesRepository? = null
 
@@ -82,7 +94,10 @@ class MachinesRepositoryTest {
     fun setUp() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (val target = request.target) {
-                "/api/v0/computers" -> json(computers())
+                "/api/v0/computers" -> {
+                    loads.incrementAndGet()
+                    if (computersCode == 200) json(computers()) else MockResponse.Builder().code(computersCode).body("unavailable").build()
+                }
                 "/api/v0/computers/$AEVUM/restart" -> {
                     restarts.incrementAndGet()
                     if (restartCode == 200) json("""{"wasRestarted":true}""") else MockResponse.Builder().code(restartCode).body("unavailable").build()
@@ -90,7 +105,7 @@ class MachinesRepositoryTest {
                 else -> {
                     // aevum starts paused: its first relay attempt closes with 4000.
                     val paused = target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() == 0
-                    val relay = FakeRelay(closeWith4000 = paused).also { if (target == "/relay/$CACHYOS") relays += it }
+                    val relay = FakeRelay(closeWith4000 = paused, rejectToken = rejectToken).also { if (target == "/relay/$CACHYOS") relays += it }
                     MockResponse.Builder().webSocketUpgrade(relay).build()
                 }
             }
@@ -114,18 +129,24 @@ class MachinesRepositoryTest {
 
     private fun computers(): String {
         val ws = base.replace("http", "ws")
+        if (cachyosOnly) {
+            return """{"computers":[{"id":"$CACHYOS","name":"cachyos","providerType":"byom","status":"active","relayClientUrl":"$ws/relay/$CACHYOS","remoteUser":"parthd"}]}"""
+        }
         return """{"computers":[
             |{"id":"$AEVUM","name":"aevum","providerType":"e2b","status":"active","relayClientUrl":"$ws/relay/$AEVUM","remoteUser":"factory-user"},
             |{"id":"$CACHYOS","name":"cachyos","providerType":"byom","status":"active","relayClientUrl":"$ws/relay/$CACHYOS","remoteUser":"parthd"}
             |]}""".trimMargin()
     }
 
-    private fun repository(prefs: MachinePrefsStorage): MachinesRepository {
+    private fun repository(
+        prefs: MachinePrefsStorage,
+        credentials: CredentialSource = CredentialSource { Credential.ApiKey("test-key") },
+    ): MachinesRepository {
         val client = OkHttpClient()
         return MachinesRepository(
             scope = repoScope,
             client = client,
-            credentials = CredentialSource { Credential.ApiKey("test-key") },
+            credentials = credentials,
             prefsStorage = prefs,
             restFor = { dev.parthd.protocol.FactoryRest(it, client, base) },
             autoDirectTimeout = 500.milliseconds,
@@ -185,6 +206,78 @@ class MachinesRepositoryTest {
         withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
         assertEquals(1, restarts.get())
         assertEquals(2, aevumAttempts.get())
+    }
+
+    @Test
+    fun aFailedFirstLoadShowsANoticeUntilARetrySucceeds() = runBlocking {
+        computersCode = 500
+        val repository = repository(MemoryPrefs())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+
+        assertEquals("Could not load machines. Factory returned HTTP 500.", withTimeout(5_000) { repository.notice.first { it != null } })
+        assertEquals(false, repository.loaded.value)
+        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+
+        computersCode = 401
+        repository.refresh()
+        assertEquals(
+            "Could not load machines. Factory returned HTTP 401.",
+            withTimeout(5_000) { repository.notice.first { it == "Could not load machines. Factory returned HTTP 401." } },
+        )
+        assertEquals(false, repository.loaded.value)
+        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+
+        computersCode = 200
+        repository.refresh()
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+
+        assertEquals(true, repository.loaded.value)
+        assertNull(repository.notice.value)
+        assertEquals(listOf(CACHYOS, AEVUM), repository.machines.value.map { it.machine.id })
+        assertEquals(3, loads.get())
+    }
+
+    @Test
+    fun aRefreshedTokenThatIsRejectedBeforeReadyDoesNotRefreshAgain() = runBlocking {
+        rejectToken = true
+        cachyosOnly = true
+        val fresh = AtomicReference(Credential.WorkOs("old-access", "old-refresh", 1_790_003_600_000))
+        val forcedRefreshes = AtomicInteger()
+        val secondRefresh = CompletableDeferred<Unit>()
+        val repository = repository(MemoryPrefs(), CredentialSource { force ->
+            if (force) {
+                if (forcedRefreshes.incrementAndGet() > 1) {
+                    secondRefresh.complete(Unit)
+                    // Bound a broken refresh loop without allowing a third connection.
+                    awaitCancellation()
+                }
+                fresh.set(Credential.WorkOs("new-access", "new-refresh", 1_790_007_200_000))
+            }
+            fresh.get()
+        })
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        withTimeout(15_000) {
+            repository.machines.first { list ->
+                list.singleOrNull()?.status == MachineStatus.AuthRejected &&
+                    repository.endpointOf(CACHYOS) == Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "new-access")
+            }
+        }
+        assertNull(withTimeoutOrNull(1_000) { secondRefresh.await() })
+        repoScope.launch {}.join()
+
+        assertEquals(1, forcedRefreshes.get())
+        assertEquals(2, relays.size)
+        assertEquals(
+            listOf("old-access", "new-access"),
+            relays.map { relay ->
+                FrameCodec.json.parseToJsonElement(relay.received.single()).jsonObject["token"]!!.jsonPrimitive.content
+            },
+        )
+        assertEquals(MachineStatus.AuthRejected, repository.machines.value.single().status)
     }
 
     @Test
