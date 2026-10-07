@@ -141,6 +141,7 @@ class DaemonConnection(
         when (effect) {
             ConnectionEffect.OpenSocket -> {
                 val listener = Listener(++generation)
+                this.listener?.stop()
                 this.listener = listener
                 socket = client.newWebSocket(Request.Builder().url(endpoint.url).build(), listener)
             }
