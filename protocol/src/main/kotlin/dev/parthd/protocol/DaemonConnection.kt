@@ -71,18 +71,14 @@ class DaemonConnection(
 
     private val lock = Any()
     private var socket: WebSocket? = null
+    private var listener: Listener? = null
+
+    @Volatile
     private var generation = 0
     private var retryJob: Job? = null
     private var handshakeJob: Job? = null
 
     private val pending = ConcurrentHashMap<String, CompletableDeferred<Frame.Response>>()
-    private val inbox = Channel<Pair<Int, String>>(Channel.UNLIMITED)
-
-    init {
-        scope.launch {
-            for ((gen, text) in inbox) handleText(gen, text)
-        }
-    }
 
     fun connect() = dispatch(ConnectionInput.Connect)
 
@@ -144,8 +140,9 @@ class DaemonConnection(
     private fun run(effect: ConnectionEffect) {
         when (effect) {
             ConnectionEffect.OpenSocket -> {
-                val gen = ++generation
-                socket = client.newWebSocket(Request.Builder().url(endpoint.url).build(), Listener(gen))
+                val listener = Listener(++generation)
+                this.listener = listener
+                socket = client.newWebSocket(Request.Builder().url(endpoint.url).build(), listener)
             }
             ConnectionEffect.SendRelayAuth -> {
                 val relay = endpoint as Endpoint.Relay
@@ -164,6 +161,8 @@ class DaemonConnection(
                 handshakeJob?.cancel()
                 socket?.let { if (!it.close(NORMAL_CLOSURE, null)) it.cancel() }
                 socket = null
+                listener?.stop()
+                listener = null
                 generation++
             }
             is ConnectionEffect.FailPending -> {
@@ -202,9 +201,8 @@ class DaemonConnection(
             FrameCodec.decode(text)
         } catch (e: SerializationException) {
             return
-        } catch (e: IllegalArgumentException) {
-            return
         }
+        if (gen != generation) return
         when (frame) {
             is Frame.RelayAuthOk -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthOk)
             is Frame.RelayAuthError -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthRejected(frame.message))
@@ -275,14 +273,25 @@ class DaemonConnection(
         null
     }
 
+    /** One per socket. Its reader handles that socket's frames in order and dies with the socket. */
     private inner class Listener(private val gen: Int) : WebSocketListener() {
+        private val inbox = Channel<String>(Channel.UNLIMITED)
+        private val reader = scope.launch {
+            for (text in inbox) handleText(gen, text)
+        }
+
+        fun stop() {
+            inbox.cancel()
+            reader.cancel()
+        }
+
         override fun onOpen(webSocket: WebSocket, response: Response) {
             dispatchIfCurrent(gen, ConnectionInput.SocketOpened)
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             onFrame?.invoke(FrameDirection.Down, text)
-            inbox.trySend(gen to text)
+            inbox.trySend(text)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
