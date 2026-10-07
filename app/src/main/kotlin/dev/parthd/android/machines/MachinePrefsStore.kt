@@ -22,7 +22,7 @@ class MachinePrefsStore(context: Context) : MachinePrefsStorage {
         }
 
     override fun save(machineId: String, prefs: MachinePrefs) {
-        this.prefs.edit {
+        this.prefs.edit(commit = true) {
             putString(machineId + MODE, prefs.mode.name)
             putString(machineId + DIRECT, prefs.directUrl)
         }
