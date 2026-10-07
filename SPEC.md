@@ -51,7 +51,7 @@ The app renders `List<SessionEvent>` per session. The machine list, the session 
 | Credential | Where it works | Status |
 |---|---|---|
 | Factory API key (`fk-...`) | REST `Authorization: Bearer`, relay `relay.authenticate`, `daemon.authenticate`, and the `token` field of `daemon.initialize_session` and `daemon.load_session` | measured |
-| WorkOS access token from the device-code flow | `daemon.authenticate` accepts `{ token }` per SDK types | not tested end to end |
+| WorkOS access token from the device-code flow | REST `Authorization: Bearer`, relay `relay.authenticate` `token`, and `daemon.authenticate` `token`. A token without an org goes through `GET /api/cli/org` and a refresh with `organization_id` | from the CLI source, not tested end to end |
 
 The device-code flow is the one `droid /login` uses. `POST https://api.workos.com/user_management/authorize/device` with `client_id=client_01HNM792M5G5G1A2THWPXKFMXB` returns a user code and `verification_uri` `https://auth.factory.ai/device` (measured). That client id belongs to Factory's CLI, so Factory can revoke third-party use of it. The API key path stays as the fallback for that reason.
 
@@ -263,7 +263,7 @@ Desktop's sidebar plus right pane does not fit a phone. anDroid keeps the same p
 
 | anDroid screen | Desktop source | Contents |
 |---|---|---|
-| **Home** | sidebar | Inbox count at the top. Then machines, each with an online dot, kind badge (This PC / Droid Computer), and a wake action when a managed one is paused. Then sessions grouped by desktop's age buckets ("Last 24 hours", "1–3 days ago", ...) with desktop's statuses: Working, Waiting for you, Unread, Idle. An orange dot marks Waiting and Unread. A floating New session button |
+| **Home** | sidebar | Inbox count at the top. Then machines, each with an online dot, kind badge (desktop's "Local" / "Droid Computer"), and a wake action when a managed one is paused. REST `status` is only `provisioning`, `active`, or `error`, so paused shows up as relay close code 4000. Then sessions grouped by desktop's age buckets ("Last 24 hours", "1–3 days ago", ...) with desktop's statuses: Working, Waiting for you, Unread, Idle. An orange dot marks Waiting and Unread. A floating New session button |
 | **Inbox** | `/inbox` | Every pending permission and AskUser across all machines, answerable in place |
 | **New session** | `/sessions/new` | Machine picker ("Local" becomes the list of BYOM machines, then "Droid Computers"), working directory (repo dirs for managed, recent `cwd`s for BYOM), branch choice, composer with placeholder "What would you like to work on?", model, reasoning, and autonomy controls. Loading copy "Initializing Session" |
 | **Session** | `/sessions/$id` | Top bar: title ("Generating title..." while pending), working state, overflow menu with Rename, Fork, Archive, Copy Session ID, Copy Working Directory, Session details. Below it, a tab row: **Chat**, **Changes**, **Files**, **Terminal**. Plan (the todo list) is a collapsible strip above the composer, as on desktop |

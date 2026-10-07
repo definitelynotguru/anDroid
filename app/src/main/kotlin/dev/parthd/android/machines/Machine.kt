@@ -36,7 +36,7 @@ fun mergeMachines(computers: List<Computer>, prefs: Map<String, MachinePrefs>): 
         id = computer.id,
         name = computer.name,
         kind = if (computer.providerType == "byom") Kind.BYOM else Kind.MANAGED,
-        relayClientUrl = computer.relayClientUrl,
+        relayClientUrl = computer.relayUrl,
         remoteUser = computer.remoteUser.orEmpty(),
         repoDirs = computer.clonedRepoDirectories,
         direct = pref.directUrl?.takeIf { pref.mode != ConnectionMode.RELAY }?.let(::normalizeDirectUrl)?.let(::DirectEndpoint),
@@ -82,7 +82,7 @@ enum class MachineStatus { Online, Connecting, Offline, Paused, AuthRejected }
  * The one place a row's status comes from. REST `status` is `provisioning`, `active`, or `error`
  * and never says paused, so a paused Droid Computer shows up as the relay's close code 4000.
  */
-fun machineStatus(kind: Kind, restStatus: String, connection: ConnectionState?): MachineStatus = when {
+fun machineStatus(kind: Kind, restStatus: String?, connection: ConnectionState?): MachineStatus = when {
     connection is ConnectionState.Ready -> MachineStatus.Online
     connection is ConnectionState.Offline && connection.reason == OfflineReason.AuthRejected -> MachineStatus.AuthRejected
     connection is ConnectionState.Offline -> if (kind == Kind.MANAGED) MachineStatus.Paused else MachineStatus.Offline

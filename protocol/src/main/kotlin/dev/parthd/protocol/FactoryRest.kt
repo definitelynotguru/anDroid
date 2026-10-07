@@ -112,14 +112,18 @@ data class Computer(
     val name: String,
     /** `byom` for the user's own machine, anything else (for example `e2b`) is managed. */
     val providerType: String,
-    val status: String,
-    val relayClientUrl: String,
+    /** `provisioning`, `active`, or `error`. Optional in Factory's own schema. */
+    val status: String? = null,
+    /** Optional in Factory's own schema, so a computer that is still provisioning can omit it. */
+    val relayClientUrl: String? = null,
     val remoteUser: String? = null,
     /** Managed computers only. */
     val clonedRepoDirectories: List<String> = emptyList(),
     val hostId: String? = null,
     val createdAt: Long? = null,
-)
+) {
+    val relayUrl: String get() = relayClientUrl ?: "wss://relay.factory.ai/v0/computer/$id/client"
+}
 
 @Serializable
 internal data class ComputerList(val computers: List<Computer>)
