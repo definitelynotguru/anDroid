@@ -62,7 +62,7 @@ class LiveDaemonTest {
         val recorder = FrameRecorder("live-session", listOf(apiKey!!))
         connection = DaemonConnection(
             endpoint = Endpoint.Direct(url!!),
-            apiKey = apiKey,
+            credential = DaemonCredential.ApiKey(apiKey),
             client = OkHttpClient(),
             handlers = handlers,
             scope = scope,

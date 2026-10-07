@@ -76,7 +76,11 @@ class DaemonConnectionTest {
             AskUserAnswer(request.questions.map { AskUserAnswer.Answer(it.index, it.question, it.options.first()) })
     }
 
-    private fun connect(endpoint: Endpoint, socket: ServerSocket): DaemonConnection {
+    private fun connect(
+        endpoint: Endpoint,
+        socket: ServerSocket,
+        credential: DaemonCredential = DaemonCredential.ApiKey("test-key"),
+    ): DaemonConnection {
         server.start()
         server.enqueue(MockResponse.Builder().webSocketUpgrade(socket).build())
         val url = server.url("/").toString().replace("http", "ws")
@@ -85,7 +89,7 @@ class DaemonConnectionTest {
                 is Endpoint.Relay -> Endpoint.Relay(url, endpoint.token)
                 is Endpoint.Direct -> Endpoint.Direct(url)
             },
-            apiKey = "test-key",
+            credential = credential,
             client = OkHttpClient(),
             handlers = handlers,
             scope = scope,
@@ -160,6 +164,17 @@ class DaemonConnectionTest {
 
         connection.close()
         assertEquals(ConnectionState.Idle, connection.state.value)
+        connection.close()
+    }
+
+    @Test
+    fun accessTokenAuthenticatesWithTokenNotApiKey() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, DaemonCredential.AccessToken("workos-access-token"))
+
+        val params = socket.take()["params"]!!.jsonObject
+        assertEquals("workos-access-token", params["token"]?.jsonPrimitive?.content)
+        assertEquals(null, params["apiKey"])
         connection.close()
     }
 

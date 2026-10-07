@@ -48,7 +48,7 @@ class CallTimeoutException(method: String, timeout: Duration) : IOException("$me
  */
 class DaemonConnection(
     private val endpoint: Endpoint,
-    private val apiKey: String,
+    private val credential: DaemonCredential,
     private val client: OkHttpClient,
     private val handlers: ServerRequestHandlers,
     private val scope: CoroutineScope,
@@ -185,7 +185,12 @@ class DaemonConnection(
     private fun authenticate(gen: Int) = scope.launch {
         try {
             val result = withTimeout(HANDSHAKE_TIMEOUT) {
-                request(DaemonMethods.Authenticate, AuthenticateParams(apiKey = apiKey, connectionId = UUID.randomUUID().toString()))
+                val connectionId = UUID.randomUUID().toString()
+                val params = when (credential) {
+                    is DaemonCredential.ApiKey -> AuthenticateParams(apiKey = credential.key, connectionId = connectionId)
+                    is DaemonCredential.AccessToken -> AuthenticateParams(token = credential.token, connectionId = connectionId)
+                }
+                request(DaemonMethods.Authenticate, params)
             }
             dispatchIfCurrent(gen, ConnectionInput.Authenticated(result.userId, result.orgId))
         } catch (e: DaemonError) {
