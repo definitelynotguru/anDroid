@@ -1,0 +1,45 @@
+{
+  "computers": [
+    {
+      "id": "c013dca0-a744-4950-9eaa-e1665d0a4a50",
+      "hostId": "abe97c87-0b5c-4e94-97cb-4c840ad32b91",
+      "name": "aevum",
+      "providerType": "e2b",
+      "status": "active",
+      "createdAt": 1784743767081,
+      "relayClientUrl": "wss://relay.factory.ai/v0/computer/c013dca0-a744-4950-9eaa-e1665d0a4a50/client",
+      "relayAgentUrl": "wss://relay.factory.ai/v0/computer/c013dca0-a744-4950-9eaa-e1665d0a4a50/agent",
+      "computerIdentity": {
+        "publicKey": "M11mImMCiBzQaiq4G+rn4whYLfIrjPyf4YfDUKmzmBU=",
+        "keyId": "a2f09bebf5f6dfb39e41fa750f222156",
+        "algorithm": "X25519",
+        "updatedAt": 1791184659978
+      },
+      "remoteUser": "factory-user",
+      "clonedRepoDirectories": [
+        "/home/factory-user/repos/Recall"
+      ],
+      "ownerPrincipalKind": "human",
+      "ownerId": "user_01KN2FT1NPBQX00FE80W9KSNY9"
+    },
+    {
+      "id": "88546a50-5e70-468a-99db-dfd901f2ff2c",
+      "hostId": "7fc53c51-a0cc-458d-8cea-e1af9db50c47",
+      "name": "cachyos",
+      "providerType": "byom",
+      "status": "active",
+      "createdAt": 1783277842571,
+      "relayClientUrl": "wss://relay.factory.ai/v0/computer/88546a50-5e70-468a-99db-dfd901f2ff2c/client",
+      "relayAgentUrl": "wss://relay.factory.ai/v0/computer/88546a50-5e70-468a-99db-dfd901f2ff2c/agent",
+      "computerIdentity": {
+        "publicKey": "phAwRFgDOq8D/5No22AQIsBm1074WvOzZ5kwVQxI+xY=",
+        "keyId": "8267ee458c3585c2cae8834d643580c2",
+        "algorithm": "X25519",
+        "updatedAt": 1791372149339
+      },
+      "remoteUser": "parthd",
+      "ownerPrincipalKind": "human",
+      "ownerId": "user_01KN2FT1NPBQX00FE80W9KSNY9"
+    }
+  ]
+}
