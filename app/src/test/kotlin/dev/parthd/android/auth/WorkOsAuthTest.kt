@@ -1,6 +1,7 @@
 package dev.parthd.android.auth
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
@@ -108,6 +109,48 @@ class WorkOsAuthTest {
             assertEquals("The sign-in code expired. Start again.", e.message)
         }
         assertEquals(listOf(5_000L), sleeps)
+    }
+
+    @Test
+    fun deniedApprovalStopsPollingWithAReadableMessage() = runBlocking {
+        enqueue(400, """{"error":"access_denied"}""")
+
+        try {
+            withTimeout(10_000) { auth.awaitApproval(authorization) }
+            fail("expected SignInException")
+        } catch (e: SignInException) {
+            assertEquals("Sign-in was denied in the browser.", e.message)
+        }
+        assertEquals(emptyList<Long>(), sleeps)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun anUnknownApprovalErrorStopsPollingWithAReadableMessage() = runBlocking {
+        enqueue(400, """{"error":"invalid_request"}""")
+
+        try {
+            withTimeout(10_000) { auth.awaitApproval(authorization) }
+            fail("expected SignInException")
+        } catch (e: SignInException) {
+            assertEquals("Sign-in failed (invalid_request).", e.message)
+        }
+        assertEquals(emptyList<Long>(), sleeps)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun aNonJsonApprovalErrorStopsPollingWithAReadableMessage() = runBlocking {
+        enqueue(502, "<html>Bad gateway</html>")
+
+        try {
+            withTimeout(10_000) { auth.awaitApproval(authorization) }
+            fail("expected SignInException")
+        } catch (e: SignInException) {
+            assertEquals("Sign-in failed (unknown).", e.message)
+        }
+        assertEquals(emptyList<Long>(), sleeps)
+        assertEquals(1, server.requestCount)
     }
 
     @Test
