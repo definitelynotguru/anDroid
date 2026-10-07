@@ -1,0 +1,259 @@
+package dev.parthd.protocol
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+class DaemonConnectionTest {
+    private val server = MockWebServer()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        server.close()
+    }
+
+    /** Receives the client's frames in order; the test drives what the server sends back. */
+    private class ServerSocket : WebSocketListener() {
+        val received = LinkedBlockingQueue<JsonObject>()
+        private var socket: WebSocket? = null
+
+        override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+            socket = webSocket
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            received.add(FrameCodec.json.parseToJsonElement(text).jsonObject)
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
+        }
+
+        // Blocking here would stall runBlocking's event loop and the coroutines under test with it.
+        suspend fun take(): JsonObject = withContext(Dispatchers.IO) {
+            received.poll(10, TimeUnit.SECONDS) ?: throw AssertionError("server got no frame within 10 s")
+        }
+
+        fun send(frame: JsonObject) {
+            socket?.send(frame.toString()) ?: throw AssertionError("server socket is not open")
+        }
+
+        fun close(code: Int, reason: String) {
+            socket?.close(code, reason) ?: throw AssertionError("server socket is not open")
+        }
+    }
+
+    private val handlers = object : ServerRequestHandlers {
+        override suspend fun onPermission(request: PermissionRequest) = PermissionAnswer(selectedOption = "proceed_once")
+
+        override suspend fun onAskUser(request: AskUserRequest) =
+            AskUserAnswer(request.questions.map { AskUserAnswer.Answer(it.index, it.question, it.options.first()) })
+    }
+
+    private fun connect(endpoint: Endpoint, socket: ServerSocket): DaemonConnection {
+        server.start()
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(socket).build())
+        val url = server.url("/").toString().replace("http", "ws")
+        val connection = DaemonConnection(
+            endpoint = when (endpoint) {
+                is Endpoint.Relay -> Endpoint.Relay(url, endpoint.token)
+                is Endpoint.Direct -> Endpoint.Direct(url)
+            },
+            apiKey = "test-key",
+            client = OkHttpClient(),
+            handlers = handlers,
+            scope = scope,
+        )
+        connection.connect()
+        return connection
+    }
+
+    private fun authenticateResponse(id: String) = buildJsonObject {
+        put("type", "response")
+        put("id", id)
+        put("result", buildJsonObject {
+            put("userId", "user_1")
+            put("orgId", "org_1")
+        })
+    }
+
+    @Test
+    fun relayHandshakeAuthenticateAndPermission() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Relay("", "test-key"), socket)
+
+        val relayAuth = socket.take()
+        assertEquals("relay.authenticate", relayAuth["method"]?.jsonPrimitive?.content)
+        assertEquals("test-key", relayAuth["token"]?.jsonPrimitive?.content)
+        assertEquals(null, relayAuth["jsonrpc"])
+        socket.send(buildJsonObject {
+            put("type", "relay.auth_ok")
+            put("clientId", "client-1")
+        })
+        assertEquals(ConnectionState.RelayAuth(), connection.state.value)
+
+        val authenticate = socket.take()
+        assertEquals("request", authenticate["type"]?.jsonPrimitive?.content)
+        assertEquals("daemon.authenticate", authenticate["method"]?.jsonPrimitive?.content)
+        assertEquals("2.0", authenticate["jsonrpc"]?.jsonPrimitive?.content)
+        assertEquals("1.201.1", authenticate["factoryProtocolVersion"]?.jsonPrimitive?.content)
+        val params = authenticate["params"]!!.jsonObject
+        assertEquals("test-key", params["apiKey"]?.jsonPrimitive?.content)
+        assertEquals("sdk", params["caller"]?.jsonPrimitive?.content)
+        val sdk = params["metadata"]!!.jsonObject["sdk"]!!.jsonObject
+        assertEquals("typescript", sdk["language"]?.jsonPrimitive?.content)
+
+        socket.send(authenticateResponse(authenticate["id"]!!.jsonPrimitive.content))
+        withTimeout(10_000) {
+            assertEquals(ConnectionState.Ready("user_1", "org_1"), connection.state.first { it is ConnectionState.Ready })
+        }
+
+        socket.send(buildJsonObject {
+            put("type", "request")
+            put("id", "req-9")
+            put("method", "daemon.request_permission")
+            put("params", buildJsonObject {
+                put("sessionId", "session-1")
+                put("options", kotlinx.serialization.json.JsonArray(emptyList()))
+            })
+        })
+
+        val request = withTimeout(10_000) {
+            connection.events.filterIsInstance<PermissionRequest>().first()
+        }
+        assertEquals("session-1", request.sessionId)
+        assertEquals("req-9", request.requestId)
+
+        val answer = socket.take()
+        assertEquals("response", answer["type"]?.jsonPrimitive?.content)
+        assertEquals("req-9", answer["id"]?.jsonPrimitive?.content)
+        assertEquals(
+            JsonObject(mapOf("sessionId" to JsonPrimitive("session-1"), "selectedOption" to JsonPrimitive("proceed_once"))),
+            answer["result"],
+        )
+
+        connection.close()
+        assertEquals(ConnectionState.Idle, connection.state.value)
+        connection.close()
+    }
+
+    @Test
+    fun directCallRoundTripsAndMapsErrors() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+
+        val authenticate = socket.take()
+        assertEquals("daemon.authenticate", authenticate["method"]?.jsonPrimitive?.content)
+        socket.send(authenticateResponse(authenticate["id"]!!.jsonPrimitive.content))
+        withTimeout(10_000) { connection.state.first { it is ConnectionState.Ready } }
+
+        val result = scope.async {
+            connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams(cwd = "/repo", branch = "main"))
+        }
+        val divergence = socket.take()
+        assertEquals("daemon.get_git_branch_divergence", divergence["method"]?.jsonPrimitive?.content)
+        assertEquals(
+            JsonObject(mapOf("cwd" to JsonPrimitive("/repo"), "branch" to JsonPrimitive("main"))),
+            divergence["params"],
+        )
+        socket.send(buildJsonObject {
+            put("type", "response")
+            put("id", divergence["id"]!!.jsonPrimitive.content)
+            put("result", buildJsonObject {
+                put("status", "tracked")
+                put("ahead", 2)
+                put("behind", 0)
+            })
+        })
+        assertEquals(BranchDivergence("tracked", ahead = 2, behind = 0), withTimeout(10_000) { result.await() })
+
+        val failing = scope.async {
+            connection.call(DaemonMethods.GetDefaultSettings, NoParams)
+        }
+        val settings = socket.take()
+        socket.send(buildJsonObject {
+            put("type", "response")
+            put("id", settings["id"]!!.jsonPrimitive.content)
+            put("error", buildJsonObject {
+                put("code", -32006)
+                put("message", "File changed since the edit started")
+            })
+        })
+        val error = try {
+            withTimeout(10_000) { failing.await() }
+            throw AssertionError("expected DaemonError")
+        } catch (e: DaemonError) {
+            e
+        }
+        assertEquals(DaemonError.CONFLICT, error.code)
+        assertEquals("File changed since the edit started", error.message)
+
+        connection.close()
+    }
+
+    @Test
+    fun close4000ReportsComputerOfflineAndFailsPendingCalls() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Relay("", "test-key"), socket)
+        socket.take()
+        socket.send(buildJsonObject {
+            put("type", "relay.auth_ok")
+            put("clientId", "client-1")
+        })
+        val authenticate = socket.take()
+        socket.send(authenticateResponse(authenticate["id"]!!.jsonPrimitive.content))
+        withTimeout(10_000) { connection.state.first { it is ConnectionState.Ready } }
+
+        val stuck = scope.async {
+            connection.call(DaemonMethods.GetDefaultSettings, NoParams)
+        }
+        socket.take()
+        socket.close(4000, "computer not connected")
+
+        withTimeout(10_000) {
+            assertEquals(
+                ConnectionState.Offline(OfflineReason.ComputerOffline),
+                connection.state.first { it is ConnectionState.Offline },
+            )
+        }
+        try {
+            withTimeout(10_000) { stuck.await() }
+            throw AssertionError("expected ConnectionLostException")
+        } catch (e: ConnectionLostException) {
+            assertTrue(e.message!!.contains("computer not connected"))
+        }
+
+        try {
+            connection.call(DaemonMethods.GetDefaultSettings, NoParams, timeout = kotlin.time.Duration.parse("5s"))
+            throw AssertionError("expected NotConnectedException")
+        } catch (e: NotConnectedException) {
+            assertEquals(ConnectionState.Offline(OfflineReason.ComputerOffline), e.state)
+        }
+    }
+}
