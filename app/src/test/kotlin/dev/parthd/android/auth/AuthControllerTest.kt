@@ -1,6 +1,7 @@
 package dev.parthd.android.auth
 
 import dev.parthd.protocol.FactoryRest
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -10,6 +11,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,9 +56,9 @@ class AuthControllerTest {
         server.close()
     }
 
-    private fun controller(vault: CredentialVault) = AuthController(
+    private fun controller(vault: CredentialVault, sleep: suspend (Long) -> Unit = {}) = AuthController(
         vault = vault,
-        workOs = WorkOsAuth(client, workOsBaseUrl = "$base/user_management", factoryBaseUrl = base, clock = { now }),
+        workOs = WorkOsAuth(client, workOsBaseUrl = "$base/user_management", factoryBaseUrl = base, clock = { now }, sleep = sleep),
         validate = { FactoryRest(it.bearer, client, base).listComputers() },
         scope = scope,
         clock = { now },
@@ -64,6 +67,14 @@ class AuthControllerTest {
     private fun enqueue(code: Int, body: String) {
         server.enqueue(MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build())
     }
+
+    private fun jwt(payload: String) = "h.${Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())}.s"
+
+    private fun take(): RecordedRequest = server.takeRequest(10, TimeUnit.SECONDS) ?: throw AssertionError("no request within 10 s")
+
+    private val deviceAuthorization =
+        """{"device_code":"device-code-1","user_code":"MZLW-FPLC","verification_uri":"https://auth.factory.ai/device",""" +
+            """"verification_uri_complete":"https://auth.factory.ai/device?user_code=MZLW-FPLC","expires_in":300,"interval":5}"""
 
     private suspend fun AuthController.settle(): AuthState = withTimeout(10_000) {
         state.first { it is AuthState.SignedIn || it is AuthState.Error }
@@ -96,6 +107,70 @@ class AuthControllerTest {
     }
 
     @Test
+    fun theDeviceCodeSignInShowsTheCodeThenSignsInWithTheOrgToken() = runBlocking {
+        val vault = MemoryVault()
+        val codeSeen = CompletableDeferred<Unit>()
+        val auth = controller(vault, sleep = { codeSeen.await() })
+        val bare = jwt("""{"sub":"user_1","exp":1790000000}""")
+        val scoped = jwt("""{"sub":"user_1","org_id":"org_A","exp":1790003600}""")
+        enqueue(200, deviceAuthorization)
+        enqueue(400, """{"error":"authorization_pending"}""")
+        enqueue(200, """{"access_token":"$bare","refresh_token":"refresh-bare"}""")
+        enqueue(200, """{"workosOrgIds":["org_A"]}""")
+        enqueue(200, """{"access_token":"$scoped","refresh_token":"refresh-scoped"}""")
+        enqueue(200, """{"computers":[]}""")
+
+        auth.signInWithFactory()
+
+        val code = withTimeout(10_000) { auth.state.first { it is AuthState.DeviceCode } }
+        assertEquals(
+            AuthState.DeviceCode("MZLW-FPLC", "https://auth.factory.ai/device?user_code=MZLW-FPLC", 1_790_000_300_000, 5),
+            code,
+        )
+        codeSeen.complete(Unit)
+        val expected = Credential.WorkOs(scoped, "refresh-scoped", 1_790_003_600_000)
+        assertEquals(AuthState.SignedIn(expected), auth.settle())
+        assertEquals(expected, vault.saved)
+        val requests = List(6) { take() }
+        assertEquals(
+            listOf(
+                "/user_management/authorize/device",
+                "/user_management/authenticate",
+                "/user_management/authenticate",
+                "/api/cli/org",
+                "/user_management/authenticate",
+                "/api/v0/computers",
+            ),
+            requests.map { it.target },
+        )
+        assertEquals("Bearer $bare", requests[3].headers["Authorization"])
+        assertEquals(
+            "grant_type=refresh_token&refresh_token=refresh-bare&client_id=client_01HNM792M5G5G1A2THWPXKFMXB&organization_id=org_A",
+            requests[4].body!!.utf8(),
+        )
+        assertEquals("Bearer $scoped", requests[5].headers["Authorization"])
+    }
+
+    @Test
+    fun aDeviceCodeTokenThatFactoryRejectsShowsAnErrorAndSavesNothing() = runBlocking {
+        val vault = MemoryVault()
+        val auth = controller(vault)
+        val scoped = jwt("""{"sub":"user_1","org_id":"org_A","exp":1790003600}""")
+        enqueue(200, deviceAuthorization)
+        enqueue(200, """{"access_token":"$scoped","refresh_token":"refresh-scoped"}""")
+        enqueue(401, """{"detail":"Unauthorized"}""")
+
+        auth.signInWithFactory()
+
+        assertEquals(AuthState.Error("Factory did not accept that credential. Check the key and try again."), auth.settle())
+        assertNull(vault.saved)
+        val requests = List(3) { take() }
+        assertEquals("/api/v0/computers", requests[2].target)
+        assertEquals("Bearer $scoped", requests[2].headers["Authorization"])
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
     fun aSavedCredentialRestoresSignedIn() {
         val auth = controller(MemoryVault(Credential.ApiKey("saved-key")))
         assertEquals(AuthState.SignedIn(Credential.ApiKey("saved-key")), auth.state.value)
@@ -119,17 +194,39 @@ class AuthControllerTest {
 
     @Test
     fun aRevokedRefreshTokenSignsOutWithAMessage() = runBlocking {
-        val old = Credential.WorkOs("old-access", "old-refresh", now - 1)
+        for (status in listOf(400, 401)) {
+            val old = Credential.WorkOs("old-access", "old-refresh", now - 1)
+            val vault = MemoryVault(old)
+            val auth = controller(vault)
+            val statesAtClear = mutableListOf<AuthState>()
+            vault.onClear = { statesAtClear += auth.state.value }
+            enqueue(status, """{"error":"invalid_grant"}""")
+
+            assertNull("HTTP $status", auth.freshCredential(forceRefresh = false))
+            assertEquals("HTTP $status", AuthState.Error("Your session expired. Sign in again."), auth.state.value)
+            assertNull("HTTP $status", vault.saved)
+            assertEquals("HTTP $status", listOf<AuthState>(AuthState.SignedIn(old)), statesAtClear)
+        }
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun aRefreshThatFailsForNowKeepsTheSession() = runBlocking {
+        val old = Credential.WorkOs("old-access", "old-refresh", now + 30_000)
         val vault = MemoryVault(old)
         val auth = controller(vault)
-        val statesAtClear = mutableListOf<AuthState>()
-        vault.onClear = { statesAtClear += auth.state.value }
-        enqueue(400, """{"error":"invalid_grant"}""")
+        enqueue(429, """{"error":"rate_limited"}""")
+        enqueue(500, """{"error":"server_error"}""")
+        // OkHttp may retry a dropped connection once on its own, so every retry finds a drop too.
+        repeat(3) { server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build()) }
 
-        assertNull(auth.freshCredential(forceRefresh = false))
-        assertEquals(AuthState.Error("Your session expired. Sign in again."), auth.state.value)
-        assertNull(vault.saved)
-        assertEquals(listOf<AuthState>(AuthState.SignedIn(old)), statesAtClear)
+        for (failure in listOf("HTTP 429", "HTTP 500", "dropped connection")) {
+            assertEquals(failure, old, auth.freshCredential(forceRefresh = false))
+            assertEquals(failure, old, vault.saved)
+            assertEquals(failure, AuthState.SignedIn(old), auth.state.value)
+        }
+        assertEquals("grant_type=refresh_token&refresh_token=old-refresh&client_id=client_01HNM792M5G5G1A2THWPXKFMXB", take().body!!.utf8())
+        assertEquals("/user_management/authenticate", take().target)
     }
 
     @Test
