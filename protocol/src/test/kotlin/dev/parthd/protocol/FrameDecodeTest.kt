@@ -1,5 +1,6 @@
 package dev.parthd.protocol
 
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -9,6 +10,21 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+
+/** Frames a broken or hostile peer could send. None of them is a valid [Frame]. */
+internal val MALFORMED_FRAMES = listOf(
+    "",
+    "not json",
+    "{}",
+    "[1,2]",
+    "\"text\"",
+    """{"type":null}""",
+    """{"type":"bogus"}""",
+    """{"type":"request","method":"daemon.request_permission"}""",
+    """{"type":"request","id":"r1"}""",
+    """{"type":"notification"}""",
+    """{"type":"response","id":"r1","error":{"code":"x"}}""",
+)
 
 /**
  * Decodes every captured frame: the relay proxy captures and the live session recording. No frame
@@ -144,6 +160,19 @@ class FrameDecodeTest {
 
         assertEquals("assistant_text_delta", event.type)
         assertEquals("s1", event.sessionId)
+    }
+
+    @Test
+    fun malformedFramesThrowOnlySerializationException() {
+        for (text in MALFORMED_FRAMES) {
+            val thrown = try {
+                FrameCodec.decode(text)
+                null
+            } catch (e: Exception) {
+                e
+            }
+            assertTrue("decode(${text}) threw $thrown", thrown is SerializationException)
+        }
     }
 
     @Test
