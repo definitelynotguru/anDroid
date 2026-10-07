@@ -39,15 +39,23 @@ class KeystoreKeyProvider(private val alias: String = "anDroid.credential") : Se
     }
 }
 
+interface CredentialVault {
+    fun save(credential: Credential)
+
+    fun load(): Credential?
+
+    fun clear()
+}
+
 /** Holds the one signed-in [Credential], encrypted with AES-GCM, in app-private preferences. */
 class CredentialStore(
     context: Context,
     private val keys: SecretKeyProvider,
     fileName: String = "credential",
-) {
+) : CredentialVault {
     private val prefs = context.getSharedPreferences(fileName, Context.MODE_PRIVATE)
 
-    fun save(credential: Credential) {
+    override fun save(credential: Credential) {
         val plain = json.encodeToString(Credential.serializer(), credential).encodeToByteArray()
         val cipher = Cipher.getInstance(TRANSFORMATION)
         // The Keystore picks the IV itself and refuses one from the caller.
@@ -60,7 +68,7 @@ class CredentialStore(
     }
 
     /** Null when nothing is saved, or when the key is gone (for example after a restore) and the blob is unreadable. */
-    fun load(): Credential? {
+    override fun load(): Credential? {
         val stored = prefs.getString(KEY, null) ?: return null
         return try {
             val sealed = Base64.decode(stored, Base64.NO_WRAP)
@@ -81,7 +89,7 @@ class CredentialStore(
         }
     }
 
-    fun clear() {
+    override fun clear() {
         prefs.edit().remove(KEY).apply()
     }
 
