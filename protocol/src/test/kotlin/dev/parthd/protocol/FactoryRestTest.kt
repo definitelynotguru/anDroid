@@ -1,6 +1,16 @@
 package dev.parthd.protocol
 
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
@@ -11,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.Collections
 import java.util.concurrent.TimeUnit
 
 class FactoryRestTest {
@@ -159,6 +170,43 @@ class FactoryRestTest {
         }
         assertEquals(503, error.status)
         assertTrue(error.body.contains("Failed to connect to computer daemon"))
+    }
+
+    @Test
+    fun cancellingACallInFlightCancelsItQuietly() = runBlocking {
+        val client = OkHttpClient()
+        val rest = FactoryRest("test-key", client, server.url("/").toString().removeSuffix("/"))
+        server.enqueue(
+            MockResponse.Builder()
+                .headersDelay(5, TimeUnit.SECONDS)
+                .body("""{"computers":[]}""")
+                .build(),
+        )
+        enqueue("""{"computers":[{"id":"c2","name":"cachyos","providerType":"byom","status":"active","relayClientUrl":"wss://r"}]}""")
+
+        val uncaught = Collections.synchronizedList(mutableListOf<Throwable>())
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { _, e -> uncaught.add(e) }
+        try {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> uncaught.add(e) })
+            val job = scope.launch { rest.listComputers() }
+            withContext(Dispatchers.IO) { takeRequest() }
+            assertEquals(1, client.dispatcher.runningCallsCount())
+
+            job.cancelAndJoin()
+
+            assertTrue(job.isCancelled)
+            withTimeout(1_000) {
+                while (client.dispatcher.runningCallsCount() > 0) delay(10)
+            }
+            assertEquals(listOf("c2"), rest.listComputers().map { it.id })
+            // OkHttp delivers onFailure for the cancelled call on its own thread; give it time to land.
+            delay(200)
+            assertEquals(emptyList<Throwable>(), uncaught.toList())
+            scope.cancel()
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previous)
+        }
     }
 
     @Test

@@ -3,6 +3,7 @@ package dev.parthd.protocol
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -389,5 +390,62 @@ class DaemonConnectionTest {
         assertEquals(ConnectionState.Ready("user_1", "org_1"), connection.state.value)
 
         connection.close()
+    }
+
+    @Test
+    fun concurrentCallsGetTheirOwnResponses() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+
+        val calls = listOf("b0", "b1", "b2", "b3", "b4").map { branch ->
+            scope.async {
+                connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams(cwd = "/repo", branch = branch))
+            }
+        }
+        val requests = List(5) { socket.take() }
+        assertEquals(5, requests.map { it["id"]!!.jsonPrimitive.content }.toSet().size)
+        for (request in requests.reversed()) {
+            val branch = request["params"]!!.jsonObject["branch"]!!.jsonPrimitive.content
+            val index = branch.removePrefix("b").toInt()
+            socket.send(divergenceResponse(request["id"]!!.jsonPrimitive.content, ahead = index + 1, behind = index * 10))
+        }
+
+        assertEquals(
+            listOf(
+                BranchDivergence("tracked", ahead = 1, behind = 0),
+                BranchDivergence("tracked", ahead = 2, behind = 10),
+                BranchDivergence("tracked", ahead = 3, behind = 20),
+                BranchDivergence("tracked", ahead = 4, behind = 30),
+                BranchDivergence("tracked", ahead = 5, behind = 40),
+            ),
+            withTimeout(10_000) { calls.awaitAll() },
+        )
+
+        connection.close()
+    }
+
+    @Test
+    fun relayAuthErrorGoesOfflineWithoutRetrying() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Relay("", "bad-token"), socket, backoff = BackoffPolicy(baseMillis = 50, capMillis = 50))
+        // A retry would connect here, so the request count below would show it.
+        upgrade(ServerSocket())
+
+        assertEquals("relay.authenticate", socket.take()["method"]?.jsonPrimitive?.content)
+        socket.send(buildJsonObject {
+            put("type", "relay.auth_error")
+            put("message", "bad token")
+        })
+
+        withTimeout(10_000) {
+            assertEquals(
+                ConnectionState.Offline(OfflineReason.AuthRejected),
+                connection.state.first { it is ConnectionState.Offline },
+            )
+        }
+        delay(1_500)
+        assertEquals(1, server.requestCount)
+        assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.value)
     }
 }
