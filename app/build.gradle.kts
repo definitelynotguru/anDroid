@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 android {
@@ -29,6 +30,10 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
     lint {
         warningsAsErrors = true
         // Version-bump nags change daily with no code change, so they must not fail the build.
@@ -42,6 +47,23 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.animation)
     implementation(libs.activity.compose)
+    implementation(libs.lifecycle.runtime.compose)
+    implementation(libs.lifecycle.process)
+    implementation(libs.browser)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(project(":protocol"))
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver3)
+}
+
+tasks.withType<Test>().configureEach {
+    // A live run talks to the real Factory API, so a cached result would prove nothing.
+    if (providers.environmentVariable("FACTORY_API_KEY").isPresent) {
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
 }
