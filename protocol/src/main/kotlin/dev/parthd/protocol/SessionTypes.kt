@@ -1,0 +1,386 @@
+package dev.parthd.protocol
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+@Serializable
+data object NoParams
+
+@Serializable
+data object EmptyResult
+
+@Serializable
+data class SuccessResult(val success: Boolean)
+
+@Serializable
+data class AuthenticateParams(
+    val apiKey: String? = null,
+    val token: String? = null,
+    val connectionId: String? = null,
+    val caller: String = "sdk",
+    val metadata: ConnectionMetadata = ConnectionMetadata(),
+)
+
+/** The daemon rejects `daemon.authenticate` with -32700 when this is missing. */
+@Serializable
+data class ConnectionMetadata(
+    val tracing: Tracing = Tracing(),
+    val sdk: SdkInfo = SdkInfo(),
+) {
+    @Serializable
+    data class Tracing(
+        val app: String = "sdk",
+        val machineType: String = "local",
+        val daemonTransport: String = "ws_localhost",
+    )
+
+    @Serializable
+    data class SdkInfo(
+        val language: String = "typescript",
+        val version: String = "0.9.1",
+    )
+}
+
+@Serializable
+data class AuthenticateResult(val userId: String, val orgId: String)
+
+@Serializable
+data class ConnectionStatus(
+    val isDroidCLIInPath: Boolean = false,
+    val droidCLIVersion: String? = null,
+    val homedir: String? = null,
+    val platform: String? = null,
+    val hostId: String? = null,
+)
+
+@Serializable
+data class DefaultSettings(
+    val modelId: String? = null,
+    val reasoningEffort: String? = null,
+    val interactionMode: String? = null,
+    val autonomyLevel: String? = null,
+    val autonomyMode: String? = null,
+    val maxAutonomyLevel: String? = null,
+    val availableAutonomyLevels: List<String> = emptyList(),
+    val specModeModelId: String? = null,
+    val specModeReasoningEffort: String? = null,
+)
+
+@Serializable
+data class ListModelsParams(val includeDisabled: Boolean? = null)
+
+@Serializable
+data class ListModelsResult(val models: List<ModelInfo>)
+
+@Serializable
+data class ModelInfo(
+    val id: String,
+    val displayName: String,
+    val shortDisplayName: String? = null,
+    val modelProvider: String? = null,
+    val supportedReasoningEfforts: List<String> = emptyList(),
+    val defaultReasoningEffort: String? = null,
+    val isCustom: Boolean = false,
+    val disabled: Boolean = false,
+    val disabledReason: String? = null,
+    val kind: String? = null,
+)
+
+@Serializable
+data class SessionSettings(
+    val modelId: String,
+    val reasoningEffort: String,
+    val interactionMode: String? = null,
+    val autonomyLevel: String? = null,
+    val availableAutonomyLevels: List<String> = emptyList(),
+    val specModeModelId: String? = null,
+    val specModeReasoningEffort: String? = null,
+)
+
+@Serializable
+data class SessionTag(val name: String, val metadata: Map<String, String>? = null)
+
+@Serializable
+data class SessionListFilter(
+    val missionSessions: Boolean? = null,
+    val includeBtwForks: Boolean? = null,
+)
+
+@Serializable
+data class ListOpenedSessionsParams(val filter: SessionListFilter? = null)
+
+@Serializable
+data class ListOpenedSessionsResult(val sessions: List<OpenedSession>)
+
+@Serializable
+data class OpenedSession(
+    val sessionId: String,
+    val hostId: String? = null,
+    /** Unix epoch seconds. */
+    val updatedAt: Long,
+    val workingState: String,
+    val title: String? = null,
+    val cwd: String? = null,
+    val repoRoot: String? = null,
+    val messagesCount: Int? = null,
+    val pendingPermissionRequestCount: Int = 0,
+    val pendingAskUserRequestCount: Int = 0,
+    val callingSessionId: String? = null,
+    val tags: List<SessionTag> = emptyList(),
+)
+
+@Serializable
+data class ListAvailableSessionsParams(
+    val limit: Int? = null,
+    /** Unix epoch seconds cursor, from [ListAvailableSessionsResult.nextCursor]. */
+    val endBefore: Long? = null,
+    val includeArchived: Boolean? = null,
+    val filter: SessionListFilter? = null,
+)
+
+@Serializable
+data class ListAvailableSessionsResult(
+    val sessions: List<AvailableSession>,
+    val hasMore: Boolean = false,
+    val nextCursor: Long? = null,
+)
+
+@Serializable
+data class AvailableSession(
+    val sessionId: String,
+    val hostId: String? = null,
+    /** Unix epoch seconds. */
+    val createdAt: Long? = null,
+    /** Unix epoch seconds. */
+    val updatedAt: Long,
+    val title: String? = null,
+    val cwd: String? = null,
+    val repoRoot: String? = null,
+    val messagesCount: Int? = null,
+    val archivedAt: String? = null,
+    val workingState: String? = null,
+    val pendingPermissionRequestCount: Int = 0,
+    val pendingAskUserRequestCount: Int = 0,
+    val callingSessionId: String? = null,
+    val organizationId: String? = null,
+    val tags: List<SessionTag> = emptyList(),
+)
+
+@Serializable
+data class InitializeSessionParams(
+    val cwd: String,
+    /** The API key. The daemon refuses to create a session without it. */
+    val token: String,
+    val sessionId: String? = null,
+    val machineId: String = "local",
+    val autonomyLevel: String? = null,
+    val interactionMode: String? = null,
+    val modelId: String? = null,
+    val reasoningEffort: String? = null,
+    val title: String? = null,
+    val sessionOriginHint: String? = null,
+    val tags: List<SessionTag>? = null,
+)
+
+/** Messages are rendered later by the chat screen, so they stay untyped here. */
+@Serializable
+data class SessionSnapshot(
+    val messages: List<JsonObject> = emptyList(),
+    val title: String? = null,
+)
+
+@Serializable
+data class InitializeSessionResult(
+    val sessionId: String,
+    val hostId: String? = null,
+    val session: SessionSnapshot = SessionSnapshot(),
+    val settings: SessionSettings,
+)
+
+@Serializable
+data class LoadSessionParams(
+    val sessionId: String,
+    /** The API key. */
+    val token: String,
+    val messageLimit: Int? = null,
+    val loadAllMessages: Boolean? = null,
+)
+
+@Serializable
+data class LoadSessionResult(
+    val session: SessionSnapshot = SessionSnapshot(),
+    val settings: SessionSettings,
+    val isAgentLoopInProgress: Boolean = false,
+    val workingState: String? = null,
+    val hasOlderMessages: Boolean = false,
+    val pendingPermissions: List<PendingPermission> = emptyList(),
+    val pendingAskUserRequests: List<PendingAskUser> = emptyList(),
+    val queuedMessages: List<JsonObject> = emptyList(),
+    val cwd: String? = null,
+    /** Unix epoch seconds. */
+    val updatedAt: Long? = null,
+    val tokenUsage: TokenUsage? = null,
+    val inclusiveTokenUsage: TokenUsage? = null,
+    val lastCallTokenUsage: TokenUsage? = null,
+)
+
+@Serializable
+data class PendingPermission(
+    val requestId: String,
+    val toolUses: List<ToolConfirmation> = emptyList(),
+    val options: List<PermissionOption> = emptyList(),
+)
+
+@Serializable
+data class PendingAskUser(
+    val requestId: String,
+    val toolCallId: String? = null,
+    val questions: List<AskUserQuestion> = emptyList(),
+)
+
+@Serializable
+data class TokenUsage(
+    val inputTokens: Long = 0,
+    val outputTokens: Long = 0,
+    val cacheCreationTokens: Long = 0,
+    val cacheReadTokens: Long = 0,
+    val thinkingTokens: Long = 0,
+    val factoryCredits: Double? = null,
+)
+
+@Serializable
+data class AddUserMessageParams(
+    val sessionId: String,
+    val text: String,
+    val messageId: String? = null,
+    val userMessageSource: String? = null,
+)
+
+@Serializable
+data class SessionIdParams(val sessionId: String)
+
+@Serializable
+data class UpdateSessionSettingsParams(
+    val sessionId: String,
+    val modelId: String? = null,
+    val reasoningEffort: String? = null,
+    /** `auto` or `spec`. */
+    val interactionMode: String? = null,
+    val autonomyLevel: String? = null,
+    val specModeModelId: String? = null,
+    val specModeReasoningEffort: String? = null,
+)
+
+@Serializable
+data class GetSessionMessagesParams(
+    val sessionId: String,
+    val limit: Int? = null,
+    val cursor: String? = null,
+    val role: String? = null,
+)
+
+@Serializable
+data class GetSessionMessagesResult(
+    val messages: List<JsonObject>,
+    val hasMore: Boolean = false,
+    val nextCursor: String? = null,
+)
+
+@Serializable
+data class RenameSessionParams(val sessionId: String, val title: String)
+
+@Serializable
+data class ForkSessionParams(val sessionId: String, val title: String? = null)
+
+@Serializable
+data class ForkSessionResult(val newSessionId: String)
+
+@Serializable
+data class ArchiveSessionParams(
+    val sessionId: String,
+    /** Archive even while a turn is running. Without it the daemon refuses a busy session. */
+    val force: Boolean? = null,
+)
+
+@Serializable
+data class ArchiveSessionResult(val success: Boolean, val archivedAt: String)
+
+@Serializable
+data class SearchSessionsParams(
+    val query: String,
+    val kind: String? = null,
+    val limitSessions: Int? = null,
+    val limitHitsPerSession: Int? = null,
+    val contextChars: Int? = null,
+)
+
+@Serializable
+data class SearchSessionsResult(val query: String, val sessions: List<SessionSearchResult>)
+
+@Serializable
+data class SessionSearchResult(
+    val sessionId: String,
+    val title: String? = null,
+    /** Unix epoch milliseconds. */
+    val updatedAt: Long? = null,
+    val hits: List<SessionSearchHit> = emptyList(),
+)
+
+@Serializable
+data class SessionSearchHit(
+    val docId: String,
+    val kind: String,
+    val score: Double? = null,
+    val toolName: String? = null,
+    val messageRole: String? = null,
+    val snippets: List<String> = emptyList(),
+)
+
+@Serializable
+data class ContextBreakdown(
+    val modelId: String,
+    val modelDisplayName: String,
+    val contextBudget: Long,
+    val usedTokens: Long,
+    val freeTokens: Long,
+    val lastCallCompactionTokens: Long? = null,
+    val categories: List<ContextCategory> = emptyList(),
+    val skills: List<ContextEntry> = emptyList(),
+    val mcpServers: List<ContextEntry> = emptyList(),
+    val droids: List<ContextEntry> = emptyList(),
+)
+
+@Serializable
+data class ContextCategory(val name: String, val tokens: Long, val colorKey: String)
+
+@Serializable
+data class ContextEntry(
+    val name: String,
+    val tokens: Long,
+    val location: String? = null,
+    val toolCount: Int? = null,
+)
+
+@Serializable
+data class ListCommandsResult(val commands: List<CustomCommand>)
+
+@Serializable
+data class CustomCommand(
+    val name: String,
+    val description: String,
+    val argumentHint: String? = null,
+    val isExecutable: Boolean = false,
+)
+
+@Serializable
+data class ListSkillsResult(val skills: List<SkillInfo>, val projectAvailable: Boolean? = null)
+
+@Serializable
+data class SkillInfo(
+    val name: String,
+    val description: String? = null,
+    val location: String? = null,
+    val filePath: String? = null,
+    val enabled: Boolean? = null,
+    val userInvocable: Boolean? = null,
+)

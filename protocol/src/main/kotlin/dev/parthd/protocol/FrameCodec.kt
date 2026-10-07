@@ -97,7 +97,6 @@ object FrameCodec {
             put("type", type)
             body()
         }
-
-    private fun JsonObject.string(key: String): String? =
-        (this[key] as? JsonPrimitive)?.takeUnless { it is JsonNull }?.contentOrNull
 }
+
+internal fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
