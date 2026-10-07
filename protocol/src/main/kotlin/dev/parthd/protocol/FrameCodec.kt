@@ -8,7 +8,6 @@ import kotlinx.serialization.json.JsonObjectBuilder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 object FrameCodec {
@@ -61,8 +60,9 @@ object FrameCodec {
         put("token", token)
     }.toString()
 
+    /** @throws SerializationException for any text that is not a valid frame. */
     fun decode(text: String): Frame {
-        val obj = json.parseToJsonElement(text).jsonObject
+        val obj = json.parseToJsonElement(text) as? JsonObject ?: throw SerializationException("frame is not a JSON object")
         return when (val type = obj.string("type")) {
             "request" -> Frame.Request(
                 id = obj.string("id") ?: throw SerializationException("request without id"),

@@ -1,13 +1,20 @@
 package dev.parthd.protocol
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +32,9 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -60,8 +70,10 @@ class DaemonConnectionTest {
             received.poll(10, TimeUnit.SECONDS) ?: throw AssertionError("server got no frame within 10 s")
         }
 
-        fun send(frame: JsonObject) {
-            socket?.send(frame.toString()) ?: throw AssertionError("server socket is not open")
+        fun send(frame: JsonObject) = sendText(frame.toString())
+
+        fun sendText(text: String) {
+            socket?.send(text) ?: throw AssertionError("server socket is not open")
         }
 
         fun close(code: Int, reason: String) {
@@ -76,13 +88,20 @@ class DaemonConnectionTest {
             AskUserAnswer(request.questions.map { AskUserAnswer.Answer(it.index, it.question, it.options.first()) })
     }
 
+    private fun upgrade(socket: ServerSocket) {
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(socket).build())
+    }
+
     private fun connect(
         endpoint: Endpoint,
         socket: ServerSocket,
+        scope: CoroutineScope = this.scope,
+        backoff: BackoffPolicy = BackoffPolicy(),
         credential: DaemonCredential = DaemonCredential.ApiKey("test-key"),
+        onFrame: ((FrameDirection, String) -> Unit)? = null,
     ): DaemonConnection {
         server.start()
-        server.enqueue(MockResponse.Builder().webSocketUpgrade(socket).build())
+        upgrade(socket)
         val url = server.url("/").toString().replace("http", "ws")
         val connection = DaemonConnection(
             endpoint = when (endpoint) {
@@ -93,9 +112,37 @@ class DaemonConnectionTest {
             client = OkHttpClient(),
             handlers = handlers,
             scope = scope,
+            backoff = backoff,
+            onFrame = onFrame,
         )
         connection.connect()
         return connection
+    }
+
+    /** Answers `daemon.authenticate` on a direct socket and waits for Ready. */
+    private suspend fun authenticate(connection: DaemonConnection, socket: ServerSocket) {
+        val authenticate = socket.take()
+        assertEquals("daemon.authenticate", authenticate["method"]?.jsonPrimitive?.content)
+        socket.send(authenticateResponse(authenticate["id"]!!.jsonPrimitive.content))
+        withTimeout(10_000) {
+            assertEquals(ConnectionState.Ready("user_1", "org_1"), connection.state.first { it is ConnectionState.Ready })
+        }
+    }
+
+    private fun sessionNotification(sessionId: String) = buildJsonObject {
+        put("type", "notification")
+        put("method", "test.event")
+        put("params", buildJsonObject { put("sessionId", sessionId) })
+    }
+
+    private fun divergenceResponse(id: String, ahead: Int, behind: Int) = buildJsonObject {
+        put("type", "response")
+        put("id", id)
+        put("result", buildJsonObject {
+            put("status", "tracked")
+            put("ahead", ahead)
+            put("behind", behind)
+        })
     }
 
     private fun authenticateResponse(id: String) = buildJsonObject {
@@ -170,7 +217,7 @@ class DaemonConnectionTest {
     @Test
     fun accessTokenAuthenticatesWithTokenNotApiKey() = runBlocking {
         val socket = ServerSocket()
-        val connection = connect(Endpoint.Direct(""), socket, DaemonCredential.AccessToken("workos-access-token"))
+        val connection = connect(Endpoint.Direct(""), socket, credential = DaemonCredential.AccessToken("workos-access-token"))
 
         val params = socket.take()["params"]!!.jsonObject
         assertEquals("workos-access-token", params["token"]?.jsonPrimitive?.content)
@@ -270,5 +317,147 @@ class DaemonConnectionTest {
         } catch (e: NotConnectedException) {
             assertEquals(ConnectionState.Offline(OfflineReason.ComputerOffline), e.state)
         }
+    }
+
+    @Test
+    fun closeDropsQueuedFramesStopsTheReaderAndCanReconnect() = runBlocking {
+        val executor = Executors.newSingleThreadExecutor()
+        val connectionScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        try {
+            val markerSeen = CountDownLatch(1)
+            val first = ServerSocket()
+            val connection = connect(Endpoint.Direct(""), first, scope = connectionScope) { direction, text ->
+                if (direction == FrameDirection.Down && text.contains("test.marker")) markerSeen.countDown()
+            }
+            authenticate(connection, first)
+
+            val received = Collections.synchronizedList(mutableListOf<SessionEvent>())
+            val subscribed = CompletableDeferred<Unit>()
+            val collector = launch(Dispatchers.IO) {
+                connection.events.onSubscription { subscribed.complete(Unit) }.collect { received.add(it) }
+            }
+            subscribed.await()
+
+            // Holds the connection's only thread so the frames below queue up unread.
+            val blocked = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            connectionScope.launch {
+                blocked.countDown()
+                release.await()
+            }
+            withContext(Dispatchers.IO) { assertTrue(blocked.await(10, TimeUnit.SECONDS)) }
+            first.send(sessionNotification("s-old"))
+            // OkHttp delivers one socket's frames in order, so seeing the marker means the notification is queued.
+            first.send(buildJsonObject {
+                put("type", "notification")
+                put("method", "test.marker")
+            })
+            withContext(Dispatchers.IO) { assertTrue(markerSeen.await(10, TimeUnit.SECONDS)) }
+
+            connection.close()
+            assertEquals(ConnectionState.Idle, connection.state.value)
+            release.countDown()
+
+            delay(300)
+            assertEquals(emptyList<SessionEvent>(), received.toList())
+            withTimeout(5_000) {
+                while (connectionScope.coroutineContext.job.children.any { it.isActive }) delay(10)
+            }
+
+            val second = ServerSocket()
+            upgrade(second)
+            connection.connect()
+            authenticate(connection, second)
+            second.send(sessionNotification("s-new"))
+            withTimeout(10_000) {
+                while (received.isEmpty()) delay(10)
+            }
+            assertEquals(
+                listOf("s-new" to "test.event"),
+                received.toList().map { (it as SessionEvent.Unknown).sessionId to it.type },
+            )
+
+            collector.cancel()
+            connection.close()
+        } finally {
+            connectionScope.cancel()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun malformedFramesAreDroppedAndCallsStillWork() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+
+        MALFORMED_FRAMES.forEach(socket::sendText)
+
+        val result = scope.async {
+            connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams(cwd = "/repo", branch = "main"))
+        }
+        val request = socket.take()
+        socket.send(divergenceResponse(request["id"]!!.jsonPrimitive.content, ahead = 7, behind = 3))
+        assertEquals(BranchDivergence("tracked", ahead = 7, behind = 3), withTimeout(10_000) { result.await() })
+        assertEquals(ConnectionState.Ready("user_1", "org_1"), connection.state.value)
+
+        connection.close()
+    }
+
+    @Test
+    fun concurrentCallsGetTheirOwnResponses() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+
+        val calls = listOf("b0", "b1", "b2", "b3", "b4").map { branch ->
+            scope.async {
+                connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams(cwd = "/repo", branch = branch))
+            }
+        }
+        val requests = List(5) { socket.take() }
+        assertEquals(5, requests.map { it["id"]!!.jsonPrimitive.content }.toSet().size)
+        for (request in requests.reversed()) {
+            val branch = request["params"]!!.jsonObject["branch"]!!.jsonPrimitive.content
+            val index = branch.removePrefix("b").toInt()
+            socket.send(divergenceResponse(request["id"]!!.jsonPrimitive.content, ahead = index + 1, behind = index * 10))
+        }
+
+        assertEquals(
+            listOf(
+                BranchDivergence("tracked", ahead = 1, behind = 0),
+                BranchDivergence("tracked", ahead = 2, behind = 10),
+                BranchDivergence("tracked", ahead = 3, behind = 20),
+                BranchDivergence("tracked", ahead = 4, behind = 30),
+                BranchDivergence("tracked", ahead = 5, behind = 40),
+            ),
+            withTimeout(10_000) { calls.awaitAll() },
+        )
+
+        connection.close()
+    }
+
+    @Test
+    fun relayAuthErrorGoesOfflineWithoutRetrying() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Relay("", "bad-token"), socket, backoff = BackoffPolicy(baseMillis = 50, capMillis = 50))
+        // A retry would connect here, so the request count below would show it.
+        upgrade(ServerSocket())
+
+        assertEquals("relay.authenticate", socket.take()["method"]?.jsonPrimitive?.content)
+        socket.send(buildJsonObject {
+            put("type", "relay.auth_error")
+            put("message", "bad token")
+        })
+
+        withTimeout(10_000) {
+            assertEquals(
+                ConnectionState.Offline(OfflineReason.AuthRejected),
+                connection.state.first { it is ConnectionState.Offline },
+            )
+        }
+        delay(1_500)
+        assertEquals(1, server.requestCount)
+        assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.value)
     }
 }
