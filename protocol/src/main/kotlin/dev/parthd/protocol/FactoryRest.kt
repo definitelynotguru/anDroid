@@ -15,7 +15,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class FactoryRestException(val status: Int, val body: String) : IOException("HTTP $status: ${body.take(300)}")
@@ -94,7 +93,9 @@ class FactoryRest(
         continuation.invokeOnCancellation { cancel() }
         enqueue(
             object : Callback {
-                override fun onResponse(call: Call, response: Response) = continuation.resume(response)
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resume(response) { _, undelivered, _ -> undelivered.close() }
+                }
 
                 override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)
             },

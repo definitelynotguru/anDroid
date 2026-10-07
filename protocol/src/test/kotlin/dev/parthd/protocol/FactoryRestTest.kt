@@ -1,5 +1,17 @@
 package dev.parthd.protocol
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.SerializationException
+import okhttp3.Response
+import okhttp3.ResponseBody
+import okhttp3.Protocol
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -207,6 +219,61 @@ class FactoryRestTest {
         } finally {
             Thread.setDefaultUncaughtExceptionHandler(previous)
         }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun cancellationAfterResponseResumeClosesTheUndeliveredBody() = runTest {
+        val closed = AtomicBoolean()
+        val callbackFinished = CountDownLatch(1)
+        val body = object : ResponseBody() {
+            private val content = object : ForwardingSource(Buffer().writeUtf8("""{"computers":[]}""")) {
+                override fun close() {
+                    closed.set(true)
+                    super.close()
+                }
+            }.buffer()
+            override fun contentType() = null
+            override fun contentLength() = -1L
+            override fun source() = content
+        }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body).build()
+        }.build()
+        client.dispatcher.idleCallback = Runnable { callbackFinished.countDown() }
+        val rest = FactoryRest("test-key", client, server.url("/").toString())
+        val call = async { rest.listComputers() }
+        runCurrent()
+        // The callback has resumed await, but this test's dispatcher has not delivered the response.
+        assertTrue(callbackFinished.await(10, TimeUnit.SECONDS))
+        call.cancel()
+        runCurrent()
+        assertTrue(call.isCancelled)
+        assertTrue("undelivered response body must be closed", closed.get())
+    }
+
+    @Test
+    fun malformedSuccessBodiesThrowSerializationErrorsAndEmptyHttpErrorsKeepTheirStatus() = runBlocking {
+        for (body in listOf("not json", "", "{}")) {
+            enqueue(body)
+            try {
+                rest.listComputers()
+                throw AssertionError("expected SerializationException for '$body'")
+            } catch (_: SerializationException) {
+                takeRequest().assertRequest("GET", "/api/v0/computers")
+            }
+        }
+        enqueue("", code = 500)
+        try {
+            rest.listComputers()
+            throw AssertionError("expected FactoryRestException")
+        } catch (e: FactoryRestException) {
+            assertEquals(500, e.status)
+            assertEquals("", e.body)
+        }
+        enqueue("""{"computers":[]}""")
+        assertEquals(emptyList<Computer>(), rest.listComputers())
     }
 
     @Test
