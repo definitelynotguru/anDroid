@@ -1,0 +1,11 @@
+AGENTS.md
+.gradle/
+build/
+*/build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+*.apk
+*.keystore
+*.jks

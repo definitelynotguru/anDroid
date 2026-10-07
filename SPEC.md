@@ -1,0 +1,319 @@
+# anDroid spec
+
+anDroid is a native Android client for Factory Droid. It drives Droid sessions on the user's own machines (BYOM) and on managed Droid Computers, with the full Factory Desktop experience adapted for a phone.
+
+Every row marked "measured" was observed on 2026-10-07 against `droid` 0.235.0 (daemon protocol 1.248.0) and `@factory/droid-sdk` 0.9.1. The probe scripts live in `/tmp/droid-android-probe`. They are throwaway.
+
+## Product decisions
+
+| Area | Decision |
+|---|---|
+| Sign-in | Both. **Sign in with Factory** (WorkOS device code) is the primary path. Pasting an API key is the fallback. |
+| Notifications | No server. An Android foreground service holds the WebSocket while any session is running or waiting for input, and posts notifications with **Approve** and **Deny** actions. |
+| Scope | The full desktop feature set in v1: chat, tool approvals, AskUser, spec mode and plan approval, model, reasoning, and autonomy controls, git diff, commit, push, and PR, file browsing and editing, terminal, session search, rename, fork, archive, and context usage. |
+| Connection | Each machine has a connection mode: **Relay**, **Direct**, or **Auto**. Auto tries the saved direct address first and falls back to the relay. |
+| Default model | Read from `daemon.get_default_settings` at connect time. Never hardcoded. It is `glm-5.3-flash` today. |
+| UI | Factory Desktop 0.191.0 design language, adapted to Android. See [UI reference](#ui-reference). Desktop's sounds, wording, and visual assets ship as they are, approved by the owner (a Factory ambassador). |
+| Stack | Kotlin, Jetpack Compose, OkHttp WebSocket. No embedded Node or WebView. Chosen for native rendering speed. App size is not a constraint. For reference, a minimal release APK measured 1,050,059 bytes against 22,018,438 for React Native with the SDK (`docs/PLAN.md`). |
+
+## Core data shape
+
+```kotlin
+data class Machine(
+	val id: String,              // computer id from GET /api/v0/computers
+	val name: String,
+	val kind: Kind,              // BYOM (providerType "byom") or MANAGED (any other providerType, e.g. "e2b")
+	val relayClientUrl: String,  // wss://relay.factory.ai/v0/computer/{id}/client
+	val remoteUser: String,
+	val repoDirs: List<String>,  // clonedRepoDirectories, managed only
+	val direct: DirectEndpoint?, // user-entered ws://host:port, Direct and Auto modes only
+	val mode: ConnectionMode,    // RELAY, DIRECT, AUTO
+)
+
+data class SessionSummary(
+	val id: String,
+	val machineId: String?,      // null for sessions that ran outside a Droid Computer
+	val title: String,
+	val workingState: String,    // "idle", "waiting_for_tool_confirmation", ...
+	val pendingPermissions: Int,
+	val pendingQuestions: Int,
+	val cwd: String?,
+	val updatedAt: Long,
+)
+
+sealed interface SessionEvent  // one case per daemon.session_notification type, plus PermissionRequest and AskUserRequest
+```
+
+The app renders `List<SessionEvent>` per session. The machine list, the session list, and the composer feed or read that list.
+
+## Authentication
+
+| Credential | Where it works | Status |
+|---|---|---|
+| Factory API key (`fk-...`) | REST `Authorization: Bearer`, relay `relay.authenticate`, `daemon.authenticate`, and the `token` field of `daemon.initialize_session` and `daemon.load_session` | measured |
+| WorkOS access token from the device-code flow | `daemon.authenticate` accepts `{ token }` per SDK types | not tested end to end |
+
+The device-code flow is the one `droid /login` uses. `POST https://api.workos.com/user_management/authorize/device` with `client_id=client_01HNM792M5G5G1A2THWPXKFMXB` returns a user code and `verification_uri` `https://auth.factory.ai/device` (measured). That client id belongs to Factory's CLI, so Factory can revoke third-party use of it. The API key path stays as the fallback for that reason.
+
+## Machine reachability
+
+| Machine kind | Condition to be reachable | Wake | Status |
+|---|---|---|---|
+| BYOM over relay | `droid daemon --remote-access` runs, or the Factory App has **Remote Access** on | none. The relay closes with code `4000` "computer not connected" while the daemon is off | measured |
+| Managed over relay | always, after a wake | `POST /api/v0/computers/{id}/restart` returned `{"wasRestarted":true}` after 12.6 s from paused | measured |
+| Any machine, direct | `droid daemon --host <ip> --port <port>` runs and the phone can reach that address | none | measured over the LAN IP |
+
+`POST /api/v0/computers/{id}/activity` advances the idle clock of a managed computer. Send it as a keep-alive while a session screen is open.
+
+Direct mode uses plain `ws://`, so the API key crosses the network unencrypted. Show that in the connection settings and recommend a private network such as Tailscale.
+
+Each daemon process keeps its own set of live sessions. A daemon started for Direct mode does not see sessions that are live in the Factory App's daemon, and the reverse is also true. Both read the same session files on disk.
+
+## Connection sequence
+
+1. Open a WebSocket to `relayClientUrl`, or to the direct address.
+2. Relay only: send `{"method":"relay.authenticate","token":"<API_KEY>"}`.
+3. Relay only: wait for `{"type":"relay.auth_ok","clientId":"..."}`. A `relay.auth_error` frame means rejection.
+4. Send `daemon.authenticate`. The result is `{ userId, orgId }`.
+5. Send requests, answer server requests, and read notifications on the same socket.
+
+Every frame uses this envelope:
+
+```json
+{"jsonrpc":"2.0","factoryApiVersion":"1.0.0","factoryProtocolVersion":"1.201.1","type":"request","id":"<uuid>","method":"daemon.authenticate","params":{"apiKey":"<API_KEY>","connectionId":"<uuid>","caller":"sdk","metadata":{"tracing":{"app":"sdk","machineType":"local","daemonTransport":"ws_localhost"},"sdk":{"language":"typescript","version":"0.9.1"}}}}
+```
+
+- `daemon.authenticate` without `metadata` fails with `-32700 Parse error` (measured).
+- A wrong key returns `-32001` (measured).
+- Daemon 1.248.0 accepts client protocol 1.201.1 and reports `protocolVersionMismatch` in error data only (measured).
+- Server requests arrive with `"type":"request"`. Answer them with `"type":"response"` and the same `id`.
+
+## Daemon methods
+
+All rows are measured unless marked otherwise. Session-scoped methods take `sessionId`.
+
+### Connection and sessions
+
+| Method | Purpose | Notes |
+|---|---|---|
+| `daemon.authenticate` | open the connection | 0.41 to 0.47 s on localhost, 0.86 s over the LAN IP |
+| `daemon.get_default_settings` | default model, reasoning, autonomy, interaction mode | returned `glm-5.3-flash`, `high`, `auto`, autonomy `high` |
+| `daemon.list_models` | model picker | each model has `supportedReasoningEfforts` and `defaultReasoningEffort` |
+| `daemon.list_available_sessions` | every session stored on the machine, including TUI sessions | |
+| `daemon.list_opened_sessions` | sessions live in this daemon | includes `workingState`, `pendingPermissionRequestCount`, `pendingAskUserRequestCount` |
+| `daemon.initialize_session` | create a session | requires `token`. Takes `machineId: "local"`, `cwd`, `sessionId`, `autonomyLevel` |
+| `daemon.load_session` | attach to a session, including mid-turn | requires `token`. Returns messages, settings, `isAgentLoopInProgress`, `workingState`, `pendingPermissions`, `pendingMessageRequestIds`, token usage |
+| `daemon.add_user_message` | send a prompt | a message sent during a turn is queued and runs after the current one |
+| `daemon.interrupt_session` | stop the turn | |
+| `daemon.update_session_settings` | `modelId`, `reasoningEffort`, `interactionMode` (`auto` or `spec`), `autonomyLevel` | emits `settings_updated` |
+| `daemon.get_session_messages` | paged history | |
+| `daemon.rename_session` | set the title | |
+| `daemon.fork_session` | copy a session | returns `newSessionId` |
+| `daemon.archive_session` | archive | emits `daemon.session.archive_state_changed` |
+| `daemon.search_sessions` | full-text search across sessions | 7.9 s cold on this machine. Returns hits with context |
+| `daemon.get_context_breakdown` | context usage by category | returns `contextBudget`, `usedTokens`, `freeTokens`, and categories with `colorKey` |
+| `daemon.list_commands` | custom slash commands | |
+| `daemon.list_skills` | skills for the composer | |
+
+### Server requests
+
+| Method | Purpose | Answer |
+|---|---|---|
+| `daemon.request_permission` | tool approval, including `ExitSpecMode` plan approval (`confirmationType: "exit_spec_mode"`, plan text in `details.plan`) | `{ sessionId, selectedOption }`, for example `proceed_once` |
+| `daemon.ask_user` | AskUser questionnaire with `questions[]` of `{ index, topic, question, options }` | `{ sessionId, cancelled, answers: [{ index, question, answer }] }` |
+
+A pending permission survives a client disconnect. When a new client connects, `daemon.list_opened_sessions` reports `waiting_for_tool_confirmation` with one pending permission, and `daemon.load_session` re-sends the `daemon.request_permission` to that client (measured). The notification **Approve** action relies on this.
+
+### Git
+
+| Method | Purpose | Notes |
+|---|---|---|
+| `daemon.get_git_diff` | unified diff plus per-file stats, branch, base branch, remote, and commits | `statsOnly: true` omits the diff text |
+| `daemon.list_git_branches` | branches, current, default, and checked-out worktrees | takes `cwd` |
+| `daemon.get_git_branch_divergence` | ahead and behind counts | went 0/0, then 1/0 after commit, then 0/0 after push. A branch with no upstream returns `{status: "no_remote"}` |
+| `daemon.git_commit` | commit all session changes with a message | 7 to 10 ms |
+| `daemon.git_push` | push the current branch | works against a local bare remote and against GitHub. A new branch gets its upstream set (1.9 s to GitHub) |
+| `daemon.create_pr` | open a pull request with `title`, `body`, `baseBranch`, `draft`, and linked tickets | opened draft PR [#1](https://github.com/definitelynotguru/D-D-Battle-Arena/pull/1) in 2.3 s. Returns `{ number, title, url, state, draft }`. The daemon uses the machine's own GitHub CLI login (inferred from the SDK comment "provider CLI run"), so a machine without `gh` signed in cannot open PRs |
+| `daemon.resolve_pull_request_statuses` | PR status per session branch, up to 20 per call | `lookups: [{ subject: { kind: "branch", sessionId }, invalidate }]`. Returns `open` with URL and title, `none`, or `unavailable`, plus `provider: "github"` and `staleAfterMs` (60 s for `none`, 300 s for `open`). Cached, so after `create_pr` it still said `none` until called with `invalidate: true` |
+
+### Files
+
+| Method | Purpose | Notes |
+|---|---|---|
+| `daemon.list_files` | file tree | `path` and `showHidden` options |
+| `daemon.search_files` | file search | `maxResults` defaults to 60 (SDK schema) |
+| `daemon.get_workspace_file_content` | read a file | returns `content`, `byteLength`, `encoding`, and `fingerprint` (SHA-256 of the content) |
+| `daemon.write_workspace_file_content` | save an edited file | pass `baseFingerprint`. A stale fingerprint returns `-32006` "File changed since the edit started". Writing a file that does not exist fails with "Failed to stat file" |
+
+### Terminal
+
+| Method | Purpose | Notes |
+|---|---|---|
+| `daemon.create_terminal` | start a PTY in the session's `cwd` | requires `sessionId` and a client-chosen `terminalId`. Without `sessionId` it fails with "Internal error" |
+| `daemon.write_terminal_data` | send keystrokes | |
+| `daemon.resize_terminal` | change `cols` and `rows` | |
+| `daemon.close_terminal` | stop the PTY | emits `daemon.terminal_exit` with exit code and signal |
+| `daemon.list_terminals` | open terminals with a serialized screen state | use it to restore a terminal after reconnect |
+
+Terminal output arrives as `daemon.session_notification` with `notification.type: "daemon.terminal_data"` and the raw bytes, including ANSI escapes, in `notification.data`.
+
+### Notifications
+
+`daemon.connection_status` arrives once after connecting. Types observed in `daemon.session_notification`: `assistant_text_delta`, `assistant_text_complete`, `thinking_text_delta`, `thinking_text_complete`, `create_message`, `tool_call`, `tool_execution_phase_changed`, `tool_progress_update`, `tool_result`, `permission_resolved`, `droid_working_state_changed`, `settings_updated`, `session_title_updated`, `session_token_usage_changed`, `mcp_status_changed`, `agent_turn_completed`, `daemon.terminal_data`, `daemon.terminal_exit`.
+
+The SDK also defines these, not observed yet: `assistant_message_retracted`, `structured_output`, `mcp_auth_required`, `mcp_auth_completed`, `hook_execution_started`, `hook_execution_completed`, `session_unsubscribed`, and the `mission_*` family. Unknown types must render as nothing, not crash.
+
+## Multi-client behavior
+
+- A second connection that calls `daemon.load_session` during a turn receives the remaining notifications for that turn (measured).
+- Whether a connection receives status changes for sessions it has not loaded is untested. Until it is, the machine screen polls `daemon.list_opened_sessions`.
+- Sessions started in the interactive `droid` TUI are not hosted by the daemon. They appear in `daemon.list_available_sessions` but not in `daemon.list_opened_sessions` (measured). The phone can read and resume them but cannot follow a TUI turn live.
+
+## REST API
+
+Base URL `https://api.factory.ai`. This org has access (measured).
+
+| Call | Behavior | Status |
+|---|---|---|
+| `GET /api/v0/computers` | machines with `relayClientUrl`, `providerType`, `status`, `remoteUser`, `clonedRepoDirectories` | measured |
+| `GET /api/v0/sessions` | all sessions on the account, including local CLI sessions and ones run on machines that are now off | measured |
+| `GET /api/v0/sessions/{id}/messages` | history for any listed session, machine on or off | measured |
+| `POST /api/v0/sessions` | `{ computerId, cwd }` creates a session | measured |
+| `POST /api/v0/sessions/{id}/messages` | needs `computerId` in the body or returns 404 | measured |
+| `GET /api/v0/sessions/{id}?computerId=` | status. Needs the query parameter for computer sessions | measured |
+
+The REST API has no streaming endpoint and no way to answer a permission prompt. The app uses it for the offline inbox, history, the machine list, and waking computers.
+
+## Measured latency
+
+Relay numbers are request-to-response round trips from the captured frames (`frames-relay*.jsonl`). The phone and both machines were on the same home connection, so a mobile network will add to them.
+
+| Step | Local daemon | Relay to BYOM | Relay to managed |
+|---|---|---|---|
+| `relay.auth_ok` after socket open | n/a | 1.4 s | 1.5 to 1.8 s |
+| `daemon.authenticate` | 0.41 to 0.47 s | 2.5 s | 2.9 s |
+| `daemon.list_available_sessions` | not captured | 0.55 s | 0.68 s |
+| `daemon.add_user_message` | 2 to 7 ms | 0.49 s | 0.28 s |
+| `daemon.interrupt_session` | not captured | 0.50 s | 0.28 s |
+| `daemon.initialize_session` | 0.57 s | not captured | not captured |
+| Git, file, and terminal calls | 1 to 66 ms | not captured | not captured |
+
+A cold relay connection takes about 4 s before the first useful call. The app should keep one socket per machine open while in the foreground and show cached data during the handshake.
+
+Model time dominates a turn. With `glm-5.3-flash`, a turn with one file write and one AskUser took 8.8 s.
+
+## UI reference
+
+Source: Factory Desktop 0.191.0. The full extraction is in `docs/UI-REFERENCE.md`, with character offsets into the bundle. I spot-checked 20 of its claims against the bundle (tokens, copy, motion curve, terminal options) and all matched. Desktop ships two design systems behind a flag. anDroid copies the newer one, "Core UI v2", which the session view, the composer, and the command palette use.
+
+### Design tokens
+
+These map one to one into a Compose `FactoryTheme`. Light and dark follow the system setting.
+
+| Token | Light | Dark |
+|---|---|---|
+| page | #ffffff | #060505 |
+| surface | #fcfafa | #0c0b0a |
+| surface raised | #faf8f7 | #100e0d |
+| hover / pressed | #f4f1ef | #151311 |
+| selected | #e9e4e1 | #26211f |
+| border outer / inner / strong | #f4f1ef / #b5ada7 / #998f89 | #1d1a18 / #2e2926 / #564e4a |
+| text primary / secondary / tertiary | #1d1a18 / #564e4a / #998f89 | #fdfcfb / #b5ada7 / #80756f |
+| accent fill / hover / active | #ff5a00 / #d94d00 / #b34000 | same |
+| accent text / dim background | #b34000 / #fff3ed | #ffa675 / #210b00 |
+| text on accent | #000000 | #000000 |
+| success fill / text | #4f8f41 / #3b6f32 | #4f8f41 / #6fae5d |
+| warning fill / text | #ee9611 / #93570a | #ee9611 / #f7a828 |
+| error fill / text | #d72d17 / #a91f10 | #d72d17 / #f0442e |
+| code background | #f7f5f3 | #151311 |
+| modal shadow | 0 8 12 at 14% black | 0 8 12 at 50% black |
+
+Shape and spacing come straight from desktop: radius 2dp for controls and 4dp for surfaces, 1dp borders, spacing steps 2, 4, 6, 8, 10, 12, 16, 20, 24. The only shadows are on menus and sheets.
+
+Type is Geist and Geist Mono at weights 300, 400, and 500 only. Desktop sizes are tuned for a mouse at arm's length, so anDroid scales them up for a phone in hand:
+
+| Role | Desktop | anDroid |
+|---|---|---|
+| Chat body | 13px, line height 1.725 | 15sp, line height 1.6 |
+| UI text, buttons | 12px | 14sp |
+| Tool rows, code, terminal | 11px mono, line height 1.55 | 12sp mono, line height 1.55 |
+| Section labels | 11px mono uppercase, weight 500 | 11sp mono uppercase, weight 500 |
+
+Visual control heights stay 32 to 40dp. Touch targets are padded to 48dp.
+
+Appearance presets from desktop (Factory, Midnight, OLED, GitHub, Catppuccin, Dracula, Nord, Solarized, and 13 more) are five colors each. anDroid ships them in Settings, because they are just data. The default is Midnight, which equals the raw v2 tokens above.
+
+### Motion
+
+| Use | Value |
+|---|---|
+| Hover, press, color changes | 100ms ease-out |
+| Tool card expand / collapse | 280ms / 200ms on `cubic-bezier(0.22, 1, 0.36, 1)`. Children enter from 8dp lower at 98.5% scale |
+| Sheets and panels | 220ms on `cubic-bezier(0.16, 1, 0.3, 1)` |
+| Dialog scrim | in 162ms ease-out, out 126ms ease-in |
+| Running tool label | text shimmer sweep, 2s linear loop |
+| Spinner | Braille frames `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, 80ms per frame |
+| Streaming text | 200ms fade-in for the placeholder, then deltas append with no animation |
+
+When the system animator scale is 0 (Android's "Remove animations"), every duration becomes 0, as desktop does for Reduce motion.
+
+### Screens
+
+Desktop's sidebar plus right pane does not fit a phone. anDroid keeps the same pieces and stacks them.
+
+| anDroid screen | Desktop source | Contents |
+|---|---|---|
+| **Home** | sidebar | Inbox count at the top. Then machines, each with an online dot, kind badge (This PC / Droid Computer), and a wake action when a managed one is paused. Then sessions grouped by desktop's age buckets ("Last 24 hours", "1–3 days ago", ...) with desktop's statuses: Working, Waiting for you, Unread, Idle. An orange dot marks Waiting and Unread. A floating New session button |
+| **Inbox** | `/inbox` | Every pending permission and AskUser across all machines, answerable in place |
+| **New session** | `/sessions/new` | Machine picker ("Local" becomes the list of BYOM machines, then "Droid Computers"), working directory (repo dirs for managed, recent `cwd`s for BYOM), branch choice, composer with placeholder "What would you like to work on?", model, reasoning, and autonomy controls. Loading copy "Initializing Session" |
+| **Session** | `/sessions/$id` | Top bar: title ("Generating title..." while pending), working state, overflow menu with Rename, Fork, Archive, Copy Session ID, Copy Working Directory, Session details. Below it, a tab row: **Chat**, **Changes**, **Files**, **Terminal**. Plan (the todo list) is a collapsible strip above the composer, as on desktop |
+| **Session details** | Session details dialog | Session ID, machine, directory, daemon version, model, context usage |
+| **All sessions** | `/sessions/all` | REST-backed list across machines, with search via `daemon.search_sessions` when the machine is online and REST otherwise. Filters: Machine, Status |
+| **Settings** | `/settings` | Account and sign-out, machines and connection modes, appearance presets, notifications and sounds, session defaults (model, reasoning, autonomy) |
+
+On tablets and foldables wider than 840dp, Home becomes a 320dp left pane and the session tabs become a right pane, matching desktop. The chat column caps at 768dp.
+
+Desktop features not in anDroid v1: Mission Control, Software Factory, Automations, Customize (skills, plugins, MCP setup), Review, the in-app Browser, Side chat, the Agents tab, org and admin settings, and analytics. All of them need either screens that do not fit a phone or methods not probed.
+
+### Chat components
+
+| Component | Behavior, with desktop copy |
+|---|---|
+| User message | Bubble on the selected color with a 1dp border, full markdown. Long press: "Copy message", "Rewind conversation to this message" (`daemon.get_rewind_info`, `daemon.execute_rewind`, not probed) |
+| Assistant message | Markdown with no bubble. Code blocks in mono on the code background, syntax highlighted, with a copy button |
+| Thinking | Collapsed row. "Thinking" with shimmer while streaming, then "Thought for 12s". Desktop's 92 rotating phrases are included, with a setting to turn them off |
+| Tool row | 34dp min row: lucide icon, verb in secondary text, arguments in tertiary text, status at the end. Tap expands to output, max 300dp tall. Desktop verbs: "Grepped for", "Searched files for", "Listed content of", "Searched the web for". Runs of Read, Grep, Glob, and LS collapse into "Explored N files" or "Explored N searches". Tabular numbers so live counts do not jitter |
+| Edit, Create, ApplyPatch | Inline diff card with path and `+N -M`, tap opens it in Changes |
+| Execute | Command as header, output with "Time elapsed", "Copy contents". Placeholder "Output will appear here once you approve" while waiting |
+| Permission prompt | Card pinned above the composer. Buttons use the daemon's own labels from `options` (measured: "Yes, allow", "Yes, and always allow low impact commands (file edits and read-only commands)", "No, cancel"). Execute calls show "Low Risk", "Medium Risk", or "High Risk" with the reason behind a Show toggle |
+| AskUser | Pager of numbered option rows, "Select all that apply" for multi-select, "Or type your own answer...", "Cancel" and "Submit" |
+| Spec approval | Plan rendered as markdown, then a bar with **Approve Spec** (menu: Auto Off, Low, Medium (default), High, mapping to `proceed_once` and `proceed_auto_run_low/medium/high`) and **Keep iterating**. Inline comments on the spec are not in v1 |
+| Queued messages | "Queued messages" strip above the composer with "Remove from queue" and "Edit message" |
+| Interrupted | `⎿ Interrupted` in tertiary text |
+| Composer | Multiline input, `@` file mentions from `daemon.search_files`, `/` commands from `daemon.list_commands`, skills sheet, image and file attach. Row of chips under it: model, reasoning bars, autonomy, spec toggle. Send is a 32dp accent square with `chevron-up`, which turns into Stop (square inside) while working |
+| Context usage | Bottom sheet titled "CONTEXT USAGE" from `daemon.get_context_breakdown`: used of budget, category bars, and the desktop footnote about raw tokens |
+
+### Changes, Files, and Terminal tabs
+
+- **Changes**: file list with `+N -M`, then a syntax-highlighted unified diff per file. Addition and deletion rows tint the page with 22% (light) or 16% (dark) of the success or error fill, as desktop does. Actions: Commit, Commit and push, Push, Create pull request (with Draft toggle), with desktop's progress and disabled copy ("No changes to commit", "Droid is currently running"). Desktop sends git actions to the agent as a message. anDroid calls `daemon.git_commit`, `daemon.git_push`, and `daemon.create_pr` directly, because those are measured and faster.
+- **Files**: tree from `daemon.list_files`, search from `daemon.search_files`, a syntax-highlighted viewer with line numbers, and an edit mode that saves with `baseFingerprint`. A conflict (`-32006`) shows "File changed since the edit started" with Reload and Overwrite.
+- **Terminal**: desktop's xterm.js settings (block blinking cursor, 50,000 lines) and its ANSI palettes for light and dark. Tabs with "Create new terminal" and "(exited)". An extra key row above the keyboard: Esc, Tab, Ctrl, arrows, and `|`, `~`, `/`. The emulator core is Termux's `terminal-emulator` library (Apache 2.0), fed from `daemon.terminal_data` instead of a local process. That library choice is inferred and needs a spike.
+
+### Notifications and sounds
+
+- Ongoing notification while connected: "{N} sessions working".
+- "Droid needs input" with the session title in the body and **Approve** / **Deny** actions for permissions. AskUser opens the app.
+- "Droid finished" with the session title in the body.
+- Desktop's two sounds (soft chime for finished, acknowledge tone for needs input) as the notification channel sounds, so users can change them in Android settings.
+
+### Libraries
+
+| Need | Choice | Status |
+|---|---|---|
+| WebSocket, REST | OkHttp, kotlinx.serialization | standard |
+| Markdown | `mikepenz/multiplatform-markdown-renderer` for Compose | inferred, check render speed on long messages |
+| Code and diff highlighting | `dev.snipme:highlights` 1.0.0 (Kotlin, regex-based). 121 KB jar before R8 shrinking, and its only dependencies are kotlinx-coroutines and kotlinx-serialization, which the app already uses. 17 languages: C, C++, C#, CoffeeScript, Dart, Go, Java, JavaScript, Kotlin, Perl, PHP, Python, Ruby, Rust, Shell, Swift, TypeScript, plus a generic fallback. JSON, YAML, HTML, CSS, and Markdown fall back to the generic one. Highlight only blocks on screen, off the main thread, and skip files over 2,000 lines | size measured. Speed on a phone not measured (no JVM on this machine). Prism4j 2.0.0 is smaller (28 KB core) but generates Java grammars at build time through an annotation processor, so it was not chosen. Shiki, which desktop uses, needs a JS engine |
+| Icons | lucide SVGs converted to vector drawables (ISC license) | same icon names as desktop |
+| Fonts | Geist and Geist Mono (OFL 1.1) | check license file before shipping |
+| Terminal | Termux `terminal-emulator` and `terminal-view` | needs a spike |
+| Storage | DataStore for settings, the Android Keystore for the API key or tokens | standard |
