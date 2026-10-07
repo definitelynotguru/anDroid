@@ -150,6 +150,23 @@ class WorkOsAuthTest {
     }
 
     @Test
+    fun aFailedOrgLookupKeepsTheBareToken() = runBlocking {
+        val bare = Credential.WorkOs(jwt("""{"sub":"user_1","exp":1790000000}"""), "refresh-bare", 1_790_000_000_000)
+        val replies = listOf(
+            500 to """{"error":"internal"}""",
+            200 to """{"workosOrgIds":[]}""",
+            200 to """{"workosOrgIds":["org_A"""",
+        )
+
+        for ((code, body) in replies) {
+            enqueue(code, body)
+            assertEquals(body, bare, auth.withOrganization(bare))
+            assertEquals(body, "/api/cli/org", take().target)
+        }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
     fun aRejectedRefreshIsPermanent() = runBlocking {
         enqueue(400, """{"error":"invalid_grant"}""")
         try {
@@ -167,5 +184,19 @@ class WorkOsAuthTest {
         assertEquals("org_1", WorkOsAuth.jwtClaim(token, "org_id"))
         assertNull(WorkOsAuth.jwtClaim(token, "nothing"))
         assertNull(WorkOsAuth.jwtClaim("not-a-jwt", "exp"))
+    }
+
+    @Test
+    fun jwtClaimReadsUnpaddedPayloads() {
+        // Real JWTs drop base64url padding. These two need "=" and "==" to be padded.
+        val needsOne = "eyJleHAiOjE3OTAwMDAwMDAsIm9yZ19pZCI6Im9yZ18xIn0"
+        val needsTwo = "eyJleHAiOjE3OTAwMDAwMDAsIm9yZ19pZCI6Im9yZ18xMjMifQ"
+        assertEquals(3, needsOne.length % 4)
+        assertEquals(2, needsTwo.length % 4)
+
+        assertEquals("1790000000", WorkOsAuth.jwtClaim("eyJhbGciOiJSUzI1NiJ9.$needsOne.sig", "exp"))
+        assertEquals("org_1", WorkOsAuth.jwtClaim("eyJhbGciOiJSUzI1NiJ9.$needsOne.sig", "org_id"))
+        assertEquals("1790000000", WorkOsAuth.jwtClaim("eyJhbGciOiJSUzI1NiJ9.$needsTwo.sig", "exp"))
+        assertEquals("org_123", WorkOsAuth.jwtClaim("eyJhbGciOiJSUzI1NiJ9.$needsTwo.sig", "org_id"))
     }
 }
