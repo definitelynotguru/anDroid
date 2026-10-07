@@ -4,9 +4,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
-import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -62,9 +62,7 @@ class CredentialStore(
         cipher.init(Cipher.ENCRYPT_MODE, keys.key())
         cipher.updateAAD(AAD)
         val sealed = cipher.iv + cipher.doFinal(plain)
-        if (!prefs.edit().putString(KEY, Base64.encodeToString(sealed, Base64.NO_WRAP)).commit()) {
-            throw IOException("could not write the credential")
-        }
+        prefs.edit(commit = true) { putString(KEY, Base64.encodeToString(sealed, Base64.NO_WRAP)) }
     }
 
     /** Null when nothing is saved, or when the key is gone (for example after a restore) and the blob is unreadable. */
@@ -90,7 +88,7 @@ class CredentialStore(
     }
 
     override fun clear() {
-        prefs.edit().remove(KEY).apply()
+        prefs.edit { remove(KEY) }
     }
 
     private companion object {

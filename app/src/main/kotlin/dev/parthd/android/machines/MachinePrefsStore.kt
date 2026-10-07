@@ -1,6 +1,7 @@
 package dev.parthd.android.machines
 
 import android.content.Context
+import androidx.core.content.edit
 
 interface MachinePrefsStorage {
     fun load(): Map<String, MachinePrefs>
@@ -21,10 +22,10 @@ class MachinePrefsStore(context: Context) : MachinePrefsStorage {
         }
 
     override fun save(machineId: String, prefs: MachinePrefs) {
-        this.prefs.edit()
-            .putString(machineId + MODE, prefs.mode.name)
-            .putString(machineId + DIRECT, prefs.directUrl)
-            .apply()
+        this.prefs.edit {
+            putString(machineId + MODE, prefs.mode.name)
+            putString(machineId + DIRECT, prefs.directUrl)
+        }
     }
 
     private companion object {
