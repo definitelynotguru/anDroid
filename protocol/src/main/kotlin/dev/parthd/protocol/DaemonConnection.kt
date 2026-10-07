@@ -30,7 +30,6 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -78,7 +77,7 @@ class DaemonConnection(
     private var retryJob: Job? = null
     private var handshakeJob: Job? = null
 
-    private val pending = ConcurrentHashMap<String, CompletableDeferred<Frame.Response>>()
+    private val pending = mutableMapOf<String, CompletableDeferred<Frame.Response>>()
 
     fun connect() = dispatch(ConnectionInput.Connect)
 
@@ -96,27 +95,33 @@ class DaemonConnection(
                 it is ConnectionState.Ready || it is ConnectionState.Idle || it is ConnectionState.Offline
             }
             if (settled !is ConnectionState.Ready) throw NotConnectedException(settled)
-            Box(request(method, params))
+            val gen = synchronized(lock) {
+                if (_state.value !is ConnectionState.Ready) throw ConnectionLostException("connection changed before sending")
+                generation
+            }
+            Box(request(method, params, gen))
         }
         return box?.value ?: throw CallTimeoutException(method.name, timeout)
     }
 
     private class Box<T>(val value: T)
 
-    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P): R {
+    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int): R {
         val id = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<Frame.Response>()
-        pending[id] = deferred
+        val encodedParams = FrameCodec.json.encodeToJsonElement(method.params, params).jsonObject
+        val text = FrameCodec.encode(Frame.Request(id, method.name, encodedParams))
         try {
-            val encodedParams = FrameCodec.json.encodeToJsonElement(method.params, params).jsonObject
-            if (!send(FrameCodec.encode(Frame.Request(id, method.name, encodedParams)))) {
-                throw ConnectionLostException("socket is not open")
+            synchronized(lock) {
+                if (gen != generation || socket == null) throw ConnectionLostException("connection changed before sending")
+                pending[id] = deferred
+                if (!send(text)) throw ConnectionLostException("socket is not open")
             }
             val response = deferred.await()
             response.error?.let { throw DaemonError(it.code, it.message, it.data) }
             return FrameCodec.json.decodeFromJsonElement(method.result, response.result ?: JsonObject(emptyMap()))
         } finally {
-            pending.remove(id)
+            synchronized(lock) { pending.remove(id) }
         }
     }
 
@@ -156,7 +161,7 @@ class DaemonConnection(
             }
             ConnectionEffect.SendAuthenticate -> {
                 handshakeJob?.cancel()
-                authenticate(generation)
+                handshakeJob = authenticate(generation)
             }
             ConnectionEffect.CloseSocket -> {
                 handshakeJob?.cancel()
@@ -173,9 +178,10 @@ class DaemonConnection(
             }
             is ConnectionEffect.ScheduleRetry -> {
                 retryJob?.cancel()
+                val gen = generation
                 retryJob = scope.launch {
                     delay(effect.delayMillis)
-                    dispatch(ConnectionInput.RetryDue)
+                    dispatchIfCurrent(gen, ConnectionInput.RetryDue)
                 }
             }
             ConnectionEffect.CancelRetry -> retryJob?.cancel()
@@ -185,7 +191,7 @@ class DaemonConnection(
     private fun authenticate(gen: Int) = scope.launch {
         try {
             val result = withTimeout(HANDSHAKE_TIMEOUT) {
-                request(DaemonMethods.Authenticate, AuthenticateParams(apiKey = apiKey, connectionId = UUID.randomUUID().toString()))
+                request(DaemonMethods.Authenticate, AuthenticateParams(apiKey = apiKey, connectionId = UUID.randomUUID().toString()), gen)
             }
             dispatchIfCurrent(gen, ConnectionInput.Authenticated(result.userId, result.orgId))
         } catch (e: DaemonError) {
@@ -207,7 +213,9 @@ class DaemonConnection(
         when (frame) {
             is Frame.RelayAuthOk -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthOk)
             is Frame.RelayAuthError -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthRejected(frame.message))
-            is Frame.Response -> frame.id?.let { pending[it]?.complete(frame) }
+            is Frame.Response -> frame.id?.let {
+                synchronized(lock) { if (gen == generation) pending[it]?.complete(frame) }
+            }
             is Frame.Notification -> handleNotification(frame)
             is Frame.Request -> handleServerRequest(frame)
         }
