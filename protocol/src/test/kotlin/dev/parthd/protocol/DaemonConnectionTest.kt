@@ -801,6 +801,10 @@ class DaemonConnectionTest {
                     delay(10)
                 }
             }
+            // StateFlow publishes before dispatch schedules its effects on the virtual clock.
+            val lock = DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(connection)
+            synchronized(lock) { }
+            runCurrent()
         }
         val connectionScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         try {
@@ -808,7 +812,7 @@ class DaemonConnectionTest {
             val connection = connect(Endpoint.Relay("", "test-key"), relay, scope = connectionScope)
             // Real socket callbacks schedule work on the virtual dispatcher.
             relay.take()
-            runCurrent()
+            awaitState(connection) { it is ConnectionState.RelayAuth }
             assertEquals(ConnectionState.RelayAuth(), connection.state.value)
             advanceTimeBy(19_999)
             runCurrent()
@@ -867,13 +871,17 @@ class DaemonConnectionTest {
                     delay(10)
                 }
             }
+            // StateFlow publishes before dispatch schedules its effects on the virtual clock.
+            val lock = DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(connection)
+            synchronized(lock) { }
+            runCurrent()
         }
         val connectionScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         try {
             val first = ServerSocket()
             val connection = connect(Endpoint.Relay("", "test-key"), first, scope = connectionScope)
             first.take()
-            runCurrent()
+            awaitState(connection) { it is ConnectionState.RelayAuth }
             first.close(1001, "retry")
             awaitState(connection) { it is ConnectionState.Backoff }
             runCurrent()
@@ -944,7 +952,7 @@ class DaemonConnectionTest {
             bounded.close()
         } finally {
             release.countDown()
-            connectionScope.cancel()
+            connectionScope.coroutineContext.job.cancelAndJoin()
             executor.shutdownNow()
         }
     }
@@ -968,7 +976,7 @@ class DaemonConnectionTest {
             connection.close()
         } finally {
             release.countDown()
-            connectionScope.cancel()
+            connectionScope.coroutineContext.job.cancelAndJoin()
             executor.shutdownNow()
         }
     }
