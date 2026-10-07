@@ -74,8 +74,9 @@ class AuthController(
 
     fun signOut() {
         attempt?.cancel()
+        // Cleared first and synchronously, so a process death after Log out cannot restore the session.
+        vault.clear()
         send(AuthEvent.SignedOut)
-        scope.launch { vault.clear() }
     }
 
     override suspend fun freshCredential(forceRefresh: Boolean): Credential? = refreshLock.withLock {

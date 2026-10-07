@@ -4,6 +4,11 @@ import android.app.Application
 import android.content.Context
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -34,6 +39,14 @@ class CredentialStoreTest {
         val file = File(context.dataDir, "shared_prefs/credential.xml")
         val onDisk = if (file.exists()) file.readText() else ""
         return (raw + onDisk).encodeToByteArray() + Base64.decode(raw, Base64.NO_WRAP)
+    }
+
+    /** What a new process would read: the prefs file as it is on disk, opened under a fresh name so the in-memory copy is skipped. */
+    private fun loadAfterProcessDeath(): Credential? {
+        val dir = File(context.dataDir, "shared_prefs")
+        val name = "reborn-${System.nanoTime()}"
+        File(dir, "credential.xml").takeIf { it.exists() }?.copyTo(File(dir, "$name.xml"))
+        return CredentialStore(context, keys, name).load()
     }
 
     private fun ByteArray.contains(needle: String): Boolean {
@@ -77,6 +90,21 @@ class CredentialStoreTest {
         assertNull(store.load())
         assertNull(CredentialStore(context, keys).load())
         assertTrue(context.getSharedPreferences("credential", Context.MODE_PRIVATE).all.isEmpty())
+    }
+
+    @Test
+    fun logOutIsOnDiskWhenItReturns() {
+        val store = CredentialStore(context, keys)
+        store.save(Credential.ApiKey("test-key-logged-out"))
+        assertEquals(Credential.ApiKey("test-key-logged-out"), loadAfterProcessDeath())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val auth = AuthController(store, WorkOsAuth(OkHttpClient()), validate = {}, scope = scope)
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("test-key-logged-out")), auth.state.value)
+
+        auth.signOut()
+
+        assertNull(loadAfterProcessDeath())
+        scope.cancel()
     }
 
     @Test

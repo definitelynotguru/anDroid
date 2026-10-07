@@ -88,7 +88,7 @@ class CredentialStore(
     }
 
     override fun clear() {
-        prefs.edit { remove(KEY) }
+        prefs.edit(commit = true) { remove(KEY) }
     }
 
     private companion object {

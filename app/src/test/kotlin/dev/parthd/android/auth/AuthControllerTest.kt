@@ -20,6 +20,8 @@ import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 private class MemoryVault(var saved: Credential? = null) : CredentialVault {
+    var onClear: () -> Unit = {}
+
     override fun save(credential: Credential) {
         saved = credential
     }
@@ -27,6 +29,7 @@ private class MemoryVault(var saved: Credential? = null) : CredentialVault {
     override fun load() = saved
 
     override fun clear() {
+        onClear()
         saved = null
     }
 }
@@ -116,13 +119,31 @@ class AuthControllerTest {
 
     @Test
     fun aRevokedRefreshTokenSignsOutWithAMessage() = runBlocking {
-        val vault = MemoryVault(Credential.WorkOs("old-access", "old-refresh", now - 1))
+        val old = Credential.WorkOs("old-access", "old-refresh", now - 1)
+        val vault = MemoryVault(old)
         val auth = controller(vault)
+        val statesAtClear = mutableListOf<AuthState>()
+        vault.onClear = { statesAtClear += auth.state.value }
         enqueue(400, """{"error":"invalid_grant"}""")
 
         assertNull(auth.freshCredential(forceRefresh = false))
         assertEquals(AuthState.Error("Your session expired. Sign in again."), auth.state.value)
         assertNull(vault.saved)
+        assertEquals(listOf<AuthState>(AuthState.SignedIn(old)), statesAtClear)
+    }
+
+    @Test
+    fun logOutClearsTheVaultBeforeShowingSignedOut() {
+        val vault = MemoryVault(Credential.ApiKey("saved-key"))
+        val auth = controller(vault)
+        val statesAtClear = mutableListOf<AuthState>()
+        vault.onClear = { statesAtClear += auth.state.value }
+
+        auth.signOut()
+
+        assertEquals(listOf<AuthState>(AuthState.SignedIn(Credential.ApiKey("saved-key"))), statesAtClear)
+        assertNull(vault.saved)
+        assertEquals(AuthState.SignedOut, auth.state.value)
     }
 }
 
