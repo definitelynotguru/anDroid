@@ -1,0 +1,171 @@
+package dev.parthd.protocol
+
+import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+class FactoryRestTest {
+    private val server = MockWebServer()
+    private lateinit var rest: FactoryRest
+
+    @Before
+    fun setUp() {
+        server.start()
+        rest = FactoryRest("test-key", OkHttpClient(), server.url("/").toString().removeSuffix("/"))
+    }
+
+    @After
+    fun tearDown() {
+        server.close()
+    }
+
+    private fun enqueue(body: String, code: Int = 200) {
+        server.enqueue(MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build())
+    }
+
+    private fun takeRequest(): RecordedRequest =
+        server.takeRequest(10, TimeUnit.SECONDS) ?: throw AssertionError("no request within 10 s")
+
+    private fun RecordedRequest.assertRequest(method: String, path: String) {
+        assertEquals(method, this.method)
+        assertEquals(path, this.target)
+        assertEquals("Bearer test-key", this.headers["Authorization"])
+    }
+
+    @Test
+    fun listComputersParsesAndIgnoresUnknownKeys() = runBlocking {
+        enqueue(
+            """{"computers":[{"id":"c1","name":"aevum","providerType":"e2b","status":"active",
+               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c1/client","remoteUser":"factory-user",
+               |"clonedRepoDirectories":["/home/factory-user/repos/Recall"],"hostId":"h1","createdAt":1784743767081,
+               |"relayAgentUrl":"wss://example","computerIdentity":{"publicKey":"x"}},
+               |{"id":"c2","name":"cachyos","providerType":"byom","status":"active",
+               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c2/client","remoteUser":"parthd"}]}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val computers = rest.listComputers()
+
+        assertEquals(2, computers.size)
+        assertEquals(
+            Computer(
+                id = "c1",
+                name = "aevum",
+                providerType = "e2b",
+                status = "active",
+                relayClientUrl = "wss://relay.factory.ai/v0/computer/c1/client",
+                remoteUser = "factory-user",
+                clonedRepoDirectories = listOf("/home/factory-user/repos/Recall"),
+                hostId = "h1",
+                createdAt = 1784743767081,
+            ),
+            computers[0],
+        )
+        assertEquals(emptyList<String>(), computers[1].clonedRepoDirectories)
+        takeRequest().assertRequest("GET", "/api/v0/computers")
+    }
+
+    @Test
+    fun listSessionsSendsPaginationAndParsesParentField() = runBlocking {
+        enqueue(
+            """{"sessions":[{"sessionId":"s1","parent_session_id":"p1","title":"Explorer: Audit","status":"idle",
+               |"createdAt":1784057668531,"updatedAt":1784058109481,"messageCount":44}],
+               |"pagination":{"nextCursor":"s1","hasMore":true}}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val page = rest.listSessions(limit = 20, cursor = "abc")
+
+        assertEquals("s1", page.sessions.single().sessionId)
+        assertEquals("p1", page.sessions.single().parentSessionId)
+        assertEquals(null, page.sessions.single().computerId)
+        assertEquals(Pagination(nextCursor = "s1", hasMore = true), page.pagination)
+        takeRequest().assertRequest("GET", "/api/v0/sessions?limit=20&cursor=abc")
+    }
+
+    @Test
+    fun getSessionMessagesKeepsMessagesUntyped() = runBlocking {
+        enqueue("""{"messages":[{"role":"assistant","content":[{"type":"text","text":"ok"}],"id":"m1"}],"pagination":{"nextCursor":null,"hasMore":false}}""")
+
+        val page = rest.getSessionMessages("s1")
+
+        assertEquals("assistant", page.messages.single()["role"].toString().trim('"'))
+        takeRequest().assertRequest("GET", "/api/v0/sessions/s1/messages")
+    }
+
+    @Test
+    fun getSessionSendsComputerIdQuery() = runBlocking {
+        enqueue("""{"sessionId":"s1","title":"ok","status":"idle","computerId":"c1","factoryCredits":8205}""")
+
+        val session = rest.getSession("s1", computerId = "c1")
+
+        assertEquals(RestSession(sessionId = "s1", title = "ok", status = "idle", computerId = "c1", factoryCredits = 8205.0), session)
+        takeRequest().assertRequest("GET", "/api/v0/sessions/s1?computerId=c1")
+    }
+
+    @Test
+    fun createSessionPostsComputerAndCwd() = runBlocking {
+        enqueue("""{"sessionId":"s9","title":"","status":"idle","createdAt":1,"updatedAt":1,"computerId":"c1","messageCount":0}""", code = 201)
+
+        val session = rest.createSession(computerId = "c1", cwd = "/repo")
+
+        assertEquals("s9", session.sessionId)
+        val request = takeRequest()
+        request.assertRequest("POST", "/api/v0/sessions")
+        assertEquals("""{"computerId":"c1","cwd":"/repo"}""", request.body!!.utf8())
+    }
+
+    @Test
+    fun sendMessageIncludesComputerIdInBody() = runBlocking {
+        enqueue("""{"messageId":"m9","status":"pending"}""")
+
+        val sent = rest.sendMessage(sessionId = "s1", computerId = "c1", text = "Reply with exactly: ok")
+
+        assertEquals(SentMessage(messageId = "m9", status = "pending"), sent)
+        val request = takeRequest()
+        request.assertRequest("POST", "/api/v0/sessions/s1/messages")
+        assertEquals("""{"computerId":"c1","text":"Reply with exactly: ok"}""", request.body!!.utf8())
+    }
+
+    @Test
+    fun restartAndActivityPostEmptyBodies() = runBlocking {
+        enqueue("""{"wasRestarted":true}""")
+        assertEquals(RestartResult(wasRestarted = true), rest.restartComputer("c1"))
+        takeRequest().assertRequest("POST", "/api/v0/computers/c1/restart")
+
+        enqueue("""{"lastActiveAt":1791380050081}""")
+        assertEquals(ActivityResult(lastActiveAt = 1791380050081), rest.recordActivity("c1"))
+        takeRequest().assertRequest("POST", "/api/v0/computers/c1/activity")
+    }
+
+    @Test
+    fun httpErrorBecomesFactoryRestException() = runBlocking {
+        enqueue("""{"detail":"Failed to connect to computer daemon","status":503}""", code = 503)
+
+        val error = try {
+            rest.createSession(computerId = "c1", cwd = "/tmp")
+            throw AssertionError("expected FactoryRestException")
+        } catch (e: FactoryRestException) {
+            e
+        }
+        assertEquals(503, error.status)
+        assertTrue(error.body.contains("Failed to connect to computer daemon"))
+    }
+
+    @Test
+    fun unknownComputerGivesTypedNulls() = runBlocking {
+        enqueue("""{"sessionId":"s1"}""")
+        val session = rest.getSession("s1")
+        assertNull(session.title)
+        assertNull(session.computerId)
+    }
+}
