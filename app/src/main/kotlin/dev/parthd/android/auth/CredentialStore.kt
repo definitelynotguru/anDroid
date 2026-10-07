@@ -2,6 +2,7 @@ package dev.parthd.android.auth
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
@@ -9,6 +10,8 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.ProviderException
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -65,26 +68,39 @@ class CredentialStore(
         prefs.edit(commit = true) { putString(KEY, Base64.encodeToString(sealed, Base64.NO_WRAP)) }
     }
 
-    /** Null when nothing is saved, or when the key is gone (for example after a restore) and the blob is unreadable. */
+    /**
+     * Null when nothing is saved or the Keystore cannot be used right now. The blob is dropped
+     * only when it can never be read: the key is gone or invalidated (for example after a
+     * restore), or the blob is corrupt.
+     */
     override fun load(): Credential? {
         val stored = prefs.getString(KEY, null) ?: return null
         return try {
             val sealed = Base64.decode(stored, Base64.NO_WRAP)
+            if (sealed.size < IV_BYTES + TAG_BITS / 8) return drop()
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, keys.key(), GCMParameterSpec(TAG_BITS, sealed, 0, IV_BYTES))
             cipher.updateAAD(AAD)
             val plain = cipher.doFinal(sealed, IV_BYTES, sealed.size - IV_BYTES)
             json.decodeFromString(Credential.serializer(), plain.decodeToString())
-        } catch (e: GeneralSecurityException) {
-            clear()
-            null
-        } catch (e: IllegalArgumentException) {
-            clear()
-            null
+        } catch (e: AEADBadTagException) {
+            drop()
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            drop()
         } catch (e: SerializationException) {
-            clear()
+            drop()
+        } catch (e: IllegalArgumentException) {
+            drop()
+        } catch (e: GeneralSecurityException) {
+            null
+        } catch (e: ProviderException) {
             null
         }
+    }
+
+    private fun drop(): Credential? {
+        clear()
+        return null
     }
 
     override fun clear() {
