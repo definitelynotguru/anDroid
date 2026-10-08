@@ -25,6 +25,7 @@ import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import java.util.Base64
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -295,6 +296,107 @@ class AuthControllerTest {
         }
         assertEquals("grant_type=refresh_token&refresh_token=old-refresh&client_id=client_01HNM792M5G5G1A2THWPXKFMXB", take().body!!.utf8())
         assertEquals("/user_management/authenticate", take().target)
+    }
+
+    private suspend fun joinAttempts() = withTimeout(10_000) { scope.coroutineContext[Job]!!.children.toList().forEach { it.join() } }
+
+    @Test
+    fun startingAnotherSignInWhileOneIsCheckingDoesNothing() = runBlocking {
+        val vault = MemoryVault()
+        val validating = CompletableDeferred<Unit>()
+        val finishValidation = CompletableDeferred<Unit>()
+        val validated = Collections.synchronizedList(mutableListOf<Credential>())
+        val auth = controller(vault, validate = {
+            validated += it
+            validating.complete(Unit)
+            finishValidation.await()
+        })
+
+        auth.signInWithApiKey("first-key")
+        withTimeout(10_000) { validating.await() }
+        auth.signInWithApiKey("second-key")
+        auth.signInWithFactory()
+        assertEquals(AuthState.SigningIn, auth.state.value)
+        assertNull(vault.saved)
+        finishValidation.complete(Unit)
+
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("first-key")), auth.settle())
+        joinAttempts()
+        assertEquals(Credential.ApiKey("first-key"), vault.saved)
+        assertEquals(listOf<Credential>(Credential.ApiKey("first-key")), validated)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun startingAnotherSignInWhileTheCodeIsShowingDoesNothing() = runBlocking {
+        val vault = MemoryVault()
+        val sleeping = CompletableDeferred<Unit>()
+        val resumePolling = CompletableDeferred<Unit>()
+        val validated = Collections.synchronizedList(mutableListOf<Credential>())
+        val auth = controller(
+            vault,
+            sleep = {
+                sleeping.complete(Unit)
+                resumePolling.await()
+            },
+            validate = { validated += it },
+        )
+        val scoped = jwt("""{"org_id":"org_A","exp":1790003600}""")
+        enqueue(200, deviceAuthorization)
+        enqueue(400, """{"error":"authorization_pending"}""")
+        enqueue(200, """{"access_token":"$scoped","refresh_token":"refresh-scoped"}""")
+
+        auth.signInWithFactory()
+        withTimeout(10_000) { sleeping.await() }
+        val code = AuthState.DeviceCode("MZLW-FPLC", "https://auth.factory.ai/device?user_code=MZLW-FPLC", 1_790_000_300_000, 5)
+        assertEquals(code, auth.state.value)
+        auth.signInWithApiKey("other-key")
+        auth.signInWithFactory()
+        assertEquals(code, auth.state.value)
+        assertNull(vault.saved)
+        assertEquals(2, server.requestCount)
+        resumePolling.complete(Unit)
+
+        val expected = Credential.WorkOs(scoped, "refresh-scoped", 1_790_003_600_000)
+        assertEquals(AuthState.SignedIn(expected), auth.settle())
+        joinAttempts()
+        assertEquals(expected, vault.saved)
+        assertEquals(listOf<Credential>(expected), validated)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun forcingARefreshRenewsATokenThatIsStillGood() = runBlocking {
+        val cached = Credential.WorkOs("old-access", "old-refresh", now + 600_000)
+        val vault = MemoryVault(cached)
+        val auth = controller(vault)
+        val next = jwt("""{"exp":1790007200}""")
+
+        assertEquals(cached, auth.freshCredential(forceRefresh = false))
+        assertEquals(0, server.requestCount)
+
+        enqueue(200, """{"access_token":"$next","refresh_token":"new-refresh"}""")
+        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000)
+        assertEquals(expected, auth.freshCredential(forceRefresh = true))
+        assertEquals(expected, vault.saved)
+        assertEquals(AuthState.SignedIn(expected), auth.state.value)
+        assertEquals("grant_type=refresh_token&refresh_token=old-refresh&client_id=client_01HNM792M5G5G1A2THWPXKFMXB", take().body!!.utf8())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun aFailedDeviceCodeRequestShowsAnErrorAndDoesNotPoll() = runBlocking {
+        val vault = MemoryVault()
+        val auth = controller(vault)
+        enqueue(500, """{"error":"server_error"}""")
+
+        auth.signInWithFactory()
+
+        assertEquals(AuthState.Error("Factory sign-in is unavailable right now (HTTP 500)."), auth.settle())
+        joinAttempts()
+        assertNull(vault.saved)
+        assertEquals("/user_management/authorize/device", take().target)
+        assertEquals(1, server.requestCount)
     }
 
     /** Answers every request with [code] and [body], but holds each one until [release]. */
