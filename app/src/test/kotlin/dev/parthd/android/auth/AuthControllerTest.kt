@@ -9,6 +9,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -24,6 +25,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -325,6 +327,42 @@ class AuthControllerTest {
         assertEquals(Credential.ApiKey("first-key"), vault.saved)
         assertEquals(listOf<Credential>(Credential.ApiKey("first-key")), validated)
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun aCancelledSignInThatFailsLateLeavesTheNextOneAlone() = runBlocking {
+        val vault = MemoryVault()
+        val firstValidating = CompletableDeferred<Unit>()
+        val failFirst = CompletableDeferred<Unit>()
+        val firstFailed = CompletableDeferred<Unit>()
+        val finishSecond = CompletableDeferred<Unit>()
+        val auth = controller(vault, validate = { credential ->
+            if (credential == Credential.ApiKey("first-key")) {
+                // A response body already being read fails with IOException, not CancellationException.
+                withContext(NonCancellable) {
+                    firstValidating.complete(Unit)
+                    failFirst.await()
+                }
+                firstFailed.complete(Unit)
+                throw IOException("canceled")
+            }
+            finishSecond.await()
+        })
+
+        auth.signInWithApiKey("first-key")
+        withTimeout(10_000) { firstValidating.await() }
+        auth.cancel()
+        auth.signInWithApiKey("second-key")
+        assertEquals(AuthState.SigningIn, auth.state.value)
+        failFirst.complete(Unit)
+        withTimeout(10_000) { firstFailed.await() }
+        delay(200)
+        assertEquals(AuthState.SigningIn, auth.state.value)
+        finishSecond.complete(Unit)
+
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("second-key")), auth.settle())
+        joinAttempts()
+        assertEquals(Credential.ApiKey("second-key"), vault.saved)
     }
 
     @Test
