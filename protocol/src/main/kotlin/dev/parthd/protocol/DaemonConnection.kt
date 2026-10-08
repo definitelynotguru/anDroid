@@ -219,7 +219,7 @@ class DaemonConnection(
                 is Frame.RelayAuthError -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthRejected(frame.message))
                 is Frame.Response -> frame.id?.let { pending[it]?.complete(frame) }
                 is Frame.Notification -> handleNotification(frame, text.length)
-                is Frame.Request -> handleServerRequest(frame, text.length)
+                is Frame.Request -> handleServerRequest(gen, frame, text.length)
             }
         }
     }
@@ -232,13 +232,13 @@ class DaemonConnection(
         SessionEvent.fromNotification(frame)?.let { publish(it, characters) }
     }
 
-    private fun handleServerRequest(frame: Frame.Request, characters: Int) {
+    private fun handleServerRequest(gen: Int, frame: Frame.Request, characters: Int) {
         val params = JsonObject(frame.params.orEmpty() + ("requestId" to JsonPrimitive(frame.id)))
         when (frame.method) {
             ServerMethods.REQUEST_PERMISSION -> {
                 val request = decodeOrNull(PermissionRequest.serializer(), params) ?: return replyError(frame.id, "bad permission request")
                 if (!publish(request, characters)) return
-                reply(frame.id) {
+                reply(gen, frame.id) {
                     val answer = handlers.onPermission(request)
                     val response = PermissionResponse(request.sessionId, answer.selectedOption, answer.comment, answer.editedSpecContent)
                     FrameCodec.json.encodeToJsonElement(PermissionResponse.serializer(), response)
@@ -247,7 +247,7 @@ class DaemonConnection(
             ServerMethods.ASK_USER -> {
                 val request = decodeOrNull(AskUserRequest.serializer(), params) ?: return replyError(frame.id, "bad ask_user request")
                 if (!publish(request, characters)) return
-                reply(frame.id) {
+                reply(gen, frame.id) {
                     val answer = handlers.onAskUser(request)
                     val response = AskUserResponse(request.sessionId, answer.cancelled, answer.answers)
                     FrameCodec.json.encodeToJsonElement(AskUserResponse.serializer(), response)
@@ -268,8 +268,9 @@ class DaemonConnection(
         return false
     }
 
-    // Handlers can wait on the user for minutes, so each answer runs on its own coroutine.
-    private fun reply(id: String, answer: suspend () -> JsonElement) = scope.launch {
+    // Handlers can wait on the user for minutes, so each answer runs on its own coroutine. A request
+    // id belongs to the socket it arrived on, so an answer that outlives that socket is dropped.
+    private fun reply(gen: Int, id: String, answer: suspend () -> JsonElement) = scope.launch {
         val response = try {
             Frame.Response(id, answer(), null)
         } catch (e: CancellationException) {
@@ -277,7 +278,8 @@ class DaemonConnection(
         } catch (e: Exception) {
             Frame.Response(id, null, RpcError(DaemonError.INTERNAL_ERROR, e.message ?: e.javaClass.simpleName))
         }
-        send(FrameCodec.encode(response))
+        val text = FrameCodec.encode(response)
+        synchronized(lock) { if (gen == generation) send(text) }
     }
 
     private fun replyError(id: String, message: String) {

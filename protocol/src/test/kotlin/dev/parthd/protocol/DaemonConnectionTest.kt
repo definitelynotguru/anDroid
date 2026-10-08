@@ -521,6 +521,99 @@ class DaemonConnectionTest {
     }
 
     @Test
+    fun callDuringBackoffTimesOutWithoutSendingARequest() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, backoff = BackoffPolicy(baseMillis = 60_000, capMillis = 60_000))
+        authenticate(connection, socket)
+        socket.close(1011, "restart")
+        withTimeout(10_000) { connection.state.first { it is ConnectionState.Backoff } }
+        try {
+            connection.call(DaemonMethods.GetDefaultSettings, NoParams, timeout = 100.milliseconds)
+            throw AssertionError("expected CallTimeoutException")
+        } catch (_: CallTimeoutException) {
+            assertTrue(connection.state.value is ConnectionState.Backoff)
+            assertEquals(0, pendingCount(connection))
+            assertEquals(0, socket.received.size)
+        }
+        connection.close()
+    }
+
+    @Test
+    fun responsesWithoutAMatchingIdLeaveThePendingCallWaiting() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val result = scope.async {
+            connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams(cwd = "/repo", branch = "main"))
+        }
+        val request = socket.take()
+        socket.sendText("""{"type":"response","id":null,"result":{"status":"tracked","ahead":1,"behind":1}}""")
+        socket.sendText("""{"type":"response","result":{"status":"tracked","ahead":2,"behind":2}}""")
+        socket.send(divergenceResponse("not-a-pending-id", ahead = 3, behind = 3))
+        delay(200)
+        assertEquals(false, result.isCompleted)
+        socket.send(divergenceResponse(request["id"]!!.jsonPrimitive.content, ahead = 7, behind = 3))
+        assertEquals(BranchDivergence("tracked", ahead = 7, behind = 3), withTimeout(10_000) { result.await() })
+        assertEquals(0, pendingCount(connection))
+        connection.close()
+    }
+
+    @Test
+    fun aPermissionAnsweredAfterAReconnectIsNotSentOnTheNewSocket() = runBlocking {
+        val asked = CompletableDeferred<Unit>()
+        val answered = CompletableDeferred<Unit>()
+        val waitingHandlers = object : ServerRequestHandlers {
+            override suspend fun onPermission(request: PermissionRequest): PermissionAnswer {
+                asked.complete(Unit)
+                answered.await()
+                return PermissionAnswer(selectedOption = "proceed_once")
+            }
+
+            override suspend fun onAskUser(request: AskUserRequest) = handlers.onAskUser(request)
+        }
+        val first = ServerSocket()
+        server.start()
+        upgrade(first)
+        val url = server.url("/").toString().replace("http", "ws")
+        val connection = DaemonConnection(
+            endpoint = Endpoint.Direct(url),
+            apiKey = "test-key",
+            client = OkHttpClient(),
+            handlers = waitingHandlers,
+            scope = scope,
+            backoff = BackoffPolicy(baseMillis = 50, capMillis = 50),
+        )
+        connection.connect()
+        authenticate(connection, first)
+        first.send(buildJsonObject {
+            put("type", "request")
+            put("id", "permission-old-socket")
+            put("method", "daemon.request_permission")
+            put("params", buildJsonObject {
+                put("sessionId", "s-1")
+                put("options", kotlinx.serialization.json.JsonArray(emptyList()))
+            })
+        })
+        withTimeout(10_000) { asked.await() }
+
+        val second = ServerSocket()
+        upgrade(second)
+        first.close(1011, "restart")
+        authenticate(connection, second)
+        answered.complete(Unit)
+        delay(300)
+
+        val result = scope.async {
+            connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams(cwd = "/repo", branch = "main"))
+        }
+        val next = second.take()
+        assertEquals(DaemonMethods.GetGitBranchDivergence.name, next["method"]?.jsonPrimitive?.content)
+        second.send(divergenceResponse(next["id"]!!.jsonPrimitive.content, ahead = 1, behind = 2))
+        assertEquals(BranchDivergence("tracked", ahead = 1, behind = 2), withTimeout(10_000) { result.await() })
+        connection.close()
+    }
+
+    @Test
     fun closeCancelsAuthenticateInsteadOfLeavingAHandshakeChild() = runBlocking {
         val socket = ServerSocket()
         val connection = connect(Endpoint.Direct(""), socket)
