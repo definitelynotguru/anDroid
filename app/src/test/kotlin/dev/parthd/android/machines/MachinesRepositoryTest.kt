@@ -285,10 +285,12 @@ class MachinesRepositoryTest {
 
         repository.setSignedIn(true)
         repository.setForeground(true)
+        // Polled: the second rejection can leave the list equal to the first one, so it may not emit again.
         withTimeout(15_000) {
-            repository.machines.first { list ->
-                list.singleOrNull()?.status == MachineStatus.AuthRejected &&
-                    repository.endpointOf(CACHYOS) == Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "new-access")
+            while (repository.machines.value.singleOrNull()?.status != MachineStatus.AuthRejected ||
+                repository.endpointOf(CACHYOS) != Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "new-access")
+            ) {
+                delay(10)
             }
         }
         assertNull(withTimeoutOrNull(1_000) { secondRefresh.await() })
