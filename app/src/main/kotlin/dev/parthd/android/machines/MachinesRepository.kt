@@ -194,10 +194,10 @@ class MachinesRepository(
     private fun currentMachine(id: String): Machine? = mergeMachines(computers.value, prefs.value).firstOrNull { it.id == id }
 
     /*
-     * open, attach, and showNotice are the only effects a session's work has. Each first checks
-     * that its caller's session is still running: Kotlin still delivers a failure or a timeout
-     * that was already on its way when the session was cancelled, and the caller may catch it and
-     * carry on.
+     * Cancelling a session stops a call that would have succeeded, but a failure or a timeout that
+     * was already on its way still reaches the caller, which may catch it and carry on. open,
+     * attach, and showNotice are where such a caller acts, so each first checks that its session
+     * is still running.
      */
 
     private suspend fun showNotice(text: String) {
