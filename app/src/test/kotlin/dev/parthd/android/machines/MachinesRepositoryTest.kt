@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
@@ -295,10 +296,15 @@ class MachinesRepositoryTest {
 
         val address = "ws://127.0.0.1:${server.port}"
         repository.savePrefs(CACHYOS, MachinePrefs(ConnectionMode.DIRECT, address))
+        // Polled, not collected: the list shows DIRECT with the old relay link still Online before the new link opens,
+        // and when the new link reaches Online the list can equal that earlier value and never emit again.
         withTimeout(15_000) {
-            repository.machines.first { list ->
-                list.any { it.machine.id == CACHYOS && it.machine.mode == ConnectionMode.DIRECT && it.status == MachineStatus.Online } &&
+            while (true) {
+                val cachyos = repository.machines.value.single { it.machine.id == CACHYOS }
+                if (cachyos.machine.mode == ConnectionMode.DIRECT && cachyos.status == MachineStatus.Online &&
                     directs.singleOrNull()?.received?.isNotEmpty() == true
+                ) break
+                delay(10)
             }
         }
 
