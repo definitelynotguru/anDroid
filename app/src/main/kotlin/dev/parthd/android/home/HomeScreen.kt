@@ -26,6 +26,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
+import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
@@ -44,6 +45,12 @@ fun HomeScreen(
     onMachine: (String) -> Unit,
     onWake: (String) -> Unit,
     onRetry: () -> Unit,
+    exportState: ExportState,
+    exportOpenUnhandled: Boolean,
+    onExport: () -> Unit,
+    onShareExport: (ExportState.Done) -> Unit,
+    onOpenExport: (ExportState.Done) -> Unit,
+    onDismissExport: () -> Unit,
     onLogOut: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
@@ -63,7 +70,43 @@ fun HomeScreen(
                 modifier = Modifier.weight(1f),
                 style = FactoryTheme.type.title.copy(color = colors.textPrimary),
             )
+            if (exportState == ExportState.Running) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spinner()
+                    FactoryButton(stringResource(R.string.exporting), onExport, style = ButtonStyle.Text, enabled = false)
+                }
+            } else {
+                FactoryButton(stringResource(R.string.export_logs), onExport, style = ButtonStyle.Text)
+            }
             FactoryButton(stringResource(R.string.home_log_out), onLogOut, style = ButtonStyle.Text)
+        }
+        when (val export = exportState) {
+            is ExportState.Done -> Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(
+                    text = stringResource(if (exportOpenUnhandled) R.string.export_no_handler else R.string.export_saved, export.displayName),
+                    modifier = Modifier.weight(1f),
+                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                )
+                FactoryButton(stringResource(R.string.share), { onShareExport(export) }, style = ButtonStyle.Text)
+                FactoryButton(stringResource(R.string.open), { onOpenExport(export) }, style = ButtonStyle.Text)
+                FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
+            }
+            is ExportState.Failed -> Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(
+                    text = stringResource(R.string.export_failed, export.message),
+                    modifier = Modifier.weight(1f),
+                    style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                )
+                FactoryButton(stringResource(R.string.retry), onExport, style = ButtonStyle.Text)
+                FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
+            }
+            else -> {}
         }
         SectionLabel(stringResource(R.string.home_machines), Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp))
         if (notice != null) {

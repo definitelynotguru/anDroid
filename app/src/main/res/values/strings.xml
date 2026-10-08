@@ -27,6 +27,15 @@
     <string name="home_machines_empty" tools:ignore="TypographyDashes">No machines yet. Run droid daemon --remote-access on a computer, or turn on Remote Access in the Factory App.</string>
     <string name="retry">Retry</string>
 
+    <string name="export_logs">Export logs</string>
+    <string name="exporting">Exporting logs</string>
+    <string name="export_saved">Saved to Download/anDroid/%1$s</string>
+    <string name="share">Share</string>
+    <string name="open">Open</string>
+    <string name="export_failed">Could not export logs. %1$s</string>
+    <string name="export_no_handler">Saved to Download/anDroid/%1$s. Open it in your Files app.</string>
+    <string name="export_dismiss">Dismiss</string>
+
     <string name="machine_kind_byom">Local</string>
     <string name="machine_kind_managed">Droid Computer</string>
     <string name="machine_status_online">Connected</string>
