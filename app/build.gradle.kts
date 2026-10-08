@@ -30,6 +30,10 @@ android {
     }
 
     sourceSets.getByName("test").resources.directories += "src/main/res"
+    val manifestPath = file("src/main/AndroidManifest.xml").absolutePath
+    testOptions {
+        unitTests.all { it.systemProperty("app.manifest", manifestPath) }
+    }
 
     lint {
         warningsAsErrors = true
