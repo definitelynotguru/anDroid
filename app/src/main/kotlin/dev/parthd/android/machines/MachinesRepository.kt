@@ -22,7 +22,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -181,7 +183,7 @@ class MachinesRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _notice.value = "Could not load machines. ${describe(e)}"
+            showNotice("Could not load machines. ${describe(e)}")
         }
         val current = mergeMachines(computers.value, prefs.value)
         val ids = current.map { it.id }.toSet()
@@ -191,7 +193,20 @@ class MachinesRepository(
 
     private fun currentMachine(id: String): Machine? = mergeMachines(computers.value, prefs.value).firstOrNull { it.id == id }
 
-    private fun open(machine: Machine, afterRefresh: Boolean = false) {
+    /*
+     * open, attach, and showNotice are the only effects a session's work has. Each first checks
+     * that its caller's session is still running: Kotlin still delivers a failure or a timeout
+     * that was already on its way when the session was cancelled, and the caller may catch it and
+     * carry on.
+     */
+
+    private suspend fun showNotice(text: String) {
+        currentCoroutineContext().ensureActive()
+        _notice.value = text
+    }
+
+    private suspend fun open(machine: Machine, afterRefresh: Boolean = false) {
+        currentCoroutineContext().ensureActive()
         val session = session ?: return
         dispose(machine.id)
         jobs[machine.id] = session.launch { establish(machine, afterRefresh) }
@@ -212,7 +227,8 @@ class MachinesRepository(
         return connection
     }
 
-    private fun attach(id: String, endpoint: Endpoint, credential: Credential): DaemonConnection {
+    private suspend fun attach(id: String, endpoint: Endpoint, credential: Credential): DaemonConnection {
+        currentCoroutineContext().ensureActive()
         disposeLink(id)
         // The connection's reader loop lives as long as this scope, so it must be cancelled on dispose.
         val linkScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -252,7 +268,7 @@ class MachinesRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            _notice.value = "Could not wake ${machine.name}. ${describe(e)}"
+            showNotice("Could not wake ${machine.name}. ${describe(e)}")
             establish(machine)
             return
         }

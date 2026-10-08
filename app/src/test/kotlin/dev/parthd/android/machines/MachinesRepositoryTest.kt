@@ -4,6 +4,7 @@ import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
@@ -31,12 +33,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
@@ -397,5 +401,41 @@ class MachinesRepositoryTest {
         repoScope.launch {}.join()
         assertNull(repository.endpointOf(CACHYOS))
         assertEquals(1, relays.size)
+    }
+
+    @Test
+    fun aFailureAlreadyOnItsWayWhenTheSessionEndsOpensNothing() = runBlocking {
+        cachyosOnly = true
+        val calls = AtomicInteger()
+        val parked = CompletableDeferred<CancellableContinuation<Unit>>()
+        val repository = repository(MemoryPrefs(), CredentialSource {
+            // The second call is the connect. Like AuthController after a failed refresh, it swallows the error.
+            if (calls.incrementAndGet() == 2) {
+                try {
+                    suspendCancellableCoroutine<Unit> { parked.complete(it) }
+                } catch (_: IOException) {
+                }
+            }
+            Credential.ApiKey("test-key")
+        })
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        val connect = withTimeout(5_000) { parked.await() }
+        val holding = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        repoScope.launch {
+            holding.countDown()
+            release.await()
+        }
+        assertEquals(true, holding.await(5, TimeUnit.SECONDS))
+        repository.setForeground(false)
+        connect.resumeWithException(IOException("refresh failed"))
+        release.countDown()
+
+        delay(1_000)
+        repoScope.launch {}.join()
+        assertNull(repository.endpointOf(CACHYOS))
+        assertEquals(0, relays.size)
     }
 }
