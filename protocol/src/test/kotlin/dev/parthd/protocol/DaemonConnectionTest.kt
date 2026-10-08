@@ -109,6 +109,7 @@ class DaemonConnectionTest {
         socket: ServerSocket,
         scope: CoroutineScope = this.scope,
         backoff: BackoffPolicy = BackoffPolicy(),
+        credential: DaemonCredential = DaemonCredential.ApiKey("test-key"),
         maxQueuedCharacters: Int = DaemonConnection.DEFAULT_MAX_QUEUED_CHARACTERS,
         onFrame: ((FrameDirection, String) -> Unit)? = null,
     ): DaemonConnection {
@@ -120,7 +121,7 @@ class DaemonConnectionTest {
                 is Endpoint.Relay -> Endpoint.Relay(url, endpoint.token)
                 is Endpoint.Direct -> Endpoint.Direct(url)
             },
-            apiKey = "test-key",
+            credential = credential,
             client = OkHttpClient(),
             handlers = handlers,
             scope = scope,
@@ -225,6 +226,17 @@ class DaemonConnectionTest {
 
         connection.close()
         assertEquals(ConnectionState.Idle, connection.state.value)
+        connection.close()
+    }
+
+    @Test
+    fun accessTokenAuthenticatesWithTokenNotApiKey() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, credential = DaemonCredential.AccessToken("workos-access-token"))
+
+        val params = socket.take()["params"]!!.jsonObject
+        assertEquals("workos-access-token", params["token"]?.jsonPrimitive?.content)
+        assertEquals(null, params["apiKey"])
         connection.close()
     }
 
@@ -580,7 +592,7 @@ class DaemonConnectionTest {
         val url = server.url("/").toString().replace("http", "ws")
         val connection = DaemonConnection(
             endpoint = Endpoint.Direct(url),
-            apiKey = "test-key",
+            credential = DaemonCredential.ApiKey("test-key"),
             client = OkHttpClient(),
             handlers = waitingHandlers,
             scope = scope,
@@ -709,7 +721,7 @@ class DaemonConnectionTest {
         upgrade(socket)
         val connection = DaemonConnection(
             endpoint = Endpoint.Direct(server.url("/").toString().replace("http", "ws")),
-            apiKey = "test-key",
+            credential = DaemonCredential.ApiKey("test-key"),
             client = OkHttpClient(),
             handlers = waitingHandlers,
             scope = scope,
@@ -1158,7 +1170,7 @@ class DaemonConnectionTest {
             val second = ServerSocket()
             upgrade(second)
             val url = server.url("/").toString().replace("http", "ws")
-            val busy = DaemonConnection(Endpoint.Direct(url), "test-key", OkHttpClient(), handlers, connectionScope)
+            val busy = DaemonConnection(Endpoint.Direct(url), DaemonCredential.ApiKey("test-key"), OkHttpClient(), handlers, connectionScope)
             busy.connect()
             authenticate(busy, second)
             val received = CountDownLatch(2_000)

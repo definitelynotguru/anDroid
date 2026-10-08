@@ -98,6 +98,16 @@ class FactoryRestTest {
     }
 
     @Test
+    fun provisioningComputerWithoutStatusOrRelayUrlStillDecodes() = runBlocking {
+        enqueue("""{"computers":[{"id":"c3","name":"fresh","providerType":"e2b"}]}""")
+
+        val computer = rest.listComputers().single()
+
+        assertNull(computer.status)
+        assertEquals("wss://relay.factory.ai/v0/computer/c3/client", computer.relayUrl)
+    }
+
+    @Test
     fun listSessionsSendsPaginationAndParsesParentField() = runBlocking {
         enqueue(
             """{"sessions":[{"sessionId":"s1","parent_session_id":"p1","title":"Explorer: Audit","status":"idle",

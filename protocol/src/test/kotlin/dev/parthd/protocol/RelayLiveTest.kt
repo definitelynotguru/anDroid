@@ -44,7 +44,7 @@ class RelayLiveTest {
 
         val connection = DaemonConnection(
             endpoint = Endpoint.Relay("wss://relay.factory.ai/v0/computer/$computerId/client", token = apiKey!!),
-            apiKey = apiKey,
+            credential = DaemonCredential.ApiKey(apiKey),
             client = OkHttpClient(),
             handlers = handlers,
             scope = scope,

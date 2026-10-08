@@ -47,7 +47,7 @@ class CallTimeoutException(method: String, timeout: Duration) : IOException("$me
  */
 class DaemonConnection(
     private val endpoint: Endpoint,
-    private val apiKey: String,
+    private val credential: DaemonCredential,
     private val client: OkHttpClient,
     private val handlers: ServerRequestHandlers,
     private val scope: CoroutineScope,
@@ -167,7 +167,11 @@ class DaemonConnection(
                 val gen = generation
                 val id = UUID.randomUUID().toString()
                 authenticateId = id
-                val params = AuthenticateParams(apiKey = apiKey, connectionId = UUID.randomUUID().toString())
+                val connectionId = UUID.randomUUID().toString()
+                val params = when (credential) {
+                    is DaemonCredential.ApiKey -> AuthenticateParams(apiKey = credential.key, connectionId = connectionId)
+                    is DaemonCredential.AccessToken -> AuthenticateParams(token = credential.token, connectionId = connectionId)
+                }
                 val encoded = FrameCodec.json.encodeToJsonElement(DaemonMethods.Authenticate.params, params).jsonObject
                 send(FrameCodec.encode(Frame.Request(id, DaemonMethods.Authenticate.name, encoded)))
                 handshakeJob = scope.launch {

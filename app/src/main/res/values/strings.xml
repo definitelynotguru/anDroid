@@ -1,6 +1,57 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<!-- Strings with CLI flags keep their two dashes, so TypographyDashes is ignored on them. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">anDroid</string>
     <string name="home_empty_title">No sessions yet</string>
     <string name="home_empty_body">Start a session and it will show up here.</string>
+
+    <string name="signin_tagline">Drive Droid on your own machines and Droid Computers.</string>
+    <string name="signin_with_factory">Sign in with Factory</string>
+    <string name="signin_use_api_key">Use an API key</string>
+    <string name="signin_working">Signing in</string>
+    <string name="signin_code_label">Your code</string>
+    <string name="signin_code_body">Check that the browser shows this code, then approve the sign-in.</string>
+    <string name="signin_waiting">Waiting for approval</string>
+    <string name="signin_expires_in">Expires in %1$s</string>
+    <string name="signin_open_browser">Open browser</string>
+    <string name="signin_no_browser">No browser is installed. Open %1$s on another device.</string>
+    <string name="cancel">Cancel</string>
+    <string name="back">Back</string>
+    <string name="api_key_label">API key</string>
+    <string name="api_key_hint">Create one in Factory under Settings, API Keys.</string>
+    <string name="api_key_continue">Continue</string>
+
+    <string name="home_log_out">Log out</string>
+    <string name="home_machines">Machines</string>
+    <string name="home_machines_loading">Loading machines</string>
+    <string name="home_machines_empty" tools:ignore="TypographyDashes">No machines yet. Run droid daemon --remote-access on a computer, or turn on Remote Access in the Factory App.</string>
+    <string name="retry">Retry</string>
+
+    <string name="machine_kind_byom">Local</string>
+    <string name="machine_kind_managed">Droid Computer</string>
+    <string name="machine_status_online">Connected</string>
+    <string name="machine_status_connecting">Connecting</string>
+    <string name="machine_status_offline">Disconnected</string>
+    <string name="machine_status_paused">Paused</string>
+    <string name="machine_status_auth_rejected">Authentication failed</string>
+    <string name="machine_wake">Wake</string>
+    <!-- Desktop's exact copy, three dots included. -->
+    <string name="machine_waking" tools:ignore="TypographyEllipsis">Starting computer...</string>
+
+    <string name="machine_connection">Connection</string>
+    <string name="machine_mode_relay">Relay</string>
+    <string name="machine_mode_direct">Direct</string>
+    <string name="machine_mode_auto">Auto</string>
+    <string name="machine_mode_relay_body">Connects through the Factory relay. Works from anywhere.</string>
+    <string name="machine_mode_direct_body" tools:ignore="TypographyDashes">Connects straight to a daemon you started with droid daemon --host and --port.</string>
+    <string name="machine_mode_auto_body">Tries the direct address first. Falls back to the relay after 3 seconds.</string>
+    <string name="machine_address">Direct address</string>
+    <string name="machine_address_invalid">Enter an address like ws://192.168.1.20:47125.</string>
+    <string name="machine_plain_ws_warning">Direct connections use plain ws://. Your API key or sign-in token crosses the network unencrypted. Use a private network such as Tailscale.</string>
+    <string name="machine_using_relay">Using the relay</string>
+    <string name="machine_using_direct">Using %1$s</string>
+    <string name="machine_auth_rejected_body">Relay authentication failed. Please sign in again.</string>
+    <string name="machine_paused_body">Computer is offline or hibernating.</string>
+    <string name="machine_offline_body">Could not reach the daemon. It may still be starting.</string>
+    <string name="save">Save</string>
 </resources>

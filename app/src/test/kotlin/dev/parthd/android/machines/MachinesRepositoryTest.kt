@@ -1,0 +1,443 @@
+package dev.parthd.android.machines
+
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialSource
+import dev.parthd.protocol.Endpoint
+import dev.parthd.protocol.FrameCodec
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+import java.net.ServerSocket
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resumeWithException
+import kotlin.time.Duration.Companion.milliseconds
+
+private const val AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
+private const val CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
+
+private class MemoryPrefs(private val map: MutableMap<String, MachinePrefs> = mutableMapOf()) : MachinePrefsStorage {
+    override fun load(): Map<String, MachinePrefs> = map.toMap()
+
+    override fun save(machineId: String, prefs: MachinePrefs) {
+        map[machineId] = prefs
+    }
+}
+
+/** Plays the relay and the daemon behind it: answers `relay.authenticate`, then `daemon.authenticate`. */
+private class FakeRelay(private val closeWith4000: Boolean, private val rejectToken: Boolean = false) : WebSocketListener() {
+    val received = ConcurrentLinkedQueue<String>()
+
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        received += text
+        val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
+        when (frame["method"]?.jsonPrimitive?.content) {
+            "relay.authenticate" -> if (closeWith4000) {
+                webSocket.close(4000, "computer not connected")
+            } else if (rejectToken) {
+                webSocket.send("""{"type":"relay.auth_error","message":"token rejected"}""")
+            } else {
+                webSocket.send("""{"type":"relay.auth_ok","clientId":"client-1"}""")
+            }
+            "daemon.authenticate" -> webSocket.send(
+                """{"jsonrpc":"2.0","type":"response","id":"${frame["id"]!!.jsonPrimitive.content}","result":{"userId":"user_1","orgId":"org_1"}}""",
+            )
+        }
+    }
+
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        webSocket.close(code, null)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MachinesRepositoryTest {
+    private val server = MockWebServer()
+    private val blackhole = ServerSocket(0)
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+    private val relays = ConcurrentLinkedQueue<FakeRelay>()
+    private val directs = ConcurrentLinkedQueue<FakeRelay>()
+    private val aevumAttempts = AtomicInteger()
+    private val restarts = AtomicInteger()
+
+    @Volatile private var restartCode = 200
+    @Volatile private var computersCode = 200
+    @Volatile private var rejectToken = false
+    @Volatile private var cachyosOnly = false
+
+    /** Holds the machine list for this bearer until the latch opens; every other bearer gets an empty list. */
+    @Volatile private var heldFor: Pair<String, CountDownLatch>? = null
+    private val heldRequestArrived = CountDownLatch(1)
+    private val loads = AtomicInteger()
+    private lateinit var base: String
+    private var repository: MachinesRepository? = null
+
+    @Before
+    fun setUp() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (val target = request.target) {
+                "/api/v0/computers" -> {
+                    loads.incrementAndGet()
+                    val held = heldFor
+                    when {
+                        held == null -> if (computersCode == 200) json(computers()) else MockResponse.Builder().code(computersCode).body("unavailable").build()
+                        request.headers["Authorization"] == "Bearer ${held.first}" -> {
+                            heldRequestArrived.countDown()
+                            held.second.await(15, TimeUnit.SECONDS)
+                            json(computers())
+                        }
+                        else -> json("""{"computers":[]}""")
+                    }
+                }
+                "/api/v0/computers/$AEVUM/restart" -> {
+                    restarts.incrementAndGet()
+                    if (restartCode == 200) json("""{"wasRestarted":true}""") else MockResponse.Builder().code(restartCode).body("unavailable").build()
+                }
+                else -> {
+                    // aevum starts paused: its first relay attempt closes with 4000.
+                    val paused = target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() == 0
+                    val relay = FakeRelay(closeWith4000 = paused, rejectToken = rejectToken).also {
+                        if (target == "/relay/$CACHYOS") relays += it
+                        if (target == "/") directs += it
+                    }
+                    MockResponse.Builder().webSocketUpgrade(relay).build()
+                }
+            }
+        }
+        server.start()
+        base = server.url("/").toString().removeSuffix("/")
+    }
+
+    @After
+    fun tearDown() {
+        heldFor?.second?.countDown()
+        repository?.let { repo ->
+            repo.setSignedIn(false)
+            runBlocking { withTimeout(5_000) { repo.machines.first { it.isEmpty() } } }
+        }
+        repoScope.cancel()
+        server.close()
+        blackhole.close()
+    }
+
+    private fun json(body: String) = MockResponse.Builder().body(body).addHeader("Content-Type", "application/json").build()
+
+    private fun computers(): String {
+        val ws = base.replace("http", "ws")
+        if (cachyosOnly) {
+            return """{"computers":[{"id":"$CACHYOS","name":"cachyos","providerType":"byom","status":"active","relayClientUrl":"$ws/relay/$CACHYOS","remoteUser":"parthd"}]}"""
+        }
+        return """{"computers":[
+            |{"id":"$AEVUM","name":"aevum","providerType":"e2b","status":"active","relayClientUrl":"$ws/relay/$AEVUM","remoteUser":"factory-user"},
+            |{"id":"$CACHYOS","name":"cachyos","providerType":"byom","status":"active","relayClientUrl":"$ws/relay/$CACHYOS","remoteUser":"parthd"}
+            |]}""".trimMargin()
+    }
+
+    private fun repository(
+        prefs: MachinePrefsStorage,
+        credentials: CredentialSource = CredentialSource { Credential.ApiKey("test-key") },
+    ): MachinesRepository {
+        val client = OkHttpClient()
+        return MachinesRepository(
+            scope = repoScope,
+            client = client,
+            credentials = credentials,
+            prefsStorage = prefs,
+            restFor = { dev.parthd.protocol.FactoryRest(it, client, base) },
+            autoDirectTimeout = 500.milliseconds,
+        ).also { repository = it }
+    }
+
+    private suspend fun MachinesRepository.awaitStatus(id: String, status: MachineStatus) = withTimeout(15_000) {
+        machines.first { list -> list.any { it.machine.id == id && it.status == status } }
+    }
+
+    @Test
+    fun autoFallsBackToTheRelayWhenTheDirectAddressHangs() = runBlocking {
+        val prefs = MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${blackhole.localPort}")))
+        val repository = repository(prefs)
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+
+        assertEquals(Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"), repository.endpointOf(CACHYOS))
+        val frames = relays.single().received.map { FrameCodec.json.parseToJsonElement(it).jsonObject }
+        assertEquals("test-key", frames[0]["token"]?.jsonPrimitive?.content)
+        assertEquals("test-key", frames[1]["params"]!!.jsonObject["apiKey"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun aPausedDroidComputerWakesAndComesOnline() = runBlocking {
+        val repository = repository(MemoryPrefs())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        val paused = repository.awaitStatus(AEVUM, MachineStatus.Paused).single { it.machine.id == AEVUM }
+        assertEquals(true, paused.canWake)
+        assertEquals(0, restarts.get())
+
+        repository.wake(AEVUM)
+        repository.awaitStatus(AEVUM, MachineStatus.Online)
+
+        assertEquals(1, restarts.get())
+        assertEquals(2, aevumAttempts.get())
+        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
+        Unit
+    }
+
+    @Test
+    fun aFailedWakeNamesTheMachineAndStillConnects() = runBlocking {
+        restartCode = 503
+        val repository = repository(MemoryPrefs())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+        repository.wake(AEVUM)
+
+        assertEquals("Could not wake aevum. Factory returned HTTP 503.", withTimeout(5_000) { repository.notice.first { it != null } })
+        repository.awaitStatus(AEVUM, MachineStatus.Online)
+        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
+        assertEquals(1, restarts.get())
+        assertEquals(2, aevumAttempts.get())
+    }
+
+    @Test
+    fun aFailedFirstLoadShowsANoticeUntilARetrySucceeds() = runBlocking {
+        computersCode = 500
+        val repository = repository(MemoryPrefs())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+
+        assertEquals("Could not load machines. Factory returned HTTP 500.", withTimeout(5_000) { repository.notice.first { it != null } })
+        assertEquals(false, repository.loaded.value)
+        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+
+        computersCode = 401
+        repository.refresh()
+        assertEquals(
+            "Could not load machines. Factory returned HTTP 401.",
+            withTimeout(5_000) { repository.notice.first { it == "Could not load machines. Factory returned HTTP 401." } },
+        )
+        assertEquals(false, repository.loaded.value)
+        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+
+        computersCode = 200
+        repository.refresh()
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+
+        assertEquals(true, repository.loaded.value)
+        assertNull(repository.notice.value)
+        assertEquals(listOf(CACHYOS, AEVUM), repository.machines.value.map { it.machine.id })
+        assertEquals(3, loads.get())
+    }
+
+    @Test
+    fun aRefreshedTokenThatIsRejectedBeforeReadyDoesNotRefreshAgain() = runBlocking {
+        rejectToken = true
+        cachyosOnly = true
+        val fresh = AtomicReference(Credential.WorkOs("old-access", "old-refresh", 1_790_003_600_000))
+        val forcedRefreshes = AtomicInteger()
+        val secondRefresh = CompletableDeferred<Unit>()
+        val repository = repository(MemoryPrefs(), CredentialSource { force ->
+            if (force) {
+                if (forcedRefreshes.incrementAndGet() > 1) {
+                    secondRefresh.complete(Unit)
+                    // Bound a broken refresh loop without allowing a third connection.
+                    awaitCancellation()
+                }
+                fresh.set(Credential.WorkOs("new-access", "new-refresh", 1_790_007_200_000))
+            }
+            fresh.get()
+        })
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        // Polled: the second rejection can leave the list equal to the first one, so it may not emit again.
+        withTimeout(15_000) {
+            while (repository.machines.value.singleOrNull()?.status != MachineStatus.AuthRejected ||
+                repository.endpointOf(CACHYOS) != Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "new-access")
+            ) {
+                delay(10)
+            }
+        }
+        assertNull(withTimeoutOrNull(1_000) { secondRefresh.await() })
+        repoScope.launch {}.join()
+
+        assertEquals(1, forcedRefreshes.get())
+        assertEquals(2, relays.size)
+        assertEquals(
+            listOf("old-access", "new-access"),
+            relays.map { relay ->
+                FrameCodec.json.parseToJsonElement(relay.received.single()).jsonObject["token"]!!.jsonPrimitive.content
+            },
+        )
+        assertEquals(MachineStatus.AuthRejected, repository.machines.value.single().status)
+    }
+
+    @Test
+    fun switchingToDirectReconnectsToTheSavedAddress() = runBlocking {
+        val prefs = MemoryPrefs()
+        val repository = repository(prefs)
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+        assertEquals(Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"), repository.endpointOf(CACHYOS))
+
+        val address = "ws://127.0.0.1:${server.port}"
+        repository.savePrefs(CACHYOS, MachinePrefs(ConnectionMode.DIRECT, address))
+        // Polled, not collected: the list shows DIRECT with the old relay link still Online before the new link opens,
+        // and when the new link reaches Online the list can equal that earlier value and never emit again.
+        withTimeout(15_000) {
+            while (true) {
+                val cachyos = repository.machines.value.single { it.machine.id == CACHYOS }
+                if (cachyos.machine.mode == ConnectionMode.DIRECT && cachyos.status == MachineStatus.Online &&
+                    directs.singleOrNull()?.received?.isNotEmpty() == true
+                ) break
+                delay(10)
+            }
+        }
+
+        assertEquals(Endpoint.Direct(address), repository.endpointOf(CACHYOS))
+        assertEquals(MachinePrefs(ConnectionMode.DIRECT, address), prefs.load()[CACHYOS])
+        val frame = FrameCodec.json.parseToJsonElement(directs.single().received.first()).jsonObject
+        assertEquals("daemon.authenticate", frame["method"]?.jsonPrimitive?.content)
+        assertEquals("test-key", frame["params"]!!.jsonObject["apiKey"]?.jsonPrimitive?.content)
+        assertEquals(1, relays.size)
+    }
+
+    @Test
+    fun goingToTheBackgroundClosesEveryConnection() = runBlocking {
+        val repository = repository(MemoryPrefs())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+        repository.setForeground(false)
+
+        val list = withTimeout(5_000) {
+            repository.machines.first { list -> list.isNotEmpty() && list.all { it.status == MachineStatus.Connecting } }
+        }
+        assertEquals(listOf(CACHYOS, AEVUM), list.map { it.machine.id })
+        assertEquals(null, repository.endpointOf(CACHYOS))
+    }
+
+    @Test
+    fun aMachineListThatAnswersAfterLogoutIsDropped() = runBlocking {
+        val release = CountDownLatch(1)
+        heldFor = "key-a" to release
+        val key = AtomicReference("key-a")
+        val repository = repository(MemoryPrefs(), CredentialSource { Credential.ApiKey(key.get()) })
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        assertEquals(true, heldRequestArrived.await(5, TimeUnit.SECONDS))
+        repository.setSignedIn(false)
+        key.set("key-b")
+        repository.setSignedIn(true)
+        withTimeout(5_000) { repository.loaded.first { it } }
+        release.countDown()
+
+        assertNull(withTimeoutOrNull(1_500) { repository.machines.first { it.isNotEmpty() } })
+        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+        assertEquals(0, relays.size)
+        assertEquals(2, loads.get())
+    }
+
+    @Test
+    fun aTokenRefreshThatEndsInTheBackgroundDoesNotReconnect() = runBlocking {
+        rejectToken = true
+        cachyosOnly = true
+        val refreshStarted = CompletableDeferred<Unit>()
+        val refreshDone = CompletableDeferred<Unit>()
+        val repository = repository(MemoryPrefs(), CredentialSource { force ->
+            if (force) {
+                refreshStarted.complete(Unit)
+                refreshDone.await()
+            }
+            Credential.WorkOs("access", "refresh", 1_790_003_600_000)
+        })
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        withTimeout(15_000) { refreshStarted.await() }
+        repository.setForeground(false)
+        withTimeout(5_000) {
+            while (repository.endpointOf(CACHYOS) != null) delay(10)
+        }
+        refreshDone.complete(Unit)
+
+        delay(1_500)
+        repoScope.launch {}.join()
+        assertNull(repository.endpointOf(CACHYOS))
+        assertEquals(1, relays.size)
+    }
+
+    @Test
+    fun aFailureAlreadyOnItsWayWhenTheSessionEndsOpensNothing() = runBlocking {
+        cachyosOnly = true
+        val calls = AtomicInteger()
+        val parked = CompletableDeferred<CancellableContinuation<Unit>>()
+        val repository = repository(MemoryPrefs(), CredentialSource {
+            // The second call is the connect. Like AuthController after a failed refresh, it swallows the error.
+            if (calls.incrementAndGet() == 2) {
+                try {
+                    suspendCancellableCoroutine<Unit> { parked.complete(it) }
+                } catch (_: IOException) {
+                }
+            }
+            Credential.ApiKey("test-key")
+        })
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        val connect = withTimeout(5_000) { parked.await() }
+        val holding = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        repoScope.launch {
+            holding.countDown()
+            release.await()
+        }
+        assertEquals(true, holding.await(5, TimeUnit.SECONDS))
+        repository.setForeground(false)
+        connect.resumeWithException(IOException("refresh failed"))
+        release.countDown()
+
+        delay(1_000)
+        repoScope.launch {}.join()
+        assertNull(repository.endpointOf(CACHYOS))
+        assertEquals(0, relays.size)
+    }
+}
