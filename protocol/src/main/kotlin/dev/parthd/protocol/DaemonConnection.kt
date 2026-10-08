@@ -1,0 +1,401 @@
+package dev.parthd.protocol
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+enum class FrameDirection { Up, Down }
+
+/** A call was made while the connection is idle or offline. */
+class NotConnectedException(val state: ConnectionState) : IOException("not connected: $state")
+
+class CallTimeoutException(method: String, timeout: Duration) : IOException("$method got no response within $timeout")
+
+/**
+ * One WebSocket to one daemon, directly or through the relay. It authenticates, reconnects with
+ * backoff, correlates calls with responses, answers server requests through [handlers], and
+ * publishes session events.
+ */
+class DaemonConnection(
+    private val endpoint: Endpoint,
+    private val apiKey: String,
+    private val client: OkHttpClient,
+    private val handlers: ServerRequestHandlers,
+    private val scope: CoroutineScope,
+    backoff: BackoffPolicy = BackoffPolicy(),
+    /** Caps each queue between the socket and its consumers. Past it the socket drops and reconnects. */
+    private val maxQueuedCharacters: Int = DEFAULT_MAX_QUEUED_CHARACTERS,
+    private val clock: () -> Long = System::currentTimeMillis,
+    /** Sees every frame as sent or received. Tests use it to record fixtures. */
+    private val onFrame: ((FrameDirection, String) -> Unit)? = null,
+) {
+    private val reducer = ConnectionReducer(relay = endpoint is Endpoint.Relay, backoff = backoff)
+
+    private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
+    val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    private val _events = MutableSharedFlow<SessionEvent>()
+    val events: SharedFlow<SessionEvent> = _events.asSharedFlow()
+
+    /** The `daemon.connection_status` the daemon sends once after connecting. */
+    private val _connectionStatus = MutableStateFlow<ConnectionStatus?>(null)
+    val connectionStatus: StateFlow<ConnectionStatus?> = _connectionStatus.asStateFlow()
+
+    private val lock = Any()
+    private var socket: WebSocket? = null
+    private var listener: Listener? = null
+
+    @Volatile
+    private var generation = 0
+    private var retryJob: Job? = null
+    private var handshakeJob: Job? = null
+    private var authenticateId: String? = null
+
+    private val pending = mutableMapOf<String, CompletableDeferred<Frame.Response>>()
+
+    fun connect() = dispatch(ConnectionInput.Connect)
+
+    fun close() = dispatch(ConnectionInput.Close)
+
+    /**
+     * Sends [method] once the connection is [ConnectionState.Ready] and returns its result. Waits
+     * through reconnects within [timeout]. Throws [DaemonError] for an error response,
+     * [ConnectionLostException] when the socket drops first, [NotConnectedException] when the
+     * connection is idle or offline, and [CallTimeoutException] when time runs out.
+     */
+    suspend fun <P, R> call(method: DaemonMethod<P, R>, params: P, timeout: Duration = DEFAULT_CALL_TIMEOUT): R {
+        val box = withTimeoutOrNull(timeout) {
+            val settled = state.first {
+                it is ConnectionState.Ready || it is ConnectionState.Idle || it is ConnectionState.Offline
+            }
+            if (settled !is ConnectionState.Ready) throw NotConnectedException(settled)
+            val gen = synchronized(lock) {
+                if (_state.value !is ConnectionState.Ready) throw ConnectionLostException("connection changed before sending")
+                generation
+            }
+            Box(request(method, params, gen))
+        }
+        return box?.value ?: throw CallTimeoutException(method.name, timeout)
+    }
+
+    private class Box<T>(val value: T)
+
+    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int): R {
+        val id = UUID.randomUUID().toString()
+        val deferred = CompletableDeferred<Frame.Response>()
+        val encodedParams = FrameCodec.json.encodeToJsonElement(method.params, params).jsonObject
+        val text = FrameCodec.encode(Frame.Request(id, method.name, encodedParams))
+        try {
+            synchronized(lock) {
+                if (gen != generation || socket == null) throw ConnectionLostException("connection changed before sending")
+                pending[id] = deferred
+                if (!send(text)) throw ConnectionLostException("socket is not open")
+            }
+            val response = deferred.await()
+            response.error?.let { throw DaemonError(it.code, it.message, it.data) }
+            return FrameCodec.json.decodeFromJsonElement(method.result, response.result ?: JsonObject(emptyMap()))
+        } finally {
+            synchronized(lock) { pending.remove(id) }
+        }
+    }
+
+    private fun send(text: String): Boolean {
+        val sent = synchronized(lock) { socket?.send(text) ?: false }
+        if (sent) onFrame?.invoke(FrameDirection.Up, text)
+        return sent
+    }
+
+    private fun dispatch(input: ConnectionInput) = synchronized(lock) {
+        val transition = reducer.reduce(_state.value, input, clock())
+        _state.value = transition.state
+        transition.effects.forEach(::run)
+    }
+
+    private fun dispatchIfCurrent(gen: Int, input: ConnectionInput) = synchronized(lock) {
+        if (gen == generation) dispatch(input)
+    }
+
+    // Runs under [lock]. Every effect only enqueues work, so nothing here blocks.
+    private fun run(effect: ConnectionEffect) {
+        when (effect) {
+            ConnectionEffect.OpenSocket -> {
+                val listener = Listener(++generation)
+                this.listener?.stop()
+                this.listener = listener
+                socket = client.newWebSocket(Request.Builder().url(endpoint.url).build(), listener)
+            }
+            ConnectionEffect.SendRelayAuth -> {
+                val relay = endpoint as Endpoint.Relay
+                val gen = generation
+                send(FrameCodec.relayAuthenticate(relay.token))
+                handshakeJob = scope.launch {
+                    delay(HANDSHAKE_TIMEOUT)
+                    dispatchIfCurrent(gen, ConnectionInput.SocketFailed("relay did not answer relay.authenticate"))
+                }
+            }
+            ConnectionEffect.SendAuthenticate -> {
+                handshakeJob?.cancel()
+                val gen = generation
+                val id = UUID.randomUUID().toString()
+                authenticateId = id
+                val params = AuthenticateParams(apiKey = apiKey, connectionId = UUID.randomUUID().toString())
+                val encoded = FrameCodec.json.encodeToJsonElement(DaemonMethods.Authenticate.params, params).jsonObject
+                send(FrameCodec.encode(Frame.Request(id, DaemonMethods.Authenticate.name, encoded)))
+                handshakeJob = scope.launch {
+                    delay(HANDSHAKE_TIMEOUT)
+                    dispatchIfCurrent(gen, ConnectionInput.SocketFailed("daemon.authenticate timed out"))
+                }
+            }
+            ConnectionEffect.CloseSocket -> {
+                handshakeJob?.cancel()
+                authenticateId = null
+                socket?.let { if (!it.close(NORMAL_CLOSURE, null)) it.cancel() }
+                socket = null
+                listener?.stop()
+                listener = null
+                generation++
+            }
+            is ConnectionEffect.FailPending -> {
+                val calls = pending.values.toList()
+                pending.clear()
+                calls.forEach { it.completeExceptionally(ConnectionLostException(effect.reason)) }
+            }
+            is ConnectionEffect.ScheduleRetry -> {
+                retryJob?.cancel()
+                val gen = generation
+                retryJob = scope.launch {
+                    delay(effect.delayMillis)
+                    dispatchIfCurrent(gen, ConnectionInput.RetryDue)
+                }
+            }
+            ConnectionEffect.CancelRetry -> retryJob?.cancel()
+        }
+    }
+
+    // Runs on the reader under [lock], so the outcome lands before any close read after it.
+    private fun handleAuthenticateResponse(frame: Frame.Response) {
+        authenticateId = null
+        handshakeJob?.cancel()
+        frame.error?.let { return dispatch(ConnectionInput.AuthFailed(it.code, it.message)) }
+        val result = frame.result?.let { decodeOrNull(DaemonMethods.Authenticate.result, it) }
+            ?: return dispatch(ConnectionInput.SocketFailed("daemon.authenticate returned an unreadable result"))
+        dispatch(ConnectionInput.Authenticated(result.userId, result.orgId))
+    }
+
+    private fun handleText(gen: Int, text: String) {
+        val frame = try {
+            FrameCodec.decode(text)
+        } catch (e: SerializationException) {
+            return
+        }
+        synchronized(lock) {
+            if (gen != generation) return
+            when (frame) {
+                is Frame.RelayAuthOk -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthOk)
+                is Frame.RelayAuthError -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthRejected(frame.message))
+                is Frame.Response -> when {
+                    frame.id == null -> Unit
+                    frame.id == authenticateId -> handleAuthenticateResponse(frame)
+                    else -> pending[frame.id]?.complete(frame)
+                }
+                is Frame.Notification -> handleNotification(frame, text.length)
+                is Frame.Request -> handleServerRequest(gen, frame, text.length)
+            }
+        }
+    }
+
+    private fun handleNotification(frame: Frame.Notification, characters: Int) {
+        if (frame.method == SessionEvent.CONNECTION_STATUS) {
+            _connectionStatus.value = frame.params?.let { decodeOrNull(ConnectionStatus.serializer(), it) }
+            return
+        }
+        SessionEvent.fromNotification(frame)?.let { publish(it, characters) }
+    }
+
+    private fun handleServerRequest(gen: Int, frame: Frame.Request, characters: Int) {
+        val params = JsonObject(frame.params.orEmpty() + ("requestId" to JsonPrimitive(frame.id)))
+        when (frame.method) {
+            ServerMethods.REQUEST_PERMISSION -> {
+                val request = decodeOrNull(PermissionRequest.serializer(), params) ?: return replyError(frame.id, "bad permission request")
+                if (!publish(request, characters)) return
+                reply(gen, frame.id) {
+                    val answer = handlers.onPermission(request)
+                    val response = PermissionResponse(request.sessionId, answer.selectedOption, answer.comment, answer.editedSpecContent)
+                    FrameCodec.json.encodeToJsonElement(PermissionResponse.serializer(), response)
+                }
+            }
+            ServerMethods.ASK_USER -> {
+                val request = decodeOrNull(AskUserRequest.serializer(), params) ?: return replyError(frame.id, "bad ask_user request")
+                if (!publish(request, characters)) return
+                reply(gen, frame.id) {
+                    val answer = handlers.onAskUser(request)
+                    val response = AskUserResponse(request.sessionId, answer.cancelled, answer.answers)
+                    FrameCodec.json.encodeToJsonElement(AskUserResponse.serializer(), response)
+                }
+            }
+            else -> send(
+                FrameCodec.encode(
+                    Frame.Response(frame.id, null, RpcError(DaemonError.METHOD_NOT_FOUND, "unsupported server request ${frame.method}")),
+                ),
+            )
+        }
+    }
+
+    // A slow collector must not stop the socket reader from correlating responses.
+    private fun publish(event: SessionEvent, characters: Int): Boolean {
+        if (listener?.enqueueEvent(event, characters) == true) return true
+        dispatch(ConnectionInput.SocketFailed("session event inbox character limit exceeded"))
+        return false
+    }
+
+    // Handlers can wait on the user for minutes, so each answer runs on its own coroutine. A request
+    // id belongs to the socket it arrived on, so an answer that outlives that socket is dropped.
+    private fun reply(gen: Int, id: String, answer: suspend () -> JsonElement) {
+        val requests = listener?.requests ?: return
+        scope.launch(requests) { sendAnswer(gen, id, answer) }
+    }
+
+    private suspend fun sendAnswer(gen: Int, id: String, answer: suspend () -> JsonElement) {
+        val response = try {
+            Frame.Response(id, answer(), null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Frame.Response(id, null, RpcError(DaemonError.INTERNAL_ERROR, e.message ?: e.javaClass.simpleName))
+        }
+        val text = FrameCodec.encode(response)
+        synchronized(lock) { if (gen == generation) send(text) }
+    }
+
+    private fun replyError(id: String, message: String) {
+        send(FrameCodec.encode(Frame.Response(id, null, RpcError(DaemonError.INTERNAL_ERROR, message))))
+    }
+
+    private fun <T> decodeOrNull(serializer: KSerializer<T>, element: JsonElement): T? = try {
+        FrameCodec.json.decodeFromJsonElement(serializer, element)
+    } catch (e: SerializationException) {
+        null
+    } catch (e: IllegalArgumentException) {
+        null
+    }
+
+    /** What a socket delivered, in the order it delivered it. */
+    private sealed interface Inbound {
+        class Text(val text: String) : Inbound
+        class Closed(val code: Int, val reason: String) : Inbound
+        class Failed(val message: String) : Inbound
+    }
+
+    /**
+     * One per socket. Its reader handles that socket's frames, then its close or failure, in
+     * order, and it dies with the socket along with any server requests still waiting on the user.
+     */
+    private inner class Listener(private val gen: Int) : WebSocketListener() {
+        val requests = SupervisorJob(scope.coroutineContext[Job])
+
+        // Bursts of small frames are normal while a session streams, so only total size is capped.
+        private val inbox = Channel<Inbound>(Channel.UNLIMITED)
+        private val queuedCharacters = AtomicInteger()
+        private val eventInbox = Channel<Pair<SessionEvent, Int>>(Channel.UNLIMITED)
+        private val eventCharacters = AtomicInteger()
+        private val publisher = scope.launch {
+            for ((event, characters) in eventInbox) {
+                _events.emit(event)
+                eventCharacters.addAndGet(-characters)
+            }
+        }
+        private val reader = scope.launch {
+            for (item in inbox) {
+                when (item) {
+                    is Inbound.Text -> {
+                        queuedCharacters.addAndGet(-item.text.length)
+                        handleText(gen, item.text)
+                    }
+                    is Inbound.Closed -> dispatchIfCurrent(gen, ConnectionInput.SocketClosed(item.code, item.reason))
+                    is Inbound.Failed -> dispatchIfCurrent(gen, ConnectionInput.SocketFailed(item.message))
+                }
+            }
+        }
+
+        fun enqueueEvent(event: SessionEvent, characters: Int): Boolean {
+            if (eventCharacters.addAndGet(characters) > maxQueuedCharacters) {
+                eventCharacters.addAndGet(-characters)
+                return false
+            }
+            eventInbox.trySend(event to characters)
+            return true
+        }
+
+        fun stop() {
+            inbox.cancel()
+            eventInbox.cancel()
+            reader.cancel()
+            publisher.cancel()
+            requests.cancel()
+        }
+
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            dispatchIfCurrent(gen, ConnectionInput.SocketOpened)
+        }
+
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            if (gen != generation) return
+            if (text.length > maxQueuedCharacters) {
+                dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket frame exceeds $maxQueuedCharacters characters"))
+                return
+            }
+            if (queuedCharacters.addAndGet(text.length) > maxQueuedCharacters) {
+                queuedCharacters.addAndGet(-text.length)
+                dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket inbox character limit exceeded"))
+                return
+            }
+            onFrame?.invoke(FrameDirection.Down, text)
+            inbox.trySend(Inbound.Text(text))
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(NORMAL_CLOSURE, null)
+            inbox.trySend(Inbound.Closed(code, reason))
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            inbox.trySend(Inbound.Failed(t.message ?: t.javaClass.simpleName))
+        }
+    }
+
+    companion object {
+        val DEFAULT_CALL_TIMEOUT = 30.seconds
+        private val HANDSHAKE_TIMEOUT = 20.seconds
+        const val DEFAULT_MAX_QUEUED_CHARACTERS = 32 * 1024 * 1024
+        private const val NORMAL_CLOSURE = 1000
+    }
+}

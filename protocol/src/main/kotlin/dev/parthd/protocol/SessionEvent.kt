@@ -1,0 +1,294 @@
+package dev.parthd.protocol
+
+import kotlinx.serialization.DeserializationStrategy
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonContentPolymorphicSerializer
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+
+/**
+ * Everything that happens in a session, in arrival order. Session notifications decode by their
+ * `notification.type`. [PermissionRequest] and [AskUserRequest] come from server requests.
+ */
+@Serializable(with = SessionEventSerializer::class)
+sealed interface SessionEvent {
+    val sessionId: String
+
+    @Serializable
+    data class AssistantTextDelta(
+        override val sessionId: String,
+        val messageId: String,
+        val blockIndex: Int,
+        val textDelta: String,
+    ) : SessionEvent
+
+    @Serializable
+    data class AssistantTextComplete(
+        override val sessionId: String,
+        val messageId: String,
+        val blockIndex: Int,
+    ) : SessionEvent
+
+    @Serializable
+    data class AssistantMessageRetracted(
+        override val sessionId: String,
+        val messageId: String,
+    ) : SessionEvent
+
+    @Serializable
+    data class ThinkingTextDelta(
+        override val sessionId: String,
+        val messageId: String,
+        val blockIndex: Int,
+        val textDelta: String,
+    ) : SessionEvent
+
+    @Serializable
+    data class ThinkingTextComplete(
+        override val sessionId: String,
+        val messageId: String,
+        val blockIndex: Int,
+        val durationMs: Long? = null,
+    ) : SessionEvent
+
+    /** [message] is a full transcript message, rendered by the chat screen. */
+    @Serializable
+    data class CreateMessage(
+        override val sessionId: String,
+        val message: JsonObject,
+        val parentId: String? = null,
+        val requestId: String? = null,
+    ) : SessionEvent
+
+    @Serializable
+    data class ToolCall(
+        override val sessionId: String,
+        val toolUse: ToolUse,
+    ) : SessionEvent
+
+    @Serializable
+    data class ToolExecutionPhaseChanged(
+        override val sessionId: String,
+        val toolUseId: String,
+        val toolName: String,
+        /** `streaming_input`, `queued`, `executing`, `settled_after_execution`, ... */
+        val phase: String,
+    ) : SessionEvent
+
+    @Serializable
+    data class ToolProgressUpdate(
+        override val sessionId: String,
+        val toolUseId: String,
+        val toolName: String,
+        val update: JsonObject = JsonObject(emptyMap()),
+    ) : SessionEvent
+
+    /** [content] is a string or a list of content blocks. */
+    @Serializable
+    data class ToolResult(
+        override val sessionId: String,
+        val messageId: String,
+        val toolUseId: String,
+        val content: JsonElement? = null,
+        val isError: Boolean = false,
+    ) : SessionEvent
+
+    @Serializable
+    data class PermissionResolved(
+        override val sessionId: String,
+        val requestId: String,
+        val toolUseIds: List<String> = emptyList(),
+        val selectedOption: String,
+    ) : SessionEvent
+
+    @Serializable
+    data class WorkingStateChanged(
+        override val sessionId: String,
+        /** `idle`, `thinking`, `streaming_assistant_message`, `waiting_for_tool_confirmation`, `executing_tool`, `compacting_conversation`. */
+        val newState: String,
+    ) : SessionEvent
+
+    @Serializable
+    data class SettingsUpdated(
+        override val sessionId: String,
+        val settings: SettingsPatch,
+        val requestId: String? = null,
+    ) : SessionEvent
+
+    @Serializable
+    data class SettingsPatch(
+        val modelId: String? = null,
+        val reasoningEffort: String? = null,
+        val interactionMode: String? = null,
+        val autonomyLevel: String? = null,
+        val availableAutonomyLevels: List<String>? = null,
+        val specModeModelId: String? = null,
+        val specModeReasoningEffort: String? = null,
+    )
+
+    @Serializable
+    data class TitleUpdated(
+        override val sessionId: String,
+        val title: String,
+        val updateType: String? = null,
+    ) : SessionEvent
+
+    @Serializable
+    data class TokenUsageChanged(
+        override val sessionId: String,
+        val tokenUsage: TokenUsage,
+        val inclusiveTokenUsage: TokenUsage? = null,
+        val lastCallTokenUsage: TokenUsage? = null,
+    ) : SessionEvent
+
+    @Serializable
+    data class McpStatusChanged(
+        override val sessionId: String,
+        val servers: List<McpServer> = emptyList(),
+        val summary: McpSummary? = null,
+    ) : SessionEvent
+
+    @Serializable
+    data class McpServer(
+        val name: String,
+        val status: String,
+        val source: String? = null,
+        val serverType: String? = null,
+    )
+
+    @Serializable
+    data class McpSummary(
+        val total: Int = 0,
+        val connected: Int = 0,
+        val connecting: Int = 0,
+        val failed: Int = 0,
+        val disabled: Int = 0,
+    )
+
+    @Serializable
+    data class AgentTurnCompleted(
+        override val sessionId: String,
+        /** `completed`, `cancelled`, `error`, `permission_rejected`, ... */
+        val reason: String,
+        val turnId: String? = null,
+        val tokenUsage: TokenUsage? = null,
+        val durationMs: Long? = null,
+    ) : SessionEvent
+
+    @Serializable
+    data class DroidError(
+        override val sessionId: String,
+        val message: String,
+        val errorType: String? = null,
+        val timestamp: String? = null,
+    ) : SessionEvent
+
+    /** Raw PTY output, ANSI escapes included. */
+    @Serializable
+    data class TerminalData(
+        override val sessionId: String,
+        val terminalId: String,
+        val data: String,
+    ) : SessionEvent
+
+    @Serializable
+    data class TerminalExit(
+        override val sessionId: String,
+        val terminalId: String,
+        val exitCode: Int,
+        val signal: String? = null,
+    ) : SessionEvent
+
+    /** `daemon.session.archive_state_changed`. A null [archivedAt] means unarchived. */
+    @Serializable
+    data class ArchiveStateChanged(
+        override val sessionId: String,
+        val archivedAt: String? = null,
+    ) : SessionEvent
+
+    /** A type this client does not know. The UI renders nothing for it. */
+    data class Unknown(
+        override val sessionId: String,
+        val type: String,
+        val raw: JsonObject,
+    ) : SessionEvent
+
+    companion object {
+        const val SESSION_NOTIFICATION = "daemon.session_notification"
+        const val ARCHIVE_STATE_CHANGED = "daemon.session.archive_state_changed"
+        const val CONNECTION_STATUS = "daemon.connection_status"
+
+        /**
+         * Decodes a daemon notification into a session event, or null when it is not about a
+         * session. A known type whose shape no longer matches decodes to [Unknown] rather than
+         * throwing, so a daemon update cannot crash the client.
+         */
+        fun fromNotification(frame: Frame.Notification): SessionEvent? {
+            val params = frame.params ?: return null
+            val sessionId = params.string("sessionId") ?: return null
+            val body = when (frame.method) {
+                SESSION_NOTIFICATION -> params["notification"] as? JsonObject ?: return null
+                ARCHIVE_STATE_CHANGED -> JsonObject(params + ("type" to JsonPrimitive(ARCHIVE_STATE_CHANGED)))
+                else -> JsonObject(params + ("type" to JsonPrimitive(frame.method)))
+            }
+            val merged = JsonObject(body + ("sessionId" to JsonPrimitive(sessionId)))
+            return try {
+                FrameCodec.json.decodeFromJsonElement(SessionEventSerializer, merged)
+            } catch (e: SerializationException) {
+                Unknown(sessionId, merged.string("type").orEmpty(), merged)
+            } catch (e: IllegalArgumentException) {
+                Unknown(sessionId, merged.string("type").orEmpty(), merged)
+            }
+        }
+    }
+}
+
+object SessionEventSerializer : JsonContentPolymorphicSerializer<SessionEvent>(SessionEvent::class) {
+    override fun selectDeserializer(element: JsonElement): DeserializationStrategy<SessionEvent> =
+        when (element.jsonObject.string("type")) {
+            "assistant_text_delta" -> SessionEvent.AssistantTextDelta.serializer()
+            "assistant_text_complete" -> SessionEvent.AssistantTextComplete.serializer()
+            "assistant_message_retracted" -> SessionEvent.AssistantMessageRetracted.serializer()
+            "thinking_text_delta" -> SessionEvent.ThinkingTextDelta.serializer()
+            "thinking_text_complete" -> SessionEvent.ThinkingTextComplete.serializer()
+            "create_message" -> SessionEvent.CreateMessage.serializer()
+            "tool_call" -> SessionEvent.ToolCall.serializer()
+            "tool_execution_phase_changed" -> SessionEvent.ToolExecutionPhaseChanged.serializer()
+            "tool_progress_update" -> SessionEvent.ToolProgressUpdate.serializer()
+            "tool_result" -> SessionEvent.ToolResult.serializer()
+            "permission_resolved" -> SessionEvent.PermissionResolved.serializer()
+            "droid_working_state_changed" -> SessionEvent.WorkingStateChanged.serializer()
+            "settings_updated" -> SessionEvent.SettingsUpdated.serializer()
+            "session_title_updated" -> SessionEvent.TitleUpdated.serializer()
+            "session_token_usage_changed" -> SessionEvent.TokenUsageChanged.serializer()
+            "mcp_status_changed" -> SessionEvent.McpStatusChanged.serializer()
+            "agent_turn_completed" -> SessionEvent.AgentTurnCompleted.serializer()
+            "error" -> SessionEvent.DroidError.serializer()
+            "daemon.terminal_data" -> SessionEvent.TerminalData.serializer()
+            "daemon.terminal_exit" -> SessionEvent.TerminalExit.serializer()
+            SessionEvent.ARCHIVE_STATE_CHANGED -> SessionEvent.ArchiveStateChanged.serializer()
+            else -> UnknownEventSerializer
+        }
+}
+
+private object UnknownEventSerializer : KSerializer<SessionEvent.Unknown> {
+    override val descriptor: SerialDescriptor = JsonObject.serializer().descriptor
+
+    override fun deserialize(decoder: Decoder): SessionEvent.Unknown {
+        val obj = (decoder as JsonDecoder).decodeJsonElement().jsonObject
+        return SessionEvent.Unknown(obj.string("sessionId").orEmpty(), obj.string("type").orEmpty(), obj)
+    }
+
+    override fun serialize(encoder: Encoder, value: SessionEvent.Unknown) {
+        (encoder as JsonEncoder).encodeJsonElement(value.raw)
+    }
+}

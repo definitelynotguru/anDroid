@@ -1,0 +1,25 @@
+package dev.parthd.protocol
+
+import kotlinx.serialization.json.JsonElement
+import java.io.IOException
+
+/** A JSON-RPC error the daemon returned for a request. */
+class DaemonError(
+    val code: Int,
+    override val message: String,
+    val data: JsonElement? = null,
+) : Exception("$code $message") {
+    companion object {
+        /** Also returned when `daemon.authenticate` is sent without `metadata`. */
+        const val PARSE_ERROR = -32700
+        const val METHOD_NOT_FOUND = -32601
+        const val INTERNAL_ERROR = -32603
+        const val AUTHENTICATION_ERROR = -32001
+
+        /** A write whose `baseFingerprint` no longer matches the file on disk. */
+        const val CONFLICT = -32006
+    }
+}
+
+/** The socket closed or failed while a call was waiting for its response. */
+class ConnectionLostException(message: String) : IOException(message)
