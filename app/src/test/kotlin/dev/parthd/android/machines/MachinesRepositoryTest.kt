@@ -79,6 +79,7 @@ class MachinesRepositoryTest {
     private val blackhole = ServerSocket(0)
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
     private val relays = ConcurrentLinkedQueue<FakeRelay>()
+    private val directs = ConcurrentLinkedQueue<FakeRelay>()
     private val aevumAttempts = AtomicInteger()
     private val restarts = AtomicInteger()
 
@@ -105,7 +106,10 @@ class MachinesRepositoryTest {
                 else -> {
                     // aevum starts paused: its first relay attempt closes with 4000.
                     val paused = target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() == 0
-                    val relay = FakeRelay(closeWith4000 = paused, rejectToken = rejectToken).also { if (target == "/relay/$CACHYOS") relays += it }
+                    val relay = FakeRelay(closeWith4000 = paused, rejectToken = rejectToken).also {
+                        if (target == "/relay/$CACHYOS") relays += it
+                        if (target == "/") directs += it
+                    }
                     MockResponse.Builder().webSocketUpgrade(relay).build()
                 }
             }
@@ -278,6 +282,32 @@ class MachinesRepositoryTest {
             },
         )
         assertEquals(MachineStatus.AuthRejected, repository.machines.value.single().status)
+    }
+
+    @Test
+    fun switchingToDirectReconnectsToTheSavedAddress() = runBlocking {
+        val prefs = MemoryPrefs()
+        val repository = repository(prefs)
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+        assertEquals(Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"), repository.endpointOf(CACHYOS))
+
+        val address = "ws://127.0.0.1:${server.port}"
+        repository.savePrefs(CACHYOS, MachinePrefs(ConnectionMode.DIRECT, address))
+        withTimeout(15_000) {
+            repository.machines.first { list ->
+                list.any { it.machine.id == CACHYOS && it.machine.mode == ConnectionMode.DIRECT && it.status == MachineStatus.Online } &&
+                    directs.singleOrNull()?.received?.isNotEmpty() == true
+            }
+        }
+
+        assertEquals(Endpoint.Direct(address), repository.endpointOf(CACHYOS))
+        assertEquals(MachinePrefs(ConnectionMode.DIRECT, address), prefs.load()[CACHYOS])
+        val frame = FrameCodec.json.parseToJsonElement(directs.single().received.first()).jsonObject
+        assertEquals("daemon.authenticate", frame["method"]?.jsonPrimitive?.content)
+        assertEquals("test-key", frame["params"]!!.jsonObject["apiKey"]?.jsonPrimitive?.content)
+        assertEquals(1, relays.size)
     }
 
     @Test
