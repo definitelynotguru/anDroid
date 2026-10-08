@@ -4,7 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
@@ -79,6 +78,7 @@ class DaemonConnection(
     private var generation = 0
     private var retryJob: Job? = null
     private var handshakeJob: Job? = null
+    private var authenticateId: String? = null
 
     private val pending = mutableMapOf<String, CompletableDeferred<Frame.Response>>()
 
@@ -164,10 +164,20 @@ class DaemonConnection(
             }
             ConnectionEffect.SendAuthenticate -> {
                 handshakeJob?.cancel()
-                handshakeJob = authenticate(generation)
+                val gen = generation
+                val id = UUID.randomUUID().toString()
+                authenticateId = id
+                val params = AuthenticateParams(apiKey = apiKey, connectionId = UUID.randomUUID().toString())
+                val encoded = FrameCodec.json.encodeToJsonElement(DaemonMethods.Authenticate.params, params).jsonObject
+                send(FrameCodec.encode(Frame.Request(id, DaemonMethods.Authenticate.name, encoded)))
+                handshakeJob = scope.launch {
+                    delay(HANDSHAKE_TIMEOUT)
+                    dispatchIfCurrent(gen, ConnectionInput.SocketFailed("daemon.authenticate timed out"))
+                }
             }
             ConnectionEffect.CloseSocket -> {
                 handshakeJob?.cancel()
+                authenticateId = null
                 socket?.let { if (!it.close(NORMAL_CLOSURE, null)) it.cancel() }
                 socket = null
                 listener?.stop()
@@ -191,19 +201,14 @@ class DaemonConnection(
         }
     }
 
-    private fun authenticate(gen: Int) = scope.launch {
-        try {
-            val result = withTimeout(HANDSHAKE_TIMEOUT) {
-                request(DaemonMethods.Authenticate, AuthenticateParams(apiKey = apiKey, connectionId = UUID.randomUUID().toString()), gen)
-            }
-            dispatchIfCurrent(gen, ConnectionInput.Authenticated(result.userId, result.orgId))
-        } catch (e: DaemonError) {
-            dispatchIfCurrent(gen, ConnectionInput.AuthFailed(e.code, e.message))
-        } catch (e: TimeoutCancellationException) {
-            dispatchIfCurrent(gen, ConnectionInput.SocketFailed("daemon.authenticate timed out"))
-        } catch (e: ConnectionLostException) {
-            // The socket's own close or failure callback already moved the state on.
-        }
+    // Runs on the reader under [lock], so the outcome lands before any close read after it.
+    private fun handleAuthenticateResponse(frame: Frame.Response) {
+        authenticateId = null
+        handshakeJob?.cancel()
+        frame.error?.let { return dispatch(ConnectionInput.AuthFailed(it.code, it.message)) }
+        val result = frame.result?.let { decodeOrNull(DaemonMethods.Authenticate.result, it) }
+            ?: return dispatch(ConnectionInput.SocketFailed("daemon.authenticate returned an unreadable result"))
+        dispatch(ConnectionInput.Authenticated(result.userId, result.orgId))
     }
 
     private fun handleText(gen: Int, text: String) {
@@ -217,7 +222,11 @@ class DaemonConnection(
             when (frame) {
                 is Frame.RelayAuthOk -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthOk)
                 is Frame.RelayAuthError -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthRejected(frame.message))
-                is Frame.Response -> frame.id?.let { pending[it]?.complete(frame) }
+                is Frame.Response -> when {
+                    frame.id == null -> Unit
+                    frame.id == authenticateId -> handleAuthenticateResponse(frame)
+                    else -> pending[frame.id]?.complete(frame)
+                }
                 is Frame.Notification -> handleNotification(frame, text.length)
                 is Frame.Request -> handleServerRequest(gen, frame, text.length)
             }
@@ -270,7 +279,12 @@ class DaemonConnection(
 
     // Handlers can wait on the user for minutes, so each answer runs on its own coroutine. A request
     // id belongs to the socket it arrived on, so an answer that outlives that socket is dropped.
-    private fun reply(gen: Int, id: String, answer: suspend () -> JsonElement) = scope.launch {
+    private fun reply(gen: Int, id: String, answer: suspend () -> JsonElement) {
+        val requests = listener?.requests ?: return
+        scope.launch(requests) { sendAnswer(gen, id, answer) }
+    }
+
+    private suspend fun sendAnswer(gen: Int, id: String, answer: suspend () -> JsonElement) {
         val response = try {
             Frame.Response(id, answer(), null)
         } catch (e: CancellationException) {
@@ -294,10 +308,22 @@ class DaemonConnection(
         null
     }
 
-    /** One per socket. Its reader handles that socket's frames in order and dies with the socket. */
+    /** What a socket delivered, in the order it delivered it. */
+    private sealed interface Inbound {
+        class Text(val text: String) : Inbound
+        class Closed(val code: Int, val reason: String) : Inbound
+        class Failed(val message: String) : Inbound
+    }
+
+    /**
+     * One per socket. Its reader handles that socket's frames, then its close or failure, in
+     * order, and it dies with the socket along with any server requests still waiting on the user.
+     */
     private inner class Listener(private val gen: Int) : WebSocketListener() {
+        val requests = SupervisorJob(scope.coroutineContext[Job])
+
         // Bursts of small frames are normal while a session streams, so only total size is capped.
-        private val inbox = Channel<String>(Channel.UNLIMITED)
+        private val inbox = Channel<Inbound>(Channel.UNLIMITED)
         private val queuedCharacters = AtomicInteger()
         private val eventInbox = Channel<Pair<SessionEvent, Int>>(Channel.UNLIMITED)
         private val eventCharacters = AtomicInteger()
@@ -308,9 +334,15 @@ class DaemonConnection(
             }
         }
         private val reader = scope.launch {
-            for (text in inbox) {
-                queuedCharacters.addAndGet(-text.length)
-                handleText(gen, text)
+            for (item in inbox) {
+                when (item) {
+                    is Inbound.Text -> {
+                        queuedCharacters.addAndGet(-item.text.length)
+                        handleText(gen, item.text)
+                    }
+                    is Inbound.Closed -> dispatchIfCurrent(gen, ConnectionInput.SocketClosed(item.code, item.reason))
+                    is Inbound.Failed -> dispatchIfCurrent(gen, ConnectionInput.SocketFailed(item.message))
+                }
             }
         }
 
@@ -328,6 +360,7 @@ class DaemonConnection(
             eventInbox.cancel()
             reader.cancel()
             publisher.cancel()
+            requests.cancel()
         }
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -346,16 +379,16 @@ class DaemonConnection(
                 return
             }
             onFrame?.invoke(FrameDirection.Down, text)
-            inbox.trySend(text)
+            inbox.trySend(Inbound.Text(text))
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(NORMAL_CLOSURE, null)
-            dispatchIfCurrent(gen, ConnectionInput.SocketClosed(code, reason))
+            inbox.trySend(Inbound.Closed(code, reason))
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            dispatchIfCurrent(gen, ConnectionInput.SocketFailed(t.message ?: t.javaClass.simpleName))
+            inbox.trySend(Inbound.Failed(t.message ?: t.javaClass.simpleName))
         }
     }
 

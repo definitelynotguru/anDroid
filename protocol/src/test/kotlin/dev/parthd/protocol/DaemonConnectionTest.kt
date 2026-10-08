@@ -60,6 +60,8 @@ class DaemonConnectionTest {
     /** Receives the client's frames in order; the test drives what the server sends back. */
     private class ServerSocket : WebSocketListener() {
         val received = LinkedBlockingQueue<JsonObject>()
+        /** Counts down once the client has answered a close, which it does only after reading every earlier frame. */
+        val closeAnswered = CountDownLatch(1)
         private var socket: WebSocket? = null
 
         override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
@@ -71,6 +73,7 @@ class DaemonConnectionTest {
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            closeAnswered.countDown()
             webSocket.close(code, null)
         }
 
@@ -613,13 +616,131 @@ class DaemonConnectionTest {
         connection.close()
     }
 
+    /** Runs [body] with a connection scope whose only thread is held until [body] releases it. */
+    private fun withHeldThread(body: suspend CoroutineScope.(connectionScope: CoroutineScope, hold: suspend () -> Unit, release: () -> Unit) -> Unit) = runBlocking {
+        val executor = Executors.newSingleThreadExecutor()
+        val connectionScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        val released = CountDownLatch(1)
+        try {
+            val hold: suspend () -> Unit = {
+                val blocked = CountDownLatch(1)
+                connectionScope.launch { blocked.countDown(); released.await() }
+                withContext(Dispatchers.IO) { assertTrue(blocked.await(10, TimeUnit.SECONDS)) }
+            }
+            body(connectionScope, hold) { released.countDown() }
+        } finally {
+            released.countDown()
+            connectionScope.coroutineContext.job.cancelAndJoin()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun anAuthErrorReadBeforeACloseRejectsInsteadOfRetrying() = withHeldThread { connectionScope, hold, release ->
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, scope = connectionScope)
+        val authenticate = socket.take()
+        hold()
+        socket.send(buildJsonObject {
+            put("type", "response")
+            put("id", authenticate["id"]!!.jsonPrimitive.content)
+            put("error", buildJsonObject {
+                put("code", DaemonError.AUTHENTICATION_ERROR)
+                put("message", "Invalid API key")
+            })
+        })
+        socket.close(1000, "auth rejected")
+        withContext(Dispatchers.IO) { assertTrue(socket.closeAnswered.await(10, TimeUnit.SECONDS)) }
+        release()
+        val settled = withTimeout(10_000) {
+            connection.state.first { it is ConnectionState.Offline || it is ConnectionState.Backoff }
+        }
+        assertEquals(OfflineReason.AuthRejected, (settled as? ConnectionState.Offline)?.reason)
+        connection.close()
+    }
+
+    @Test
+    fun aResponseReadBeforeACloseStillReachesItsCall() = withHeldThread { connectionScope, hold, release ->
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, scope = connectionScope)
+        authenticate(connection, socket)
+        val result = scope.async {
+            connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams(cwd = "/repo", branch = "main"))
+        }
+        val request = socket.take()
+        hold()
+        socket.send(divergenceResponse(request["id"]!!.jsonPrimitive.content, ahead = 4, behind = 1))
+        socket.close(1001, "going away")
+        withContext(Dispatchers.IO) { assertTrue(socket.closeAnswered.await(10, TimeUnit.SECONDS)) }
+        release()
+        assertEquals(BranchDivergence("tracked", ahead = 4, behind = 1), withTimeout(10_000) { result.await() })
+        connection.close()
+    }
+
+    @Test
+    fun aMalformedAuthenticateResultFailsTheHandshake() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        val authenticate = socket.take()
+        socket.sendText("""{"type":"response","id":"${authenticate["id"]!!.jsonPrimitive.content}","result":{}}""")
+        val settled = withTimeout(10_000) { connection.state.first { it !is ConnectionState.Authenticating } }
+        assertEquals("daemon.authenticate returned an unreadable result", (settled as? ConnectionState.Backoff)?.cause)
+        connection.close()
+    }
+
+    @Test
+    fun closeCancelsServerRequestsStillWaitingOnTheUser() = runBlocking {
+        val asked = CountDownLatch(3)
+        val cancelled = CountDownLatch(3)
+        val waitingHandlers = object : ServerRequestHandlers {
+            override suspend fun onPermission(request: PermissionRequest): PermissionAnswer {
+                asked.countDown()
+                try {
+                    kotlinx.coroutines.awaitCancellation()
+                } finally {
+                    cancelled.countDown()
+                }
+            }
+
+            override suspend fun onAskUser(request: AskUserRequest) = handlers.onAskUser(request)
+        }
+        val socket = ServerSocket()
+        server.start()
+        upgrade(socket)
+        val connection = DaemonConnection(
+            endpoint = Endpoint.Direct(server.url("/").toString().replace("http", "ws")),
+            apiKey = "test-key",
+            client = OkHttpClient(),
+            handlers = waitingHandlers,
+            scope = scope,
+        )
+        connection.connect()
+        authenticate(connection, socket)
+        repeat(3) { n ->
+            socket.send(buildJsonObject {
+                put("type", "request")
+                put("id", "permission-$n")
+                put("method", "daemon.request_permission")
+                put("params", buildJsonObject {
+                    put("sessionId", "s-1")
+                    put("options", kotlinx.serialization.json.JsonArray(emptyList()))
+                })
+            })
+        }
+        withContext(Dispatchers.IO) { assertTrue(asked.await(10, TimeUnit.SECONDS)) }
+        connection.close()
+        withContext(Dispatchers.IO) { assertTrue("every waiting handler is cancelled", cancelled.await(5, TimeUnit.SECONDS)) }
+        withTimeout(5_000) {
+            while (scope.coroutineContext.job.children.any { it.isActive }) delay(10)
+        }
+    }
+
     @Test
     fun closeCancelsAuthenticateInsteadOfLeavingAHandshakeChild() = runBlocking {
         val socket = ServerSocket()
         val connection = connect(Endpoint.Direct(""), socket)
         socket.take()
         assertEquals(ConnectionState.Authenticating(), connection.state.value)
-        assertEquals(1, pendingCount(connection))
         val children = scope.coroutineContext.job.children.toList()
         connection.close()
         withTimeout(1_000) {
@@ -632,7 +753,7 @@ class DaemonConnectionTest {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
-    fun closeCancelsAuthenticationEvenBeforeItsCoroutineStarts() = runBlocking {
+    fun closeCancelsTheHandshakeDeadlineEvenBeforeItStarts() = runBlocking {
         val scheduler = TestCoroutineScheduler()
         val connectionScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         try {
@@ -642,9 +763,10 @@ class DaemonConnectionTest {
             assertEquals(0, pendingCount(connection))
             val children = connectionScope.coroutineContext.job.children.toList()
             connection.close()
-            assertTrue("close must cancel even queued authentication", children.all { it.isCancelled })
+            assertTrue("close must cancel even a deadline that has not started", children.all { it.isCancelled })
             scheduler.runCurrent()
             assertEquals(0, connectionScope.coroutineContext.job.children.count())
+            assertEquals("daemon.authenticate", socket.take()["method"]?.jsonPrimitive?.content)
             assertEquals(0, socket.received.size)
             assertEquals(ConnectionState.Idle, connection.state.value)
         } finally {
