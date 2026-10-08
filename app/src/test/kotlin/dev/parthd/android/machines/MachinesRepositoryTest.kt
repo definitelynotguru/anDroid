@@ -19,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.Dispatcher
@@ -30,7 +31,9 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
@@ -166,6 +169,7 @@ class MachinesRepositoryTest {
     private fun repository(
         prefs: MachinePrefsStorage,
         credentials: CredentialSource = CredentialSource { Credential.ApiKey("test-key") },
+        debug: dev.parthd.android.debug.DebugLog = dev.parthd.android.debug.DebugLog.None,
     ): MachinesRepository {
         val client = OkHttpClient()
         return MachinesRepository(
@@ -175,6 +179,7 @@ class MachinesRepositoryTest {
             prefsStorage = prefs,
             restFor = { dev.parthd.protocol.FactoryRest(it, client, base) },
             autoDirectTimeout = 500.milliseconds,
+            debug = debug,
         ).also { repository = it }
     }
 
@@ -439,5 +444,49 @@ class MachinesRepositoryTest {
         repoScope.launch {}.join()
         assertNull(repository.endpointOf(CACHYOS))
         assertEquals(0, relays.size)
+    }
+
+    @Test
+    fun loadAndOpenAreJournaledAndTheEndpointRenderingCarriesNoToken() = runBlocking {
+        val debug = dev.parthd.android.debug.RecordingDebugLog()
+        val repository = repository(MemoryPrefs(), debug = debug)
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+
+        val machines = debug.entries.filter { it.category == dev.parthd.android.debug.Category.Machines }
+        val loadOk = machines.single { it.message == "load ok" }
+        assertEquals(2, loadOk.data?.get("machines")?.jsonPrimitive?.int)
+        val open = machines.single { it.message == "open" && it.machine == "cachyos" }
+        val endpoint = open.data?.get("endpoint")?.jsonPrimitive?.content
+        assertTrue(endpoint!!.startsWith("relay "))
+        assertTrue(endpoint.contains("/relay/$CACHYOS"))
+        assertFalse(endpoint.contains("test-key"))
+        // The connection trace flows under the machine name too.
+        assertTrue(debug.entries.any { it.category == dev.parthd.android.debug.Category.Connection && it.machine == "cachyos" })
+        assertTrue(debug.entries.any { it.category == dev.parthd.android.debug.Category.Frame && it.machine == "cachyos" })
+    }
+
+    @Test
+    fun probeTargetsListTheApiEveryRelayAndEverySavedDirectAddress() = runBlocking {
+        val prefs = MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.RELAY, "ws://10.0.0.5:47125")))
+        val repository = repository(prefs)
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+
+        val ws = base.replace("http", "ws")
+        assertEquals(
+            listOf(
+                dev.parthd.android.debug.ProbeTarget("api", "https://api.factory.ai"),
+                // BYOM machines sort before Droid Computers, so cachyos leads.
+                dev.parthd.android.debug.ProbeTarget("relay cachyos", "$ws/relay/$CACHYOS"),
+                dev.parthd.android.debug.ProbeTarget("relay aevum", "$ws/relay/$AEVUM"),
+                dev.parthd.android.debug.ProbeTarget("direct cachyos", "ws://10.0.0.5:47125"),
+            ),
+            repository.probeTargets(),
+        )
     }
 }

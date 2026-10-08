@@ -3,13 +3,18 @@ package dev.parthd.android.machines
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.auth.toDaemonCredential
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.DebugLog
+import dev.parthd.android.debug.ProbeTarget
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.Computer
 import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.ConnectionTrace
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.FactoryRestException
+import dev.parthd.protocol.FrameDirection
 import dev.parthd.protocol.OfflineReason
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ServerRequestHandlers
@@ -39,6 +44,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
 import kotlin.time.Duration
@@ -60,6 +68,7 @@ class MachinesRepository(
     private val restFor: (String) -> FactoryRest = { FactoryRest(it, client) },
     private val autoDirectTimeout: Duration = AUTO_DIRECT_TIMEOUT,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val debug: DebugLog = DebugLog.None,
 ) {
     private class Link(val endpoint: Endpoint, val connection: DaemonConnection, val scope: CoroutineScope)
 
@@ -109,6 +118,18 @@ class MachinesRepository(
     /** The endpoint the machine's connection uses now, for the machine screen. */
     fun endpointOf(machineId: String): Endpoint? = links.value[machineId]?.endpoint
 
+    /** Every address the export probes: the Factory API, each machine's relay, each saved direct address. */
+    fun probeTargets(): List<ProbeTarget> {
+        val targets = mutableListOf(ProbeTarget("api", "https://api.factory.ai"))
+        for (machine in mergeMachines(computers.value, prefs.value)) {
+            targets += ProbeTarget("relay ${machine.name}", machine.relayClientUrl)
+        }
+        for ((id, saved) in prefs.value) {
+            saved.directUrl?.let { targets += ProbeTarget("direct ${currentMachine(id)?.name ?: id}", it) }
+        }
+        return targets
+    }
+
     fun setForeground(value: Boolean) {
         scope.launch {
             foreground = value
@@ -136,6 +157,15 @@ class MachinesRepository(
         scope.launch {
             prefsStorage.save(machineId, value)
             prefs.value = prefs.value + (machineId to value)
+            debug.record(
+                Category.Machines,
+                "prefs saved",
+                machine = currentMachine(machineId)?.name ?: machineId,
+                data = buildJsonObject {
+                    put("mode", value.mode.name)
+                    put("hasDirectAddress", value.directUrl != null)
+                },
+            )
             if (live) currentMachine(machineId)?.let { open(it) }
         }
     }
@@ -146,6 +176,7 @@ class MachinesRepository(
             val session = session ?: return@launch
             if (machineId in waking.value) return@launch
             val machine = currentMachine(machineId) ?: return@launch
+            debug.record(Category.Machines, "wake started", machine = machine.name)
             dispose(machineId)
             waking.value += machineId
             jobs[machineId] = session.launch {
@@ -164,10 +195,21 @@ class MachinesRepository(
 
     private fun sync() {
         if (live) {
-            val current = session ?: CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
+            val current = session ?: CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)).also {
+                debug.record(Category.Machines, "session started", data = buildJsonObject {
+                    put("foreground", foreground)
+                    put("signedIn", signedIn)
+                })
+            }
             session = current
             current.launch { load() }
         } else {
+            if (session != null) {
+                debug.record(Category.Machines, "session ended", data = buildJsonObject {
+                    put("foreground", foreground)
+                    put("signedIn", signedIn)
+                })
+            }
             session?.cancel()
             session = null
             closeAll()
@@ -176,13 +218,16 @@ class MachinesRepository(
 
     private suspend fun load() {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
+        debug.record(Category.Machines, "load started")
         try {
             computers.value = restFor(credential.bearer).listComputers()
             _loaded.value = true
             _notice.value = null
+            debug.record(Category.Machines, "load ok", data = buildJsonObject { put("machines", computers.value.size) })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            debug.record(Category.Machines, "load failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             showNotice("Could not load machines. ${describe(e)}")
         }
         val current = mergeMachines(computers.value, prefs.value)
@@ -216,13 +261,28 @@ class MachinesRepository(
     private suspend fun establish(machine: Machine, afterRefresh: Boolean = false): DaemonConnection? {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return null
         val endpoints = endpointsFor(machine, credential.bearer)
-        var connection = attach(machine.id, endpoints.first(), credential)
+        debug.record(Category.Machines, "open", machine = machine.name, data = buildJsonObject {
+            put("mode", machine.mode.name)
+            put("endpoint", describeEndpoint(endpoints.first()))
+        })
+        var endpoint = endpoints.first()
+        var connection = attach(machine.id, endpoint, credential)
         if (endpoints.size > 1) {
             val settled = withTimeoutOrNull(autoDirectTimeout) {
                 connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Backoff || it is ConnectionState.Offline }
             }
-            if (settled !is ConnectionState.Ready) connection = attach(machine.id, endpoints[1], credential)
+            if (settled !is ConnectionState.Ready) {
+                debug.record(Category.Machines, "auto falling back to relay", machine = machine.name, data = buildJsonObject {
+                    put("settled", settled?.let { it::class.simpleName } ?: "timeout")
+                })
+                endpoint = endpoints[1]
+                connection = attach(machine.id, endpoint, credential)
+            }
         }
+        debug.record(Category.Machines, "establish outcome", machine = machine.name, data = buildJsonObject {
+            put("endpoint", describeEndpoint(endpoint))
+            put("state", connection.state.value::class.simpleName ?: "unknown")
+        })
         if (credential is Credential.WorkOs) retryRejectedToken(machine.id, connection, afterRefresh)
         return connection
     }
@@ -230,9 +290,28 @@ class MachinesRepository(
     private suspend fun attach(id: String, endpoint: Endpoint, credential: Credential): DaemonConnection {
         currentCoroutineContext().ensureActive()
         disposeLink(id)
+        val machine = currentMachine(id)?.name ?: id
         // The connection's reader loop lives as long as this scope, so it must be cancelled on dispose.
         val linkScope = CoroutineScope(SupervisorJob() + ioDispatcher)
-        val connection = DaemonConnection(endpoint, credential.toDaemonCredential(), client, NoAnswerHandlers, linkScope)
+        // The tracer may run under the connection lock; the journal only enqueues, never blocks.
+        val connection = DaemonConnection(
+            endpoint,
+            credential.toDaemonCredential(),
+            client,
+            NoAnswerHandlers,
+            linkScope,
+            trace = { trace ->
+                when (trace) {
+                    is ConnectionTrace.Line -> debug.record(Category.Connection, trace.text, machine = machine)
+                    is ConnectionTrace.Frame -> debug.record(
+                        Category.Frame,
+                        trace.text,
+                        machine = machine,
+                        data = buildJsonObject { put("dir", if (trace.direction == FrameDirection.Up) "up" else "down") },
+                    )
+                }
+            },
+        )
         links.value = links.value + (id to Link(endpoint, connection, linkScope))
         connection.connect()
         return connection
@@ -252,10 +331,15 @@ class MachinesRepository(
                 state == ConnectionState.Offline(OfflineReason.AuthRejected)
             }
             if (afterRefresh && !wasReady) return@launch
+            debug.record(Category.Machines, "token rejected, refreshing", machine = currentMachine(id)?.name ?: id)
             session.launch {
                 if (links.value[id]?.connection !== connection) return@launch
-                credentials.freshCredential(forceRefresh = true) ?: return@launch
-                if (links.value[id]?.connection !== connection) return@launch
+                val fresh = credentials.freshCredential(forceRefresh = true)
+                if (fresh == null || links.value[id]?.connection !== connection) {
+                    debug.record(Category.Machines, "token retry abandoned", machine = currentMachine(id)?.name ?: id)
+                    return@launch
+                }
+                debug.record(Category.Machines, "token retry reconnecting", machine = currentMachine(id)?.name ?: id)
                 currentMachine(id)?.let { open(it, afterRefresh = true) }
             }
         }
@@ -265,9 +349,11 @@ class MachinesRepository(
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
         try {
             restFor(credential.bearer).restartComputer(machine.id)
+            debug.record(Category.Machines, "wake restart ok", machine = machine.name)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            debug.record(Category.Machines, "wake restart failed", machine = machine.name, data = buildJsonObject { put("message", describe(e)) }, error = e)
             showNotice("Could not wake ${machine.name}. ${describe(e)}")
             establish(machine)
             return
@@ -277,14 +363,21 @@ class MachinesRepository(
             while (true) {
                 val connection = establish(machine) ?: return@withTimeoutOrNull
                 val settled = connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Offline }
-                if (settled != ConnectionState.Offline(OfflineReason.ComputerOffline)) return@withTimeoutOrNull
+                if (settled != ConnectionState.Offline(OfflineReason.ComputerOffline)) {
+                    debug.record(Category.Machines, "wake connected", machine = machine.name, data = buildJsonObject {
+                        put("state", settled::class.simpleName ?: "unknown")
+                    })
+                    return@withTimeoutOrNull
+                }
                 delay(WAKE_RETRY)
             }
         }
     }
 
     private fun closeAll() {
-        (jobs.keys + links.value.keys).toList().forEach(::dispose)
+        val ids = (jobs.keys + links.value.keys).toList()
+        if (ids.isNotEmpty()) debug.record(Category.Machines, "all connections closed", data = buildJsonObject { put("count", ids.size) })
+        ids.forEach(::dispose)
     }
 
     private fun dispose(id: String) {
@@ -294,6 +387,7 @@ class MachinesRepository(
 
     private fun disposeLink(id: String) {
         val link = links.value[id] ?: return
+        debug.record(Category.Machines, "connection disposed", machine = currentMachine(id)?.name ?: id)
         link.connection.close()
         link.scope.cancel()
         links.value = links.value - id
@@ -303,6 +397,16 @@ class MachinesRepository(
         is FactoryRestException -> "Factory returned HTTP ${e.status}."
         is IOException -> "Check your connection."
         else -> e.message ?: e.javaClass.simpleName
+    }
+
+    /** A relay URL carries no token (it travels in `relay.authenticate`); a direct URL never has one. */
+    private fun describeEndpoint(endpoint: Endpoint): String = when (endpoint) {
+        is Endpoint.Relay -> {
+            // HttpUrl only knows http(s), and a ws(s) URL is otherwise the same shape.
+            val url = endpoint.url.replaceFirst(Regex("^ws", RegexOption.IGNORE_CASE), "http").toHttpUrlOrNull()
+            if (url != null) "relay ${url.host}${url.encodedPath}" else "relay"
+        }
+        is Endpoint.Direct -> "direct ${endpoint.url}"
     }
 
     // There is no approval UI yet. An unanswered request stays pending for a client that can
