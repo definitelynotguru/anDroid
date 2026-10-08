@@ -10,7 +10,7 @@ Work lands as ten PRs on `definitelynotguru/anDroid`, each stacked on the one be
 
 1. Branch from the previous PR's head.
 2. Build the change. Keep `protocol/` free of Android imports so its tests run on the JVM.
-3. Run `./gradlew :protocol:test :app:testReleaseUnitTest lint assembleRelease`. All must pass.
+3. Run `./gradlew :protocol:test :app:testDebugUnitTest :app:lintRelease :app:assembleRelease`. All must pass. P1 has no `:protocol` yet.
 4. Open the PR with what changed, the test output, the APK size, and the phone checklist.
 5. You install `app-release.apk` on your phone, run the checklist, and merge.
 
@@ -19,7 +19,7 @@ Protocol tests that need a live daemon run with `-Pdaemon=ws://127.0.0.1:47125` 
 ## P1. Scaffold the app and the theme
 
 Build.
-- Gradle Kotlin DSL with a version catalog, modules `:app` and `:protocol`.
+- Gradle Kotlin DSL with a version catalog and the `:app` module. P2 adds `:protocol`.
 - `app` with R8 and resource shrinking on, minSdk 26, package `dev.parthd.android`, app name anDroid.
 - `FactoryTheme` with the Core UI v2 tokens from `SPEC.md` for light and dark, `FactoryType` in Geist and Geist Mono, and `FactoryShapes` with 2dp controls and 4dp surfaces. It follows the system dark setting.
 - Geist 300, 400, 500 and Geist Mono 400 in `res/font`, with the OFL license.
