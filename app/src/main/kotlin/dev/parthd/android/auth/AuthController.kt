@@ -79,7 +79,7 @@ class AuthController(
 
     fun cancel() {
         attempt?.cancel()
-        send(AuthEvent.Cancelled)
+        synchronized(sessionLock) { send(AuthEvent.Cancelled) }
     }
 
     fun signOut() {
@@ -122,8 +122,12 @@ class AuthController(
             currentCoroutineContext().ensureActive()
             validate(credential)
             currentCoroutineContext().ensureActive()
-            vault.save(credential)
-            send(AuthEvent.Succeeded(credential))
+            // Cancel and Log out run on another thread, so the check and the save are one step.
+            synchronized(sessionLock) {
+                if (state.value != AuthState.SigningIn) return
+                vault.save(credential)
+                send(AuthEvent.Succeeded(credential))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
