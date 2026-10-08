@@ -46,7 +46,8 @@ fun mergeMachines(computers: List<Computer>, prefs: Map<String, MachinePrefs>): 
 
 /**
  * Accepts `host:port`, `ws://host:port`, or `wss://host:port`, and returns the address with a
- * scheme, or null when it has no host.
+ * scheme. Null when it has no host, or carries a user, path, query, or fragment: the credential
+ * goes to this address, so `ws://trusted.local@evil.example` must not pass for trusted.local.
  */
 fun normalizeDirectUrl(input: String): String? {
     val trimmed = input.trim().trimEnd('/')
@@ -58,7 +59,9 @@ fun normalizeDirectUrl(input: String): String? {
         "wss" -> "https"
         else -> return null
     }
-    if ("$httpScheme://$rest".toHttpUrlOrNull() == null) return null
+    val url = "$httpScheme://$rest".toHttpUrlOrNull() ?: return null
+    val extra = url.username.isNotEmpty() || url.password.isNotEmpty() || url.encodedPath != "/" || url.query != null || url.fragment != null
+    if (extra) return null
     return "$scheme://$rest"
 }
 

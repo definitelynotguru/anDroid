@@ -107,6 +107,23 @@ class MachinesTest {
     }
 
     @Test
+    fun aDirectAddressIsOnlyAHostAndPort() {
+        val expected = linkedMapOf(
+            "192.168.29.113:47125" to "ws://192.168.29.113:47125",
+            "ws://192.168.29.113:47125/" to "ws://192.168.29.113:47125",
+            "wss://box.example:443" to "wss://box.example:443",
+            "[fd7a:115c:a1e0::1]:47125" to "ws://[fd7a:115c:a1e0::1]:47125",
+            "ws://[fd7a:115c:a1e0::1]:47125" to "ws://[fd7a:115c:a1e0::1]:47125",
+            "ws://trusted.local@evil.example" to null,
+            "ws://u:p@host:1" to null,
+            "host:47125/path" to null,
+            "ws://host:47125?x=1" to null,
+            "ws://host:47125#f" to null,
+        )
+        assertEquals(expected, expected.keys.associateWith(::normalizeDirectUrl))
+    }
+
+    @Test
     fun statusComesFromRestAndTheConnection() {
         val ready = ConnectionState.Ready("user", "org")
         val closed4000 = ConnectionState.Offline(OfflineReason.ComputerOffline)
