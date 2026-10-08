@@ -2,6 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- NetworkMonitor reads the active network's transport and capabilities. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Log export writes to Downloads directly on API 26 to 28; MediaStore owns it from 29. -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <!-- Cleartext is on because Direct mode dials user-entered ws:// daemon addresses. -->
     <application
