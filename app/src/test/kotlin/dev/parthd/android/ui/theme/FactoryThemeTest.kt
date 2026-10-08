@@ -63,26 +63,40 @@ class FactoryThemeTest {
         assertEquals(true, c.isDark)
     }
 
+    private fun resource(path: String): String {
+        val stream = javaClass.getResourceAsStream("/$path") ?: throw AssertionError("Missing test resource $path")
+        return try {
+            stream.bufferedReader().use { it.readText() }
+        } catch (e: IOException) {
+            throw AssertionError("Cannot read test resource $path", e)
+        }
+    }
+
+    private fun xmlColor(dir: String, name: String): String {
+        val color = Regex("""<color name="$name">\s*(#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?)\s*</color>""")
+            .find(resource("$dir/colors.xml"))?.groupValues?.get(1)?.lowercase()
+            ?: throw AssertionError("Missing or invalid $name color in $dir/colors.xml")
+        return if (color.length == 7) opaque(color) else color
+    }
+
+    private fun windowBackground(dir: String): String? =
+        Regex("""<item name="android:windowBackground">\s*([^<\s]+)\s*</item>""")
+            .find(resource("$dir/themes.xml"))?.groupValues?.get(1)
+
     // The window background shows before Compose draws, so it must match the page token or launch flashes.
     @Test
     fun windowBackgroundMatchesPageToken() {
-        fun xmlPage(dir: String): String {
-            val path = "$dir/colors.xml"
-            val stream = javaClass.getResourceAsStream("/$path")
-                ?: throw AssertionError("Missing test resource $path")
-            val xml = try {
-                stream.bufferedReader().use { it.readText() }
-            } catch (e: IOException) {
-                throw AssertionError("Cannot read test resource $path", e)
-            }
-            val color = Regex("""<color name="page">\s*(#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?)\s*</color>""")
-                .find(xml)?.groupValues?.get(1)?.lowercase()
-                ?: throw AssertionError("Missing or invalid page color in $path")
-            return if (color.length == 7) opaque(color) else color
-        }
-        assertEquals("#ffffffff", xmlPage("values"))
-        assertEquals("#ff060505", xmlPage("values-night"))
-        assertEquals(xmlPage("values"), hex(factoryColors(dark = false).page.toArgb()))
-        assertEquals(xmlPage("values-night"), hex(factoryColors(dark = true).page.toArgb()))
+        assertEquals("@color/page", windowBackground("values"))
+        assertEquals("@color/page", windowBackground("values-night"))
+        assertEquals("#ffffffff", xmlColor("values", "page"))
+        assertEquals("#ff060505", xmlColor("values-night", "page"))
+        assertEquals(xmlColor("values", "page"), hex(factoryColors(dark = false).page.toArgb()))
+        assertEquals(xmlColor("values-night", "page"), hex(factoryColors(dark = true).page.toArgb()))
+    }
+
+    // The launcher icon background is drawn from XML, so it must stay the in-app accent.
+    @Test
+    fun launcherAccentMatchesAccentToken() {
+        assertEquals(hex(factoryColors(dark = false).accentFill.toArgb()), xmlColor("values", "accent"))
     }
 }
