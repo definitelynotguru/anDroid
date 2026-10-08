@@ -1,6 +1,7 @@
 package dev.parthd.android.debug
 
 import android.content.Context
+import androidx.core.content.pm.PackageInfoCompat
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -276,7 +277,7 @@ class DebugJournal(
             val startedAt = System.currentTimeMillis() - SystemClock.uptimeMillis() + Process.getStartUptimeMillis()
             return buildJsonObject {
                 put("versionName", info.versionName ?: "unknown")
-                put("versionCode", info.longVersionCode)
+                put("versionCode", PackageInfoCompat.getLongVersionCode(info))
                 put("device", "${Build.MANUFACTURER} ${Build.MODEL}")
                 put("sdk", Build.VERSION.SDK_INT)
                 put("release", Build.VERSION.RELEASE)
