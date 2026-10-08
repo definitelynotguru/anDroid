@@ -43,8 +43,9 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * The machine list and one [DaemonConnection] per machine, open while the app is in the
- * foreground and signed in. [scope] must run on a single thread: every field here is confined
- * to it.
+ * foreground and signed in. [scope] must run on a single thread: the plain mutable fields
+ * ([jobs], [foreground], [signedIn]) are confined to it. The StateFlows are thread-safe, so any
+ * thread may read them, and [dismissNotice] may clear the notice from any thread.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MachinesRepository(
