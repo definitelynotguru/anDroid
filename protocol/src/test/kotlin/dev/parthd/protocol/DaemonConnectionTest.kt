@@ -713,9 +713,11 @@ class DaemonConnectionTest {
         socket.take()
         socket.send(sessionNotification("s-first"))
         withTimeout(10_000) { received.await() }
-        repeat(30) { batch ->
-            repeat(20) { socket.send(sessionNotification("s-${batch * 20 + it}")) }
-            delay(20)
+        // Spaced out so the unblocked reader keeps up and only the event backlog grows.
+        for (i in 0 until 400) {
+            if (connection.state.value is ConnectionState.Backoff) break
+            socket.send(sessionNotification("s-$i"))
+            delay(5)
         }
         withTimeout(1_000) {
             assertEquals("session event inbox character limit exceeded", (connection.state.first { it is ConnectionState.Backoff } as ConnectionState.Backoff).cause)
