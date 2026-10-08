@@ -183,7 +183,7 @@ private fun SheetBody(
             if (typed.isNotBlank() && normalized == null) {
                 BasicText(stringResource(R.string.machine_address_invalid), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             }
-            if (normalized == null || normalized.startsWith("ws://")) {
+            if (normalized != null && normalized.startsWith("ws://")) {
                 BasicText(
                     text = stringResource(R.string.machine_plain_ws_warning),
                     modifier = Modifier
