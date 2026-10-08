@@ -7,11 +7,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
@@ -23,6 +25,7 @@ import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 private class MemoryVault(var saved: Credential? = null) : CredentialVault {
@@ -292,6 +295,68 @@ class AuthControllerTest {
         }
         assertEquals("grant_type=refresh_token&refresh_token=old-refresh&client_id=client_01HNM792M5G5G1A2THWPXKFMXB", take().body!!.utf8())
         assertEquals("/user_management/authenticate", take().target)
+    }
+
+    /** Answers every request with [code] and [body], but holds each one until [release]. */
+    private inner class HeldReply(code: Int, body: String) {
+        val arrived = CompletableDeferred<Unit>()
+        private val gate = CountDownLatch(1)
+
+        init {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    arrived.complete(Unit)
+                    gate.await(10, TimeUnit.SECONDS)
+                    return MockResponse.Builder().code(code).body(body).build()
+                }
+            }
+        }
+
+        fun release() = gate.countDown()
+    }
+
+    @Test
+    fun loggingOutDuringARefreshDropsTheRefreshedToken() = runBlocking {
+        val next = jwt("""{"exp":1790007200}""")
+        val vault = MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 600_000))
+        val auth = controller(vault)
+        val reply = HeldReply(200, """{"access_token":"$next","refresh_token":"new-refresh"}""")
+
+        val fresh = scope.async { auth.freshCredential(forceRefresh = true) }
+        withTimeout(10_000) { reply.arrived.await() }
+        auth.signOut()
+        reply.release()
+
+        val returned = withTimeout(10_000) { fresh.await() }
+        assertNull(vault.load())
+        assertEquals(AuthState.SignedOut, auth.state.value)
+        assertNull(returned)
+    }
+
+    @Test
+    fun aRefreshThatEndsAfterSigningInAgainLeavesTheNewSessionAlone() = runBlocking {
+        val next = jwt("""{"exp":1790007200}""")
+        val replies = listOf(
+            401 to """{"error":"invalid_grant"}""",
+            200 to """{"access_token":"$next","refresh_token":"new-refresh"}""",
+        )
+        for ((status, body) in replies) {
+            val vault = MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 600_000))
+            val auth = controller(vault, validate = {})
+            val reply = HeldReply(status, body)
+
+            val fresh = scope.async { auth.freshCredential(forceRefresh = true) }
+            withTimeout(10_000) { reply.arrived.await() }
+            auth.signOut()
+            auth.signInWithApiKey("other-key")
+            assertEquals("HTTP $status", AuthState.SignedIn(Credential.ApiKey("other-key")), auth.settle())
+            reply.release()
+
+            val returned = withTimeout(10_000) { fresh.await() }
+            assertEquals("HTTP $status", Credential.ApiKey("other-key"), vault.load())
+            assertEquals("HTTP $status", AuthState.SignedIn(Credential.ApiKey("other-key")), auth.state.value)
+            assertNull("HTTP $status", returned)
+        }
     }
 
     @Test

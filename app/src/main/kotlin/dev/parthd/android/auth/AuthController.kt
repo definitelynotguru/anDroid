@@ -36,8 +36,16 @@ class AuthController(
 
     private var attempt: Job? = null
     private val refreshLock = Mutex()
+    private val sessionLock = Any()
 
     private fun send(event: AuthEvent) = _state.update { reduceAuth(it, event) }
+
+    /** Runs [commit] only while [credential] is still the signed-in one, so a refresh cannot outlive Log out. */
+    private inline fun ifStillSignedIn(credential: Credential, commit: () -> Unit): Boolean = synchronized(sessionLock) {
+        val same = state.value == AuthState.SignedIn(credential)
+        if (same) commit()
+        same
+    }
 
     fun signInWithFactory() {
         if (!canStart()) return
@@ -77,8 +85,10 @@ class AuthController(
     fun signOut() {
         attempt?.cancel()
         // Cleared first and synchronously, so a process death after Log out cannot restore the session.
-        vault.clear()
-        send(AuthEvent.SignedOut)
+        synchronized(sessionLock) {
+            vault.clear()
+            send(AuthEvent.SignedOut)
+        }
     }
 
     override suspend fun freshCredential(forceRefresh: Boolean): Credential? = refreshLock.withLock {
@@ -87,12 +97,16 @@ class AuthController(
         if (!forceRefresh && clock() < current.expiresAtMillis - REFRESH_MARGIN_MILLIS) return current
         try {
             val next = workOs.refresh(current.refreshToken)
-            vault.save(next)
-            send(AuthEvent.Refreshed(next))
-            next
+            val kept = ifStillSignedIn(current) {
+                vault.save(next)
+                send(AuthEvent.Refreshed(next))
+            }
+            if (kept) next else null
         } catch (e: RefreshRejectedException) {
-            vault.clear()
-            send(AuthEvent.Expired("Your session expired. Sign in again."))
+            ifStillSignedIn(current) {
+                vault.clear()
+                send(AuthEvent.Expired("Your session expired. Sign in again."))
+            }
             null
         } catch (e: IOException) {
             // Offline or a 5xx: keep the old token, the next call retries.
