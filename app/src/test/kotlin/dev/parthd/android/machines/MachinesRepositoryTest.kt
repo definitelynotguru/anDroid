@@ -33,6 +33,8 @@ import org.junit.Before
 import org.junit.Test
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
@@ -88,6 +90,10 @@ class MachinesRepositoryTest {
     @Volatile private var computersCode = 200
     @Volatile private var rejectToken = false
     @Volatile private var cachyosOnly = false
+
+    /** Holds the machine list for this bearer until the latch opens; every other bearer gets an empty list. */
+    @Volatile private var heldFor: Pair<String, CountDownLatch>? = null
+    private val heldRequestArrived = CountDownLatch(1)
     private val loads = AtomicInteger()
     private lateinit var base: String
     private var repository: MachinesRepository? = null
@@ -98,7 +104,16 @@ class MachinesRepositoryTest {
             override fun dispatch(request: RecordedRequest): MockResponse = when (val target = request.target) {
                 "/api/v0/computers" -> {
                     loads.incrementAndGet()
-                    if (computersCode == 200) json(computers()) else MockResponse.Builder().code(computersCode).body("unavailable").build()
+                    val held = heldFor
+                    when {
+                        held == null -> if (computersCode == 200) json(computers()) else MockResponse.Builder().code(computersCode).body("unavailable").build()
+                        request.headers["Authorization"] == "Bearer ${held.first}" -> {
+                            heldRequestArrived.countDown()
+                            held.second.await(15, TimeUnit.SECONDS)
+                            json(computers())
+                        }
+                        else -> json("""{"computers":[]}""")
+                    }
                 }
                 "/api/v0/computers/$AEVUM/restart" -> {
                     restarts.incrementAndGet()
@@ -121,6 +136,7 @@ class MachinesRepositoryTest {
 
     @After
     fun tearDown() {
+        heldFor?.second?.countDown()
         repository?.let { repo ->
             repo.setSignedIn(false)
             runBlocking { withTimeout(5_000) { repo.machines.first { it.isEmpty() } } }
@@ -330,5 +346,56 @@ class MachinesRepositoryTest {
         }
         assertEquals(listOf(CACHYOS, AEVUM), list.map { it.machine.id })
         assertEquals(null, repository.endpointOf(CACHYOS))
+    }
+
+    @Test
+    fun aMachineListThatAnswersAfterLogoutIsDropped() = runBlocking {
+        val release = CountDownLatch(1)
+        heldFor = "key-a" to release
+        val key = AtomicReference("key-a")
+        val repository = repository(MemoryPrefs(), CredentialSource { Credential.ApiKey(key.get()) })
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        assertEquals(true, heldRequestArrived.await(5, TimeUnit.SECONDS))
+        repository.setSignedIn(false)
+        key.set("key-b")
+        repository.setSignedIn(true)
+        withTimeout(5_000) { repository.loaded.first { it } }
+        release.countDown()
+
+        assertNull(withTimeoutOrNull(1_500) { repository.machines.first { it.isNotEmpty() } })
+        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+        assertEquals(0, relays.size)
+        assertEquals(2, loads.get())
+    }
+
+    @Test
+    fun aTokenRefreshThatEndsInTheBackgroundDoesNotReconnect() = runBlocking {
+        rejectToken = true
+        cachyosOnly = true
+        val refreshStarted = CompletableDeferred<Unit>()
+        val refreshDone = CompletableDeferred<Unit>()
+        val repository = repository(MemoryPrefs(), CredentialSource { force ->
+            if (force) {
+                refreshStarted.complete(Unit)
+                refreshDone.await()
+            }
+            Credential.WorkOs("access", "refresh", 1_790_003_600_000)
+        })
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        withTimeout(15_000) { refreshStarted.await() }
+        repository.setForeground(false)
+        withTimeout(5_000) {
+            while (repository.endpointOf(CACHYOS) != null) delay(10)
+        }
+        refreshDone.complete(Unit)
+
+        delay(1_500)
+        repoScope.launch {}.join()
+        assertNull(repository.endpointOf(CACHYOS))
+        assertEquals(1, relays.size)
     }
 }

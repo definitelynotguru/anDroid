@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -44,8 +45,9 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * The machine list and one [DaemonConnection] per machine, open while the app is in the
  * foreground and signed in. [scope] must run on a single thread: the plain mutable fields
- * ([jobs], [foreground], [signedIn]) are confined to it. The StateFlows are thread-safe, so any
- * thread may read them, and [dismissNotice] may clear the notice from any thread.
+ * ([jobs], [foreground], [signedIn], [session]) are confined to it. The StateFlows are
+ * thread-safe, so any thread may read them, and [dismissNotice] may clear the notice from any
+ * thread.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MachinesRepository(
@@ -66,6 +68,12 @@ class MachinesRepository(
     private val jobs = mutableMapOf<String, Job>()
     private var foreground = false
     private var signedIn = false
+
+    /**
+     * Exists exactly while [live]. Loads, connects, wakes, and token retries run in it, so ending
+     * the session cancels them before a late answer can land in the next session.
+     */
+    private var session: CoroutineScope? = null
 
     private val _loaded = MutableStateFlow(false)
 
@@ -119,7 +127,7 @@ class MachinesRepository(
     }
 
     fun refresh() {
-        scope.launch { if (live) load() }
+        scope.launch { session?.launch { load() } }
     }
 
     fun savePrefs(machineId: String, value: MachinePrefs) {
@@ -133,11 +141,12 @@ class MachinesRepository(
     /** Restarts a paused Droid Computer, then reconnects until its daemon answers. */
     fun wake(machineId: String) {
         scope.launch {
-            if (!live || machineId in waking.value) return@launch
+            val session = session ?: return@launch
+            if (machineId in waking.value) return@launch
             val machine = currentMachine(machineId) ?: return@launch
             dispose(machineId)
             waking.value += machineId
-            jobs[machineId] = scope.launch {
+            jobs[machineId] = session.launch {
                 try {
                     wakeAndConnect(machine)
                 } finally {
@@ -151,8 +160,16 @@ class MachinesRepository(
         _notice.value = null
     }
 
-    private suspend fun sync() {
-        if (live) load() else closeAll()
+    private fun sync() {
+        if (live) {
+            val current = session ?: CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
+            session = current
+            current.launch { load() }
+        } else {
+            session?.cancel()
+            session = null
+            closeAll()
+        }
     }
 
     private suspend fun load() {
@@ -166,7 +183,6 @@ class MachinesRepository(
         } catch (e: Exception) {
             _notice.value = "Could not load machines. ${describe(e)}"
         }
-        if (!live) return
         val current = mergeMachines(computers.value, prefs.value)
         val ids = current.map { it.id }.toSet()
         (jobs.keys + links.value.keys).filter { it !in ids }.forEach(::dispose)
@@ -176,8 +192,9 @@ class MachinesRepository(
     private fun currentMachine(id: String): Machine? = mergeMachines(computers.value, prefs.value).firstOrNull { it.id == id }
 
     private fun open(machine: Machine, afterRefresh: Boolean = false) {
+        val session = session ?: return
         dispose(machine.id)
-        jobs[machine.id] = scope.launch { establish(machine, afterRefresh) }
+        jobs[machine.id] = session.launch { establish(machine, afterRefresh) }
     }
 
     /** Connects [machine], settling Auto on one endpoint, and returns the connection it kept. */
@@ -211,6 +228,7 @@ class MachinesRepository(
      */
     private fun retryRejectedToken(id: String, connection: DaemonConnection, afterRefresh: Boolean) {
         val link = links.value[id]?.takeIf { it.connection === connection } ?: return
+        val session = session ?: return
         link.scope.launch {
             var wasReady = false
             connection.state.first { state ->
@@ -218,9 +236,10 @@ class MachinesRepository(
                 state == ConnectionState.Offline(OfflineReason.AuthRejected)
             }
             if (afterRefresh && !wasReady) return@launch
-            scope.launch {
+            session.launch {
                 if (links.value[id]?.connection !== connection) return@launch
                 credentials.freshCredential(forceRefresh = true) ?: return@launch
+                if (links.value[id]?.connection !== connection) return@launch
                 currentMachine(id)?.let { open(it, afterRefresh = true) }
             }
         }
