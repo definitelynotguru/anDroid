@@ -34,6 +34,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -165,6 +167,32 @@ class SessionsRepositoryTest {
 
         connections.value = emptyMap()
         assertEquals(SessionsState.NoMachine, withTimeout(5_000) { repository.state.first { it == SessionsState.NoMachine } })
+    }
+
+    @Test
+    fun theFirstPageShowsWhileLaterPagesLoad() = runBlocking {
+        val secondPage = CountDownLatch(1)
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> if (params["endBefore"] == null) {
+                    """{"sessions":[{"sessionId":"s1","updatedAt":1700000900,"title":"First page","cwd":"/work/alpha"}],"hasMore":true,"nextCursor":1700000800}"""
+                } else {
+                    secondPage.await(5, TimeUnit.SECONDS)
+                    """{"sessions":[{"sessionId":"s2","updatedAt":1700000700,"title":"Second page","cwd":"/work/beta"}],"hasMore":false,"nextCursor":null}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()))
+        connections.value = mapOf("box" to connect(daemon))
+
+        val first = repository.awaitLoaded { it.isNotEmpty() }
+        assertEquals(listOf("s1"), first.flatMap { g -> g.sessions.map { it.id } })
+        secondPage.countDown()
+        val all = repository.awaitLoaded { groups -> groups.size == 2 }
+        assertEquals(listOf("s1", "s2"), all.flatMap { g -> g.sessions.map { it.id } })
     }
 
     @Test

@@ -333,10 +333,12 @@ class MachinesRepository(
     /**
      * A BYOM daemon can come up at any time and the relay does not say so, so a link that closed
      * with 4000 is reopened every [recheckInterval]. It lives in the link's scope, so a dispose or
-     * the end of the session stops it, and it stands aside while a wake owns the machine.
+     * the end of the session stops it, and it stands aside while a wake owns the machine. A paused
+     * Droid Computer is left alone: each knock would hide its Wake button while it connects.
      */
     private fun recheckWhileOffline(id: String, connection: DaemonConnection, linkScope: CoroutineScope) {
         val session = session ?: return
+        if (currentMachine(id)?.kind != Kind.BYOM) return
         val offline = ConnectionState.Offline(OfflineReason.ComputerOffline)
         linkScope.launch {
             while (true) {

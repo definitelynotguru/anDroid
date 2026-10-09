@@ -251,6 +251,21 @@ class MachinesRepositoryTest {
     }
 
     @Test
+    fun aPausedDroidComputerIsNotRecheckedSoItKeepsItsWakeButton() = runBlocking {
+        val repository = repository(MemoryPrefs(), recheckInterval = RECHECK)
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+        delay(5 * RECHECK.inWholeMilliseconds)
+
+        assertEquals(1, aevumAttempts.get())
+        val aevum = repository.machines.value.single { it.machine.id == AEVUM }
+        assertEquals(MachineStatus.Paused, aevum.status)
+        assertEquals(true, aevum.canWake)
+    }
+
+    @Test
     fun aPausedDroidComputerWakesAndComesOnline() = runBlocking {
         val repository = repository(MemoryPrefs())
 

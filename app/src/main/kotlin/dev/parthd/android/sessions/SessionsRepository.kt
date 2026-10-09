@@ -107,23 +107,27 @@ class SessionsRepository(
         var available: List<AvailableSession>? = null
         var opened: List<OpenedSession> = emptyList()
         while (true) {
+            attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let { opened = it }
             if (available == null) {
-                available = attempt(id, "available") { listAvailable(connection) }
+                available = attempt(id, "available") {
+                    listAvailable(connection) { soFar -> lists.update { it + (id to Lists(soFar, opened)) } }
+                }
                 available?.let { debug.record(Category.Sessions, "available ok", machine = nameOf(id), data = buildJsonObject { put("count", it.size) }) }
             }
-            attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let { opened = it }
-            val snapshot = Lists(available, opened)
-            lists.update { it + (id to snapshot) }
+            val shown = available ?: lists.value[id]?.available
+            lists.update { it + (id to Lists(shown, opened)) }
             delay(openedInterval)
         }
     }
 
-    private suspend fun listAvailable(connection: DaemonConnection): List<AvailableSession> {
+    /** Every page up to [MAX_SESSIONS]. [onPage] gets the list so far, so the first page shows without waiting for the rest. */
+    private suspend fun listAvailable(connection: DaemonConnection, onPage: (List<AvailableSession>) -> Unit): List<AvailableSession> {
         val all = mutableListOf<AvailableSession>()
         var cursor: Long? = null
         while (true) {
             val page = connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE, endBefore = cursor))
             all += page.sessions
+            onPage(all.toList())
             cursor = page.nextCursor
             if (!page.hasMore || cursor == null || page.sessions.isEmpty() || all.size >= MAX_SESSIONS) return all
         }
