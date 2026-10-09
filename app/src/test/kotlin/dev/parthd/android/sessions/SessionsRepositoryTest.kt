@@ -170,6 +170,50 @@ class SessionsRepositoryTest {
     }
 
     @Test
+    fun storedSessionsRefreshWhileTheMachineStaysReady() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val openedCalls = AtomicInteger()
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> if (availableCalls.incrementAndGet() == 1) {
+                    """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Old","cwd":"/work/alpha"}],"hasMore":false}"""
+                } else {
+                    """{"sessions":[
+                        {"sessionId":"s3","updatedAt":1700000300,"title":"Started in the terminal","cwd":"/work/alpha"},
+                        {"sessionId":"s2","updatedAt":1700000200,"title":"Was open","cwd":"/work/alpha"},
+                        {"sessionId":"s1","updatedAt":1700000100,"title":"Renamed","cwd":"/work/alpha"}
+                        ],"hasMore":false}"""
+                }
+                "daemon.list_opened_sessions" -> if (openedCalls.incrementAndGet() == 1) {
+                    """{"sessions":[{"sessionId":"s2","updatedAt":1700000200,"workingState":"thinking","title":"Was open","cwd":"/work/alpha"}]}"""
+                } else {
+                    """{"sessions":[]}"""
+                }
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            repoScope,
+            connections,
+            MutableStateFlow(emptyMap()),
+            openedInterval = 100.milliseconds,
+            availableInterval = 300.milliseconds,
+        )
+        connections.value = mapOf("box" to connect(daemon))
+
+        val groups = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.size == 3 }
+        assertEquals(
+            listOf(
+                SessionSummary("s3", "box", "Started in the terminal", SessionStatus.Idle, "/work/alpha", 1700000300),
+                SessionSummary("s2", "box", "Was open", SessionStatus.Idle, "/work/alpha", 1700000200),
+                SessionSummary("s1", "box", "Renamed", SessionStatus.Idle, "/work/alpha", 1700000100),
+            ),
+            groups.single().sessions,
+        )
+    }
+
+    @Test
     fun theFirstPageShowsWhileLaterPagesLoad() = runBlocking {
         val secondPage = CountDownLatch(1)
         val daemon = FakeDaemon { method, params ->

@@ -528,7 +528,11 @@ class MachinesRepositoryTest {
         assertFalse(endpoint.contains("test-key"))
         // The connection trace flows under the machine name too.
         assertTrue(debug.entries.any { it.category == dev.parthd.android.debug.Category.Connection && it.machine == "cachyos" })
-        assertTrue(debug.entries.any { it.category == dev.parthd.android.debug.Category.Frame && it.machine == "cachyos" })
+        val frames = debug.entries.filter { it.category == dev.parthd.android.debug.Category.Frame && it.machine == "cachyos" }
+        assertTrue(frames.isNotEmpty())
+        // Frames are journaled by shape only, so the relay token never reaches the journal, registered or not.
+        frames.forEach { assertFalse("${it.message} ${it.data}", "${it.message} ${it.data}".contains("test-key")) }
+        assertTrue(frames.any { it.message.contains("\"method\":\"daemon.authenticate\"") })
     }
 
     @Test

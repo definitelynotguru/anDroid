@@ -6,6 +6,7 @@ import dev.parthd.android.auth.toDaemonCredential
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.debug.ProbeTarget
+import dev.parthd.android.debug.frameShape
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.Computer
 import dev.parthd.protocol.ConnectionState
@@ -317,7 +318,7 @@ class MachinesRepository(
                     is ConnectionTrace.Line -> debug.record(Category.Connection, trace.text, machine = machine)
                     is ConnectionTrace.Frame -> debug.record(
                         Category.Frame,
-                        trace.text,
+                        frameShape(trace.text),
                         machine = machine,
                         data = buildJsonObject { put("dir", if (trace.direction == FrameDirection.Up) "up" else "down") },
                     )
