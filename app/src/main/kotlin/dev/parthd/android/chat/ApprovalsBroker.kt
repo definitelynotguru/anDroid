@@ -1,0 +1,138 @@
+package dev.parthd.android.chat
+
+import dev.parthd.protocol.AskUserAnswer
+import dev.parthd.protocol.AskUserRequest
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.ServerRequestHandlers
+import dev.parthd.protocol.SessionEvent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** A server request waiting on the user. [requestId] is the JSON-RPC id, unique per machine. */
+sealed interface PendingRequest {
+    val machineId: String
+    val sessionId: String
+    val requestId: String
+
+    data class Permission(override val machineId: String, val request: PermissionRequest) : PendingRequest {
+        override val sessionId get() = request.sessionId
+        override val requestId get() = request.requestId
+    }
+
+    data class Question(override val machineId: String, val request: AskUserRequest) : PendingRequest {
+        override val sessionId get() = request.sessionId
+        override val requestId get() = request.requestId
+    }
+}
+
+/**
+ * Holds every permission and AskUser request across machines until the user answers it. Each
+ * daemon request suspends in [handlersFor] until [answer] completes it; when the connection drops
+ * the request is cancelled and leaves [pending]. Thread-safe.
+ */
+class ApprovalsBroker {
+    private class Entry(val request: PendingRequest, val answer: CompletableDeferred<Any>) {
+        var waiters = 0
+    }
+
+    private val lock = Any()
+    private val entries = LinkedHashMap<Pair<String, String>, Entry>()
+
+    private val _pending = MutableStateFlow<List<PendingRequest>>(emptyList())
+
+    /** Oldest first. */
+    val pending: StateFlow<List<PendingRequest>> = _pending.asStateFlow()
+
+    fun handlersFor(machineId: String): ServerRequestHandlers = object : ServerRequestHandlers {
+        override suspend fun onPermission(request: PermissionRequest): PermissionAnswer =
+            await(PendingRequest.Permission(machineId, request)) as PermissionAnswer
+
+        override suspend fun onAskUser(request: AskUserRequest): AskUserAnswer =
+            await(PendingRequest.Question(machineId, request)) as AskUserAnswer
+    }
+
+    /** False when the request is gone: answered elsewhere, or its connection dropped. */
+    fun answer(machineId: String, requestId: String, answer: PermissionAnswer): Boolean = complete(machineId, requestId, answer)
+
+    fun answer(machineId: String, requestId: String, answer: AskUserAnswer): Boolean = complete(machineId, requestId, answer)
+
+    /**
+     * Drops requests another client already answered: `permission_resolved` names the request,
+     * and an AskUser is over once its tool has a result. The daemon gets no reply from here.
+     */
+    fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection): Job = scope.launch {
+        connection.events.collect { withdrawResolved(machineId, it) }
+    }
+
+    internal fun withdrawResolved(machineId: String, event: SessionEvent) {
+        when (event) {
+            is SessionEvent.PermissionResolved -> withdraw(machineId) { it.requestId == event.requestId }
+            is SessionEvent.ToolResult -> withdraw(machineId) { it is PendingRequest.Question && it.request.toolCallId == event.toolUseId }
+            else -> {}
+        }
+    }
+
+    /** [follow]s each connection while it is in [connections]. */
+    fun followAll(scope: CoroutineScope, connections: Flow<Map<String, DaemonConnection>>): Job = scope.launch {
+        val followers = mutableMapOf<String, Pair<DaemonConnection, Job>>()
+        connections.collect { ready ->
+            (followers.keys - ready.keys).forEach { followers.remove(it)?.second?.cancel() }
+            for ((machineId, connection) in ready) {
+                if (followers[machineId]?.first === connection) continue
+                followers.remove(machineId)?.second?.cancel()
+                followers[machineId] = connection to follow(this, machineId, connection)
+            }
+        }
+    }
+
+    private suspend fun await(request: PendingRequest): Any {
+        val key = request.machineId to request.requestId
+        // load_session re-sends a pending request, so a second copy waits on the first one's answer,
+        // and the entry stays until the last copy is answered or cancelled.
+        val entry = synchronized(lock) {
+            entries.getOrPut(key) { Entry(request, CompletableDeferred()) }.also {
+                it.waiters++
+                publish()
+            }
+        }
+        try {
+            return entry.answer.await()
+        } finally {
+            synchronized(lock) {
+                entry.waiters--
+                if (entry.waiters == 0 && entries[key] === entry) {
+                    entries.remove(key)
+                    publish()
+                }
+            }
+        }
+    }
+
+    private fun complete(machineId: String, requestId: String, value: Any): Boolean = synchronized(lock) {
+        val entry = entries.remove(machineId to requestId) ?: return false
+        publish()
+        entry.answer.complete(value)
+    }
+
+    private fun withdraw(machineId: String, matches: (PendingRequest) -> Boolean) = synchronized(lock) {
+        val gone = entries.filter { (key, entry) -> key.first == machineId && matches(entry.request) }.keys
+        if (gone.isEmpty()) return@synchronized
+        gone.forEach { entries.remove(it)?.answer?.cancel(CancellationException("answered by another client")) }
+        publish()
+    }
+
+    private fun publish() {
+        _pending.value = entries.values.map { it.request }
+    }
+}
+
+fun List<PendingRequest>.forSession(machineId: String, sessionId: String) = filter { it.machineId == machineId && it.sessionId == sessionId }

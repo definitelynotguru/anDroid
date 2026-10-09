@@ -1,0 +1,112 @@
+package dev.parthd.android.chat
+
+import dev.parthd.protocol.AskUserAnswer
+import dev.parthd.protocol.AskUserQuestion
+import dev.parthd.protocol.AskUserRequest
+import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.PermissionOption
+import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.SessionEvent
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ApprovalsBrokerTest {
+    private val permission = PermissionRequest(
+        sessionId = "s1",
+        requestId = "r1",
+        options = listOf(PermissionOption("Yes, allow", "proceed_once"), PermissionOption("No, cancel", "cancel")),
+    )
+    private val question = AskUserRequest(
+        sessionId = "s2",
+        requestId = "r2",
+        toolCallId = "tool-1",
+        questions = listOf(AskUserQuestion(1, "Color", "Pick a color", listOf("Red", "Blue"))),
+    )
+
+    @Test
+    fun aRequestIsPublishedUntilAnsweredAndTheAnswerGoesBackToTheDaemon() = runBlocking {
+        val broker = ApprovalsBroker()
+        val daemonSide = async { broker.handlersFor("box").onPermission(permission) }
+
+        val published = withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+        assertEquals(listOf(PendingRequest.Permission("box", permission)), published)
+        assertEquals(published, published.forSession("box", "s1"))
+        assertEquals(emptyList<PendingRequest>(), published.forSession("laptop", "s1"))
+
+        assertTrue(broker.answer("box", "r1", PermissionAnswer("proceed_once")))
+        assertEquals(PermissionAnswer("proceed_once"), withTimeout(5_000) { daemonSide.await() })
+        assertEquals(emptyList<PendingRequest>(), broker.pending.value)
+        assertFalse("a second answer finds nothing", broker.answer("box", "r1", PermissionAnswer("cancel")))
+    }
+
+    @Test
+    fun anAskUserAnswerCarriesTheChosenOption() = runBlocking {
+        val broker = ApprovalsBroker()
+        val daemonSide = async { broker.handlersFor("box").onAskUser(question) }
+        withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+
+        val answer = AskUserAnswer(listOf(AskUserAnswer.Answer(1, "Pick a color", "Red")))
+        assertTrue(broker.answer("box", "r2", answer))
+        assertEquals(answer, withTimeout(5_000) { daemonSide.await() })
+    }
+
+    @Test
+    fun aDroppedConnectionRemovesTheRequest() = runBlocking {
+        val broker = ApprovalsBroker()
+        val daemonSide = async { broker.handlersFor("box").onPermission(permission) }
+        withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+
+        daemonSide.cancel()
+        withTimeout(5_000) { broker.pending.first { it.isEmpty() } }
+        assertFalse(broker.answer("box", "r1", PermissionAnswer("proceed_once")))
+    }
+
+    @Test
+    fun aResentRequestSharesOneCardAndOneAnswer() = runBlocking {
+        val broker = ApprovalsBroker()
+        val first = async { broker.handlersFor("box").onPermission(permission) }
+        withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+        val resent = async { broker.handlersFor("box").onPermission(permission) }
+
+        // The first socket dropping must not take the copy the new socket is waiting on.
+        first.cancel()
+        first.join()
+        assertEquals(1, broker.pending.value.size)
+
+        assertTrue(broker.answer("box", "r1", PermissionAnswer("proceed_once")))
+        assertEquals(PermissionAnswer("proceed_once"), withTimeout(5_000) { resent.await() })
+        assertEquals(emptyList<PendingRequest>(), broker.pending.value)
+    }
+
+    @Test
+    fun requestsOnDifferentMachinesStayApart() = runBlocking {
+        val broker = ApprovalsBroker()
+        val onBox = async { broker.handlersFor("box").onPermission(permission) }
+        val onLaptop = async { broker.handlersFor("laptop").onPermission(permission) }
+        withTimeout(5_000) { broker.pending.first { it.size == 2 } }
+
+        assertTrue(broker.answer("laptop", "r1", PermissionAnswer("cancel")))
+        assertEquals(PermissionAnswer("cancel"), withTimeout(5_000) { onLaptop.await() })
+        assertEquals(listOf(PendingRequest.Permission("box", permission)), broker.pending.value)
+        onBox.cancel()
+    }
+
+    @Test
+    fun aRequestAnsweredByAnotherClientIsWithdrawn() = runBlocking {
+        val broker = ApprovalsBroker()
+        val daemonSide = async { runCatching { broker.handlersFor("box").onPermission(permission) } }
+        withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+
+        broker.withdrawResolved("box", SessionEvent.PermissionResolved("s1", "r1", selectedOption = "proceed_once"))
+
+        assertTrue(withTimeout(5_000) { daemonSide.await() }.exceptionOrNull() is CancellationException)
+        assertEquals(emptyList<PendingRequest>(), broker.pending.value)
+    }
+}

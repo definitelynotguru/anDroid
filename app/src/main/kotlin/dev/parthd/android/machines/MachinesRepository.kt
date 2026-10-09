@@ -71,6 +71,8 @@ class MachinesRepository(
     private val recheckInterval: Duration = RECHECK_INTERVAL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val debug: DebugLog = DebugLog.None,
+    /** Answers each machine's permission and AskUser requests. */
+    private val handlersFor: (String) -> ServerRequestHandlers = { NoAnswerHandlers },
 ) {
     private class Link(val endpoint: Endpoint, val connection: DaemonConnection, val scope: CoroutineScope)
 
@@ -311,7 +313,7 @@ class MachinesRepository(
             endpoint,
             credential.toDaemonCredential(),
             client,
-            NoAnswerHandlers,
+            handlersFor(id),
             linkScope,
             trace = { trace ->
                 when (trace) {
@@ -447,8 +449,8 @@ class MachinesRepository(
         is Endpoint.Direct -> "direct ${endpoint.url}"
     }
 
-    // There is no approval UI yet. An unanswered request stays pending for a client that can
-    // answer it, where an error reply could count as a denial.
+    // An unanswered request stays pending for a client that can answer it, where an error reply
+    // could count as a denial.
     private object NoAnswerHandlers : ServerRequestHandlers {
         override suspend fun onPermission(request: PermissionRequest) = awaitCancellation()
 
