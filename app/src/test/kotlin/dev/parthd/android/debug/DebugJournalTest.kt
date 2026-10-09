@@ -161,7 +161,8 @@ class DebugJournalTest {
         val writerBlocked = CountDownLatch(1)
         val release = CountDownLatch(1)
         // The writer reads the clock only to stamp a drop notice, so this parks it mid-batch.
-        val journal = journal(maxQueuedEntries = 4, clock = {
+        val directory = tmp.newFolder()
+        val journal = journal(maxQueuedEntries = 4, directory = directory, clock = {
             if (blockWriter.get() && Thread.currentThread().name.startsWith("DefaultDispatcher")) {
                 writerBlocked.countDown()
                 release.await(10, TimeUnit.SECONDS)
@@ -184,6 +185,8 @@ class DebugJournalTest {
 
         release.countDown()
         withTimeout(5_000) { flushed.await() }
+        // Read the file itself: copyTo flushes on its own and would hide an unflushed batch.
+        assertTrue("the parked batch is on disk", File(directory, "journal-2.jsonl").readText().contains("entries under load"))
     }
 
     @Test

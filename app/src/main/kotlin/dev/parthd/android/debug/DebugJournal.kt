@@ -163,6 +163,8 @@ class DebugJournal(
 
     /** Writes [batch]; an empty batch is an idle tick that only flushes. Never throws. */
     private fun writeBatch(batch: List<JournalItem>) {
+        // Taken before writing: a barrier evicted later may wait on entries of the next batch.
+        val evicted = generateSequence { evictedBarriers.poll() }.toList()
         val failure = try {
             synchronized(fileLock) {
                 notice(droppedEntries) { "dropped $it entries under load" }
@@ -176,7 +178,7 @@ class DebugJournal(
                         }
                     }
                 }
-                if (batch.isEmpty() || System.nanoTime() - lastFlushNanos >= FLUSH_INTERVAL_NANOS) {
+                if (batch.isEmpty() || evicted.isNotEmpty() || System.nanoTime() - lastFlushNanos >= FLUSH_INTERVAL_NANOS) {
                     out?.flush()
                     lastFlushNanos = System.nanoTime()
                 }
@@ -191,7 +193,7 @@ class DebugJournal(
             }
             t
         }
-        val barriers = batch.filterIsInstance<JournalItem.Barrier>() + generateSequence { evictedBarriers.poll() }
+        val barriers = batch.filterIsInstance<JournalItem.Barrier>() + evicted
         for (barrier in barriers) {
             if (failure == null) barrier.done.complete(Unit) else barrier.done.completeExceptionally(IOException("journal write failed", failure))
         }
