@@ -11,6 +11,8 @@ import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.CredentialStore
 import dev.parthd.android.auth.KeystoreKeyProvider
 import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.CrashReporter
 import dev.parthd.android.debug.DebugJournal
@@ -46,6 +48,8 @@ class AnDroidApp : Application() {
         private set
     lateinit var sessions: SessionsRepository
         private set
+    lateinit var chats: ChatSessions
+        private set
 
     /** Lives here, not in the Activity, so an export survives rotation and Log out. */
     lateinit var exporter: LogExporter
@@ -73,17 +77,27 @@ class AnDroidApp : Application() {
             scope = appScope,
             debug = debug,
         )
+        val approvals = ApprovalsBroker()
         machines = MachinesRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             client = client,
             credentials = auth,
             prefsStorage = MachinePrefsStore(this),
             debug = debug,
+            handlersFor = approvals::handlersFor,
         )
+        approvals.followAll(appScope, machines.readyConnections)
         sessions = SessionsRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             connections = machines.readyConnections,
             machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } },
+            debug = debug,
+        )
+        chats = ChatSessions(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            connections = machines.readyConnections,
+            credentials = auth,
+            broker = approvals,
             debug = debug,
         )
         appScope.launch {

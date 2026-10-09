@@ -12,7 +12,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,12 +24,16 @@ import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
+import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.NewSessionSheet
+import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.HomeScreen
 import dev.parthd.android.machines.MachinePrefs
+import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineSheet
-import dev.parthd.android.sessions.SessionScreen
 import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.signin.SignInScreen
 import dev.parthd.android.ui.theme.FactoryTheme
 
@@ -57,17 +63,31 @@ class MainActivity : ComponentActivity() {
                     val current = openSession
                     // Keeps Home's scroll position and expanded projects while a session is open.
                     val saved = rememberSaveableStateHolder()
+                    var newSession by rememberSaveable { mutableStateOf(false) }
+                    val creating by app.chats.creating.collectAsStateWithLifecycle()
+                    LaunchedEffect(creating) {
+                        (creating as? NewSessionState.Created)?.let {
+                            app.chats.acknowledge()
+                            newSession = false
+                            openSession = OpenSession(it.machineId, it.sessionId, "")
+                        }
+                    }
                     if (current != null) {
-                        BackHandler { openSession = null }
+                        val close = {
+                            app.chats.close(current.machineId, current.sessionId)
+                            openSession = null
+                        }
+                        BackHandler(onBack = close)
                         val liveTitle = (sessions as? SessionsState.Loaded)?.groups
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                             ?.title
-                        SessionScreen(
-                            title = liveTitle ?: current.title,
-                            sessionId = current.sessionId,
-                            load = { app.sessions.history(current.machineId, current.sessionId) },
-                            onBack = { openSession = null },
-                        )
+                        key(current.machineId, current.sessionId) {
+                            ChatScreen(
+                                controller = app.chats.open(current.machineId, current.sessionId),
+                                fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
+                                onBack = close,
+                            )
+                        }
                     } else saved.SaveableStateProvider("home") {
                         Box {
                             HomeScreen(
@@ -111,6 +131,10 @@ class MainActivity : ComponentActivity() {
                                 onLogOut = app.auth::signOut,
                                 sessions = sessions,
                                 onSession = { openSession = OpenSession(it.machineId, it.id, it.title) },
+                                onNewSession = {
+                                    if (creating is NewSessionState.Failed) app.chats.acknowledge()
+                                    newSession = true
+                                },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(
@@ -119,6 +143,15 @@ class MainActivity : ComponentActivity() {
                                 endpoint = openMachine?.let(app.machines::endpointOf),
                                 onSave = { prefs -> openMachine?.let { app.machines.savePrefs(it, prefs) } },
                                 onDismiss = { openMachine = null },
+                            )
+                            val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
+                            NewSessionSheet(
+                                visible = newSession,
+                                machines = machines.filter { it.status == MachineStatus.Online },
+                                folders = { ui -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() },
+                                state = creating,
+                                onStart = app.chats::create,
+                                onDismiss = { newSession = false },
                             )
                         }
                     }

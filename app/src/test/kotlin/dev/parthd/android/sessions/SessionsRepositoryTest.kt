@@ -1,5 +1,6 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.RecordingDebugLog
 import dev.parthd.protocol.AskUserRequest
@@ -269,7 +270,7 @@ class SessionsRepositoryTest {
         connections.value = mapOf("box" to connect(daemon))
 
         assertEquals(
-            listOf(HistoryItem.UserText("m1", "Hello"), HistoryItem.AssistantText("m2/0", "Hello back")),
+            listOf(TranscriptItem.UserMessage("m1", "Hello"), TranscriptItem.AssistantText("m2/0", "m2", "Hello back", streaming = false)),
             repository.history("box", "s1"),
         )
         val request = daemon.calls.single { it.first == "daemon.get_session_messages" }.second

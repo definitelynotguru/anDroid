@@ -2,10 +2,6 @@ package dev.parthd.android.sessions
 
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.OpenedSession
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /** Desktop's sidebar statuses, minus Unread, which needs local read tracking. */
 enum class SessionStatus { Working, WaitingForYou, Idle }
@@ -120,41 +116,10 @@ fun relativeAge(nowSeconds: Long, updatedAt: Long): String {
     }
 }
 
-/** One line of the read-only history. P5 replaces it with the full transcript. */
-sealed interface HistoryItem {
-    val key: String
-
-    data class UserText(override val key: String, val text: String) : HistoryItem
-
-    data class AssistantText(override val key: String, val text: String) : HistoryItem
-
-    data class ToolUse(override val key: String, val name: String) : HistoryItem
-}
-
-private fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
-
-/**
- * [messages] as `daemon.get_session_messages` returns them, newest first. Returns oldest first.
- * Thinking, tool results (role `tool`), images, and user messages meant only for the model
- * (`visibility: "llm_only"`, such as system reminders) are left out.
- */
-fun historyItems(messages: List<JsonObject>): List<HistoryItem> = messages.asReversed().withIndex().flatMap { (position, message) ->
-    // List keys must be unique, so a message without an id falls back to its position.
-    val id = message.string("id") ?: "#$position"
-    val blocks = (message["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
-    when (message.string("role")) {
-        "user" -> {
-            if (message.string("visibility") == "llm_only") return@flatMap emptyList()
-            val text = blocks.filter { it.string("type") == "text" }.mapNotNull { it.string("text") }.filter { it.isNotBlank() }
-            if (text.isEmpty()) emptyList() else listOf(HistoryItem.UserText(id, text.joinToString("\n\n").trim()))
-        }
-        "assistant" -> blocks.mapIndexedNotNull { index, block ->
-            when (block.string("type")) {
-                "text" -> block.string("text")?.trim()?.takeIf { it.isNotEmpty() }?.let { HistoryItem.AssistantText("$id/$index", it) }
-                "tool_use" -> HistoryItem.ToolUse("$id/$index", block.string("name") ?: "Tool")
-                else -> null
-            }
-        }
-        else -> emptyList()
-    }
-}
+/** [machineId]'s working directories, most recently used first, for the New session picker. */
+fun recentCwds(sessions: List<SessionSummary>, machineId: String, limit: Int = 8): List<String> = sessions
+    .filter { it.machineId == machineId && !it.cwd.isNullOrBlank() }
+    .sortedByDescending { it.updatedAt }
+    .mapNotNull { it.cwd }
+    .distinct()
+    .take(limit)

@@ -11,9 +11,67 @@
     <string name="home_show_more">Show more</string>
     <string name="session_status_working">Working</string>
     <string name="session_status_waiting">Waiting for you</string>
-    <string name="session_history_loading">Loading messages</string>
-    <string name="session_history_failed">Could not load messages. %1$s</string>
-    <string name="session_history_empty">No messages yet</string>
+
+    <string name="chat_empty">No messages yet</string>
+    <string name="chat_placeholder_new">What would you like to work on?</string>
+    <string name="chat_placeholder">Message Droid</string>
+    <string name="chat_send">Send</string>
+    <string name="chat_stop">Stop agent</string>
+    <string name="chat_queued">Queued</string>
+    <string name="chat_model">Model</string>
+    <string name="chat_models_empty">No models available</string>
+    <string name="chat_autonomy">Autonomy</string>
+    <string name="autonomy_off">Off</string>
+    <string name="autonomy_low">Low</string>
+    <string name="autonomy_medium">Medium</string>
+    <string name="autonomy_high">High</string>
+    <string name="autonomy_off_body">Require approval for all actions</string>
+    <string name="autonomy_low_body">Allow file edits and read-only commands</string>
+    <string name="autonomy_medium_body">Allow reversible commands</string>
+    <string name="autonomy_high_body">Allow all commands</string>
+    <string name="chat_state_thinking">Thinking</string>
+    <string name="chat_state_streaming">Responding</string>
+    <string name="chat_state_executing">Running a tool</string>
+    <string name="chat_state_compacting">Compacting</string>
+    <!-- Desktop's exact copy, three dots included. -->
+    <string name="chat_title_pending" tools:ignore="TypographyEllipsis">Generating title...</string>
+    <string name="chat_connecting">Waiting for the machine to connect</string>
+    <string name="chat_loading">Loading session</string>
+    <string name="chat_load_failed">Could not load the session. %1$s</string>
+    <string name="chat_thinking">Thinking</string>
+    <string name="chat_thought">Thought</string>
+    <string name="chat_thought_for">Thought for %1$s</string>
+    <plurals name="chat_explored_files">
+        <item quantity="one">Explored %1$d file</item>
+        <item quantity="other">Explored %1$d files</item>
+    </plurals>
+    <plurals name="chat_explored_searches">
+        <item quantity="one">Explored %1$d location</item>
+        <item quantity="other">Explored %1$d locations</item>
+    </plurals>
+    <string name="chat_interrupted">⎿ Interrupted</string>
+    <string name="chat_tool_running">Running</string>
+    <string name="chat_tool_cancelled">Cancelled</string>
+    <string name="chat_tool_no_output">No output</string>
+    <string name="chat_permission_title">Permission required</string>
+    <string name="chat_permission_edit_unsupported">Editing the plan is only available on desktop.</string>
+    <string name="chat_risk_low">Low Risk</string>
+    <string name="chat_risk_medium">Medium Risk</string>
+    <string name="chat_risk_high">High Risk</string>
+    <string name="chat_ask_select_all">Select all that apply</string>
+    <!-- Desktop's exact copy, three dots included. -->
+    <string name="chat_ask_free_text" tools:ignore="TypographyEllipsis">Or type your own answer...</string>
+    <string name="chat_submit">Submit</string>
+
+    <string name="new_session">New session</string>
+    <string name="new_session_machine">Machine</string>
+    <string name="new_session_no_machine">Connect a machine to start a session.</string>
+    <string name="new_session_folder">Folder</string>
+    <string name="new_session_folder_hint">/home/you/project</string>
+    <string name="new_session_recent">Recent folders</string>
+    <string name="new_session_start">Start session</string>
+    <string name="new_session_creating">Initializing Session</string>
+    <string name="new_session_failed">Could not start the session. %1$s</string>
 
     <string name="signin_tagline">Drive Droid on your own machines and Droid Computers.</string>
     <string name="signin_with_factory">Sign in with Factory</string>

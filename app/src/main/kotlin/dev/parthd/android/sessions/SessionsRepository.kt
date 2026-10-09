@@ -1,5 +1,7 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.chat.TranscriptItem
+import dev.parthd.android.chat.transcriptOf
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.AvailableSession
@@ -97,11 +99,11 @@ class SessionsRepository(
      * The newest [limit] messages, oldest first. `get_session_messages` reads the stored session
      * without opening it in the daemon (measured), so viewing history has no side effects.
      */
-    suspend fun history(machineId: String, sessionId: String, limit: Int = HISTORY_LIMIT): List<HistoryItem> {
+    suspend fun history(machineId: String, sessionId: String, limit: Int = HISTORY_LIMIT): List<TranscriptItem> {
         val connection = withTimeoutOrNull(CONNECT_WAIT) { connections.first { machineId in it } }?.get(machineId)
             ?: throw IOException("The machine is not connected.")
         val page = connection.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(sessionId, limit = limit))
-        return historyItems(page.messages)
+        return transcriptOf(page.messages.asReversed())
     }
 
     /**

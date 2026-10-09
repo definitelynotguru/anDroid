@@ -1,0 +1,264 @@
+package dev.parthd.android.chat
+
+import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.DebugLog
+import dev.parthd.protocol.AddUserMessageParams
+import dev.parthd.protocol.AskUserAnswer
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonError
+import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.InitializeSessionParams
+import dev.parthd.protocol.ListModelsParams
+import dev.parthd.protocol.LoadSessionParams
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.SessionEvent
+import dev.parthd.protocol.SessionIdParams
+import dev.parthd.protocol.UpdateSessionSettingsParams
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.IOException
+import java.util.UUID
+
+sealed interface ChatStatus {
+    /** The machine has no Ready connection. The last transcript, if any, stays on screen. */
+    data object Connecting : ChatStatus
+
+    data object Loading : ChatStatus
+
+    data object Ready : ChatStatus
+
+    data class Failed(val message: String) : ChatStatus
+}
+
+/**
+ * One open session. It loads the session whenever its machine's connection becomes Ready, so a
+ * reconnect reloads it, and feeds that connection's events for the session through [reduce].
+ * It lives in the app, not the Activity, so a rotation keeps the transcript.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ChatController(
+    val machineId: String,
+    val sessionId: String,
+    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val credentials: CredentialSource,
+    private val broker: ApprovalsBroker,
+    parent: CoroutineScope,
+    private val debug: DebugLog = DebugLog.None,
+    private val messageLimit: Int = MESSAGE_LIMIT,
+) {
+    private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
+    private val session = MutableStateFlow(SessionState())
+    private val retries = MutableStateFlow(0)
+
+    val state: StateFlow<SessionState> = combine(session, broker.pending) { current, pending ->
+        val mine = pending.forSession(machineId, sessionId)
+        current.copy(
+            pendingPermissions = mine.filterIsInstance<PendingRequest.Permission>().map { it.request },
+            pendingQuestions = mine.filterIsInstance<PendingRequest.Question>().map { it.request },
+        )
+    }.stateIn(scope, SharingStarted.Eagerly, SessionState())
+
+    private val _status = MutableStateFlow<ChatStatus>(ChatStatus.Connecting)
+    val status: StateFlow<ChatStatus> = _status.asStateFlow()
+
+    private val _models = MutableStateFlow<List<ModelInfo>>(emptyList())
+
+    /** From `daemon.list_models`, for the model chip. Disabled models are left out. */
+    val models: StateFlow<List<ModelInfo>> = _models.asStateFlow()
+
+    init {
+        scope.launch {
+            combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
+                .collectLatest { connection ->
+                    if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
+                }
+        }
+    }
+
+    fun retry() = retries.update { it + 1 }
+
+    fun send(text: String) {
+        val message = text.trim()
+        if (message.isEmpty()) return
+        val id = UUID.randomUUID().toString()
+        session.update { sent(it, id, message) }
+        scope.launch {
+            failInto(id) { connection().call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, message, messageId = id)) }
+        }
+    }
+
+    fun stop() {
+        scope.launch { failInto("interrupt/${UUID.randomUUID()}") { connection().call(DaemonMethods.InterruptSession, SessionIdParams(sessionId)) } }
+    }
+
+    /** Keeps the reasoning effort when the new model supports it, else takes the model's default. */
+    fun setModel(model: ModelInfo) {
+        val effort = state.value.settings?.reasoningEffort
+        val keep = effort != null && (model.supportedReasoningEfforts.isEmpty() || effort in model.supportedReasoningEfforts)
+        updateSettings(UpdateSessionSettingsParams(sessionId, modelId = model.id, reasoningEffort = if (keep) null else model.defaultReasoningEffort))
+    }
+
+    fun setAutonomy(level: String) = updateSettings(UpdateSessionSettingsParams(sessionId, autonomyLevel = level))
+
+    fun answer(requestId: String, answer: PermissionAnswer) = broker.answer(machineId, requestId, answer)
+
+    fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(machineId, requestId, answer)
+
+    fun close() = scope.cancel()
+
+    private fun updateSettings(params: UpdateSessionSettingsParams) {
+        scope.launch { failInto("settings/${UUID.randomUUID()}") { connection().call(DaemonMethods.UpdateSessionSettings, params) } }
+    }
+
+    private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
+
+    private suspend fun failInto(id: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debug.record(Category.Sessions, "chat call failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+            session.update { unsent(it, id, describe(e)) }
+        }
+    }
+
+    private suspend fun attach(connection: DaemonConnection) = coroutineScope {
+        _status.value = ChatStatus.Loading
+        // Subscribed before load_session goes out, so no event between its answer and the collector is lost.
+        val events = Channel<SessionEvent>(Channel.UNLIMITED)
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
+        }
+        val started = System.nanoTime()
+        val loaded = try {
+            val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
+            connection.call(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+            _status.value = ChatStatus.Failed(describe(e))
+            collector.cancel()
+            return@coroutineScope
+        }
+        session.value = initialState(loaded)
+        _status.value = ChatStatus.Ready
+        debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
+            put("messages", loaded.session.messages.size)
+            put("ms", (System.nanoTime() - started) / 1_000_000)
+            put("workingState", loaded.workingState)
+            put("pendingPermissions", loaded.pendingPermissions.size)
+        })
+        if (_models.value.isEmpty()) {
+            launch {
+                try {
+                    _models.value = connection.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "list_models failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                }
+            }
+        }
+        for (event in events) session.update { reduce(it, event) }
+    }
+
+    companion object {
+        /** Enough for a screenful and some scrollback. Older messages are not paged in yet. */
+        const val MESSAGE_LIMIT = 100
+    }
+}
+
+internal fun describe(e: Exception): String = when (e) {
+    is DaemonError -> e.message ?: "The daemon returned error ${e.code}."
+    is IOException -> e.message ?: "Check your connection."
+    else -> e.message ?: e.javaClass.simpleName
+}
+
+sealed interface NewSessionState {
+    data object Idle : NewSessionState
+
+    data object Creating : NewSessionState
+
+    data class Created(val machineId: String, val sessionId: String) : NewSessionState
+
+    data class Failed(val message: String) : NewSessionState
+}
+
+/**
+ * Every open [ChatController], by machine and session, plus New session. Owned by the app so an
+ * Activity recreated by rotation finds its controller again.
+ */
+class ChatSessions(
+    private val scope: CoroutineScope,
+    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val credentials: CredentialSource,
+    private val broker: ApprovalsBroker,
+    private val debug: DebugLog = DebugLog.None,
+) {
+    private val open = mutableMapOf<Pair<String, String>, ChatController>()
+
+    private val _creating = MutableStateFlow<NewSessionState>(NewSessionState.Idle)
+    val creating: StateFlow<NewSessionState> = _creating.asStateFlow()
+
+    fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
+        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug) }
+    }
+
+    fun close(machineId: String, sessionId: String) = synchronized(open) { open.remove(machineId to sessionId) }?.close()
+
+    /** `daemon.initialize_session` in [cwd]; the result lands in [creating]. */
+    fun create(machineId: String, cwd: String) {
+        if (_creating.value == NewSessionState.Creating) return
+        _creating.value = NewSessionState.Creating
+        scope.launch {
+            _creating.value = try {
+                NewSessionState.Created(machineId, initialize(machineId, cwd.trim()))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                NewSessionState.Failed(describe(e))
+            }
+        }
+    }
+
+    fun acknowledge() {
+        _creating.value = NewSessionState.Idle
+    }
+
+    private suspend fun initialize(machineId: String, cwd: String): String {
+        val connection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
+        val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
+        val started = System.nanoTime()
+        val result = connection.call(
+            DaemonMethods.InitializeSession,
+            InitializeSessionParams(cwd = cwd, token = credential.bearer, sessionId = UUID.randomUUID().toString()),
+        )
+        debug.record(Category.Sessions, "initialize_session ok", data = buildJsonObject { put("ms", (System.nanoTime() - started) / 1_000_000) })
+        return result.sessionId
+    }
+}
