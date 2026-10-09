@@ -69,6 +69,7 @@ fun HomeScreen(
     onLogOut: () -> Unit,
     sessions: SessionsState,
     onSession: (SessionSummary) -> Unit,
+    onNewSession: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
     Column(
@@ -191,6 +192,12 @@ fun HomeScreen(
                 }
             }
         }
+        FactoryButton(
+            stringResource(R.string.new_session),
+            onNewSession,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            enabled = machines.any { it.status == MachineStatus.Online },
+        )
     }
 }
 

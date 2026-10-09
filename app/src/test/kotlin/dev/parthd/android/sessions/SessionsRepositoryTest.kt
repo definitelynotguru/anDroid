@@ -1,5 +1,6 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.RecordingDebugLog
 import dev.parthd.protocol.AskUserRequest
@@ -245,35 +246,5 @@ class SessionsRepositoryTest {
         secondPage.countDown()
         val all = repository.awaitLoaded { groups -> groups.size == 2 }
         assertEquals(listOf("s1", "s2"), all.flatMap { g -> g.sessions.map { it.id } })
-    }
-
-    @Test
-    fun historyReadsTheNewestMessagesOldestFirst() = runBlocking {
-        val daemon = FakeDaemon { method, params ->
-            when (method) {
-                "daemon.list_available_sessions" -> """{"sessions":[],"hasMore":false}"""
-                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
-                "daemon.get_session_messages" -> if (params["sessionId"]?.jsonPrimitive?.content == "s1") {
-                    """{"messages":[
-                        {"id":"m2","role":"assistant","content":[{"type":"text","text":"Hello back"}]},
-                        {"id":"m1","role":"user","content":[{"type":"text","text":"Hello"}]}
-                    ],"hasMore":false,"nextCursor":null}"""
-                } else {
-                    null
-                }
-                else -> null
-            }
-        }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
-        val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()))
-        connections.value = mapOf("box" to connect(daemon))
-
-        assertEquals(
-            listOf(HistoryItem.UserText("m1", "Hello"), HistoryItem.AssistantText("m2/0", "Hello back")),
-            repository.history("box", "s1"),
-        )
-        val request = daemon.calls.single { it.first == "daemon.get_session_messages" }.second
-        assertEquals("100", request["limit"]?.jsonPrimitive?.content)
-        assertEquals(SessionsState.Loaded(emptyList()), withTimeout(5_000) { repository.state.first { it is SessionsState.Loaded } })
     }
 }

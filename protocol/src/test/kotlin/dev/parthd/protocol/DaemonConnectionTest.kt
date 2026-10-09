@@ -920,6 +920,44 @@ class DaemonConnectionTest {
     }
 
     @Test
+    fun aMarkedCallPublishesItsResponseMarkBetweenTheEventsAroundTheResponse() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val events = Collections.synchronizedList(mutableListOf<SessionEvent>())
+        val subscribed = CompletableDeferred<Unit>()
+        val collector = launch {
+            connection.events.onSubscription { subscribed.complete(Unit) }.collect { events.add(it) }
+        }
+        subscribed.await()
+
+        val plain = scope.async { connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main")) }
+        val plainId = socket.take()["id"]!!.jsonPrimitive.content
+        socket.send(sessionNotification("plain-before"))
+        socket.send(divergenceResponse(plainId, 1, 0))
+        withTimeout(10_000) { plain.await() }
+
+        val marked = scope.async {
+            connection.callMarked(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main"), sessionId = "s1")
+        }
+        val id = socket.take()["id"]!!.jsonPrimitive.content
+        socket.send(sessionNotification("before"))
+        socket.send(divergenceResponse(id, 2, 3))
+        socket.send(sessionNotification("after"))
+
+        val result = withTimeout(10_000) { marked.await() }
+        assertEquals(BranchDivergence("tracked", 2, 3), result.result)
+        assertEquals(id, result.requestId)
+        withTimeout(10_000) { while (events.size < 4) delay(10) }
+        assertEquals(
+            listOf("event plain-before", "event before", "mark s1 $id", "event after"),
+            events.map { if (it is SessionEvent.ResponseMark) "mark ${it.sessionId} ${it.requestId}" else "event ${it.sessionId}" },
+        )
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
+    @Test
     fun pendingRegistrationAndDisconnectCleanupCannotInterleave() = runBlocking {
         val socket = ServerSocket()
         val connection = connect(Endpoint.Direct(""), socket)

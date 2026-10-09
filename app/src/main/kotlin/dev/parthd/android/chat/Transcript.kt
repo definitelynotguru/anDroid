@@ -1,0 +1,178 @@
+package dev.parthd.android.chat
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+enum class ToolStatus { Pending, Running, Done, Error, Cancelled }
+
+/** One row of a session's chat. [key] is unique within a transcript and stable while it streams. */
+sealed interface TranscriptItem {
+    val key: String
+
+    /** [pending] while the daemon has not echoed it back yet. */
+    data class UserMessage(override val key: String, val text: String, val pending: Boolean = false) : TranscriptItem
+
+    data class AssistantText(override val key: String, val messageId: String, val text: String, val streaming: Boolean) : TranscriptItem
+
+    data class Thinking(
+        override val key: String,
+        val messageId: String,
+        val text: String,
+        val streaming: Boolean,
+        val durationMs: Long? = null,
+    ) : TranscriptItem
+
+    /** [key] is the tool use id. [title] is desktop's verb or display name, [header] its arguments. */
+    data class ToolRun(
+        override val key: String,
+        val name: String,
+        val title: String,
+        val header: String,
+        val status: ToolStatus,
+        val result: String? = null,
+        val messageId: String? = null,
+    ) : TranscriptItem
+
+    /** Consecutive Read, Grep, Glob, and LS runs, shown as one row. */
+    data class ExploredGroup(override val key: String, val runs: List<ToolRun>) : TranscriptItem {
+        val count: Int get() = runs.size
+        val allReads: Boolean get() = runs.all { it.name == "Read" }
+        val running: Boolean get() = runs.any { it.status == ToolStatus.Pending || it.status == ToolStatus.Running }
+    }
+
+    data class Interrupted(override val key: String) : TranscriptItem
+
+    data class Error(override val key: String, val message: String) : TranscriptItem
+}
+
+internal fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
+
+private fun JsonObject.blocks(): List<JsonObject> = (this["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+
+/** Long tool output is cut so a transcript of many runs stays small in memory. */
+const val RESULT_PREVIEW_CHARS = 4_000
+
+/** A tool result is a string or a list of content blocks. Only the text survives. */
+fun resultText(content: JsonElement?): String? {
+    val text = when (content) {
+        is JsonPrimitive -> content.contentOrNull
+        is JsonArray -> content.mapNotNull { (it as? JsonObject)?.takeIf { block -> block.string("type") == "text" }?.string("text") }
+            .joinToString("\n")
+        else -> null
+    } ?: return null
+    return text.take(RESULT_PREVIEW_CHARS)
+}
+
+fun toolRun(id: String, name: String, input: JsonObject, status: ToolStatus, messageId: String? = null): TranscriptItem.ToolRun {
+    val display = toolDisplay(name)
+    return TranscriptItem.ToolRun(id, name, display.title, display.header(input), status, messageId = messageId)
+}
+
+private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
+
+/**
+ * The rows one message contributes, before tool results are matched to their runs. A [streaming]
+ * message keeps its text untrimmed so later deltas continue it exactly.
+ */
+internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Boolean = false): List<TranscriptItem> {
+    val id = message.string("id") ?: fallbackId
+    val blocks = message.blocks()
+    return when (message.string("role")) {
+        "user" -> {
+            if (message.string("visibility") == "llm_only") return emptyList()
+            val text = blocks.filter { it.string("type") == "text" }.mapNotNull { it.string("text") }.filter { it.isNotBlank() }
+            if (text.isEmpty()) emptyList() else listOf(TranscriptItem.UserMessage(id, text.joinToString("\n\n").trim()))
+        }
+        "assistant" -> blocks.mapIndexedNotNull { index, block ->
+            fun text(name: String) = block.string(name)?.let { if (streaming) it else it.trim() }?.takeIf { it.isNotEmpty() }
+            when (block.string("type")) {
+                "text" -> text("text")?.let { TranscriptItem.AssistantText("$id/$index", id, it, streaming) }
+                "thinking" -> text("thinking")?.let {
+                    val duration = (block["durationMs"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
+                    TranscriptItem.Thinking("$id/$index", id, it, streaming, durationMs = duration)
+                }
+                "tool_use" -> {
+                    val toolId = block.string("id") ?: "$id/$index"
+                    toolRun(toolId, block.string("name") ?: "Tool", block["input"] as? JsonObject ?: JsonObject(emptyMap()), ToolStatus.Running, id)
+                }
+                else -> null
+            }
+        }
+        "system" -> {
+            val text = blocks.mapNotNull { it.string("text") }.joinToString(" ").trim()
+            if (text in interruptedTexts) listOf(TranscriptItem.Interrupted("interrupted/$id")) else emptyList()
+        }
+        else -> emptyList()
+    }
+}
+
+/** `tool_use_id` in older stored sessions, `toolUseId` now. */
+internal fun toolResults(message: JsonObject): List<Triple<String, String?, Boolean>> =
+    if (message.string("role") != "tool" && message.string("role") != "user") {
+        emptyList()
+    } else {
+        message.blocks().filter { it.string("type") == "tool_result" }.mapNotNull { block ->
+            val id = block.string("toolUseId") ?: block.string("tool_use_id") ?: return@mapNotNull null
+            Triple(id, resultText(block["content"]), (block["isError"] as? JsonPrimitive)?.contentOrNull == "true")
+        }
+    }
+
+/**
+ * [messages] oldest first, as `daemon.load_session` returns them. While [inProgress], the text of
+ * the last assistant message is still streaming and a tool with no result yet is Running, unless
+ * an interrupt came after them; otherwise text is settled and such a tool Cancelled.
+ */
+fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<TranscriptItem> {
+    val items = mutableListOf<TranscriptItem>()
+    val results = mutableMapOf<String, Pair<String?, Boolean>>()
+    val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
+    messages.forEachIndexed { position, message ->
+        // List keys must be unique, so a message without an id falls back to its position.
+        items += messageItems(message, "#$position", streaming = position == lastAssistant)
+        toolResults(message).forEach { (id, text, error) -> results[id] = text to error }
+    }
+    val lastInterrupt = items.indexOfLast { it is TranscriptItem.Interrupted }
+    return items.mapIndexed { index, item ->
+        if (index < lastInterrupt) {
+            if (item is TranscriptItem.AssistantText && item.streaming) return@mapIndexed item.copy(streaming = false)
+            if (item is TranscriptItem.Thinking && item.streaming) return@mapIndexed item.copy(streaming = false)
+        }
+        if (item !is TranscriptItem.ToolRun) return@mapIndexed item
+        val result = results[item.key]
+        when {
+            result != null -> item.copy(status = if (result.second) ToolStatus.Error else ToolStatus.Done, result = result.first)
+            inProgress && index > lastInterrupt -> item
+            else -> item.copy(status = ToolStatus.Cancelled)
+        }
+    }.dedupeInterrupted()
+}
+
+internal fun List<TranscriptItem>.dedupeInterrupted(): List<TranscriptItem> =
+    filterIndexed { index, item -> !(item is TranscriptItem.Interrupted && getOrNull(index - 1) is TranscriptItem.Interrupted) }
+
+/** Folds runs of two or more consecutive explore tools into [TranscriptItem.ExploredGroup]. */
+fun foldExplored(items: List<TranscriptItem>): List<TranscriptItem> {
+    val out = mutableListOf<TranscriptItem>()
+    val run = mutableListOf<TranscriptItem.ToolRun>()
+    fun flush() {
+        when (run.size) {
+            0 -> {}
+            1 -> out += run.single()
+            else -> out += TranscriptItem.ExploredGroup("explored/${run.first().key}", run.toList())
+        }
+        run.clear()
+    }
+    for (item in items) {
+        if (item is TranscriptItem.ToolRun && item.name in exploreTools) {
+            run += item
+        } else {
+            flush()
+            out += item
+        }
+    }
+    flush()
+    return out
+}

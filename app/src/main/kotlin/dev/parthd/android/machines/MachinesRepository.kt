@@ -54,6 +54,16 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /**
+ * Answers each machine's permission and AskUser requests. [follow] gets every new connection
+ * before it connects, with the connection's scope, so it can subscribe before any event is sent.
+ */
+interface ServerRequestBroker {
+    fun handlersFor(machineId: String): ServerRequestHandlers
+
+    fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection)
+}
+
+/**
  * The machine list and one [DaemonConnection] per machine, open while the app is in the
  * foreground and signed in. [scope] must run on a single thread: the plain mutable fields
  * ([jobs], [foreground], [signedIn], [session]) are confined to it. The StateFlows are
@@ -71,6 +81,7 @@ class MachinesRepository(
     private val recheckInterval: Duration = RECHECK_INTERVAL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val debug: DebugLog = DebugLog.None,
+    private val requests: ServerRequestBroker = NoAnswers,
 ) {
     private class Link(val endpoint: Endpoint, val connection: DaemonConnection, val scope: CoroutineScope)
 
@@ -311,7 +322,7 @@ class MachinesRepository(
             endpoint,
             credential.toDaemonCredential(),
             client,
-            NoAnswerHandlers,
+            requests.handlersFor(id),
             linkScope,
             trace = { trace ->
                 when (trace) {
@@ -325,6 +336,7 @@ class MachinesRepository(
                 }
             },
         )
+        requests.follow(linkScope, id, connection)
         links.value = links.value + (id to Link(endpoint, connection, linkScope))
         connection.connect()
         recheckWhileOffline(id, connection, linkScope)
@@ -447,9 +459,13 @@ class MachinesRepository(
         is Endpoint.Direct -> "direct ${endpoint.url}"
     }
 
-    // There is no approval UI yet. An unanswered request stays pending for a client that can
-    // answer it, where an error reply could count as a denial.
-    private object NoAnswerHandlers : ServerRequestHandlers {
+    // An unanswered request stays pending for a client that can answer it, where an error reply
+    // could count as a denial.
+    private object NoAnswers : ServerRequestBroker, ServerRequestHandlers {
+        override fun handlersFor(machineId: String) = this
+
+        override fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection) = Unit
+
         override suspend fun onPermission(request: PermissionRequest) = awaitCancellation()
 
         override suspend fun onAskUser(request: AskUserRequest) = awaitCancellation()

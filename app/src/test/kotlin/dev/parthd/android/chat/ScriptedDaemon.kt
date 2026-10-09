@@ -1,0 +1,126 @@
+package dev.parthd.android.chat
+
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialSource
+import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonCredential
+import dev.parthd.protocol.Endpoint
+import dev.parthd.protocol.FrameCodec
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.LinkedBlockingQueue
+
+internal const val SESSION = "s1"
+
+/**
+ * Answers load_session with [transcript] plus [loadExtra] result fields, [failing] methods and the
+ * first [failLoads] loads with an error, everything else with `{}`, and lets the test push frames.
+ */
+internal class ScriptedDaemon(
+    private val transcript: String,
+    private val loadExtra: String = "",
+    @Volatile var failing: Set<String> = emptySet(),
+    @Volatile private var failLoads: Int = 0,
+) : WebSocketListener() {
+    val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
+    val responses = LinkedBlockingQueue<JsonObject>()
+
+    @Volatile
+    var socket: WebSocket? = null
+
+    /** Runs on the socket thread before [method] is answered, so its frames land before the answer. */
+    @Volatile
+    var beforeAnswer: (method: String) -> Unit = {}
+
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
+        val id = frame["id"]?.jsonPrimitive?.content ?: return
+        val method = frame["method"]?.jsonPrimitive?.content
+        if (method == null) {
+            responses += frame
+            return
+        }
+        if (method == "daemon.authenticate") {
+            socket = webSocket
+            webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":{"userId":"user_1","orgId":"org_1"}}""")
+            return
+        }
+        calls += method to (frame["params"]?.jsonObject ?: JsonObject(emptyMap()))
+        beforeAnswer(method)
+        if (method in failing || (method == "daemon.load_session" && failLoads-- > 0)) {
+            webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","error":{"code":-32000,"message":"$method refused"}}""")
+            return
+        }
+        val result = when (method) {
+            "daemon.load_session" -> """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}$loadExtra}"""
+            "daemon.initialize_session" -> {
+                val sessionId = frame.getValue("params").jsonObject.getValue("sessionId").jsonPrimitive.content
+                """{"sessionId":"$sessionId","settings":{"modelId":"m1","reasoningEffort":"high"}}"""
+            }
+            "daemon.list_models" -> """{"models":[{"id":"m1","displayName":"Model One"},{"id":"m2","displayName":"Off","disabled":true}]}"""
+            else -> "{}"
+        }
+        webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":$result}""")
+    }
+
+    fun notify(notification: String) {
+        checkNotNull(socket).send(
+            """{"jsonrpc":"2.0","type":"notification","method":"daemon.session_notification","params":{"sessionId":"$SESSION","notification":$notification}}""",
+        )
+    }
+
+    fun request(id: String, method: String, params: String) {
+        checkNotNull(socket).send("""{"jsonrpc":"2.0","type":"request","id":"$id","method":"$method","params":$params}""")
+    }
+
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        webSocket.close(code, null)
+    }
+}
+
+internal val syntheticCredentials = CredentialSource { Credential.ApiKey("synthetic-key") }
+
+/** Serves each [ScriptedDaemon] from its own MockWebServer and connects to it as machine "box". */
+internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseable {
+    private val servers = mutableListOf<MockWebServer>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val client = OkHttpClient()
+
+    suspend fun connect(daemon: ScriptedDaemon): DaemonConnection {
+        val server = MockWebServer().also { servers += it }
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build())
+        server.start()
+        val connection = DaemonConnection(
+            Endpoint.Direct("ws://127.0.0.1:${server.port}"),
+            DaemonCredential.ApiKey("synthetic-key"),
+            client,
+            broker.handlersFor("box"),
+            scope,
+        )
+        connection.connect()
+        withTimeout(5_000) { connection.state.first { it is ConnectionState.Ready } }
+        return connection
+    }
+
+    override fun close() {
+        scope.cancel()
+        servers.forEach { it.close() }
+    }
+}
+
+internal suspend fun <T> StateFlow<T>.await(predicate: (T) -> Boolean): T = withTimeout(5_000) { first(predicate) }

@@ -1,7 +1,6 @@
 package dev.parthd.android.sessions
 
 import dev.parthd.protocol.FrameCodec
-import dev.parthd.protocol.GetSessionMessagesResult
 import dev.parthd.protocol.ListAvailableSessionsResult
 import dev.parthd.protocol.ListOpenedSessionsResult
 import org.junit.Assert.assertEquals
@@ -140,29 +139,21 @@ class SessionsTest {
     }
 
     @Test
-    fun historyKeepsWhatAPersonSaidAndNamesToolsOldestFirst() {
-        // Newest first, as `daemon.get_session_messages` returns it.
-        val page = FrameCodec.json.decodeFromString(
-            GetSessionMessagesResult.serializer(),
-            """
-            {"messages":[
-              {"id":"m5","seq":5,"role":"assistant","createdAt":1700000005000,"content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"Done. "},{"type":"tool_use","id":"t2","name":"Execute","input":{}}]},
-              {"id":"m4","seq":4,"role":"tool","createdAt":1700000004000,"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},
-              {"id":"m3","seq":3,"role":"assistant","createdAt":1700000003000,"content":[{"type":"tool_use","id":"t1","name":"Read","input":{}}]},
-              {"id":"m2","seq":2,"role":"user","visibility":"llm_only","createdAt":1700000002000,"content":[{"type":"text","text":"system reminder"}]},
-              {"id":"m1","seq":1,"role":"user","createdAt":1700000001000,"content":[{"type":"image","source":{}},{"type":"text","text":"Look at this"},{"type":"text","text":"and fix it"}]}
-            ],"hasMore":true,"nextCursor":"m1"}
-            """.trimIndent(),
+    fun recentFoldersAreOneMachinesDistinctFoldersNewestFirst() {
+        fun session(id: String, machine: String, cwd: String?, updatedAt: Long) =
+            SessionSummary(id, machine, "Untitled", SessionStatus.Idle, cwd, updatedAt)
+        val sessions = listOf(
+            session("a", "box", "/work/alpha", 100),
+            session("b", "box", "/work/beta", 300),
+            session("c", "box", "/work/alpha", 200),
+            session("d", "other", "/work/gamma", 400),
+            session("e", "box", null, 500),
+            session("f", "box", "  ", 600),
+            session("g", "box", "/work/delta", 50),
         )
 
-        assertEquals(
-            listOf(
-                HistoryItem.UserText("m1", "Look at this\n\nand fix it"),
-                HistoryItem.ToolUse("m3/0", "Read"),
-                HistoryItem.AssistantText("m5/1", "Done."),
-                HistoryItem.ToolUse("m5/2", "Execute"),
-            ),
-            historyItems(page.messages),
-        )
+        assertEquals(listOf("/work/beta", "/work/alpha", "/work/delta"), recentCwds(sessions, "box"))
+        assertEquals(listOf("/work/beta", "/work/alpha"), recentCwds(sessions, "box", limit = 2))
+        assertEquals(emptyList<String>(), recentCwds(sessions, "nobody"))
     }
 }

@@ -215,6 +215,12 @@ sealed interface SessionEvent {
         val archivedAt: String? = null,
     ) : SessionEvent
 
+    /**
+     * Published by [DaemonConnection.callMarked] where the response to [requestId] arrived among
+     * the events. Never decoded from a notification.
+     */
+    data class ResponseMark(override val sessionId: String, val requestId: String) : SessionEvent
+
     /** A type this client does not know. The UI renders nothing for it. */
     data class Unknown(
         override val sessionId: String,
