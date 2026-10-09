@@ -1,14 +1,11 @@
 package dev.parthd.android.sessions
 
-import dev.parthd.android.chat.TranscriptItem
-import dev.parthd.android.chat.transcriptOf
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
-import dev.parthd.protocol.GetSessionMessagesParams
 import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.ListOpenedSessionsParams
 import dev.parthd.protocol.OpenedSession
@@ -21,14 +18,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.io.IOException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -93,17 +87,6 @@ class SessionsRepository(
                 }
             }
         }
-    }
-
-    /**
-     * The newest [limit] messages, oldest first. `get_session_messages` reads the stored session
-     * without opening it in the daemon (measured), so viewing history has no side effects.
-     */
-    suspend fun history(machineId: String, sessionId: String, limit: Int = HISTORY_LIMIT): List<TranscriptItem> {
-        val connection = withTimeoutOrNull(CONNECT_WAIT) { connections.first { machineId in it } }?.get(machineId)
-            ?: throw IOException("The machine is not connected.")
-        val page = connection.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(sessionId, limit = limit))
-        return transcriptOf(page.messages.asReversed())
     }
 
     /**
@@ -178,9 +161,5 @@ class SessionsRepository(
         const val MAX_SESSIONS = 300
         val OPENED_INTERVAL = 15.seconds
         val AVAILABLE_INTERVAL = 60.seconds
-
-        /** `get_session_messages` rejects a limit of 200 as invalid params; 100 is accepted (measured). */
-        const val HISTORY_LIMIT = 100
-        val CONNECT_WAIT = 30.seconds
     }
 }

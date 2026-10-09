@@ -126,14 +126,13 @@ class LiveMachinesTest {
 
             val newest = shown.maxBy { it.updatedAt }
             val historyStarted = System.nanoTime()
-            val items = sessions.history(LIVE_CACHYOS, newest.id)
-            val historyMs = (System.nanoTime() - historyStarted) / 1_000_000
             val raw = connection.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(newest.id, limit = 20), timeout = 30.seconds).messages
+            val historyMs = (System.nanoTime() - historyStarted) / 1_000_000
             assertTrue("a message with a role", raw.any { (it["role"] as? JsonPrimitive)?.content?.isNotEmpty() == true })
 
             println(
                 "live: cachyos Ready after $readyMs ms, ${groups.size} projects with ${shown.size} sessions after $groupsMs ms " +
-                    "(${children.size} children hidden on page 1), history of the newest session: ${items.size} items in $historyMs ms",
+                    "(${children.size} children hidden on page 1), history of the newest session: ${raw.size} messages in $historyMs ms",
             )
         } finally {
             machines.setSignedIn(false)
