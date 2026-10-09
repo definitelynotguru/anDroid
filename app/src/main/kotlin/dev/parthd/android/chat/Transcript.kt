@@ -73,8 +73,11 @@ fun toolRun(id: String, name: String, input: JsonObject, status: ToolStatus, mes
 
 private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
 
-/** The rows one message contributes, before tool results are matched to their runs. */
-internal fun messageItems(message: JsonObject, fallbackId: String): List<TranscriptItem> {
+/**
+ * The rows one message contributes, before tool results are matched to their runs. A [streaming]
+ * message keeps its text untrimmed so later deltas continue it exactly.
+ */
+internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Boolean = false): List<TranscriptItem> {
     val id = message.string("id") ?: fallbackId
     val blocks = message.blocks()
     return when (message.string("role")) {
@@ -84,12 +87,12 @@ internal fun messageItems(message: JsonObject, fallbackId: String): List<Transcr
             if (text.isEmpty()) emptyList() else listOf(TranscriptItem.UserMessage(id, text.joinToString("\n\n").trim()))
         }
         "assistant" -> blocks.mapIndexedNotNull { index, block ->
+            fun text(name: String) = block.string(name)?.let { if (streaming) it else it.trim() }?.takeIf { it.isNotEmpty() }
             when (block.string("type")) {
-                "text" -> block.string("text")?.trim()?.takeIf { it.isNotEmpty() }
-                    ?.let { TranscriptItem.AssistantText("$id/$index", id, it, streaming = false) }
-                "thinking" -> block.string("thinking")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                "text" -> text("text")?.let { TranscriptItem.AssistantText("$id/$index", id, it, streaming) }
+                "thinking" -> text("thinking")?.let {
                     val duration = (block["durationMs"] as? JsonPrimitive)?.contentOrNull?.toLongOrNull()
-                    TranscriptItem.Thinking("$id/$index", id, it, streaming = false, durationMs = duration)
+                    TranscriptItem.Thinking("$id/$index", id, it, streaming, durationMs = duration)
                 }
                 "tool_use" -> {
                     val toolId = block.string("id") ?: "$id/$index"
@@ -118,19 +121,25 @@ internal fun toolResults(message: JsonObject): List<Triple<String, String?, Bool
     }
 
 /**
- * [messages] oldest first, as `daemon.load_session` returns them. A tool with no result yet is
- * Running while [inProgress] and no interrupt came after it, and Cancelled otherwise.
+ * [messages] oldest first, as `daemon.load_session` returns them. While [inProgress], the text of
+ * the last assistant message is still streaming and a tool with no result yet is Running, unless
+ * an interrupt came after them; otherwise text is settled and such a tool Cancelled.
  */
 fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<TranscriptItem> {
     val items = mutableListOf<TranscriptItem>()
     val results = mutableMapOf<String, Pair<String?, Boolean>>()
+    val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
     messages.forEachIndexed { position, message ->
         // List keys must be unique, so a message without an id falls back to its position.
-        items += messageItems(message, "#$position")
+        items += messageItems(message, "#$position", streaming = position == lastAssistant)
         toolResults(message).forEach { (id, text, error) -> results[id] = text to error }
     }
     val lastInterrupt = items.indexOfLast { it is TranscriptItem.Interrupted }
     return items.mapIndexed { index, item ->
+        if (index < lastInterrupt) {
+            if (item is TranscriptItem.AssistantText && item.streaming) return@mapIndexed item.copy(streaming = false)
+            if (item is TranscriptItem.Thinking && item.streaming) return@mapIndexed item.copy(streaming = false)
+        }
         if (item !is TranscriptItem.ToolRun) return@mapIndexed item
         val result = results[item.key]
         when {

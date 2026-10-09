@@ -80,6 +80,36 @@ class TranscriptTest {
     }
 
     @Test
+    fun onlyTheLastAssistantMessageOfATurnInProgressKeepsStreaming() {
+        val messages = """[
+            {"id":"a0","role":"assistant","content":[{"type":"text","text":"Old "}]},
+            {"id":"u1","role":"user","content":[{"type":"text","text":"Next"}]},
+            {"id":"a1","role":"assistant","content":[{"type":"thinking","thinking":"Hmm "},{"type":"text","text":"Hel "}]}]"""
+        fun state(working: String) = initialState(
+            load("""{"session":{"messages":$messages},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"$working"}"""),
+        )
+
+        assertEquals(
+            listOf(
+                AssistantText("a0/0", "a0", "Old", streaming = false),
+                UserMessage("u1", "Next"),
+                Thinking("a1/0", "a1", "Hmm ", streaming = true),
+                AssistantText("a1/1", "a1", "Hel ", streaming = true),
+            ),
+            state("streaming_assistant_message").items,
+        )
+        assertEquals(
+            listOf(
+                AssistantText("a0/0", "a0", "Old", streaming = false),
+                UserMessage("u1", "Next"),
+                Thinking("a1/0", "a1", "Hmm", streaming = false),
+                AssistantText("a1/1", "a1", "Hel", streaming = false),
+            ),
+            state("idle").items,
+        )
+    }
+
+    @Test
     fun registryHeadersFollowDesktop() {
         fun header(name: String, input: String) = toolDisplay(name).let { it.title to it.header(FrameCodec.json.parseToJsonElement(input) as JsonObject) }
 

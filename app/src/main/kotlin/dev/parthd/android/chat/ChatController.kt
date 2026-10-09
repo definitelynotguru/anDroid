@@ -154,15 +154,16 @@ class ChatController(
 
     private suspend fun attach(connection: DaemonConnection) = coroutineScope {
         _status.value = ChatStatus.Loading
-        // Subscribed before load_session goes out, so no event between its answer and the collector is lost.
+        // Subscribed before load_session goes out, so no event after its answer is lost. Events that
+        // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
         val events = Channel<SessionEvent>(Channel.UNLIMITED)
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
             connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
         }
         val started = System.nanoTime()
-        val loaded = try {
+        val marked = try {
             val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
-            connection.call(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit))
+            connection.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -171,6 +172,7 @@ class ChatController(
             collector.cancel()
             return@coroutineScope
         }
+        val loaded = marked.result
         session.value = initialState(loaded).let { it.copy(items = it.items + failedSends.value) }
         _status.value = ChatStatus.Ready
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
@@ -190,6 +192,7 @@ class ChatController(
                 }
             }
         }
+        for (event in events) if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
         for (event in events) session.update { reduce(it, event) }
     }
 

@@ -125,6 +125,37 @@ class ChatControllerTest {
     }
 
     @Test
+    fun eventsBeforeTheLoadResponseAreDroppedAndTheStreamingBlockKeepsGrowing() = runBlocking {
+        val daemon = ScriptedDaemon(
+            """[{"id":"u1","role":"user","content":[{"type":"text","text":"Say hello"}]},
+                {"id":"a1","role":"assistant","content":[{"type":"text","text":"Hel"}]}]""",
+            loadExtra = ""","isAgentLoopInProgress":true,"workingState":"streaming_assistant_message"""",
+        )
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.load_session") {
+                daemon.notify("""{"type":"agent_turn_completed","reason":"completed","turnId":"turn-old"}""")
+                daemon.notify("""{"type":"assistant_text_delta","messageId":"a1","blockIndex":0,"textDelta":"l"}""")
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+
+        daemon.notify("""{"type":"assistant_text_delta","messageId":"a1","blockIndex":0,"textDelta":"lo"}""")
+        daemon.notify("""{"type":"agent_turn_completed","reason":"cancelled","turnId":"turn-new"}""")
+        val settled = chat.state.await { state -> state.items.lastOrNull() is TranscriptItem.Interrupted }
+        assertEquals(
+            listOf(
+                TranscriptItem.UserMessage("u1", "Say hello"),
+                TranscriptItem.AssistantText("a1/0", "a1", "Hello", streaming = false),
+                TranscriptItem.Interrupted("interrupted/turn-new"),
+            ),
+            settled.items,
+        )
+        chat.close()
+    }
+
+    @Test
     fun aFailedLoadShowsFailedAndRetryLoadsAgain() = runBlocking {
         val daemon = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""", failLoads = 1)
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
