@@ -18,7 +18,10 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -139,10 +142,26 @@ private fun riskLabel(level: String?) = when (level?.lowercase()) {
 internal fun answerText(question: AskUserQuestion, picked: Set<String>, typed: String): String =
     (question.options.filter { it in picked } + listOfNotNull(typed.trim().takeIf { it.isNotEmpty() })).joinToString(", ")
 
+/** Question index to picked options, flattened for a Bundle. */
+internal val PickedAnswersSaver: Saver<SnapshotStateMap<Int, Set<String>>, Any> = listSaver(
+    save = { picked -> picked.flatMap { (index, options) -> listOf(index, ArrayList(options)) } },
+    restore = { saved ->
+        mutableStateMapOf<Int, Set<String>>().apply {
+            saved.chunked(2).forEach { (index, options) -> put(index as Int, (options as List<*>).map { it as String }.toSet()) }
+        }
+    },
+)
+
+/** Question index to typed answer. Only the text is kept, not the selection. */
+internal val TypedAnswersSaver: Saver<Map<Int, TextFieldState>, Any> = listSaver(
+    save = { typed -> typed.flatMap { (index, state) -> listOf(index, state.text.toString()) } },
+    restore = { saved -> saved.chunked(2).associate { (index, text) -> index as Int to TextFieldState(text as String) } },
+)
+
 @Composable
 fun AskUserCard(request: AskUserRequest, onAnswer: (AskUserAnswer) -> Unit) {
-    val picked = remember(request.requestId) { mutableStateMapOf<Int, Set<String>>() }
-    val typed = remember(request.requestId) { request.questions.associate { it.index to TextFieldState() } }
+    val picked = rememberSaveable(request.requestId, saver = PickedAnswersSaver) { mutableStateMapOf() }
+    val typed = rememberSaveable(request.requestId, saver = TypedAnswersSaver) { request.questions.associate { it.index to TextFieldState() } }
     fun text(question: AskUserQuestion) = answerText(question, picked[question.index].orEmpty(), typed[question.index]?.text?.toString().orEmpty())
     Card {
         Column(
