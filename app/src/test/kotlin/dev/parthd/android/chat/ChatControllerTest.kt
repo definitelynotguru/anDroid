@@ -36,13 +36,25 @@ import java.util.concurrent.TimeUnit
 
 private const val SESSION = "s1"
 
-/** Answers load_session with [transcript], everything else with `{}`, and lets the test push frames. */
-private class ScriptedDaemon(private val transcript: String) : WebSocketListener() {
+/**
+ * Answers load_session with [transcript] plus [loadExtra] result fields, [failing] methods and the
+ * first [failLoads] loads with an error, everything else with `{}`, and lets the test push frames.
+ */
+private class ScriptedDaemon(
+    private val transcript: String,
+    private val loadExtra: String = "",
+    private val failing: Set<String> = emptySet(),
+    @Volatile private var failLoads: Int = 0,
+) : WebSocketListener() {
     val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
     val responses = LinkedBlockingQueue<JsonObject>()
 
     @Volatile
     var socket: WebSocket? = null
+
+    /** Runs on the socket thread before load_session is answered, so its frames land during the load. */
+    @Volatile
+    var beforeLoad: () -> Unit = {}
 
     override fun onMessage(webSocket: WebSocket, text: String) {
         val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
@@ -58,8 +70,13 @@ private class ScriptedDaemon(private val transcript: String) : WebSocketListener
             return
         }
         calls += method to (frame["params"]?.jsonObject ?: JsonObject(emptyMap()))
+        if (method == "daemon.load_session") beforeLoad()
+        if (method in failing || (method == "daemon.load_session" && failLoads-- > 0)) {
+            webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","error":{"code":-32000,"message":"$method refused"}}""")
+            return
+        }
         val result = when (method) {
-            "daemon.load_session" -> """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}}"""
+            "daemon.load_session" -> """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}$loadExtra}"""
             "daemon.list_models" -> """{"models":[{"id":"m1","displayName":"Model One"},{"id":"m2","displayName":"Off","disabled":true}]}"""
             else -> "{}"
         }
@@ -175,5 +192,30 @@ class ChatControllerTest {
         chat.state.await { it.pendingPermissions.isEmpty() }
         chat.close()
         other.close()
+    }
+
+    @Test
+    fun anOldTurnEndingDuringTheLoadDoesNotLeaveTheNewTurnsToolCancelled() = runBlocking {
+        val daemon = ScriptedDaemon(
+            """[{"id":"u2","role":"user","content":[{"type":"text","text":"Next"}]},
+                {"id":"a2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Execute","input":{"command":"ls"}}]}]""",
+            loadExtra = ""","isAgentLoopInProgress":true,"workingState":"executing_tool"""",
+        )
+        daemon.beforeLoad = { daemon.notify("""{"type":"agent_turn_completed","reason":"completed","turnId":"turn-old"}""") }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        fun tool() = chat.state.value.items.filterIsInstance<TranscriptItem.ToolRun>().single { it.key == "t2" }
+
+        daemon.notify("""{"type":"tool_execution_phase_changed","toolUseId":"t2","toolName":"Execute","phase":"executing"}""")
+        daemon.notify("""{"type":"session_title_updated","title":"after executing"}""")
+        chat.state.await { it.title == "after executing" }
+        assertEquals(ToolStatus.Running, tool().status)
+
+        daemon.notify("""{"type":"tool_result","messageId":"a2","toolUseId":"t2","content":"build.gradle.kts"}""")
+        chat.state.await { state -> state.items.any { it is TranscriptItem.ToolRun && it.result != null } }
+        assertEquals(ToolStatus.Done, tool().status)
+        assertEquals("build.gradle.kts", tool().result)
+        chat.close()
     }
 }

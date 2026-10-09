@@ -91,8 +91,12 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
             state.mapItem(run.key) { existing.copy(title = run.title, header = run.header) }
         }
     }
+    // A turn-completed event buffered during load_session can belong to an older turn and cancel
+    // this tool's row; executing proves the tool is alive, so it revives a Cancelled row too.
     is SessionEvent.ToolExecutionPhaseChanged -> if (event.phase == "executing") {
-        state.mapItem(event.toolUseId) { if (it is TranscriptItem.ToolRun && it.status == ToolStatus.Pending) it.copy(status = ToolStatus.Running) else it }
+        state.mapItem(event.toolUseId) {
+            if (it is TranscriptItem.ToolRun && (it.status == ToolStatus.Pending || it.status == ToolStatus.Cancelled)) it.copy(status = ToolStatus.Running) else it
+        }
     } else {
         state
     }
