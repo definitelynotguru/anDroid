@@ -72,6 +72,9 @@ class ChatController(
     private val session = MutableStateFlow(SessionState())
     private val retries = MutableStateFlow(0)
 
+    // load_session replaces the transcript and never contains a message the daemon refused.
+    private val failedSends = MutableStateFlow<List<TranscriptItem.Error>>(emptyList())
+
     val state: StateFlow<SessionState> = combine(session, broker.pending) { current, pending ->
         val mine = pending.forSession(machineId, sessionId)
         current.copy(
@@ -99,14 +102,16 @@ class ChatController(
 
     fun retry() = retries.update { it + 1 }
 
-    fun send(text: String) {
+    /** False, changing nothing, unless the session is [ChatStatus.Ready] and [text] is not blank. */
+    fun send(text: String): Boolean {
         val message = text.trim()
-        if (message.isEmpty()) return
+        if (message.isEmpty() || _status.value != ChatStatus.Ready) return false
         val id = UUID.randomUUID().toString()
         session.update { sent(it, id, message) }
         scope.launch {
-            failInto(id) { connection().call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, message, messageId = id)) }
+            failInto(id, keep = true) { connection().call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, message, messageId = id)) }
         }
+        return true
     }
 
     fun stop() {
@@ -134,13 +139,15 @@ class ChatController(
 
     private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
 
-    private suspend fun failInto(id: String, block: suspend () -> Unit) {
+    /** [keep] carries the error row over later reloads. */
+    private suspend fun failInto(id: String, keep: Boolean = false, block: suspend () -> Unit) {
         try {
             block()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             debug.record(Category.Sessions, "chat call failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+            if (keep) failedSends.update { it + TranscriptItem.Error("error/$id", describe(e)) }
             session.update { unsent(it, id, describe(e)) }
         }
     }
@@ -164,7 +171,7 @@ class ChatController(
             collector.cancel()
             return@coroutineScope
         }
-        session.value = initialState(loaded)
+        session.value = initialState(loaded).let { it.copy(items = it.items + failedSends.value) }
         _status.value = ChatStatus.Ready
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)

@@ -28,9 +28,11 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -216,6 +218,80 @@ class ChatControllerTest {
         chat.state.await { state -> state.items.any { it is TranscriptItem.ToolRun && it.result != null } }
         assertEquals(ToolStatus.Done, tool().status)
         assertEquals("build.gradle.kts", tool().result)
+        chat.close()
+    }
+
+    @Test
+    fun aFailedLoadShowsFailedAndRetryLoadsAgain() = runBlocking {
+        val daemon = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""", failLoads = 1)
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+
+        assertEquals(ChatStatus.Failed("daemon.load_session refused"), chat.status.await { it is ChatStatus.Failed })
+        chat.retry()
+        chat.status.await { it == ChatStatus.Ready }
+        assertEquals(2, daemon.calls.count { it.first == "daemon.load_session" })
+        assertEquals(listOf(TranscriptItem.UserMessage("u1", "Hi")), chat.state.await { it.items.isNotEmpty() }.items)
+        chat.close()
+    }
+
+    @Test
+    fun aSendBeforeTheSessionIsReadyIsRefusedAndChangesNothing() = runBlocking {
+        val loadAnswered = CountDownLatch(1)
+        val daemon = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""")
+        daemon.beforeLoad = { loadAnswered.await(5, TimeUnit.SECONDS) }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+
+        assertEquals(ChatStatus.Connecting, chat.status.value)
+        assertFalse(chat.send("Hello"))
+        assertEquals(SessionState(), chat.state.value)
+
+        connections.value = mapOf("box" to connect(daemon))
+        chat.status.await { it == ChatStatus.Loading }
+        assertFalse(chat.send("Hello"))
+        assertEquals(SessionState(), chat.state.value)
+
+        loadAnswered.countDown()
+        chat.status.await { it == ChatStatus.Ready }
+        assertEquals(listOf(TranscriptItem.UserMessage("u1", "Hi")), chat.state.await { it.items.isNotEmpty() }.items)
+        assertTrue(daemon.calls.none { it.first == "daemon.add_user_message" })
+        chat.close()
+    }
+
+    @Test
+    fun aBlankSendIsIgnored() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val before = chat.state.await { it.settings != null }
+
+        assertFalse(chat.send(" \n\t "))
+        delay(200)
+        assertEquals(before, chat.state.value)
+        assertTrue(daemon.calls.none { it.first == "daemon.add_user_message" })
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedSendReplacesThePendingMessageWithAnErrorThatSurvivesAReload() = runBlocking {
+        val first = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.settings != null }
+
+        assertTrue(chat.send("Hello"))
+        val failed = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
+        val id = first.calls.single { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+        val error = TranscriptItem.Error("error/$id", "daemon.add_user_message refused")
+        assertEquals(listOf(error), failed.items)
+
+        val second = ScriptedDaemon("""[{"id":"u0","role":"user","content":[{"type":"text","text":"Earlier"}]}]""")
+        connections.value = mapOf("box" to connect(second))
+        val reloaded = chat.state.await { state -> state.items.any { it.key == "u0" } }
+        assertEquals(listOf(TranscriptItem.UserMessage("u0", "Earlier"), error), reloaded.items)
         chat.close()
     }
 }

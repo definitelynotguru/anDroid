@@ -64,9 +64,9 @@ fun sent(state: SessionState, id: String, text: String): SessionState =
         state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true))
     }
 
-/** `add_user_message` failed for message [id]. */
+/** `add_user_message` failed for message [id]. A reload may have shown its error already. */
 fun unsent(state: SessionState, id: String, message: String): SessionState = state.copy(
-    items = state.items.filterNot { it is TranscriptItem.UserMessage && it.key == id && it.pending } +
+    items = state.items.filterNot { (it is TranscriptItem.UserMessage && it.key == id && it.pending) || it.key == "error/$id" } +
         TranscriptItem.Error("error/$id", message),
     queued = state.queued.filterNot { it.id == id },
 )

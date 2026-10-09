@@ -107,12 +107,10 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
                 if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
                 Composer(
                     draft = draft,
+                    ready = status == ChatStatus.Ready,
                     working = state.working,
                     placeholder = stringResource(if (state.items.isEmpty()) R.string.chat_placeholder_new else R.string.chat_placeholder),
-                    onSend = {
-                        controller.send(draft.text.toString())
-                        draft.clearText()
-                    },
+                    onSend = { if (controller.send(draft.text.toString())) draft.clearText() },
                     onStop = controller::stop,
                 )
                 Row(
@@ -450,10 +448,11 @@ private fun QueuedStrip(queued: List<QueuedMessage>) {
 }
 
 @Composable
-private fun Composer(draft: TextFieldState, working: Boolean, placeholder: String, onSend: () -> Unit, onStop: () -> Unit) {
+private fun Composer(draft: TextFieldState, ready: Boolean, working: Boolean, placeholder: String, onSend: () -> Unit, onStop: () -> Unit) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
     val hasText = draft.text.isNotBlank()
+    val canSend = ready && hasText
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -496,11 +495,11 @@ private fun Composer(draft: TextFieldState, working: Boolean, placeholder: Strin
                 modifier = Modifier
                     .size(48.dp)
                     .semantics { contentDescription = send }
-                    .clickable(enabled = hasText, role = Role.Button, onClick = onSend),
+                    .clickable(enabled = canSend, role = Role.Button, onClick = onSend),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
-                    Modifier.size(32.dp).alpha(if (hasText) 1f else 0.4f).background(colors.accentFill, FactoryTheme.shapes.control),
+                    Modifier.size(32.dp).alpha(if (canSend) 1f else 0.4f).background(colors.accentFill, FactoryTheme.shapes.control),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
