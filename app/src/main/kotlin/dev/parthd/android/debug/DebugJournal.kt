@@ -19,11 +19,13 @@ import kotlinx.serialization.json.put
 import java.io.BufferedWriter
 import java.io.File
 import java.io.FileWriter
+import java.io.IOException
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -53,6 +55,11 @@ class DebugJournal(
 
     private val queue = ArrayBlockingQueue<JournalItem>(maxQueuedEntries)
     private val droppedEntries = AtomicLong()
+    private val failedEntries = AtomicLong()
+
+    // Barriers pushed out of a full queue. Everything queued ahead of one is already with the
+    // writer or dropped, so the writer answers them once its current batch is down.
+    private val evictedBarriers = ConcurrentLinkedQueue<JournalItem.Barrier>()
 
     private val secrets = CopyOnWriteArraySet<String>()
 
@@ -97,8 +104,12 @@ class DebugJournal(
         barrier.done.await()
     }
 
-    override fun files(): List<File> =
-        listOf(File(directory, FIRST), File(directory, SECOND)).filter { it.exists() }
+    override fun copyTo(into: File): List<File> = synchronized(fileLock) {
+        runCatching { out?.flush() }
+        listOf(File(directory, FIRST), File(directory, SECOND))
+            .filter { it.exists() }
+            .map { it.copyTo(File(into, it.name), overwrite = true) }
+    }
 
     /**
      * Appends a crash entry to the current file right now, skipping the queue: when a process is
@@ -127,8 +138,7 @@ class DebugJournal(
             when (val dropped = queue.poll()) {
                 null -> continue // the writer drained between offer and poll; retry
                 is JournalItem.Entry -> droppedEntries.incrementAndGet()
-                // A barrier cannot be re-queued ahead of itself, so answer it early.
-                is JournalItem.Barrier -> dropped.done.complete(Unit)
+                is JournalItem.Barrier -> evictedBarriers += dropped
             }
         }
     }
@@ -140,53 +150,64 @@ class DebugJournal(
             } catch (e: InterruptedException) {
                 continue
             }
-            if (first == null) {
-                synchronized(fileLock) { out?.flush() }
-                continue
-            }
-            val batch = mutableListOf(first)
-            while (true) {
-                batch += queue.poll() ?: break
+            val batch = mutableListOf<JournalItem>()
+            if (first != null) {
+                batch += first
+                while (true) {
+                    batch += queue.poll() ?: break
+                }
             }
             writeBatch(batch)
         }
     }
 
+    /** Writes [batch]; an empty batch is an idle tick that only flushes. Never throws. */
     private fun writeBatch(batch: List<JournalItem>) {
-        try {
+        val failure = try {
             synchronized(fileLock) {
-                val dropped = droppedEntries.getAndSet(0)
-                if (dropped > 0) {
-                    writeLine(
-                        buildJsonObject {
-                            put("at", clock())
-                            put("thread", "debug-journal")
-                            put("cat", Category.App.name)
-                            put("msg", "dropped $dropped entries under load")
-                        }.toString(),
-                    )
-                }
+                notice(droppedEntries) { "dropped $it entries under load" }
+                notice(failedEntries) { "lost $it entries to a failed write" }
                 for (item in batch) {
                     when (item) {
                         is JournalItem.Entry -> writeLine(item.line)
                         is JournalItem.Barrier -> {
-                            out?.flush()
+                            (openWriter() ?: throw IOException("journal unavailable")).flush()
                             item.done.complete(Unit)
                         }
                     }
                 }
-                if (System.nanoTime() - lastFlushNanos >= FLUSH_INTERVAL_NANOS) {
+                if (batch.isEmpty() || System.nanoTime() - lastFlushNanos >= FLUSH_INTERVAL_NANOS) {
                     out?.flush()
                     lastFlushNanos = System.nanoTime()
                 }
             }
+            null
         } catch (t: Throwable) {
             // A failed writer drops its batch; the journal degrades, the app does not.
+            failedEntries.addAndGet(batch.count { it is JournalItem.Entry }.toLong())
             synchronized(fileLock) {
                 runCatching { out?.close() }
                 out = null
             }
+            t
         }
+        val barriers = batch.filterIsInstance<JournalItem.Barrier>() + generateSequence { evictedBarriers.poll() }
+        for (barrier in barriers) {
+            if (failure == null) barrier.done.complete(Unit) else barrier.done.completeExceptionally(IOException("journal write failed", failure))
+        }
+    }
+
+    private inline fun notice(counter: AtomicLong, message: (Long) -> String) {
+        val count = counter.getAndSet(0)
+        if (count == 0L) return
+        writeLine(
+            buildJsonObject {
+                put("at", clock())
+                put("thread", "debug-journal")
+                put("cat", Category.App.name)
+                put("msg", message(count))
+            }.toString(),
+        )
     }
 
     /** Appends one line, rotating first when the current file has passed the cap. */
@@ -225,22 +246,24 @@ class DebugJournal(
 
     // Redaction runs before anything is queued, so a secret never reaches the writer or disk.
 
-    private fun redact(value: String): String {
-        var result = value
+    override fun redact(text: String): String {
+        var result = text
         for (secret in secrets) {
             if (secret in result) result = result.replace(secret, "***")
         }
         result = FACTORY_KEY.replace(result, "***")
         result = JWT.replace(result, "***")
         result = BEARER.replace(result, "Bearer ***")
-        result = JSON_KEY.replace(result) { "\"${it.groupValues[1]}\":\"***\"" }
+        result = USERINFO.replace(result, "://***@")
+        result = JSON_FIELD.replace(result) { if (isSensitiveKey(it.groupValues[1])) "\"${it.groupValues[1]}\":\"***\"" else it.value }
+        result = PARAM.replace(result) { if (isSensitiveKey(it.groupValues[1])) "${it.groupValues[1]}=***" else it.value }
         return result
     }
 
     private fun redactJson(element: JsonElement): JsonElement = when (element) {
         is JsonObject -> JsonObject(element.mapValues { (key, value) ->
             // A structured value under a credential key never reaches disk, whatever its content.
-            if (key.lowercase() in SENSITIVE_KEYS && value is JsonPrimitive && value.isString) JsonPrimitive("***") else redactJson(value)
+            if (isSensitiveKey(key) && value is JsonPrimitive && value.isString) JsonPrimitive("***") else redactJson(value)
         })
         is JsonArray -> JsonArray(element.map(::redactJson))
         is JsonPrimitive -> if (element.isString) JsonPrimitive(redact(element.content)) else element
@@ -260,11 +283,22 @@ class DebugJournal(
         private val FACTORY_KEY = Regex("fk-[A-Za-z0-9_-]{8,}")
         private val JWT = Regex("eyJ[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){1,2}")
         private val BEARER = Regex("Bearer [A-Za-z0-9_\\-.=+/]+")
-        private val JSON_KEY = Regex(
-            "\"(apiKey|token|refreshToken|accessToken|Authorization)\"\\s*:\\s*\"[^\"]*\"",
-            setOf(RegexOption.IGNORE_CASE),
-        )
-        private val SENSITIVE_KEYS = setOf("apikey", "token", "refreshtoken", "accesstoken", "authorization")
+        private val USERINFO = Regex("://[^/\\s:@]+:[^/\\s@]+@")
+
+        // The closing quote is optional: a decoder error often cuts the body preview mid-value.
+        private val JSON_FIELD = Regex("\"([A-Za-z0-9_-]+)\"\\s*:\\s*\"[^\"\\n]*\"?")
+
+        /** `key=value` in query strings and form bodies. */
+        private val PARAM = Regex("([A-Za-z0-9_-]+)=([^&\\s\"',;]+)")
+
+        private val SENSITIVE_KEYS = setOf("authorization", "devicecode", "password", "secret")
+        private val SENSITIVE_SUFFIXES = listOf("token", "apikey", "secret", "password")
+
+        /** Matches `refresh_token`, `refreshToken`, and `refresh-token` alike. */
+        private fun isSensitiveKey(key: String): Boolean {
+            val normalized = key.lowercase().replace("_", "").replace("-", "")
+            return normalized in SENSITIVE_KEYS || SENSITIVE_SUFFIXES.any(normalized::endsWith)
+        }
 
         /** The app's journal, under `filesDir/debug`, headed with the app and device facts. */
         fun app(context: Context): DebugJournal = DebugJournal(

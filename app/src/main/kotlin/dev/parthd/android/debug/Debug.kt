@@ -23,20 +23,29 @@ interface DebugLog {
     /** Remembers [secret] so no stored entry ever contains it. Call with every token and key the app holds. */
     fun addSecret(secret: String)
 
+    /** [text] with every secret and credential-shaped value masked, for output that bypasses [record]. */
+    fun redact(text: String): String
+
     object None : DebugLog {
         override fun record(category: Category, message: String, machine: String?, data: JsonObject?, error: Throwable?) = Unit
 
         override fun addSecret(secret: String) = Unit
+
+        override fun redact(text: String) = text
     }
 }
 
 /** The journal on disk, which the export copies. */
 interface JournalFiles {
-    /** Returns once every entry recorded before the call is written. */
+    /** Returns once every entry recorded before the call is written. Throws when the writer failed to write them. */
     suspend fun flush()
 
-    /** Journal files, oldest first. Each line is one JSON-encoded entry. */
-    fun files(): List<File>
+    /**
+     * Copies the journal files into [directory], oldest first, and returns the copies. Each line
+     * is one JSON-encoded entry. The copies are taken under the writer's lock, so a rotation
+     * cannot swap a file out from under the caller.
+     */
+    fun copyTo(directory: File): List<File>
 }
 
 /** One named part of the snapshot taken when the user exports. Its output is already redacted. */

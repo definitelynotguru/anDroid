@@ -76,8 +76,16 @@ class LogExporter(
         try {
             debug.record(Category.Export, "Log export started")
             try {
-                journal.flush()
-                val zip = buildZip()
+                // A failed flush still leaves everything written before it, which is worth exporting.
+                val flushOutcome = try {
+                    journal.flush()
+                    "ok"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    "failed (${e.message ?: e.javaClass.simpleName})"
+                }
+                val zip = buildZip(flushOutcome)
                 try {
                     val published = sink.publish(zip)
                     _state.value = ExportState.Done(published.displayName, published.uri)
@@ -86,6 +94,7 @@ class LogExporter(
                     zip.delete()
                 }
             } catch (e: CancellationException) {
+                _state.value = ExportState.Idle
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Export, "Log export failed", error = e)
@@ -99,16 +108,15 @@ class LogExporter(
     /** Clears a Done or Failed row. Starting a new export also replaces it, via Running. */
     fun dismiss() = _state.update { if (it is ExportState.Running) it else ExportState.Idle }
 
-    private suspend fun buildZip(): File {
-        val files = journal.files()
-        // Counted before writing so header.txt can carry the total. Entries recorded during the
-        // copy itself land in the zip but outside the count; close enough for a diagnostic.
-        val entryCount = files.sumOf { file -> file.useLines { it.count() } }
+    private suspend fun buildZip(flushOutcome: String): File {
+        val copies = File(cacheDir, "export-journal").apply { deleteRecursively(); mkdirs() }
         val out = File.createTempFile("andDroid-export", ".zip", cacheDir)
         try {
+            val files = journal.copyTo(copies)
+            val entryCount = files.sumOf { file -> file.useLines { it.count() } }
             ZipOutputStream(BufferedOutputStream(out.outputStream())).use { zip ->
                 zip.putNextEntry(ZipEntry("header.txt"))
-                zip.write(header(entryCount).toByteArray(Charsets.UTF_8))
+                zip.write(header(entryCount, flushOutcome).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
 
                 zip.putNextEntry(ZipEntry("journal.jsonl"))
@@ -122,22 +130,25 @@ class LogExporter(
                 }
                 zip.closeEntry()
 
+                // These skip the journal, so they get its redaction here instead.
                 zip.putNextEntry(ZipEntry("snapshot.json"))
-                zip.write(json.encodeToString(snapshot()).toByteArray(Charsets.UTF_8))
+                zip.write(debug.redact(json.encodeToString(snapshot())).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
 
                 zip.putNextEntry(ZipEntry("probes.json"))
-                zip.write(json.encodeToString(probes.probeAll(probeTargets())).toByteArray(Charsets.UTF_8))
+                zip.write(debug.redact(json.encodeToString(probes.probeAll(probeTargets()))).toByteArray(Charsets.UTF_8))
                 zip.closeEntry()
             }
         } catch (e: Exception) {
             out.delete()
             throw e
+        } finally {
+            copies.deleteRecursively()
         }
         return out
     }
 
-    private fun header(journalEntries: Int): String = buildString {
+    private fun header(journalEntries: Int, flushOutcome: String): String = buildString {
         appendLine("anDroid debug log export")
         appendLine("app: ${facts.packageName} ${facts.versionName} (${facts.versionCode})")
         appendLine("device: ${facts.manufacturer} ${facts.model}")
@@ -146,6 +157,7 @@ class LogExporter(
         appendLine("timezone: ${TimeZone.getDefault().id}")
         appendLine("exported: ${Instant.ofEpochMilli(clock())}")
         appendLine("journal entries: $journalEntries")
+        appendLine("journal flush: $flushOutcome")
     }
 
     private suspend fun snapshot() = buildJsonObject {

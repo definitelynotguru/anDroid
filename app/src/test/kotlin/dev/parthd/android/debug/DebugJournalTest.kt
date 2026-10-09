@@ -1,6 +1,11 @@
 package dev.parthd.android.debug
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -9,23 +14,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 class DebugJournalTest {
     @get:Rule
     val tmp = TemporaryFolder()
 
-    private fun journal(maxQueuedEntries: Int = 4096, maxFileBytes: Long = 1_000_000) = DebugJournal(
-        directory = tmp.newFolder(),
+    private fun journal(
+        maxQueuedEntries: Int = 4096,
+        maxFileBytes: Long = 1_000_000,
+        directory: File = tmp.newFolder(),
+        clock: () -> Long = System::currentTimeMillis,
+    ) = DebugJournal(
+        directory = directory,
         header = { buildJsonObject { put("versionName", "test") } },
         maxQueuedEntries = maxQueuedEntries,
         maxFileBytes = maxFileBytes,
+        clock = clock,
     )
 
     private fun DebugJournal.contents(): String {
-        val files = files()
+        val files = copyTo(tmp.newFolder())
         assertTrue("journal files exist", files.isNotEmpty())
         return files.joinToString("") { it.readText() }
     }
@@ -105,7 +118,7 @@ class DebugJournalTest {
         val journal = journal(maxFileBytes = 500)
         repeat(60) { journal.record(Category.Machines, "entry number $it with some padding to fill the file") }
         journal.flush()
-        val files = journal.files()
+        val files = journal.copyTo(tmp.newFolder())
         assertEquals(listOf("journal-1.jsonl", "journal-2.jsonl"), files.map { it.name })
         assertTrue(files[0].length() > 0)
         assertTrue(files[1].length() > 0)
@@ -132,11 +145,109 @@ class DebugJournalTest {
             }
         }
         threads.forEach { it.join(30_000) }
-        journal.flush()
-        val dropLines = journal.contents().lineSequence().filter { it.contains("dropped") }.toList()
+        journal.record(Category.App, "after the flood")
+        withTimeout(5_000) { journal.flush() }
+        val contents = journal.contents()
+        val dropLines = contents.lineSequence().filter { it.contains("dropped") }.toList()
         assertTrue("expected a drop notice", dropLines.isNotEmpty())
         val total = Regex("dropped (\\d+) entries under load").find(dropLines.joinToString("\n"))?.groupValues?.get(1)?.toLong()
         assertTrue("drop notice carries a positive count", total != null && total > 0)
+        assertTrue("entries after the flood are written", contents.contains("after the flood"))
+    }
+
+    @Test
+    fun aFlushWhoseBarrierOverflowsStillWaitsForTheBlockedWriter() = runBlocking {
+        val blockWriter = AtomicBoolean(false)
+        val writerBlocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        // The writer reads the clock only to stamp a drop notice, so this parks it mid-batch.
+        val journal = journal(maxQueuedEntries = 4, clock = {
+            if (blockWriter.get() && Thread.currentThread().name.startsWith("DefaultDispatcher")) {
+                writerBlocked.countDown()
+                release.await(10, TimeUnit.SECONDS)
+            }
+            0L
+        })
+        journal.flush()
+        blockWriter.set(true)
+        val flooder = thread {
+            while (writerBlocked.count > 0) journal.record(Category.Frame, "flood")
+        }
+        assertTrue("writer parked", writerBlocked.await(10, TimeUnit.SECONDS))
+        flooder.join(10_000)
+
+        val flushed = async(Dispatchers.IO) { journal.flush() }
+        delay(100)
+        repeat(16) { journal.record(Category.Frame, "evicts the barrier $it") }
+        delay(300)
+        assertFalse("flush returned while the writer was still parked", flushed.isCompleted)
+
+        release.countDown()
+        withTimeout(5_000) { flushed.await() }
+    }
+
+    @Test
+    fun aFailedWriteFailsTheFlushInsteadOfHanging() = runBlocking {
+        val directory = tmp.newFolder()
+        val journal = journal(maxFileBytes = 1, directory = directory)
+        journal.flush()
+        // Every write rotates at this cap, and a rotation cannot reopen a file inside a plain file.
+        directory.deleteRecursively()
+        directory.writeText("not a directory")
+
+        journal.record(Category.App, "lost to the failure")
+        val outcome = withTimeoutOrNull(5_000) { runCatching { journal.flush() } }
+
+        assertTrue("flush hung", outcome != null)
+        assertTrue("flush reported success for a lost entry", outcome!!.isFailure)
+    }
+
+    @Test
+    fun aCopyTakenBeforeRotationKeepsItsEntries() = runBlocking {
+        val journal = journal(maxFileBytes = 300)
+        journal.record(Category.Export, "export marker")
+        journal.flush()
+        val copies = journal.copyTo(tmp.newFolder())
+
+        repeat(40) { journal.record(Category.Machines, "after the copy $it with padding to force rotations") }
+        journal.flush()
+
+        assertTrue(copies.joinToString("") { it.readText() }.contains("export marker"))
+        assertFalse(journal.contents().contains("export marker"))
+    }
+
+    @Test
+    fun credentialShapedValuesInErrorsUrlsAndFormsAreRedacted() = runBlocking {
+        val journal = journal()
+        val body = """{"device_code":"synthetic-device-secret-123456","user_code":"MZLW-FPLC",""" +
+            """"expires_in":"soon","refresh_token":"synthetic-refresh-secret-abcdef"""
+        journal.record(Category.Auth, "sign-in failed", error = IllegalArgumentException("Unexpected JSON token. JSON input: $body"))
+        journal.record(Category.Http, "poll body device_code=synthetic-form-secret-7890&grant_type=device")
+        journal.record(
+            Category.Machines,
+            "probe ws://host:47125?token=synthetic-query-secret-1 and ws://admin:synthetic-pass-secret-1@host:1",
+            data = buildJsonObject {
+                put("access_token", "synthetic-access-secret-1")
+                put("id-token", "synthetic-id-secret-1")
+            },
+        )
+        journal.flush()
+
+        val content = journal.contents()
+        assertFalse(content, content.contains("synthetic-"))
+        assertTrue(content.contains("MZLW-FPLC"))
+        assertTrue(content.contains("expires_in"))
+        assertTrue(content.contains("grant_type=device"))
+    }
+
+    @Test
+    fun redactAppliesTheJournalRulesToOutsideText() {
+        val journal = journal()
+        journal.addSecret("registered-secret-1")
+        assertEquals(
+            "url ws://h:1?token=*** key *** reg *** keep ws://h:2/x",
+            journal.redact("url ws://h:1?token=synthetic-query-secret-1 key fk-" + "Zy9xW8vU7tS6 reg registered-secret-1 keep ws://h:2/x"),
+        )
     }
 
     @Test

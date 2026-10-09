@@ -14,7 +14,7 @@ class CrashReporterTest {
 
     private fun journal() = DebugJournal(directory = tmp.newFolder(), header = { JsonObject(emptyMap()) })
 
-    private fun DebugJournal.contents() = files().joinToString("") { it.readText() }
+    private fun DebugJournal.contents() = copyTo(tmp.newFolder()).joinToString("") { it.readText() }
 
     @Test
     fun anUncaughtExceptionIsOnDiskBeforeThePreviousHandlerRuns() {

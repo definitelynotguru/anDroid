@@ -24,6 +24,8 @@ class RecordingDebugLog : DebugLog {
         secrets += secret
     }
 
+    override fun redact(text: String): String = secrets.fold(text) { acc, secret -> acc.replace(secret, "***") }
+
     fun messages(category: Category? = null): List<String> =
         entries.filter { category == null || it.category == category }.map { it.message }
 }
