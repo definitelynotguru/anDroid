@@ -181,7 +181,7 @@ class LiveMachinesTest {
             lines += "load_session ${ms(started)} ms, settings ${withTimeout(30.seconds) { chat.state.first { it.settings != null } }.settings}, models ${withTimeout(30.seconds) { chat.models.first { it.isNotEmpty() } }.size}"
 
             started = System.nanoTime()
-            chat.send("Reply with the single word pong and nothing else. Do not use any tools.")
+            assertTrue("send refused", chat.send("Reply with the single word pong and nothing else. Do not use any tools."))
             withTimeout(30.seconds) { chat.state.first { it.working } }
             val firstText = withTimeout(120.seconds) { chat.state.first { s -> s.items.any { it is TranscriptItem.AssistantText } } }
             lines += "first assistant text after ${ms(started)} ms"
@@ -196,7 +196,7 @@ class LiveMachinesTest {
             chat.setAutonomy("off")
             withTimeout(30.seconds) { chat.state.first { it.settings?.autonomyLevel == "off" } }
             started = System.nanoTime()
-            chat.send("Use the Execute tool to run exactly this command: echo p5-live-check. Then reply with the word done.")
+            assertTrue("send refused", chat.send("Use the Execute tool to run exactly this command: echo p5-live-check. Then reply with the word done."))
             val asked = withTimeout(120.seconds) { chat.state.first { it.pendingPermissions.isNotEmpty() } }.pendingPermissions.single()
             lines += "permission after ${ms(started)} ms: ${asked.toolUses.map { it.toolUse.name + "/" + it.confirmationType }} options ${asked.options.map { it.value }}"
             val proceed = asked.options.first { it.value == "proceed_once" }
@@ -211,7 +211,7 @@ class LiveMachinesTest {
 
             chat.setAutonomy("high")
             started = System.nanoTime()
-            chat.send("Write the numbers from 1 to 400 as words, one per line. Do not use any tools.")
+            assertTrue("send refused", chat.send("Write the numbers from 1 to 400 as words, one per line. Do not use any tools."))
             withTimeout(120.seconds) { chat.state.first { s -> s.items.lastOrNull().let { it is TranscriptItem.AssistantText && it.streaming } } }
             val streamingMs = ms(started)
             chat.stop()
