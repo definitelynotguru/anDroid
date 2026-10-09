@@ -69,6 +69,7 @@ class AuthController(
         debug.record(Category.Auth, "sign-in started", data = buildJsonObject { put("method", "factory") })
         start { emit ->
             val authorization = workOs.start()
+            debug.addSecret(authorization.deviceCode)
             debug.record(Category.Auth, "device code issued", data = buildJsonObject { put("userCode", authorization.userCode) })
             emit(
                 AuthEvent.DeviceCodeIssued(

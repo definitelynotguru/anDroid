@@ -1,6 +1,8 @@
 package dev.parthd.android
 
 import android.app.Application
+import android.os.Build
+import androidx.core.content.pm.PackageInfoCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -16,6 +18,10 @@ import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.debug.HttpEventListener
 import dev.parthd.android.debug.JournalFiles
 import dev.parthd.android.debug.NetworkMonitor
+import dev.parthd.android.debug.export.HeaderFacts
+import dev.parthd.android.debug.export.LogExporter
+import dev.parthd.android.debug.export.MediaStoreDownloadSink
+import dev.parthd.android.debug.export.Snapshots
 import dev.parthd.android.machines.MachinePrefsStore
 import dev.parthd.android.machines.MachinesRepository
 import dev.parthd.protocol.FactoryRest
@@ -38,6 +44,15 @@ class AnDroidApp : Application() {
     lateinit var machines: MachinesRepository
         private set
 
+    /** Lives here, not in the Activity, so an export survives rotation and Log out. */
+    lateinit var exporter: LogExporter
+        private set
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun exportLogs() {
+        appScope.launch { exporter.export() }
+    }
+
     override fun onCreate() {
         super.onCreate()
         // The journal comes first: everything after it can be recorded, including a crash in setup.
@@ -48,7 +63,6 @@ class AnDroidApp : Application() {
         debug.record(Category.App, "process started")
         val client = OkHttpClient.Builder().eventListenerFactory(HttpEventListener(debug)).build()
         NetworkMonitor(this, debug).start()
-        val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         auth = AuthController(
             vault = CredentialStore(this, KeystoreKeyProvider()),
             workOs = WorkOsAuth(client),
@@ -66,6 +80,30 @@ class AnDroidApp : Application() {
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
         }
+        @Suppress("DEPRECATION")
+        val packageInfo = packageManager.getPackageInfo(packageName, 0)
+        exporter = LogExporter(
+            debug = debug,
+            journal = journal,
+            sections = listOf(
+                "auth" to Snapshots.auth(auth),
+                "machines" to Snapshots.machines(machines),
+                "prefs" to Snapshots.prefs(machines),
+                "app" to Snapshots.app(machines),
+            ),
+            probeTargets = machines::probeTargets,
+            sink = MediaStoreDownloadSink.android(this),
+            cacheDir = cacheDir,
+            facts = HeaderFacts(
+                packageName = packageName,
+                versionName = packageInfo.versionName ?: "unknown",
+                versionCode = PackageInfoCompat.getLongVersionCode(packageInfo),
+                manufacturer = Build.MANUFACTURER,
+                model = Build.MODEL,
+                sdkInt = Build.VERSION.SDK_INT,
+                release = Build.VERSION.RELEASE,
+            ),
+        )
         // P6's foreground service will keep sockets open in the background; until then they close.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {

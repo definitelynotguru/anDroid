@@ -1,64 +1,42 @@
 package dev.parthd.android
 
+import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.core.content.pm.PackageInfoCompat
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.debug.export.ExportIntents
-import dev.parthd.android.debug.export.HeaderFacts
-import dev.parthd.android.debug.export.LogExporter
-import dev.parthd.android.debug.export.MediaStoreDownloadSink
-import dev.parthd.android.debug.export.Snapshots
 import dev.parthd.android.home.HomeScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineSheet
 import dev.parthd.android.signin.SignInScreen
 import dev.parthd.android.ui.theme.FactoryTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+    // Denied still exports: the sink then fails with a message that says what to allow.
+    private val storagePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        (application as AnDroidApp).exportLogs()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val app = application as AnDroidApp
-        @Suppress("DEPRECATION")
-        val packageInfo = packageManager.getPackageInfo(packageName, 0)
-        val exporter = LogExporter(
-            debug = app.debug,
-            journal = app.journal,
-            sections = listOf(
-                "auth" to Snapshots.auth(app.auth),
-                "machines" to Snapshots.machines(app.machines),
-                "prefs" to Snapshots.prefs(app.machines),
-                "app" to Snapshots.app(app.machines),
-            ),
-            probeTargets = app.machines::probeTargets,
-            sink = MediaStoreDownloadSink.android(app),
-            cacheDir = app.cacheDir,
-            facts = HeaderFacts(
-                packageName = packageName,
-                versionName = packageInfo.versionName ?: "unknown",
-                versionCode = PackageInfoCompat.getLongVersionCode(packageInfo),
-                manufacturer = Build.MANUFACTURER,
-                model = Build.MODEL,
-                sdkInt = Build.VERSION.SDK_INT,
-                release = Build.VERSION.RELEASE,
-            ),
-        )
+        val exporter = app.exporter
         setContent {
             FactoryTheme {
                 val authState by app.auth.state.collectAsStateWithLifecycle()
@@ -69,7 +47,6 @@ class MainActivity : ComponentActivity() {
                     var openMachine by rememberSaveable { mutableStateOf<String?>(null) }
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
-                    val exportScope = rememberCoroutineScope()
                     Box {
                         HomeScreen(
                             machines = machines,
@@ -85,7 +62,11 @@ class MainActivity : ComponentActivity() {
                             exportOpenUnhandled = exportOpenUnhandled,
                             onExport = {
                                 exportOpenUnhandled = false
-                                exportScope.launch(Dispatchers.IO) { exporter.export() }
+                                if (needsStoragePermission()) {
+                                    storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                } else {
+                                    app.exportLogs()
+                                }
                             },
                             onShareExport = { done ->
                                 try {
@@ -128,6 +109,11 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    /** Below API 29 the export goes to public Downloads, which needs the runtime storage grant. */
+    private fun needsStoragePermission(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
 
     private fun openInCustomTab(url: String): Boolean = try {
         CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, url.toUri())

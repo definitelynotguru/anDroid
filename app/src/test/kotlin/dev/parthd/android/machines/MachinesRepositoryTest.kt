@@ -469,8 +469,14 @@ class MachinesRepositoryTest {
     }
 
     @Test
-    fun probeTargetsListTheApiEveryRelayAndEverySavedDirectAddress() = runBlocking {
-        val prefs = MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.RELAY, "ws://10.0.0.5:47125")))
+    fun probeTargetsListTheApiEveryRelayAndEveryValidSavedDirectAddress() = runBlocking {
+        val prefs = MemoryPrefs(
+            mutableMapOf(
+                CACHYOS to MachinePrefs(ConnectionMode.RELAY, "ws://10.0.0.5:47125"),
+                // Relay mode lets an address the sheet would reject sit in prefs unvalidated.
+                AEVUM to MachinePrefs(ConnectionMode.RELAY, "ws://10.0.0.6:47125?token=synthetic-query-secret-1"),
+            ),
+        )
         val repository = repository(prefs)
 
         repository.setSignedIn(true)

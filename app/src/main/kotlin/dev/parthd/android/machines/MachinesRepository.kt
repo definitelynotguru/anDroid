@@ -125,7 +125,7 @@ class MachinesRepository(
             targets += ProbeTarget("relay ${machine.name}", machine.relayClientUrl)
         }
         for ((id, saved) in prefs.value) {
-            saved.directUrl?.let { targets += ProbeTarget("direct ${currentMachine(id)?.name ?: id}", it) }
+            saved.directUrl?.let(::normalizeDirectUrl)?.let { targets += ProbeTarget("direct ${currentMachine(id)?.name ?: id}", it) }
         }
         return targets
     }

@@ -1,11 +1,14 @@
 package dev.parthd.android.debug.export
 
+import android.Manifest
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -82,6 +85,9 @@ class MediaStoreDownloadSink(
                     val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
                     } else {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                            throw IOException("Allow storage access to save logs to Downloads")
+                        }
                         // The provider does not create directories for DATA paths.
                         legacyDir.mkdirs()
                         MediaStore.Files.getContentUri("external")
