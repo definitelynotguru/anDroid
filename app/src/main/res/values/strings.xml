@@ -61,6 +61,7 @@
     <string name="machine_using_direct">Using %1$s</string>
     <string name="machine_auth_rejected_body">Relay authentication failed. Please sign in again.</string>
     <string name="machine_paused_body">Computer is offline or hibernating.</string>
-    <string name="machine_offline_body">Could not reach the daemon. It may still be starting.</string>
+    <string name="machine_not_on_relay_body" tools:ignore="TypographyDashes">%1$s isn\'t connected to the relay. Run droid daemon --remote-access on it, or turn on Remote Access in the Factory App.</string>
+    <string name="machine_unreachable_body">Could not reach the daemon. It may still be starting.</string>
     <string name="save">Save</string>
 </resources>

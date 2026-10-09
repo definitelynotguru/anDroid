@@ -48,6 +48,7 @@ import kotlin.time.Duration.Companion.milliseconds
 
 private const val AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
 private const val CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
+private val RECHECK = 300.milliseconds
 
 private class MemoryPrefs(private val map: MutableMap<String, MachinePrefs> = mutableMapOf()) : MachinePrefsStorage {
     override fun load(): Map<String, MachinePrefs> = map.toMap()
@@ -97,6 +98,7 @@ class MachinesRepositoryTest {
     @Volatile private var computersCode = 200
     @Volatile private var rejectToken = false
     @Volatile private var cachyosOnly = false
+    @Volatile private var cachyosOffRelay = false
 
     /** Holds the machine list for this bearer until the latch opens; every other bearer gets an empty list. */
     @Volatile private var heldFor: Pair<String, CountDownLatch>? = null
@@ -128,7 +130,8 @@ class MachinesRepositoryTest {
                 }
                 else -> {
                     // aevum starts paused: its first relay attempt closes with 4000.
-                    val paused = target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() == 0
+                    val paused = (target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() == 0) ||
+                        (target == "/relay/$CACHYOS" && cachyosOffRelay)
                     val relay = FakeRelay(closeWith4000 = paused, rejectToken = rejectToken).also {
                         if (target == "/relay/$CACHYOS") relays += it
                         if (target == "/") directs += it
@@ -170,6 +173,7 @@ class MachinesRepositoryTest {
         prefs: MachinePrefsStorage,
         credentials: CredentialSource = CredentialSource { Credential.ApiKey("test-key") },
         debug: dev.parthd.android.debug.DebugLog = dev.parthd.android.debug.DebugLog.None,
+        recheckInterval: kotlin.time.Duration = MachinesRepository.RECHECK_INTERVAL,
     ): MachinesRepository {
         val client = OkHttpClient()
         return MachinesRepository(
@@ -179,6 +183,7 @@ class MachinesRepositoryTest {
             prefsStorage = prefs,
             restFor = { dev.parthd.protocol.FactoryRest(it, client, base) },
             autoDirectTimeout = 500.milliseconds,
+            recheckInterval = recheckInterval,
             debug = debug,
         ).also { repository = it }
     }
@@ -200,6 +205,49 @@ class MachinesRepositoryTest {
         val frames = relays.single().received.map { FrameCodec.json.parseToJsonElement(it).jsonObject }
         assertEquals("test-key", frames[0]["token"]?.jsonPrimitive?.content)
         assertEquals("test-key", frames[1]["params"]!!.jsonObject["apiKey"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun aMachineOffTheRelayIsRecheckedUntilItsDaemonComesUp() = runBlocking {
+        cachyosOnly = true
+        cachyosOffRelay = true
+        val repository = repository(MemoryPrefs(), recheckInterval = RECHECK)
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Offline)
+        val offlineAt = System.nanoTime()
+        withTimeout(5_000) { while (relays.size < 3) delay(10) }
+        val elapsed = (System.nanoTime() - offlineAt) / 1_000_000
+        // One knock per interval: duplicated recheck loops would knock faster than this.
+        assertTrue("3 attempts after ${elapsed} ms", elapsed >= 2 * RECHECK.inWholeMilliseconds - 50)
+
+        cachyosOffRelay = false
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+        val attempts = relays.size
+        delay(4 * RECHECK.inWholeMilliseconds)
+        assertEquals(attempts, relays.size)
+        assertEquals(MachineStatus.Online, repository.machines.value.single().status)
+    }
+
+    @Test
+    fun recheckingStopsWhenTheSessionEnds() = runBlocking {
+        cachyosOnly = true
+        cachyosOffRelay = true
+        val repository = repository(MemoryPrefs(), recheckInterval = RECHECK)
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Offline)
+        withTimeout(5_000) { while (relays.size < 2) delay(10) }
+        repository.setForeground(false)
+        withTimeout(5_000) { while (repository.endpointOf(CACHYOS) != null) delay(10) }
+        val attempts = relays.size
+
+        cachyosOffRelay = false
+        delay(5 * RECHECK.inWholeMilliseconds)
+        assertEquals(attempts, relays.size)
+        assertNull(repository.endpointOf(CACHYOS))
     }
 
     @Test

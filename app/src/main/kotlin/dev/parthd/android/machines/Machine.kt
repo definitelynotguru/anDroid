@@ -1,5 +1,6 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.R
 import dev.parthd.protocol.Computer
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.Endpoint
@@ -79,7 +80,11 @@ fun endpointsFor(machine: Machine, token: String): List<Endpoint> {
     }
 }
 
-enum class MachineStatus { Online, Connecting, Offline, Paused, AuthRejected }
+/**
+ * [Offline] is a BYOM machine the relay says is not connected (close code 4000). [Unreachable]
+ * is any other failure to get through: a dropped socket in backoff, or REST reporting an error.
+ */
+enum class MachineStatus { Online, Connecting, Offline, Unreachable, Paused, AuthRejected }
 
 /**
  * The one place a row's status comes from. REST `status` is `provisioning`, `active`, or `error`
@@ -89,8 +94,8 @@ fun machineStatus(kind: Kind, restStatus: String?, connection: ConnectionState?)
     connection is ConnectionState.Ready -> MachineStatus.Online
     connection is ConnectionState.Offline && connection.reason == OfflineReason.AuthRejected -> MachineStatus.AuthRejected
     connection is ConnectionState.Offline -> if (kind == Kind.MANAGED) MachineStatus.Paused else MachineStatus.Offline
-    restStatus == "error" -> MachineStatus.Offline
-    connection is ConnectionState.Backoff -> MachineStatus.Offline
+    restStatus == "error" -> MachineStatus.Unreachable
+    connection is ConnectionState.Backoff -> MachineStatus.Unreachable
     else -> MachineStatus.Connecting
 }
 
@@ -101,4 +106,24 @@ data class MachineUi(
     val waking: Boolean = false,
 ) {
     val canWake: Boolean get() = machine.kind == Kind.MANAGED && status == MachineStatus.Paused && !waking
+}
+
+/** The sheet's line under the status, or null when the status says enough. */
+fun statusExplanation(status: MachineStatus): Int? = when (status) {
+    MachineStatus.AuthRejected -> R.string.machine_auth_rejected_body
+    MachineStatus.Paused -> R.string.machine_paused_body
+    MachineStatus.Offline -> R.string.machine_not_on_relay_body
+    MachineStatus.Unreachable -> R.string.machine_unreachable_body
+    MachineStatus.Online, MachineStatus.Connecting -> null
+}
+
+/** A fixed name per state for the journal: R8 renames the classes, so `simpleName` reads as noise in release logs. */
+fun stateLabel(state: ConnectionState): String = when (state) {
+    ConnectionState.Idle -> "Idle"
+    is ConnectionState.Connecting -> "Connecting"
+    is ConnectionState.RelayAuth -> "RelayAuth"
+    is ConnectionState.Authenticating -> "Authenticating"
+    is ConnectionState.Ready -> "Ready"
+    is ConnectionState.Backoff -> "Backoff"
+    is ConnectionState.Offline -> "Offline"
 }

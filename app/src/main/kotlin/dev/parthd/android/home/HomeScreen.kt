@@ -178,7 +178,7 @@ fun statusText(status: MachineStatus) = stringResource(
     when (status) {
         MachineStatus.Online -> R.string.machine_status_online
         MachineStatus.Connecting -> R.string.machine_status_connecting
-        MachineStatus.Offline -> R.string.machine_status_offline
+        MachineStatus.Offline, MachineStatus.Unreachable -> R.string.machine_status_offline
         MachineStatus.Paused -> R.string.machine_status_paused
         MachineStatus.AuthRejected -> R.string.machine_status_auth_rejected
     },
