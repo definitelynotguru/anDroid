@@ -40,6 +40,9 @@ class NotConnectedException(val state: ConnectionState) : IOException("not conne
 
 class CallTimeoutException(method: String, timeout: Duration) : IOException("$method got no response within $timeout")
 
+/** A [DaemonConnection.callMarked] result and the request id its [SessionEvent.ResponseMark] carries. */
+class Marked<R>(val result: R, val requestId: String)
+
 /**
  * One WebSocket to one daemon, directly or through the relay. It authenticates, reconnects with
  * backoff, correlates calls with responses, answers server requests through [handlers], and
@@ -86,6 +89,9 @@ class DaemonConnection(
 
     private val pending = mutableMapOf<String, CompletableDeferred<Frame.Response>>()
 
+    /** Request id to the session whose [SessionEvent.ResponseMark] its response publishes. */
+    private val marks = mutableMapOf<String, String>()
+
     fun connect() = dispatch(ConnectionInput.Connect)
 
     fun close() = dispatch(ConnectionInput.Close)
@@ -96,7 +102,19 @@ class DaemonConnection(
      * [ConnectionLostException] when the socket drops first, [NotConnectedException] when the
      * connection is idle or offline, and [CallTimeoutException] when time runs out.
      */
-    suspend fun <P, R> call(method: DaemonMethod<P, R>, params: P, timeout: Duration = DEFAULT_CALL_TIMEOUT): R {
+    suspend fun <P, R> call(method: DaemonMethod<P, R>, params: P, timeout: Duration = DEFAULT_CALL_TIMEOUT): R =
+        exchange(method, params, timeout, UUID.randomUUID().toString(), markSession = null)
+
+    /**
+     * [call], and when its response arrives a [SessionEvent.ResponseMark] for [sessionId] goes into
+     * [events] in wire order: every event before the mark reached the socket before the response.
+     */
+    suspend fun <P, R> callMarked(method: DaemonMethod<P, R>, params: P, sessionId: String, timeout: Duration = DEFAULT_CALL_TIMEOUT): Marked<R> {
+        val id = UUID.randomUUID().toString()
+        return Marked(exchange(method, params, timeout, id, markSession = sessionId), id)
+    }
+
+    private suspend fun <P, R> exchange(method: DaemonMethod<P, R>, params: P, timeout: Duration, id: String, markSession: String?): R {
         val box = withTimeoutOrNull(timeout) {
             val settled = state.first {
                 it is ConnectionState.Ready || it is ConnectionState.Idle || it is ConnectionState.Offline
@@ -106,15 +124,14 @@ class DaemonConnection(
                 if (_state.value !is ConnectionState.Ready) throw ConnectionLostException("connection changed before sending")
                 generation
             }
-            Box(request(method, params, gen))
+            Box(request(method, params, gen, id, markSession))
         }
         return box?.value ?: throw CallTimeoutException(method.name, timeout)
     }
 
     private class Box<T>(val value: T)
 
-    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int): R {
-        val id = UUID.randomUUID().toString()
+    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int, id: String, markSession: String?): R {
         val deferred = CompletableDeferred<Frame.Response>()
         val encodedParams = FrameCodec.json.encodeToJsonElement(method.params, params).jsonObject
         val text = FrameCodec.encode(Frame.Request(id, method.name, encodedParams))
@@ -122,13 +139,17 @@ class DaemonConnection(
             synchronized(lock) {
                 if (gen != generation || socket == null) throw ConnectionLostException("connection changed before sending")
                 pending[id] = deferred
+                if (markSession != null) marks[id] = markSession
                 if (!send(text)) throw ConnectionLostException("socket is not open")
             }
             val response = deferred.await()
             response.error?.let { throw DaemonError(it.code, it.message, it.data) }
             return FrameCodec.json.decodeFromJsonElement(method.result, response.result ?: JsonObject(emptyMap()))
         } finally {
-            synchronized(lock) { pending.remove(id) }
+            synchronized(lock) {
+                pending.remove(id)
+                marks.remove(id)
+            }
         }
     }
 
@@ -236,7 +257,11 @@ class DaemonConnection(
                 is Frame.Response -> when {
                     frame.id == null -> Unit
                     frame.id == authenticateId -> handleAuthenticateResponse(frame)
-                    else -> pending[frame.id]?.complete(frame)
+                    else -> {
+                        // Through the event queue, so the mark lands between the notifications read before and after it.
+                        marks.remove(frame.id)?.let { publish(SessionEvent.ResponseMark(it, frame.id), characters = 0) }
+                        pending[frame.id]?.complete(frame)
+                    }
                 }
                 is Frame.Notification -> handleNotification(frame, text.length)
                 is Frame.Request -> handleServerRequest(gen, frame, text.length)
