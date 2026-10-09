@@ -84,9 +84,8 @@ class AnDroidApp : Application() {
             credentials = auth,
             prefsStorage = MachinePrefsStore(this),
             debug = debug,
-            handlersFor = approvals::handlersFor,
+            requests = approvals,
         )
-        approvals.followAll(appScope, machines.readyConnections)
         sessions = SessionsRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             connections = machines.readyConnections,

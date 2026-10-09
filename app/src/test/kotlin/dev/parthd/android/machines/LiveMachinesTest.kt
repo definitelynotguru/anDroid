@@ -20,6 +20,7 @@ import dev.parthd.protocol.GetSessionMessagesParams
 import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.ServerRequestHandlers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,10 +59,14 @@ class LiveMachinesTest {
             override fun save(machineId: String, prefs: MachinePrefs) = Unit
         },
         debug = debug,
-        handlersFor = broker?.let { it::handlersFor } ?: { NoAnswers },
+        requests = broker ?: NoAnswers,
     )
 
-    private object NoAnswers : ServerRequestHandlers {
+    private object NoAnswers : ServerRequestBroker, ServerRequestHandlers {
+        override fun handlersFor(machineId: String) = this
+
+        override fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection) = Unit
+
         override suspend fun onPermission(request: PermissionRequest) = awaitCancellation()
 
         override suspend fun onAskUser(request: AskUserRequest) = awaitCancellation()
@@ -155,7 +160,6 @@ class LiveMachinesTest {
         val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val broker = ApprovalsBroker()
         val machines = repository(scope, debug, broker)
-        broker.followAll(chatScope, machines.readyConnections)
         val chats = ChatSessions(chatScope, machines.readyConnections, CredentialSource { Credential.ApiKey(apiKey!!) }, broker, debug)
         val folder = Files.createTempDirectory("anDroid-p5-live").toFile()
         var sessionId: String? = null

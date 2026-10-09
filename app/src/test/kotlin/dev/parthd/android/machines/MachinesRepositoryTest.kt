@@ -36,6 +36,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import dev.parthd.android.chat.ApprovalsBroker
 import java.io.IOException
 import java.net.ServerSocket
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -58,8 +59,15 @@ private class MemoryPrefs(private val map: MutableMap<String, MachinePrefs> = mu
     }
 }
 
-/** Plays the relay and the daemon behind it: answers `relay.authenticate`, then `daemon.authenticate`. */
-private class FakeRelay(private val closeWith4000: Boolean, private val rejectToken: Boolean = false) : WebSocketListener() {
+/**
+ * Plays the relay and the daemon behind it: answers `relay.authenticate`, then `daemon.authenticate`,
+ * and sends [afterAuth] right behind that answer.
+ */
+private class FakeRelay(
+    private val closeWith4000: Boolean,
+    private val rejectToken: Boolean = false,
+    private val afterAuth: List<String> = emptyList(),
+) : WebSocketListener() {
     val received = ConcurrentLinkedQueue<String>()
 
     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -73,9 +81,12 @@ private class FakeRelay(private val closeWith4000: Boolean, private val rejectTo
             } else {
                 webSocket.send("""{"type":"relay.auth_ok","clientId":"client-1"}""")
             }
-            "daemon.authenticate" -> webSocket.send(
-                """{"jsonrpc":"2.0","type":"response","id":"${frame["id"]!!.jsonPrimitive.content}","result":{"userId":"user_1","orgId":"org_1"}}""",
-            )
+            "daemon.authenticate" -> {
+                webSocket.send(
+                    """{"jsonrpc":"2.0","type":"response","id":"${frame["id"]!!.jsonPrimitive.content}","result":{"userId":"user_1","orgId":"org_1"}}""",
+                )
+                afterAuth.forEach(webSocket::send)
+            }
         }
     }
 
@@ -99,6 +110,7 @@ class MachinesRepositoryTest {
     @Volatile private var rejectToken = false
     @Volatile private var cachyosOnly = false
     @Volatile private var cachyosOffRelay = false
+    @Volatile private var afterAuth: List<String> = emptyList()
 
     /** Holds the machine list for this bearer until the latch opens; every other bearer gets an empty list. */
     @Volatile private var heldFor: Pair<String, CountDownLatch>? = null
@@ -132,7 +144,7 @@ class MachinesRepositoryTest {
                     // aevum starts paused: its first relay attempt closes with 4000.
                     val paused = (target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() == 0) ||
                         (target == "/relay/$CACHYOS" && cachyosOffRelay)
-                    val relay = FakeRelay(closeWith4000 = paused, rejectToken = rejectToken).also {
+                    val relay = FakeRelay(closeWith4000 = paused, rejectToken = rejectToken, afterAuth = afterAuth).also {
                         if (target == "/relay/$CACHYOS") relays += it
                         if (target == "/") directs += it
                     }
@@ -174,6 +186,7 @@ class MachinesRepositoryTest {
         credentials: CredentialSource = CredentialSource { Credential.ApiKey("test-key") },
         debug: dev.parthd.android.debug.DebugLog = dev.parthd.android.debug.DebugLog.None,
         recheckInterval: kotlin.time.Duration = MachinesRepository.RECHECK_INTERVAL,
+        requests: ServerRequestBroker = ApprovalsBroker(),
     ): MachinesRepository {
         val client = OkHttpClient()
         return MachinesRepository(
@@ -185,6 +198,7 @@ class MachinesRepositoryTest {
             autoDirectTimeout = 500.milliseconds,
             recheckInterval = recheckInterval,
             debug = debug,
+            requests = requests,
         ).also { repository = it }
     }
 
@@ -228,6 +242,30 @@ class MachinesRepositoryTest {
         delay(4 * RECHECK.inWholeMilliseconds)
         assertEquals(attempts, relays.size)
         assertEquals(MachineStatus.Online, repository.machines.value.single().status)
+    }
+
+    @Test
+    fun requestsResolvedRightAfterAuthenticationLeaveNoCards() = runBlocking {
+        cachyosOnly = true
+        fun notification(body: String) =
+            """{"jsonrpc":"2.0","type":"notification","method":"daemon.session_notification","params":{"sessionId":"s1","notification":$body}}"""
+        afterAuth = listOf(
+            """{"jsonrpc":"2.0","type":"request","id":"r1","method":"daemon.request_permission","params":{"sessionId":"s1","options":[{"label":"Yes","value":"proceed_once"}]}}""",
+            notification("""{"type":"permission_resolved","requestId":"r1","selectedOption":"proceed_once"}"""),
+            """{"jsonrpc":"2.0","type":"request","id":"r2","method":"daemon.ask_user","params":{"sessionId":"s1","toolCallId":"tool-2","questions":[{"index":1,"question":"Which?","options":["A"]}]}}""",
+            notification("""{"type":"tool_result","messageId":"a1","toolUseId":"tool-2","content":"A"}"""),
+            """{"jsonrpc":"2.0","type":"request","id":"r3","method":"daemon.request_permission","params":{"sessionId":"s1","options":[{"label":"Yes","value":"proceed_once"}]}}""",
+        )
+        val broker = ApprovalsBroker()
+        val repository = repository(MemoryPrefs(), requests = broker)
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+        withTimeout(5_000) { broker.pending.first { list -> list.any { it.requestId == "r3" } } }
+        // Handlers start on their own coroutines, so a withdrawn request may show briefly first.
+        delay(300)
+        assertEquals(listOf("r3"), broker.pending.value.map { it.requestId })
     }
 
     @Test

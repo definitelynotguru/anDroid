@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.machines.ServerRequestBroker
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.DaemonConnection
@@ -10,8 +11,7 @@ import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +39,7 @@ sealed interface PendingRequest {
  * daemon request suspends in [handlersFor] until [answer] completes it; when the connection drops
  * the request is cancelled and leaves [pending]. Thread-safe.
  */
-class ApprovalsBroker {
+class ApprovalsBroker : ServerRequestBroker {
     private class Entry(val request: PendingRequest, val answer: CompletableDeferred<Any>) {
         var waiters = 0
     }
@@ -57,7 +57,7 @@ class ApprovalsBroker {
     /** Oldest first. */
     val pending: StateFlow<List<PendingRequest>> = _pending.asStateFlow()
 
-    fun handlersFor(machineId: String): ServerRequestHandlers = object : ServerRequestHandlers {
+    override fun handlersFor(machineId: String): ServerRequestHandlers = object : ServerRequestHandlers {
         override suspend fun onPermission(request: PermissionRequest): PermissionAnswer =
             await(PendingRequest.Permission(machineId, request)) as PermissionAnswer
 
@@ -73,9 +73,10 @@ class ApprovalsBroker {
     /**
      * Drops requests another client already answered: `permission_resolved` names the request,
      * and an AskUser is over once its tool has a result. The daemon gets no reply from here.
+     * Subscribed before this returns, since [DaemonConnection.events] does not replay.
      */
-    fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection): Job = scope.launch {
-        connection.events.collect { withdrawResolved(machineId, it) }
+    override fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection) {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { connection.events.collect { withdrawResolved(machineId, it) } }
     }
 
     internal fun withdrawResolved(machineId: String, event: SessionEvent) {
@@ -85,19 +86,6 @@ class ApprovalsBroker {
                 it is PendingRequest.Question && it.request.toolCallId == event.toolUseId
             }
             else -> {}
-        }
-    }
-
-    /** [follow]s each connection while it is in [connections]. */
-    fun followAll(scope: CoroutineScope, connections: Flow<Map<String, DaemonConnection>>): Job = scope.launch {
-        val followers = mutableMapOf<String, Pair<DaemonConnection, Job>>()
-        connections.collect { ready ->
-            (followers.keys - ready.keys).forEach { followers.remove(it)?.second?.cancel() }
-            for ((machineId, connection) in ready) {
-                if (followers[machineId]?.first === connection) continue
-                followers.remove(machineId)?.second?.cancel()
-                followers[machineId] = connection to follow(this, machineId, connection)
-            }
         }
     }
 
