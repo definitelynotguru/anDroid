@@ -6,6 +6,7 @@ import dev.parthd.android.auth.toDaemonCredential
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.debug.ProbeTarget
+import dev.parthd.android.debug.frameShape
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.Computer
 import dev.parthd.protocol.ConnectionState
@@ -67,6 +68,7 @@ class MachinesRepository(
     private val prefsStorage: MachinePrefsStorage,
     private val restFor: (String) -> FactoryRest = { FactoryRest(it, client) },
     private val autoDirectTimeout: Duration = AUTO_DIRECT_TIMEOUT,
+    private val recheckInterval: Duration = RECHECK_INTERVAL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val debug: DebugLog = DebugLog.None,
 ) {
@@ -103,6 +105,17 @@ class MachinesRepository(
             combine(map.map { (id, link) -> link.connection.state.map { id to it } }) { it.toMap() }
         }
     }
+
+    /** Every connection that is Ready now, by machine id. Read-only: the links stay private. */
+    val readyConnections: StateFlow<Map<String, DaemonConnection>> = links.flatMapLatest { map ->
+        if (map.isEmpty()) {
+            flowOf(emptyMap())
+        } else {
+            combine(map.map { (id, link) -> link.connection.state.map { state -> id to link.connection.takeIf { state is ConnectionState.Ready } } }) { pairs ->
+                pairs.mapNotNull { (id, connection) -> connection?.let { id to it } }.toMap()
+            }
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     val machines: StateFlow<List<MachineUi>> = combine(computers, prefs, connectionStates, waking) { list, saved, states, wakingIds ->
         val restStatus = list.associate { it.id to it.status }
@@ -273,7 +286,7 @@ class MachinesRepository(
             }
             if (settled !is ConnectionState.Ready) {
                 debug.record(Category.Machines, "auto falling back to relay", machine = machine.name, data = buildJsonObject {
-                    put("settled", settled?.let { it::class.simpleName } ?: "timeout")
+                    put("settled", settled?.let(::stateLabel) ?: "timeout")
                 })
                 endpoint = endpoints[1]
                 connection = attach(machine.id, endpoint, credential)
@@ -281,7 +294,7 @@ class MachinesRepository(
         }
         debug.record(Category.Machines, "establish outcome", machine = machine.name, data = buildJsonObject {
             put("endpoint", describeEndpoint(endpoint))
-            put("state", connection.state.value::class.simpleName ?: "unknown")
+            put("state", stateLabel(connection.state.value))
         })
         if (credential is Credential.WorkOs) retryRejectedToken(machine.id, connection, afterRefresh)
         return connection
@@ -305,7 +318,7 @@ class MachinesRepository(
                     is ConnectionTrace.Line -> debug.record(Category.Connection, trace.text, machine = machine)
                     is ConnectionTrace.Frame -> debug.record(
                         Category.Frame,
-                        trace.text,
+                        frameShape(trace.text),
                         machine = machine,
                         data = buildJsonObject { put("dir", if (trace.direction == FrameDirection.Up) "up" else "down") },
                     )
@@ -314,7 +327,32 @@ class MachinesRepository(
         )
         links.value = links.value + (id to Link(endpoint, connection, linkScope))
         connection.connect()
+        recheckWhileOffline(id, connection, linkScope)
         return connection
+    }
+
+    /**
+     * A BYOM daemon can come up at any time and the relay does not say so, so a link that closed
+     * with 4000 is reopened every [recheckInterval]. It lives in the link's scope, so a dispose or
+     * the end of the session stops it, and it stands aside while a wake owns the machine. A paused
+     * Droid Computer is left alone: each knock would hide its Wake button while it connects.
+     */
+    private fun recheckWhileOffline(id: String, connection: DaemonConnection, linkScope: CoroutineScope) {
+        val session = session ?: return
+        if (currentMachine(id)?.kind != Kind.BYOM) return
+        val offline = ConnectionState.Offline(OfflineReason.ComputerOffline)
+        linkScope.launch {
+            while (true) {
+                connection.state.first { it == offline }
+                delay(recheckInterval)
+                session.launch {
+                    if (links.value[id]?.connection !== connection || id in waking.value || connection.state.value != offline) return@launch
+                    val machine = currentMachine(id) ?: return@launch
+                    debug.record(Category.Machines, "recheck offline", machine = machine.name)
+                    open(machine)
+                }.join()
+            }
+        }
     }
 
     /**
@@ -365,7 +403,7 @@ class MachinesRepository(
                 val settled = connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Offline }
                 if (settled != ConnectionState.Offline(OfflineReason.ComputerOffline)) {
                     debug.record(Category.Machines, "wake connected", machine = machine.name, data = buildJsonObject {
-                        put("state", settled::class.simpleName ?: "unknown")
+                        put("state", stateLabel(settled))
                     })
                     return@withTimeoutOrNull
                 }
@@ -424,5 +462,8 @@ class MachinesRepository(
         /** A wake took 12.6 s from paused. */
         val WAKE_TIMEOUT = 90.seconds
         val WAKE_RETRY = 3.seconds
+
+        /** How often a machine the relay calls not connected is tried again. */
+        val RECHECK_INTERVAL = 30.seconds
     }
 }

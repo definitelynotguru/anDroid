@@ -1,5 +1,9 @@
 package dev.parthd.android.machines
 
+import android.app.Application
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.R
 import dev.parthd.protocol.Computer
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.Endpoint
@@ -12,6 +16,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 private const val AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
 private const val CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
@@ -136,8 +143,48 @@ class MachinesTest {
         assertEquals(MachineStatus.AuthRejected, machineStatus(Kind.BYOM, "active", rejected))
         assertEquals(MachineStatus.Connecting, machineStatus(Kind.BYOM, "active", ConnectionState.RelayAuth()))
         assertEquals(MachineStatus.Connecting, machineStatus(Kind.MANAGED, "provisioning", null))
-        assertEquals(MachineStatus.Offline, machineStatus(Kind.MANAGED, "error", ConnectionState.Connecting()))
-        assertEquals(MachineStatus.Offline, machineStatus(Kind.BYOM, "active", backoff))
+        assertEquals(MachineStatus.Unreachable, machineStatus(Kind.MANAGED, "error", ConnectionState.Connecting()))
+        assertEquals(MachineStatus.Unreachable, machineStatus(Kind.BYOM, "active", backoff))
+    }
+
+    @Test
+    fun aByomMachineOffTheRelayIsExplainedApartFromAnUnreachableDaemon() {
+        val closed4000 = ConnectionState.Offline(OfflineReason.ComputerOffline)
+        val backoff = ConnectionState.Backoff(1, 0, "socket closed")
+        val explained = listOf(
+            machineStatus(Kind.BYOM, "active", closed4000),
+            machineStatus(Kind.BYOM, "active", backoff),
+            machineStatus(Kind.MANAGED, "active", closed4000),
+            machineStatus(Kind.BYOM, "active", ConnectionState.Offline(OfflineReason.AuthRejected)),
+            machineStatus(Kind.BYOM, "active", ConnectionState.Ready("user", "org")),
+        ).map(::statusExplanation)
+
+        assertEquals(
+            listOf(
+                R.string.machine_not_on_relay_body,
+                R.string.machine_unreachable_body,
+                R.string.machine_paused_body,
+                R.string.machine_auth_rejected_body,
+                null,
+            ),
+            explained,
+        )
+    }
+
+    @Test
+    fun journalStateLabelsAreFixedNamesThatSurviveR8() {
+        assertEquals(
+            listOf("Idle", "Connecting", "RelayAuth", "Authenticating", "Ready", "Backoff", "Offline"),
+            listOf(
+                ConnectionState.Idle,
+                ConnectionState.Connecting(),
+                ConnectionState.RelayAuth(),
+                ConnectionState.Authenticating(),
+                ConnectionState.Ready("user", "org"),
+                ConnectionState.Backoff(1, 0, "cause"),
+                ConnectionState.Offline(OfflineReason.ComputerOffline),
+            ).map(::stateLabel),
+        )
     }
 
     @Test
@@ -150,5 +197,21 @@ class MachinesTest {
         assertFalse(MachineUi(aevum, MachineStatus.Paused, waking = true).canWake)
         assertFalse(MachineUi(aevum, MachineStatus.Online).canWake)
         assertFalse(MachineUi(cachyos, MachineStatus.Offline).canWake)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class MachineCopyTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+
+    @Test
+    fun theNotOnRelayCopyNamesTheMachineAndBothWaysToConnect() {
+        assertEquals(
+            "cachyos isn't connected to the relay. Run droid daemon --remote-access on it, or turn on Remote Access in the Factory App.",
+            context.getString(R.string.machine_not_on_relay_body, "cachyos"),
+        )
+        assertEquals("Could not reach the daemon. It may still be starting.", context.getString(R.string.machine_unreachable_body, "cachyos"))
+        assertEquals("Computer is offline or hibernating.", context.getString(R.string.machine_paused_body, "aevum"))
     }
 }

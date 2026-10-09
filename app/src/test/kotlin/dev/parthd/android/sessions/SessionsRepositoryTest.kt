@@ -1,0 +1,279 @@
+package dev.parthd.android.sessions
+
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.RecordingDebugLog
+import dev.parthd.protocol.AskUserRequest
+import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonCredential
+import dev.parthd.protocol.Endpoint
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.ServerRequestHandlers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * A daemon on a direct socket. [methods] answers each request by name with a result object, or
+ * null for an error response.
+ */
+private class FakeDaemon(private val methods: (String, JsonObject) -> String?) : WebSocketListener() {
+    val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
+
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
+        val id = frame["id"]?.jsonPrimitive?.content ?: return
+        val method = frame["method"]?.jsonPrimitive?.content ?: return
+        val params = frame["params"]?.jsonObject ?: JsonObject(emptyMap())
+        if (method == "daemon.authenticate") {
+            webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":{"userId":"user_1","orgId":"org_1"}}""")
+            return
+        }
+        calls += method to params
+        val result = methods(method, params)
+        webSocket.send(
+            if (result != null) {
+                """{"jsonrpc":"2.0","type":"response","id":"$id","result":$result}"""
+            } else {
+                """{"jsonrpc":"2.0","type":"response","id":"$id","error":{"code":-32603,"message":"Internal error"}}"""
+            },
+        )
+    }
+
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        webSocket.close(code, null)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SessionsRepositoryTest {
+    private val servers = mutableListOf<MockWebServer>()
+    private val connectionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+    private val client = OkHttpClient()
+
+    private object NoAnswers : ServerRequestHandlers {
+        override suspend fun onPermission(request: PermissionRequest) = awaitCancellation()
+
+        override suspend fun onAskUser(request: AskUserRequest) = awaitCancellation()
+    }
+
+    @After
+    fun tearDown() {
+        repoScope.cancel()
+        connectionScope.cancel()
+        servers.forEach { it.close() }
+    }
+
+    private suspend fun connect(daemon: FakeDaemon): DaemonConnection {
+        val server = MockWebServer().also { servers += it }
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build())
+        server.start()
+        val connection = DaemonConnection(Endpoint.Direct("ws://127.0.0.1:${server.port}"), DaemonCredential.ApiKey("synthetic-key"), client, NoAnswers, connectionScope)
+        connection.connect()
+        withTimeout(5_000) { connection.state.first { it is ConnectionState.Ready } }
+        return connection
+    }
+
+    private suspend fun SessionsRepository.awaitLoaded(predicate: (List<ProjectGroup>) -> Boolean) = withTimeout(5_000) {
+        (state.first { it is SessionsState.Loaded && predicate(it.groups) } as SessionsState.Loaded).groups
+    }
+
+    @Test
+    fun pagesAreFollowedOpenedSessionsRefreshAndAFailingMachineLeavesTheOtherAlone() = runBlocking {
+        val openedPolls = AtomicInteger()
+        val box = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.longOrNull) {
+                    null -> """{"sessions":[
+                        {"sessionId":"s1","updatedAt":1700000900,"title":"First page","cwd":"/work/alpha"},
+                        {"sessionId":"s1-child","updatedAt":1700000950,"title":"Child","cwd":"/work/alpha","callingSessionId":"s1"}
+                        ],"hasMore":true,"nextCursor":1700000800}"""
+                    1700000800L -> """{"sessions":[{"sessionId":"s2","updatedAt":1700000700,"title":"Second page","cwd":"/work/beta"}],"hasMore":false,"nextCursor":null}"""
+                    else -> null
+                }
+                "daemon.list_opened_sessions" -> if (openedPolls.incrementAndGet() == 1) {
+                    """{"sessions":[]}"""
+                } else {
+                    """{"sessions":[{"sessionId":"s2","updatedAt":1700001000,"workingState":"waiting_for_tool_confirmation","title":"Second page","cwd":"/work/beta","pendingPermissionRequestCount":1}]}"""
+                }
+                else -> null
+            }
+        }
+        val broken = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_opened_sessions" -> """{"sessions":[{"sessionId":"b1","updatedAt":1700000500,"workingState":"thinking","title":"Live only","cwd":"/srv/gamma"}]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val debug = RecordingDebugLog()
+        val repository = SessionsRepository(
+            scope = repoScope,
+            connections = connections,
+            machineNames = MutableStateFlow(mapOf("box" to "Box", "broken" to "Broken")),
+            debug = debug,
+            openedInterval = 200.milliseconds,
+        )
+        assertEquals(SessionsState.NoMachine, repository.state.value)
+
+        connections.value = mapOf("box" to connect(box), "broken" to connect(broken))
+
+        val groups = repository.awaitLoaded { groups ->
+            groups.any { it.machineId == "broken" } && groups.any { g -> g.sessions.any { it.status == SessionStatus.WaitingForYou } }
+        }
+        assertEquals(
+            listOf(
+                ProjectGroup("box", "Box", "/work/beta", "beta", listOf(SessionSummary("s2", "box", "Second page", SessionStatus.WaitingForYou, "/work/beta", 1700001000))),
+                ProjectGroup("box", "Box", "/work/alpha", "alpha", listOf(SessionSummary("s1", "box", "First page", SessionStatus.Idle, "/work/alpha", 1700000900))),
+                ProjectGroup("broken", "Broken", "/srv/gamma", "gamma", listOf(SessionSummary("b1", "broken", "Live only", SessionStatus.Working, "/srv/gamma", 1700000500))),
+            ),
+            groups,
+        )
+        // Available is fetched once per Ready, in two pages; opened keeps polling.
+        assertEquals(2, box.calls.count { it.first == "daemon.list_available_sessions" })
+        assertTrue(openedPolls.get() >= 2)
+        val failure = debug.entries.first { it.category == Category.Sessions && it.message == "available failed" }
+        assertEquals("Broken", failure.machine)
+
+        connections.value = connections.value - "box"
+        assertEquals(listOf("broken"), repository.awaitLoaded { groups -> groups.none { it.machineId == "box" } }.map { it.machineId })
+
+        connections.value = emptyMap()
+        assertEquals(SessionsState.NoMachine, withTimeout(5_000) { repository.state.first { it == SessionsState.NoMachine } })
+    }
+
+    @Test
+    fun storedSessionsRefreshWhileTheMachineStaysReady() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val openedCalls = AtomicInteger()
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> if (availableCalls.incrementAndGet() == 1) {
+                    """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Old","cwd":"/work/alpha"}],"hasMore":false}"""
+                } else {
+                    """{"sessions":[
+                        {"sessionId":"s3","updatedAt":1700000300,"title":"Started in the terminal","cwd":"/work/alpha"},
+                        {"sessionId":"s2","updatedAt":1700000200,"title":"Was open","cwd":"/work/alpha"},
+                        {"sessionId":"s1","updatedAt":1700000100,"title":"Renamed","cwd":"/work/alpha"}
+                        ],"hasMore":false}"""
+                }
+                "daemon.list_opened_sessions" -> if (openedCalls.incrementAndGet() == 1) {
+                    """{"sessions":[{"sessionId":"s2","updatedAt":1700000200,"workingState":"thinking","title":"Was open","cwd":"/work/alpha"}]}"""
+                } else {
+                    """{"sessions":[]}"""
+                }
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            repoScope,
+            connections,
+            MutableStateFlow(emptyMap()),
+            openedInterval = 100.milliseconds,
+            availableInterval = 60.seconds,
+        )
+        val seen = ConcurrentLinkedQueue<SessionsState>()
+        val recorder = repoScope.launch { repository.state.collect { seen += it } }
+        connections.value = mapOf("box" to connect(daemon))
+
+        val groups = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.size == 3 }
+        recorder.cancel()
+        val shownIds = seen.filterIsInstance<SessionsState.Loaded>().map { state -> state.groups.flatMap { g -> g.sessions.map { it.id } }.toSet() }
+        // The opened-only session never blinks out between leaving the opened list and the stored refresh.
+        assertTrue(shownIds.toString(), shownIds.dropWhile { "s2" !in it }.all { "s2" in it })
+        assertEquals(
+            listOf(
+                SessionSummary("s3", "box", "Started in the terminal", SessionStatus.Idle, "/work/alpha", 1700000300),
+                SessionSummary("s2", "box", "Was open", SessionStatus.Idle, "/work/alpha", 1700000200),
+                SessionSummary("s1", "box", "Renamed", SessionStatus.Idle, "/work/alpha", 1700000100),
+            ),
+            groups.single().sessions,
+        )
+    }
+
+    @Test
+    fun theFirstPageShowsWhileLaterPagesLoad() = runBlocking {
+        val secondPage = CountDownLatch(1)
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> if (params["endBefore"] == null) {
+                    """{"sessions":[{"sessionId":"s1","updatedAt":1700000900,"title":"First page","cwd":"/work/alpha"}],"hasMore":true,"nextCursor":1700000800}"""
+                } else {
+                    secondPage.await(5, TimeUnit.SECONDS)
+                    """{"sessions":[{"sessionId":"s2","updatedAt":1700000700,"title":"Second page","cwd":"/work/beta"}],"hasMore":false,"nextCursor":null}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()))
+        connections.value = mapOf("box" to connect(daemon))
+
+        val first = repository.awaitLoaded { it.isNotEmpty() }
+        assertEquals(listOf("s1"), first.flatMap { g -> g.sessions.map { it.id } })
+        secondPage.countDown()
+        val all = repository.awaitLoaded { groups -> groups.size == 2 }
+        assertEquals(listOf("s1", "s2"), all.flatMap { g -> g.sessions.map { it.id } })
+    }
+
+    @Test
+    fun historyReadsTheNewestMessagesOldestFirst() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> """{"sessions":[],"hasMore":false}"""
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                "daemon.get_session_messages" -> if (params["sessionId"]?.jsonPrimitive?.content == "s1") {
+                    """{"messages":[
+                        {"id":"m2","role":"assistant","content":[{"type":"text","text":"Hello back"}]},
+                        {"id":"m1","role":"user","content":[{"type":"text","text":"Hello"}]}
+                    ],"hasMore":false,"nextCursor":null}"""
+                } else {
+                    null
+                }
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()))
+        connections.value = mapOf("box" to connect(daemon))
+
+        assertEquals(
+            listOf(HistoryItem.UserText("m1", "Hello"), HistoryItem.AssistantText("m2/0", "Hello back")),
+            repository.history("box", "s1"),
+        )
+        val request = daemon.calls.single { it.first == "daemon.get_session_messages" }.second
+        assertEquals("100", request["limit"]?.jsonPrimitive?.content)
+        assertEquals(SessionsState.Loaded(emptyList()), withTimeout(5_000) { repository.state.first { it is SessionsState.Loaded } })
+    }
+}

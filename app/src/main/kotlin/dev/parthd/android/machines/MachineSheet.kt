@@ -161,7 +161,7 @@ private fun SheetBody(
             )
         }
         statusExplanation(ui.status)?.let {
-            BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+            BasicText(stringResource(it, ui.machine.name), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
         }
 
         SectionLabel(stringResource(R.string.machine_connection), Modifier.padding(top = 12.dp))
@@ -208,14 +208,6 @@ private fun SheetBody(
             )
         }
     }
-}
-
-@Composable
-private fun statusExplanation(status: MachineStatus): String? = when (status) {
-    MachineStatus.AuthRejected -> stringResource(R.string.machine_auth_rejected_body)
-    MachineStatus.Paused -> stringResource(R.string.machine_paused_body)
-    MachineStatus.Offline -> stringResource(R.string.machine_offline_body)
-    else -> null
 }
 
 @Composable

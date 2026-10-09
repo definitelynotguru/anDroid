@@ -1,10 +1,10 @@
 package dev.parthd.android.home
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,13 +13,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -30,12 +39,18 @@ import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.sessions.ProjectGroup
+import dev.parthd.android.sessions.SessionStatus
+import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.relativeAge
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.delay
 
 @Composable
 fun HomeScreen(
@@ -52,6 +67,8 @@ fun HomeScreen(
     onOpenExport: (ExportState.Done) -> Unit,
     onDismissExport: () -> Unit,
     onLogOut: () -> Unit,
+    sessions: SessionsState,
+    onSession: (SessionSummary) -> Unit,
 ) {
     val colors = FactoryTheme.colors
     Column(
@@ -108,50 +125,183 @@ fun HomeScreen(
             }
             else -> {}
         }
-        SectionLabel(stringResource(R.string.home_machines), Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp))
-        if (notice != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BasicText(notice, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
-                FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
+        val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
+        val now by produceState(System.currentTimeMillis() / 1000) {
+            while (true) {
+                delay(AGE_TICK_MILLIS)
+                value = System.currentTimeMillis() / 1000
             }
         }
-        when {
-            machines.isNotEmpty() -> Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                machines.forEach { MachineRow(it, onClick = { onMachine(it.machine.id) }, onWake = { onWake(it.machine.id) }) }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            item(key = "machines label") {
+                SectionLabel(stringResource(R.string.home_machines), Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp))
             }
-            !loaded && notice == null -> Row(
-                modifier = Modifier.heightIn(min = 48.dp).padding(start = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spinner()
-                BasicText(stringResource(R.string.home_machines_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+            if (notice != null) {
+                item(key = "notice") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BasicText(notice, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                        FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
+                    }
+                }
             }
-            loaded -> BasicText(
-                text = stringResource(R.string.home_machines_empty),
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
-            )
-        }
-        Box(
-            modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                BasicText(
-                    text = stringResource(R.string.home_empty_title),
-                    style = FactoryTheme.type.title.copy(color = colors.textPrimary, textAlign = TextAlign.Center),
-                )
-                BasicText(
-                    text = stringResource(R.string.home_empty_body),
-                    style = FactoryTheme.type.ui.copy(color = colors.textSecondary, textAlign = TextAlign.Center),
-                )
+            when {
+                machines.isNotEmpty() -> items(machines, key = { "machine ${it.machine.id}" }) {
+                    MachineRow(it, onClick = { onMachine(it.machine.id) }, onWake = { onWake(it.machine.id) })
+                }
+                !loaded && notice == null -> item(key = "machines loading") {
+                    LoadingRow(stringResource(R.string.home_machines_loading))
+                }
+                loaded -> item(key = "machines empty") {
+                    BasicText(
+                        text = stringResource(R.string.home_machines_empty),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                    )
+                }
+            }
+            item(key = "projects label") {
+                SectionLabel(stringResource(R.string.home_projects), Modifier.padding(start = 4.dp, top = 20.dp, bottom = 6.dp))
+            }
+            when (sessions) {
+                SessionsState.NoMachine -> item(key = "sessions empty") {
+                    EmptySessions(title = null, body = stringResource(R.string.home_sessions_no_machine))
+                }
+                SessionsState.Loading -> item(key = "sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) }
+                is SessionsState.Loaded -> if (sessions.groups.isEmpty()) {
+                    item(key = "sessions empty") {
+                        EmptySessions(stringResource(R.string.home_empty_title), stringResource(R.string.home_empty_body))
+                    }
+                } else {
+                    for (group in sessions.groups) {
+                        item(key = "project ${group.key}") { ProjectRow(group) }
+                        val open = group.key in expanded.value
+                        val shown = if (open) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
+                        items(shown, key = { "session ${group.machineId} ${it.id}" }) { session ->
+                            SessionRow(session, now, onClick = { onSession(session) })
+                        }
+                        if (!open && group.sessions.size > SESSIONS_PER_PROJECT) {
+                            item(key = "more ${group.key}") {
+                                ShowMoreRow(onClick = { expanded.value = expanded.value + group.key })
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+/** Desktop's sidebar shows five sessions per project before "Show more". */
+private const val SESSIONS_PER_PROJECT = 5
+private const val AGE_TICK_MILLIS = 30_000L
+
+@Composable
+private fun LoadingRow(text: String) {
+    Row(
+        modifier = Modifier.heightIn(min = 48.dp).padding(start = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spinner()
+        BasicText(text, style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
+    }
+}
+
+@Composable
+private fun EmptySessions(title: String?, body: String) {
+    val colors = FactoryTheme.colors
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (title != null) {
+            BasicText(title, style = FactoryTheme.type.title.copy(color = colors.textPrimary, textAlign = TextAlign.Center))
+        }
+        BasicText(body, style = FactoryTheme.type.ui.copy(color = colors.textSecondary, textAlign = TextAlign.Center))
+    }
+}
+
+@Composable
+private fun ProjectRow(group: ProjectGroup) {
+    val colors = FactoryTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_folder),
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
+            colorFilter = ColorFilter.tint(colors.textTertiary),
+        )
+        Spacer(Modifier.width(8.dp))
+        BasicText(
+            text = group.name ?: stringResource(R.string.home_no_folder),
+            modifier = Modifier.weight(1f, fill = false),
+            style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        group.machineName?.let {
+            Spacer(Modifier.width(6.dp))
+            BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 26.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            text = session.title,
+            modifier = Modifier.weight(1f),
+            style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        when (session.status) {
+            SessionStatus.Working -> Row(Modifier.padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Spinner()
+                BasicText(stringResource(R.string.session_status_working), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+            }
+            SessionStatus.WaitingForYou -> Row(Modifier.padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(colors.accentFill)
+                BasicText(stringResource(R.string.session_status_waiting), style = FactoryTheme.type.caption.copy(color = colors.accentText))
+            }
+            SessionStatus.Idle -> {}
+        }
+        BasicText(
+            text = relativeAge(nowSeconds, session.updatedAt),
+            modifier = Modifier.padding(start = 8.dp).widthIn(min = 24.dp),
+            style = FactoryTheme.type.mono.copy(color = colors.textTertiary, textAlign = TextAlign.End),
+        )
+    }
+}
+
+@Composable
+private fun ShowMoreRow(onClick: () -> Unit) {
+    BasicText(
+        text = stringResource(R.string.home_show_more),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 26.dp, end = 4.dp)
+            .wrapContentHeight(Alignment.CenterVertically),
+        style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary),
+    )
 }
 
 @Composable
@@ -178,7 +328,7 @@ fun statusText(status: MachineStatus) = stringResource(
     when (status) {
         MachineStatus.Online -> R.string.machine_status_online
         MachineStatus.Connecting -> R.string.machine_status_connecting
-        MachineStatus.Offline -> R.string.machine_status_offline
+        MachineStatus.Offline, MachineStatus.Unreachable -> R.string.machine_status_offline
         MachineStatus.Paused -> R.string.machine_status_paused
         MachineStatus.AuthRejected -> R.string.machine_status_auth_rejected
     },

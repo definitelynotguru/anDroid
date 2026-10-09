@@ -24,6 +24,7 @@ import dev.parthd.android.debug.export.MediaStoreDownloadSink
 import dev.parthd.android.debug.export.Snapshots
 import dev.parthd.android.machines.MachinePrefsStore
 import dev.parthd.android.machines.MachinesRepository
+import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,8 @@ class AnDroidApp : Application() {
     lateinit var auth: AuthController
         private set
     lateinit var machines: MachinesRepository
+        private set
+    lateinit var sessions: SessionsRepository
         private set
 
     /** Lives here, not in the Activity, so an export survives rotation and Log out. */
@@ -75,6 +78,12 @@ class AnDroidApp : Application() {
             client = client,
             credentials = auth,
             prefsStorage = MachinePrefsStore(this),
+            debug = debug,
+        )
+        sessions = SessionsRepository(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
+            connections = machines.readyConnections,
+            machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } },
             debug = debug,
         )
         appScope.launch {
