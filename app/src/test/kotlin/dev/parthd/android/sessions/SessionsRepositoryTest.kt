@@ -18,6 +18,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -38,6 +39,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * A daemon on a direct socket. [methods] answers each request by name with a result object, or
@@ -198,11 +200,17 @@ class SessionsRepositoryTest {
             connections,
             MutableStateFlow(emptyMap()),
             openedInterval = 100.milliseconds,
-            availableInterval = 300.milliseconds,
+            availableInterval = 60.seconds,
         )
+        val seen = ConcurrentLinkedQueue<SessionsState>()
+        val recorder = repoScope.launch { repository.state.collect { seen += it } }
         connections.value = mapOf("box" to connect(daemon))
 
         val groups = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.size == 3 }
+        recorder.cancel()
+        val shownIds = seen.filterIsInstance<SessionsState.Loaded>().map { state -> state.groups.flatMap { g -> g.sessions.map { it.id } }.toSet() }
+        // The opened-only session never blinks out between leaving the opened list and the stored refresh.
+        assertTrue(shownIds.toString(), shownIds.dropWhile { "s2" !in it }.all { "s2" in it })
         assertEquals(
             listOf(
                 SessionSummary("s3", "box", "Started in the terminal", SessionStatus.Idle, "/work/alpha", 1700000300),

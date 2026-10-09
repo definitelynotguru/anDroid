@@ -114,14 +114,19 @@ class SessionsRepository(
         val ticksPerRefresh = (availableInterval / openedInterval).toInt().coerceAtLeast(1)
         var tick = 0
         while (true) {
+            val before = opened
             attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let { opened = it }
             val stored = available
+            // A session known only from the opened list would blink out until the next refresh.
+            val vanished = stored != null && before.any { gone ->
+                opened.none { it.sessionId == gone.sessionId } && stored.none { it.sessionId == gone.sessionId }
+            }
             if (stored == null) {
                 available = attempt(id, "available") {
                     listAvailable(connection) { soFar -> lists.update { it + (id to Lists(soFar, opened)) } }
                 }
                 available?.let { debug.record(Category.Sessions, "available ok", machine = nameOf(id), data = buildJsonObject { put("count", it.size) }) }
-            } else if (tick % ticksPerRefresh == 0) {
+            } else if (vanished || tick % ticksPerRefresh == 0) {
                 attempt(id, "available refresh") {
                     connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE)).sessions
                 }?.let { newest ->
