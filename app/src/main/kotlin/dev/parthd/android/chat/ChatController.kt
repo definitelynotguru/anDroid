@@ -240,10 +240,15 @@ class ChatSessions(
     /** `daemon.initialize_session` in [cwd]; the result lands in [creating]. */
     fun create(machineId: String, cwd: String) {
         if (_creating.value == NewSessionState.Creating) return
+        val folder = cwd.trim()
+        if (folder.isEmpty()) {
+            _creating.value = NewSessionState.Failed("Choose a folder for the session.")
+            return
+        }
         _creating.value = NewSessionState.Creating
         scope.launch {
             _creating.value = try {
-                NewSessionState.Created(machineId, initialize(machineId, cwd.trim()))
+                NewSessionState.Created(machineId, initialize(machineId, folder))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

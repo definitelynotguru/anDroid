@@ -1,0 +1,87 @@
+package dev.parthd.android.chat
+
+import dev.parthd.protocol.DaemonConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class ChatSessionsTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val sessions = ChatSessions(scope, connections, syntheticCredentials, broker)
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        daemons.close()
+    }
+
+    private fun ScriptedDaemon.initializeCalls() = calls.filter { it.first == "daemon.initialize_session" }.map { it.second }
+
+    @Test
+    fun theFolderIsTrimmedAndTheNewSessionIsCreated() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "  /home/me/project \n")
+        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        val params = daemon.initializeCalls().single()
+        assertEquals("/home/me/project", params.getValue("cwd").jsonPrimitive.content)
+        assertEquals(NewSessionState.Created("box", params.getValue("sessionId").jsonPrimitive.content), created)
+    }
+
+    @Test
+    fun aBlankFolderFailsAtOnceWithoutACall() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "   ")
+        assertTrue(sessions.creating.value is NewSessionState.Failed)
+        delay(200)
+        assertEquals(emptyList<Any>(), daemon.initializeCalls())
+    }
+
+    @Test
+    fun aSecondCreateWhileCreatingIsIgnored() = runBlocking {
+        val answer = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.initialize_session") answer.await(5, TimeUnit.SECONDS) }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a")
+        sessions.create("box", "/b")
+        assertEquals(NewSessionState.Creating, sessions.creating.value)
+        answer.countDown()
+        sessions.creating.await { it is NewSessionState.Created }
+        assertEquals(listOf("/a"), daemon.initializeCalls().map { it.getValue("cwd").jsonPrimitive.content })
+    }
+
+    @Test
+    fun aDaemonFailureShowsFailedAndAcknowledgingLetsTheNextCreateSucceed() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a")
+        assertEquals(NewSessionState.Failed("daemon.initialize_session refused"), sessions.creating.await { it is NewSessionState.Failed })
+
+        sessions.acknowledge()
+        assertEquals(NewSessionState.Idle, sessions.creating.value)
+        daemon.failing = emptySet()
+        sessions.create("box", "/a")
+        sessions.creating.await { it is NewSessionState.Created }
+        assertEquals(2, daemon.initializeCalls().size)
+    }
+}
