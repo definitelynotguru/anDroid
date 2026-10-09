@@ -51,6 +51,7 @@ class SessionsRepository(
     machineNames: Flow<Map<String, String>>,
     private val debug: DebugLog = DebugLog.None,
     private val openedInterval: Duration = OPENED_INTERVAL,
+    private val availableInterval: Duration = AVAILABLE_INTERVAL,
 ) {
     private class Lists(val available: List<AvailableSession>?, val opened: List<OpenedSession>)
 
@@ -103,19 +104,39 @@ class SessionsRepository(
         return historyItems(page.messages)
     }
 
+    /**
+     * Opened sessions every [openedInterval]. Stored sessions in full once, then the newest page
+     * every [availableInterval], so a session started elsewhere shows up and renames land.
+     */
     private suspend fun follow(id: String, connection: DaemonConnection) {
         var available: List<AvailableSession>? = null
         var opened: List<OpenedSession> = emptyList()
+        val ticksPerRefresh = (availableInterval / openedInterval).toInt().coerceAtLeast(1)
+        var tick = 0
         while (true) {
+            val before = opened
             attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let { opened = it }
-            if (available == null) {
+            val stored = available
+            // A session known only from the opened list would blink out until the next refresh.
+            val vanished = stored != null && before.any { gone ->
+                opened.none { it.sessionId == gone.sessionId } && stored.none { it.sessionId == gone.sessionId }
+            }
+            if (stored == null) {
                 available = attempt(id, "available") {
                     listAvailable(connection) { soFar -> lists.update { it + (id to Lists(soFar, opened)) } }
                 }
                 available?.let { debug.record(Category.Sessions, "available ok", machine = nameOf(id), data = buildJsonObject { put("count", it.size) }) }
+            } else if (vanished || tick % ticksPerRefresh == 0) {
+                attempt(id, "available refresh") {
+                    connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE)).sessions
+                }?.let { newest ->
+                    val fresh = newest.map { it.sessionId }.toSet()
+                    available = newest + stored.filter { it.sessionId !in fresh }
+                }
             }
             val shown = available ?: lists.value[id]?.available
             lists.update { it + (id to Lists(shown, opened)) }
+            tick++
             delay(openedInterval)
         }
     }
@@ -154,6 +175,7 @@ class SessionsRepository(
         const val PAGE_SIZE = 60
         const val MAX_SESSIONS = 300
         val OPENED_INTERVAL = 15.seconds
+        val AVAILABLE_INTERVAL = 60.seconds
 
         /** `get_session_messages` rejects a limit of 200 as invalid params; 100 is accepted (measured). */
         const val HISTORY_LIMIT = 100
