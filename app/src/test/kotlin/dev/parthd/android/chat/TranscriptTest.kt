@@ -1,0 +1,99 @@
+package dev.parthd.android.chat
+
+import dev.parthd.android.chat.TranscriptItem.AssistantText
+import dev.parthd.android.chat.TranscriptItem.Interrupted
+import dev.parthd.android.chat.TranscriptItem.Thinking
+import dev.parthd.android.chat.TranscriptItem.ToolRun
+import dev.parthd.android.chat.TranscriptItem.UserMessage
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.LoadSessionResult
+import dev.parthd.protocol.SessionSettings
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class TranscriptTest {
+    private fun load(json: String) = FrameCodec.json.decodeFromString(LoadSessionResult.serializer(), json)
+
+    @Test
+    fun initialStateBuildsTheTranscriptFromLoadSession() {
+        // Oldest first, as `daemon.load_session` returns it, in the measured shapes.
+        val result = load(
+            """
+            {"session":{"title":"Fix the parser","messages":[
+              {"id":"m1","role":"user","content":[{"type":"image","source":{}},{"type":"text","text":"Look at this"},{"type":"text","text":"and fix it"}]},
+              {"id":"m2","role":"user","visibility":"llm_only","content":[{"type":"text","text":"system reminder"}]},
+              {"id":"m3","role":"assistant","content":[
+                {"type":"thinking","thinking":"Reading first","signature":"sig","durationMs":1153},
+                {"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/work/app/Main.kt","offset":10,"limit":40}},
+                {"type":"tool_use","id":"t2","name":"Grep","input":{"pattern":"parse","path":"/work/app"}}]},
+              {"id":"m4","role":"tool","content":[
+                {"type":"tool_result","toolUseId":"t1","isError":false,"content":"40 lines"},
+                {"type":"tool_result","toolUseId":"t2","isError":true,"content":[{"type":"text","text":"bad pattern"}]}]},
+              {"id":"m5","role":"assistant","content":[{"type":"text","text":"Done. "},{"type":"tool_use","id":"t3","name":"Execute","input":{"command":"bash -c 'make test'"}}]},
+              {"id":"m6","role":"system","content":[{"type":"text","text":"Request cancelled by user"}]},
+              {"id":"m7","role":"system","content":[{"type":"text","text":"Request interrupted by user"}]},
+              {"id":"m8","role":"assistant","content":[{"type":"tool_use","id":"t4","name":"mystery_tool","input":{}}]}
+            ]},
+            "settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high","autonomyLevel":"low"},
+            "isAgentLoopInProgress":true,"workingState":"executing_tool","hasOlderMessages":true,
+            "queuedMessages":[{"id":"q1","text":"After that, run lint"}]}
+            """.trimIndent(),
+        )
+
+        val state = initialState(result)
+
+        assertEquals(
+            listOf(
+                UserMessage("m1", "Look at this\n\nand fix it"),
+                Thinking("m3/0", "m3", "Reading first", streaming = false, durationMs = 1153),
+                ToolRun("t1", "Read", "Read", "/work/app/Main.kt, offset: 10, limit: 40", ToolStatus.Done, "40 lines", "m3"),
+                ToolRun("t2", "Grep", "Grepped for", "\"parse\" in /work/app", ToolStatus.Error, "bad pattern", "m3"),
+                AssistantText("m5/0", "m5", "Done.", streaming = false),
+                ToolRun("t3", "Execute", "Execute", "make test", ToolStatus.Cancelled, null, "m5"),
+                Interrupted("interrupted/m6"),
+                ToolRun("t4", "mystery_tool", "mystery_tool", "", ToolStatus.Running, null, "m8"),
+            ),
+            state.items,
+        )
+        assertEquals("executing_tool", state.workingState)
+        assertEquals("Fix the parser", state.title)
+        assertEquals(SessionSettings("glm-5.3-flash", "high", autonomyLevel = "low"), state.settings)
+        assertEquals(listOf(QueuedMessage("q1", "After that, run lint")), state.queued)
+        assertEquals(true, state.hasOlderMessages)
+        assertEquals(listOf("m1", "m3/0", "explored/t1", "m5/0", "t3", "interrupted/m6", "t4"), state.transcript.map { it.key })
+    }
+
+    @Test
+    fun anIdleSessionCancelsToolsThatNeverGotAResult() {
+        val state = initialState(
+            load(
+                """
+                {"session":{"messages":[{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"sleep 100"}}]}]},
+                 "settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"idle"}
+                """.trimIndent(),
+            ),
+        )
+        assertEquals(listOf(ToolRun("t1", "Execute", "Execute", "sleep 100", ToolStatus.Cancelled, null, "m1")), state.items)
+        assertEquals(false, state.working)
+        assertEquals(null, state.title)
+    }
+
+    @Test
+    fun registryHeadersFollowDesktop() {
+        fun header(name: String, input: String) = toolDisplay(name).let { it.title to it.header(FrameCodec.json.parseToJsonElement(input) as JsonObject) }
+
+        assertEquals("Execute" to "ls -la", header("Execute", """{"command":"/bin/bash -lc \"ls -la\""}"""))
+        assertEquals("Read" to "/a/b.kt", header("Read", """{"file_path":"/a/b.kt"}"""))
+        assertEquals("Grepped for" to "\"TODO\" in src, glob: *.kt", header("Grep", """{"pattern":"TODO","path":"src","glob_pattern":"*.kt"}"""))
+        assertEquals("Searched files for" to "*.kt, *.kts in app", header("Glob", """{"patterns":["*.kt","*.kts"],"folder":"app"}"""))
+        assertEquals("Listed content of" to "/work", header("LS", """{"directory_path":"/work"}"""))
+        assertEquals("Searched the web for" to "\"compose lazy list\"", header("WebSearch", """{"query":"compose lazy list"}"""))
+        assertEquals(
+            "Plan" to "Updated: 3 total (1 pending, 1 in progress, 1 completed)",
+            header("TodoWrite", """{"todos":[{"content":"a","status":"pending"},{"content":"b","status":"in_progress"},{"content":"c","status":"completed"}]}"""),
+        )
+        assertEquals("Multi Edit" to "/a.kt", header("MultiEdit", """{"file_path":"/a.kt"}"""))
+        assertEquals("SomethingNew" to "", header("SomethingNew", """{"x":1}"""))
+    }
+}

@@ -1,0 +1,204 @@
+package dev.parthd.android.chat
+
+import dev.parthd.protocol.AskUserRequest
+import dev.parthd.protocol.LoadSessionResult
+import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.SessionEvent
+import dev.parthd.protocol.SessionSettings
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+data class QueuedMessage(val id: String, val text: String)
+
+/**
+ * One session as the chat shows it. [items] is the flat transcript; [transcript] folds explore
+ * runs for display. The pending lists come from the approvals broker, not from the reducer.
+ */
+data class SessionState(
+    val items: List<TranscriptItem> = emptyList(),
+    /** `idle`, `thinking`, `streaming_assistant_message`, `waiting_for_tool_confirmation`, `executing_tool`, `compacting_conversation`. */
+    val workingState: String = IDLE,
+    val pendingPermissions: List<PermissionRequest> = emptyList(),
+    val pendingQuestions: List<AskUserRequest> = emptyList(),
+    val queued: List<QueuedMessage> = emptyList(),
+    val settings: SessionSettings? = null,
+    val title: String? = null,
+    val hasOlderMessages: Boolean = false,
+) {
+    val working: Boolean get() = workingState != IDLE
+    val transcript: List<TranscriptItem> get() = foldExplored(items)
+
+    companion object {
+        const val IDLE = "idle"
+    }
+}
+
+fun initialState(load: LoadSessionResult): SessionState {
+    val workingState = load.workingState ?: if (load.isAgentLoopInProgress) "thinking" else SessionState.IDLE
+    return SessionState(
+        items = transcriptOf(load.session.messages, inProgress = load.isAgentLoopInProgress || workingState != SessionState.IDLE),
+        workingState = workingState,
+        queued = load.queuedMessages.mapNotNull(::queuedOf),
+        settings = load.settings,
+        title = load.session.title,
+        hasOlderMessages = load.hasOlderMessages,
+    )
+}
+
+// The shape of a queued message is not measured, so both a plain text field and content blocks are read.
+private fun queuedOf(message: JsonObject): QueuedMessage? {
+    val id = message.string("id") ?: message.string("messageId") ?: return null
+    val asUser = JsonObject(message + ("role" to JsonPrimitive("user")) - "visibility")
+    val text = message.string("text") ?: (messageItems(asUser, id).firstOrNull() as? TranscriptItem.UserMessage)?.text ?: return null
+    return QueuedMessage(id, text)
+}
+
+/**
+ * The phone sent [text] as message [id]. While idle it shows at once as a pending bubble; during a
+ * turn the daemon queues it, so it waits in [SessionState.queued] until the daemon echoes it.
+ */
+fun sent(state: SessionState, id: String, text: String): SessionState =
+    if (state.working) {
+        state.copy(queued = state.queued + QueuedMessage(id, text))
+    } else {
+        state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true))
+    }
+
+/** `add_user_message` failed for message [id]. */
+fun unsent(state: SessionState, id: String, message: String): SessionState = state.copy(
+    items = state.items.filterNot { it is TranscriptItem.UserMessage && it.key == id && it.pending } +
+        TranscriptItem.Error("error/$id", message),
+    queued = state.queued.filterNot { it.id == id },
+)
+
+fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event) {
+    is SessionEvent.AssistantTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = false)
+    is SessionEvent.ThinkingTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = true)
+    is SessionEvent.AssistantTextComplete -> state.mapItem("${event.messageId}/${event.blockIndex}") {
+        if (it is TranscriptItem.AssistantText) it.copy(streaming = false) else it
+    }
+    is SessionEvent.ThinkingTextComplete -> state.mapItem("${event.messageId}/${event.blockIndex}") {
+        if (it is TranscriptItem.Thinking) it.copy(streaming = false, durationMs = event.durationMs ?: it.durationMs) else it
+    }
+    is SessionEvent.AssistantMessageRetracted -> state.copy(items = state.items.filterNot { messageIdOf(it) == event.messageId })
+    is SessionEvent.CreateMessage -> createMessage(state, event.message)
+    is SessionEvent.ToolCall -> {
+        val run = toolRun(event.toolUse.id, event.toolUse.name, event.toolUse.input, ToolStatus.Pending)
+        val existing = state.items.firstOrNull { it.key == run.key } as? TranscriptItem.ToolRun
+        if (existing == null) {
+            state.copy(items = state.items + run)
+        } else {
+            state.mapItem(run.key) { existing.copy(title = run.title, header = run.header) }
+        }
+    }
+    is SessionEvent.ToolExecutionPhaseChanged -> if (event.phase == "executing") {
+        state.mapItem(event.toolUseId) { if (it is TranscriptItem.ToolRun && it.status == ToolStatus.Pending) it.copy(status = ToolStatus.Running) else it }
+    } else {
+        state
+    }
+    is SessionEvent.ToolResult -> state.mapItem(event.toolUseId) {
+        if (it is TranscriptItem.ToolRun) {
+            it.copy(status = if (event.isError) ToolStatus.Error else ToolStatus.Done, result = resultText(event.content))
+        } else {
+            it
+        }
+    }
+    is SessionEvent.WorkingStateChanged -> state.copy(workingState = event.newState)
+    is SessionEvent.AgentTurnCompleted -> {
+        val settled = state.copy(items = state.items.map(::settle))
+        if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: settled.items.size}") else settled
+    }
+    is SessionEvent.SettingsUpdated -> state.copy(settings = state.settings?.let { merge(it, event.settings) })
+    is SessionEvent.TitleUpdated -> state.copy(title = event.title)
+    is SessionEvent.DroidError -> state.copy(items = state.items + TranscriptItem.Error("error/${state.items.size}", event.message))
+    else -> state
+}
+
+private fun messageIdOf(item: TranscriptItem): String? = when (item) {
+    is TranscriptItem.AssistantText -> item.messageId
+    is TranscriptItem.Thinking -> item.messageId
+    is TranscriptItem.ToolRun -> item.messageId
+    else -> null
+}
+
+private fun SessionState.mapItem(key: String, transform: (TranscriptItem) -> TranscriptItem): SessionState {
+    val index = items.indexOfFirst { it.key == key }
+    if (index < 0) return this
+    return copy(items = items.toMutableList().also { it[index] = transform(it[index]) })
+}
+
+private fun appendText(state: SessionState, messageId: String, blockIndex: Int, delta: String, thinking: Boolean): SessionState {
+    val key = "$messageId/$blockIndex"
+    val index = state.items.indexOfFirst { it.key == key }
+    if (index < 0) {
+        val item = if (thinking) {
+            TranscriptItem.Thinking(key, messageId, delta, streaming = true)
+        } else {
+            TranscriptItem.AssistantText(key, messageId, delta, streaming = true)
+        }
+        return state.copy(items = state.items + item)
+    }
+    // A delta for a block that already completed was part of the loaded history, so it is not added twice.
+    return state.mapItem(key) {
+        when {
+            it is TranscriptItem.AssistantText && it.streaming -> it.copy(text = it.text + delta)
+            it is TranscriptItem.Thinking && it.streaming -> it.copy(text = it.text + delta)
+            else -> it
+        }
+    }
+}
+
+/**
+ * A full message replaces whatever streamed for it: its text and thinking blocks by message id,
+ * its tool runs by tool use id, which keep the status and result they already reached.
+ */
+private fun createMessage(state: SessionState, message: JsonObject): SessionState {
+    val id = message.string("id") ?: return state
+    val incoming = messageItems(message, id)
+    if (message.string("role") == "user") {
+        val queued = state.queued.filterNot { it.id == id }
+        val user = incoming.singleOrNull() ?: return state.copy(queued = queued)
+        val index = state.items.indexOfFirst { it.key == id }
+        val items = if (index >= 0) state.items.toMutableList().also { it[index] = user } else state.items + user
+        return state.copy(items = items, queued = queued)
+    }
+    if (message.string("role") == "system") {
+        val interrupted = incoming.singleOrNull() as? TranscriptItem.Interrupted ?: return state
+        return state.withInterrupted(interrupted.key)
+    }
+    val existing = state.items.filterIsInstance<TranscriptItem.ToolRun>().associateBy { it.key }
+    val merged = incoming.map { item ->
+        if (item !is TranscriptItem.ToolRun) return@map item
+        val known = existing[item.key]
+        item.copy(status = known?.status ?: ToolStatus.Pending, result = known?.result)
+    }
+    val replaced = merged.map { it.key }.toSet()
+    fun stale(item: TranscriptItem) = messageIdOf(item) == id || item.key in replaced
+    // Everything before the first stale row is kept, so the message lands where it started streaming.
+    val first = state.items.indexOfFirst(::stale)
+    val kept = state.items.filterNot(::stale)
+    val at = if (first < 0) kept.size else first
+    return state.copy(items = kept.subList(0, at) + merged + kept.subList(at, kept.size))
+}
+
+private fun SessionState.withInterrupted(key: String): SessionState =
+    if (items.lastOrNull() is TranscriptItem.Interrupted) this else copy(items = items + TranscriptItem.Interrupted(key))
+
+/** At the end of a turn nothing streams, and a tool that never got a result was cancelled. */
+private fun settle(item: TranscriptItem): TranscriptItem = when (item) {
+    is TranscriptItem.AssistantText -> if (item.streaming) item.copy(streaming = false) else item
+    is TranscriptItem.Thinking -> if (item.streaming) item.copy(streaming = false) else item
+    is TranscriptItem.ToolRun -> if (item.status == ToolStatus.Pending || item.status == ToolStatus.Running) item.copy(status = ToolStatus.Cancelled) else item
+    is TranscriptItem.UserMessage -> if (item.pending) item.copy(pending = false) else item
+    else -> item
+}
+
+private fun merge(settings: SessionSettings, patch: SessionEvent.SettingsPatch) = settings.copy(
+    modelId = patch.modelId ?: settings.modelId,
+    reasoningEffort = patch.reasoningEffort ?: settings.reasoningEffort,
+    interactionMode = patch.interactionMode ?: settings.interactionMode,
+    autonomyLevel = patch.autonomyLevel ?: settings.autonomyLevel,
+    availableAutonomyLevels = patch.availableAutonomyLevels ?: settings.availableAutonomyLevels,
+    specModeModelId = patch.specModeModelId ?: settings.specModeModelId,
+    specModeReasoningEffort = patch.specModeReasoningEffort ?: settings.specModeReasoningEffort,
+)

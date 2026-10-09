@@ -31,6 +31,8 @@ android {
     }
 
     sourceSets.getByName("test").resources.directories += "src/main/res"
+    // The captured daemon frames, so chat tests replay the same streams the protocol tests decode.
+    sourceSets.getByName("test").resources.directories += "../protocol/src/test/resources"
     val manifestPath = file("src/main/AndroidManifest.xml").absolutePath
     testOptions {
         unitTests.isIncludeAndroidResources = true
