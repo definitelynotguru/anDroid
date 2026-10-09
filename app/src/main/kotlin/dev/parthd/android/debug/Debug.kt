@@ -5,7 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import java.io.File
 
 /** What part of the app an entry comes from. The export groups and filters on it. */
-enum class Category { App, Lifecycle, Network, Auth, Http, Machines, Connection, Frame, Crash, Export }
+enum class Category { App, Lifecycle, Network, Auth, Http, Machines, Sessions, Connection, Frame, Crash, Export }
 
 /**
  * Where diagnostics go. [record] must never block or throw: callers include OkHttp threads and
