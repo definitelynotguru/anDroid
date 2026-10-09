@@ -134,6 +134,15 @@ class ApprovalsBrokerTest {
         assertEndsWithdrawnWithoutACard(broker) { broker.handlersFor("box").onAskUser(question) }
     }
 
+    @Test
+    fun manyResolutionsOnOneMachineDoNotForgetAnotherMachines() = runBlocking {
+        val broker = ApprovalsBroker()
+        broker.withdrawResolved("box", SessionEvent.PermissionResolved("s1", "r1", selectedOption = "proceed_once"))
+        repeat(300) { broker.withdrawResolved("laptop", SessionEvent.PermissionResolved("s1", "busy-$it", selectedOption = "cancel")) }
+
+        assertEndsWithdrawnWithoutACard(broker) { broker.handlersFor("box").onPermission(permission) }
+    }
+
     private suspend fun assertEndsWithdrawnWithoutACard(broker: ApprovalsBroker, handler: suspend () -> Any) = coroutineScope {
         val daemonSide = async { runCatching { handler() } }
         val outcome = withTimeoutOrNull(2_000) { daemonSide.await() }

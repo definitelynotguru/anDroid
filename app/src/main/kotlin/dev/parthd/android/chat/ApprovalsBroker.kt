@@ -47,10 +47,10 @@ class ApprovalsBroker {
     private val lock = Any()
     private val entries = LinkedHashMap<Pair<String, String>, Entry>()
 
-    // A resolution can be processed before the handler for its request registers, so recent ones
-    // are kept, by machine, for a late handler to find.
-    private val resolvedRequests = LinkedHashSet<Pair<String, String>>()
-    private val resolvedTools = LinkedHashSet<Pair<String, String>>()
+    // A resolution can be processed before the handler for its request registers, so the last
+    // [RESOLVED_MEMORY] of each kind are kept per machine for a late handler to find.
+    private val resolvedRequests = mutableMapOf<String, LinkedHashSet<String>>()
+    private val resolvedTools = mutableMapOf<String, LinkedHashSet<String>>()
 
     private val _pending = MutableStateFlow<List<PendingRequest>>(emptyList())
 
@@ -131,18 +131,19 @@ class ApprovalsBroker {
         entry.answer.complete(value)
     }
 
-    private fun withdraw(machineId: String, memory: LinkedHashSet<Pair<String, String>>, id: String, matches: (PendingRequest) -> Boolean) =
+    private fun withdraw(machineId: String, memory: MutableMap<String, LinkedHashSet<String>>, id: String, matches: (PendingRequest) -> Boolean) =
         synchronized(lock) {
-            memory.add(machineId to id)
-            if (memory.size > RESOLVED_MEMORY) memory.remove(memory.first())
+            val recent = memory.getOrPut(machineId) { LinkedHashSet() }
+            recent.add(id)
+            if (recent.size > RESOLVED_MEMORY) recent.remove(recent.first())
             val gone = entries.filter { (key, entry) -> key.first == machineId && matches(entry.request) }.keys
             if (gone.isEmpty()) return@synchronized
             gone.forEach { entries.remove(it)?.answer?.cancel(CancellationException(ANSWERED_ELSEWHERE)) }
             publish()
         }
 
-    private fun resolved(request: PendingRequest) = (request.machineId to request.requestId) in resolvedRequests ||
-        (request is PendingRequest.Question && (request.machineId to request.request.toolCallId) in resolvedTools)
+    private fun resolved(request: PendingRequest) = resolvedRequests[request.machineId]?.contains(request.requestId) == true ||
+        (request is PendingRequest.Question && resolvedTools[request.machineId]?.contains(request.request.toolCallId) == true)
 
     private fun publish() {
         _pending.value = entries.values.map { it.request }
