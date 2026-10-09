@@ -47,6 +47,11 @@ class ApprovalsBroker {
     private val lock = Any()
     private val entries = LinkedHashMap<Pair<String, String>, Entry>()
 
+    // A resolution can be processed before the handler for its request registers, so recent ones
+    // are kept, by machine, for a late handler to find.
+    private val resolvedRequests = LinkedHashSet<Pair<String, String>>()
+    private val resolvedTools = LinkedHashSet<Pair<String, String>>()
+
     private val _pending = MutableStateFlow<List<PendingRequest>>(emptyList())
 
     /** Oldest first. */
@@ -75,8 +80,10 @@ class ApprovalsBroker {
 
     internal fun withdrawResolved(machineId: String, event: SessionEvent) {
         when (event) {
-            is SessionEvent.PermissionResolved -> withdraw(machineId) { it.requestId == event.requestId }
-            is SessionEvent.ToolResult -> withdraw(machineId) { it is PendingRequest.Question && it.request.toolCallId == event.toolUseId }
+            is SessionEvent.PermissionResolved -> withdraw(machineId, resolvedRequests, event.requestId) { it.requestId == event.requestId }
+            is SessionEvent.ToolResult -> withdraw(machineId, resolvedTools, event.toolUseId) {
+                it is PendingRequest.Question && it.request.toolCallId == event.toolUseId
+            }
             else -> {}
         }
     }
@@ -99,11 +106,12 @@ class ApprovalsBroker {
         // load_session re-sends a pending request, so a second copy waits on the first one's answer,
         // and the entry stays until the last copy is answered or cancelled.
         val entry = synchronized(lock) {
+            if (resolved(request)) return@synchronized null
             entries.getOrPut(key) { Entry(request, CompletableDeferred()) }.also {
                 it.waiters++
                 publish()
             }
-        }
+        } ?: throw CancellationException(ANSWERED_ELSEWHERE)
         try {
             return entry.answer.await()
         } finally {
@@ -123,15 +131,26 @@ class ApprovalsBroker {
         entry.answer.complete(value)
     }
 
-    private fun withdraw(machineId: String, matches: (PendingRequest) -> Boolean) = synchronized(lock) {
-        val gone = entries.filter { (key, entry) -> key.first == machineId && matches(entry.request) }.keys
-        if (gone.isEmpty()) return@synchronized
-        gone.forEach { entries.remove(it)?.answer?.cancel(CancellationException("answered by another client")) }
-        publish()
-    }
+    private fun withdraw(machineId: String, memory: LinkedHashSet<Pair<String, String>>, id: String, matches: (PendingRequest) -> Boolean) =
+        synchronized(lock) {
+            memory.add(machineId to id)
+            if (memory.size > RESOLVED_MEMORY) memory.remove(memory.first())
+            val gone = entries.filter { (key, entry) -> key.first == machineId && matches(entry.request) }.keys
+            if (gone.isEmpty()) return@synchronized
+            gone.forEach { entries.remove(it)?.answer?.cancel(CancellationException(ANSWERED_ELSEWHERE)) }
+            publish()
+        }
+
+    private fun resolved(request: PendingRequest) = (request.machineId to request.requestId) in resolvedRequests ||
+        (request is PendingRequest.Question && (request.machineId to request.request.toolCallId) in resolvedTools)
 
     private fun publish() {
         _pending.value = entries.values.map { it.request }
+    }
+
+    private companion object {
+        const val RESOLVED_MEMORY = 256
+        const val ANSWERED_ELSEWHERE = "answered by another client"
     }
 }
 

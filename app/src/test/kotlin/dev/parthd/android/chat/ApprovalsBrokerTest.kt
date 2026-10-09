@@ -9,11 +9,14 @@ import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -99,7 +102,7 @@ class ApprovalsBrokerTest {
     }
 
     @Test
-    fun aRequestAnsweredByAnotherClientIsWithdrawn() = runBlocking {
+    fun aRequestAnsweredByAnotherClientIsWithdrawnWhenTheResolutionComesAfterIt() = runBlocking {
         val broker = ApprovalsBroker()
         val daemonSide = async { runCatching { broker.handlersFor("box").onPermission(permission) } }
         withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
@@ -107,6 +110,36 @@ class ApprovalsBrokerTest {
         broker.withdrawResolved("box", SessionEvent.PermissionResolved("s1", "r1", selectedOption = "proceed_once"))
 
         assertTrue(withTimeout(5_000) { daemonSide.await() }.exceptionOrNull() is CancellationException)
+        assertEquals(emptyList<PendingRequest>(), broker.pending.value)
+    }
+
+    // The connection publishes events and starts request handlers independently, so the
+    // resolution can reach the broker before the handler that it resolves.
+    @Test
+    fun aPermissionResolvedBeforeItsHandlerRegistersEndsAtOnceWithoutACard() = runBlocking {
+        val broker = ApprovalsBroker()
+        broker.withdrawResolved("box", SessionEvent.PermissionResolved("s1", "r1", selectedOption = "proceed_once"))
+
+        assertEndsWithdrawnWithoutACard(broker) { broker.handlersFor("box").onPermission(permission) }
+        val otherMachine = async { runCatching { broker.handlersFor("laptop").onPermission(permission) } }
+        withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+        otherMachine.cancel()
+    }
+
+    @Test
+    fun anAskUserWhoseToolFinishedBeforeItsHandlerRegistersEndsAtOnceWithoutACard() = runBlocking {
+        val broker = ApprovalsBroker()
+        broker.withdrawResolved("box", SessionEvent.ToolResult("s2", messageId = "a1", toolUseId = "tool-1"))
+
+        assertEndsWithdrawnWithoutACard(broker) { broker.handlersFor("box").onAskUser(question) }
+    }
+
+    private suspend fun assertEndsWithdrawnWithoutACard(broker: ApprovalsBroker, handler: suspend () -> Any) = coroutineScope {
+        val daemonSide = async { runCatching { handler() } }
+        val outcome = withTimeoutOrNull(2_000) { daemonSide.await() }
+        daemonSide.cancel()
+        assertNotNull("the late handler should end at once", outcome)
+        assertTrue(outcome!!.exceptionOrNull() is CancellationException)
         assertEquals(emptyList<PendingRequest>(), broker.pending.value)
     }
 }
