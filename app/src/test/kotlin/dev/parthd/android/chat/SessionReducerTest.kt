@@ -202,4 +202,21 @@ class SessionReducerTest {
 
     private fun createMessage(json: String) =
         SessionEvent.CreateMessage("s", FrameCodec.json.parseToJsonElement(json) as JsonObject)
+
+    @Test
+    fun aLateDeltaForACompletedBlockLeavesItsTextAlone() {
+        val streamed = listOf(
+            SessionEvent.AssistantTextDelta("s1", "a1", 0, "Hello"),
+            SessionEvent.AssistantTextComplete("s1", "a1", 0),
+            SessionEvent.AssistantTextDelta("s1", "a1", 0, " again"),
+            SessionEvent.ThinkingTextDelta("s1", "a1", 1, "Hmm"),
+            SessionEvent.ThinkingTextComplete("s1", "a1", 1),
+            SessionEvent.ThinkingTextDelta("s1", "a1", 1, " more"),
+        ).fold(SessionState(), ::reduce)
+
+        assertEquals(
+            listOf(AssistantText("a1/0", "a1", "Hello", streaming = false), Thinking("a1/1", "a1", "Hmm", streaming = false)),
+            streamed.items,
+        )
+    }
 }
