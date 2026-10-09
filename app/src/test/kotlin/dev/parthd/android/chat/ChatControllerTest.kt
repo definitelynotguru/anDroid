@@ -111,6 +111,9 @@ class ChatControllerTest {
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         fun tool() = chat.state.value.items.filterIsInstance<TranscriptItem.ToolRun>().single { it.key == "t2" }
+        daemon.notify("""{"type":"session_title_updated","title":"after load"}""")
+        chat.state.await { it.title == "after load" }
+        assertEquals(ToolStatus.Running, tool().status)
 
         daemon.notify("""{"type":"tool_execution_phase_changed","toolUseId":"t2","toolName":"Execute","phase":"executing"}""")
         daemon.notify("""{"type":"session_title_updated","title":"after executing"}""")
