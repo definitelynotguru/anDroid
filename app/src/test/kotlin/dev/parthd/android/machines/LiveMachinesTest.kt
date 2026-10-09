@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -201,7 +202,13 @@ class LiveMachinesTest {
             withTimeout(30.seconds) { chat.state.first { it.settings?.autonomyLevel == "off" } }
             started = System.nanoTime()
             assertTrue("send refused", chat.send("Use the Execute tool to run exactly this command: echo p5-live-check. Then reply with the word done."))
-            val asked = withTimeout(120.seconds) { chat.state.first { it.pendingPermissions.isNotEmpty() } }.pendingPermissions.single()
+            val asked = withTimeoutOrNull(120.seconds) { chat.state.first { it.pendingPermissions.isNotEmpty() } }?.pendingPermissions?.single()
+                ?: throw AssertionError(
+                    debug.redact(
+                        "no permission request within 120 s; items ${chat.state.value.items.map { item -> if (item is TranscriptItem.ToolRun) "${item.name}/${item.status}" else item::class.simpleName }}, " +
+                            "working ${chat.state.value.working}, events ${events.toList().takeLast(20)}, last frames ${debug.messages(Category.Frame).takeLast(15)}",
+                    ),
+                )
             lines += "permission after ${ms(started)} ms: ${asked.toolUses.map { it.toolUse.name + "/" + it.confirmationType }} options ${asked.options.map { it.value }}"
             val proceed = asked.options.first { it.value == "proceed_once" }
             assertTrue(chat.answer(asked.requestId, PermissionAnswer(proceed.value)))
