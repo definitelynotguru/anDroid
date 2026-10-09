@@ -2,21 +2,34 @@ package dev.parthd.android.machines
 
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.NewSessionState
+import dev.parthd.android.chat.ToolStatus
+import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.RecordingDebugLog
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
+import dev.parthd.protocol.ArchiveSessionParams
+import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.GetSessionMessagesParams
 import dev.parthd.protocol.ListAvailableSessionsParams
+import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.ServerRequestHandlers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
@@ -25,6 +38,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNotNull
 import org.junit.Test
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.time.Duration.Companion.seconds
 
 private const val LIVE_CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
@@ -32,6 +47,39 @@ private const val LIVE_CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
 /** Runs only with `FACTORY_API_KEY` set, against the real API and relay. */
 class LiveMachinesTest {
     private val apiKey: String? = System.getenv("FACTORY_API_KEY")
+
+    private fun repository(scope: CoroutineScope, debug: RecordingDebugLog, broker: ApprovalsBroker? = null) = MachinesRepository(
+        scope = scope,
+        client = OkHttpClient(),
+        credentials = CredentialSource { Credential.ApiKey(apiKey!!) },
+        prefsStorage = object : MachinePrefsStorage {
+            override fun load(): Map<String, MachinePrefs> = emptyMap()
+
+            override fun save(machineId: String, prefs: MachinePrefs) = Unit
+        },
+        debug = debug,
+        handlersFor = broker?.let { it::handlersFor } ?: { NoAnswers },
+    )
+
+    private object NoAnswers : ServerRequestHandlers {
+        override suspend fun onPermission(request: PermissionRequest) = awaitCancellation()
+
+        override suspend fun onAskUser(request: AskUserRequest) = awaitCancellation()
+    }
+
+    private suspend fun MachinesRepository.awaitCachyos(debug: RecordingDebugLog) {
+        setSignedIn(true)
+        setForeground(true)
+        val settled = withTimeout(60.seconds) {
+            machines.first { list ->
+                list.any { it.machine.id == LIVE_CACHYOS && it.status in setOf(MachineStatus.Online, MachineStatus.Offline, MachineStatus.AuthRejected) }
+            }
+        }.single { it.machine.id == LIVE_CACHYOS }
+        if (settled.status != MachineStatus.Online) {
+            debug.entries.filter { it.category != Category.Frame }.forEach { println(debug.redact("${it.category} ${it.machine} ${it.message} ${it.data}")) }
+        }
+        assertEquals("cachyos must be Online; is its daemon running with --remote-access?", MachineStatus.Online, settled.status)
+    }
 
     @Test
     fun theRealApiListsBothMachines() = runBlocking {
@@ -53,17 +101,7 @@ class LiveMachinesTest {
         val debug = RecordingDebugLog().apply { addSecret(apiKey!!) }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
         val sessionsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
-        val machines = MachinesRepository(
-            scope = scope,
-            client = OkHttpClient(),
-            credentials = CredentialSource { Credential.ApiKey(apiKey!!) },
-            prefsStorage = object : MachinePrefsStorage {
-                override fun load(): Map<String, MachinePrefs> = emptyMap()
-
-                override fun save(machineId: String, prefs: MachinePrefs) = Unit
-            },
-            debug = debug,
-        )
+        val machines = repository(scope, debug)
         val sessions = SessionsRepository(
             scope = sessionsScope,
             connections = machines.readyConnections,
@@ -71,17 +109,7 @@ class LiveMachinesTest {
         )
         try {
             val started = System.nanoTime()
-            machines.setSignedIn(true)
-            machines.setForeground(true)
-            val settled = withTimeout(60.seconds) {
-                machines.machines.first { list ->
-                    list.any { it.machine.id == LIVE_CACHYOS && it.status in setOf(MachineStatus.Online, MachineStatus.Offline, MachineStatus.AuthRejected) }
-                }
-            }.single { it.machine.id == LIVE_CACHYOS }
-            if (settled.status != MachineStatus.Online) {
-                debug.entries.filter { it.category != Category.Frame }.forEach { println(debug.redact("${it.category} ${it.machine} ${it.message} ${it.data}")) }
-            }
-            assertEquals("cachyos must be Online; is its daemon running with --remote-access?", MachineStatus.Online, settled.status)
+            machines.awaitCachyos(debug)
             val readyMs = (System.nanoTime() - started) / 1_000_000
 
             val groups = withTimeout(60.seconds) {
@@ -112,6 +140,100 @@ class LiveMachinesTest {
             withTimeout(10.seconds) { machines.readyConnections.first { it.isEmpty() } }
             sessionsScope.cancel()
             scope.cancel()
+        }
+    }
+
+    /**
+     * Needs the cachyos daemon to run on this computer, since the new session's folder is a local
+     * temporary directory. Answers one permission through the broker, as the app does.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun cachyosChatsInANewSessionThroughTheRelay() = runBlocking<Unit> {
+        assumeNotNull("no FACTORY_API_KEY", apiKey)
+        val debug = RecordingDebugLog().apply { addSecret(apiKey!!) }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+        val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val broker = ApprovalsBroker()
+        val machines = repository(scope, debug, broker)
+        broker.followAll(chatScope, machines.readyConnections)
+        val chats = ChatSessions(chatScope, machines.readyConnections, CredentialSource { Credential.ApiKey(apiKey!!) }, broker, debug)
+        val folder = Files.createTempDirectory("anDroid-p5-live").toFile()
+        var sessionId: String? = null
+        val lines = mutableListOf<String>()
+        fun ms(since: Long) = (System.nanoTime() - since) / 1_000_000
+        try {
+            machines.awaitCachyos(debug)
+            val connection = machines.readyConnections.value.getValue(LIVE_CACHYOS)
+
+            var started = System.nanoTime()
+            chats.create(LIVE_CACHYOS, folder.absolutePath)
+            val created = withTimeout(60.seconds) { chats.creating.first { it is NewSessionState.Created || it is NewSessionState.Failed } }
+            assertTrue("initialize_session failed: $created", created is NewSessionState.Created)
+            sessionId = (created as NewSessionState.Created).sessionId
+            lines += "initialize_session ${ms(started)} ms"
+
+            val events = ConcurrentLinkedQueue<String>()
+            chatScope.launch { connection.events.collect { if (it.sessionId == sessionId) events += it::class.simpleName.orEmpty() } }
+            val chat = chats.open(LIVE_CACHYOS, sessionId)
+            started = System.nanoTime()
+            withTimeout(30.seconds) { chat.status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } }
+            assertEquals(ChatStatus.Ready, chat.status.value)
+            lines += "load_session ${ms(started)} ms, settings ${withTimeout(30.seconds) { chat.state.first { it.settings != null } }.settings}, models ${withTimeout(30.seconds) { chat.models.first { it.isNotEmpty() } }.size}"
+
+            started = System.nanoTime()
+            chat.send("Reply with the single word pong and nothing else. Do not use any tools.")
+            withTimeout(30.seconds) { chat.state.first { it.working } }
+            val firstText = withTimeout(120.seconds) { chat.state.first { s -> s.items.any { it is TranscriptItem.AssistantText } } }
+            lines += "first assistant text after ${ms(started)} ms"
+            val answered = withTimeout(120.seconds) {
+                chat.state.first { s -> !s.working && s.items.any { it is TranscriptItem.AssistantText && !it.streaming } }
+            }
+            val reply = answered.items.filterIsInstance<TranscriptItem.AssistantText>().last().text
+            assertTrue("reply was '$reply'", reply.contains("pong", ignoreCase = true))
+            assertTrue(firstText.items.isNotEmpty())
+            lines += "pong turn ${ms(started)} ms, reply '$reply', items ${answered.items.map { it::class.simpleName }}"
+
+            chat.setAutonomy("off")
+            withTimeout(30.seconds) { chat.state.first { it.settings?.autonomyLevel == "off" } }
+            started = System.nanoTime()
+            chat.send("Use the Execute tool to run exactly this command: echo p5-live-check. Then reply with the word done.")
+            val asked = withTimeout(120.seconds) { chat.state.first { it.pendingPermissions.isNotEmpty() } }.pendingPermissions.single()
+            lines += "permission after ${ms(started)} ms: ${asked.toolUses.map { it.toolUse.name + "/" + it.confirmationType }} options ${asked.options.map { it.value }}"
+            val proceed = asked.options.first { it.value == "proceed_once" }
+            assertTrue(chat.answer(asked.requestId, PermissionAnswer(proceed.value)))
+            val ran = withTimeout(120.seconds) {
+                chat.state.first { s -> !s.working && s.items.any { it is TranscriptItem.ToolRun && it.name == "Execute" && it.status == ToolStatus.Done } }
+            }
+            val run = ran.items.filterIsInstance<TranscriptItem.ToolRun>().first { it.name == "Execute" }
+            assertTrue("Execute output was '${run.result}'", run.result.orEmpty().contains("p5-live-check"))
+            assertTrue(ran.pendingPermissions.isEmpty())
+            lines += "permission turn ${ms(started)} ms, Execute header '${run.header}'"
+
+            chat.setAutonomy("high")
+            started = System.nanoTime()
+            chat.send("Write the numbers from 1 to 400 as words, one per line. Do not use any tools.")
+            withTimeout(120.seconds) { chat.state.first { s -> s.items.lastOrNull().let { it is TranscriptItem.AssistantText && it.streaming } } }
+            val streamingMs = ms(started)
+            chat.stop()
+            val stopped = withTimeout(60.seconds) { chat.state.first { s -> !s.working && s.items.lastOrNull() is TranscriptItem.Interrupted } }
+            assertEquals(1, stopped.items.count { it is TranscriptItem.Interrupted })
+            lines += "interrupt: streaming after $streamingMs ms, settled ${ms(started) - streamingMs} ms after stop"
+
+            lines += "event types ${events.toSet()}"
+            lines.forEach { println("live chat: ${debug.redact(it)}") }
+            chats.close(LIVE_CACHYOS, sessionId)
+        } finally {
+            sessionId?.let { id ->
+                runCatching {
+                    machines.readyConnections.value[LIVE_CACHYOS]?.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true), timeout = 30.seconds)
+                }
+            }
+            machines.setSignedIn(false)
+            withTimeout(10.seconds) { machines.readyConnections.first { it.isEmpty() } }
+            chatScope.cancel()
+            scope.cancel()
+            folder.deleteRecursively()
         }
     }
 }
