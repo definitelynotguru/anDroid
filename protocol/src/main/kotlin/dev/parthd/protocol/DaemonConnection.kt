@@ -55,8 +55,12 @@ class DaemonConnection(
     /** Caps each queue between the socket and its consumers. Past it the socket drops and reconnects. */
     private val maxQueuedCharacters: Int = DEFAULT_MAX_QUEUED_CHARACTERS,
     private val clock: () -> Long = System::currentTimeMillis,
-    /** Sees every frame as sent or received. Tests use it to record fixtures. */
-    private val onFrame: ((FrameDirection, String) -> Unit)? = null,
+    /**
+     * Sees every frame as sent or received plus a rendered line per state change and socket
+     * event. It may be invoked under the connection lock, so it must never block. Tests use it
+     * to record fixtures; the app journals it with redaction.
+     */
+    private val trace: ((ConnectionTrace) -> Unit)? = null,
 ) {
     private val reducer = ConnectionReducer(relay = endpoint is Endpoint.Relay, backoff = backoff)
 
@@ -130,13 +134,15 @@ class DaemonConnection(
 
     private fun send(text: String): Boolean {
         val sent = synchronized(lock) { socket?.send(text) ?: false }
-        if (sent) onFrame?.invoke(FrameDirection.Up, text)
+        if (sent) trace?.invoke(ConnectionTrace.Frame(FrameDirection.Up, text))
         return sent
     }
 
     private fun dispatch(input: ConnectionInput) = synchronized(lock) {
-        val transition = reducer.reduce(_state.value, input, clock())
+        val from = _state.value
+        val transition = reducer.reduce(from, input, clock())
         _state.value = transition.state
+        trace?.invoke(ConnectionTrace.Line(renderTransition(input, from, transition)))
         transition.effects.forEach(::run)
     }
 
@@ -219,6 +225,7 @@ class DaemonConnection(
         val frame = try {
             FrameCodec.decode(text)
         } catch (e: SerializationException) {
+            trace?.invoke(ConnectionTrace.Line("inbound frame failed to decode: ${text.take(200)}"))
             return
         }
         synchronized(lock) {
@@ -368,6 +375,7 @@ class DaemonConnection(
         }
 
         override fun onOpen(webSocket: WebSocket, response: Response) {
+            trace?.invoke(ConnectionTrace.Line("socket opened: HTTP ${response.code}"))
             dispatchIfCurrent(gen, ConnectionInput.SocketOpened)
         }
 
@@ -382,16 +390,19 @@ class DaemonConnection(
                 dispatchIfCurrent(gen, ConnectionInput.SocketFailed("websocket inbox character limit exceeded"))
                 return
             }
-            onFrame?.invoke(FrameDirection.Down, text)
+            trace?.invoke(ConnectionTrace.Frame(FrameDirection.Down, text))
             inbox.trySend(Inbound.Text(text))
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            trace?.invoke(ConnectionTrace.Line("socket closing: code=$code reason=$reason"))
             webSocket.close(NORMAL_CLOSURE, null)
             inbox.trySend(Inbound.Closed(code, reason))
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            val http = response?.let { " (HTTP ${it.code})" } ?: ""
+            trace?.invoke(ConnectionTrace.Line("socket failure: ${t.javaClass.simpleName}: ${t.message}$http"))
             inbox.trySend(Inbound.Failed(t.message ?: t.javaClass.simpleName))
         }
     }
@@ -402,4 +413,45 @@ class DaemonConnection(
         const val DEFAULT_MAX_QUEUED_CHARACTERS = 32 * 1024 * 1024
         private const val NORMAL_CLOSURE = 1000
     }
+}
+
+// The trace renderers below are explicit whitelists: a new input, state, or effect does not
+// appear in a trace until it has a branch here, so a future field cannot leak a token by accident.
+
+private fun renderTransition(input: ConnectionInput, from: ConnectionState, transition: Transition): String {
+    val effects = transition.effects.joinToString(", ") { renderEffect(it) }.ifEmpty { "none" }
+    return "${renderInput(input)} : ${renderState(from)} -> ${renderState(transition.state)} ; effects: $effects"
+}
+
+private fun renderInput(input: ConnectionInput): String = when (input) {
+    ConnectionInput.Connect -> "Connect"
+    ConnectionInput.Close -> "Close"
+    ConnectionInput.RetryDue -> "RetryDue"
+    ConnectionInput.SocketOpened -> "SocketOpened"
+    ConnectionInput.RelayAuthOk -> "RelayAuthOk"
+    is ConnectionInput.RelayAuthRejected -> "RelayAuthRejected(message=${input.message})"
+    is ConnectionInput.Authenticated -> "Authenticated(userId=${input.userId}, orgId=${input.orgId})"
+    is ConnectionInput.AuthFailed -> "AuthFailed(code=${input.code}, message=${input.message})"
+    is ConnectionInput.SocketClosed -> "SocketClosed(code=${input.code}, reason=${input.reason})"
+    is ConnectionInput.SocketFailed -> "SocketFailed(message=${input.message})"
+}
+
+private fun renderState(state: ConnectionState): String = when (state) {
+    ConnectionState.Idle -> "Idle"
+    is ConnectionState.Connecting -> "Connecting(retries=${state.retries})"
+    is ConnectionState.RelayAuth -> "RelayAuth(retries=${state.retries})"
+    is ConnectionState.Authenticating -> "Authenticating(retries=${state.retries})"
+    is ConnectionState.Ready -> "Ready(userId=${state.userId}, orgId=${state.orgId})"
+    is ConnectionState.Backoff -> "Backoff(attempt=${state.attempt}, retryAtMillis=${state.retryAtMillis}, cause=${state.cause})"
+    is ConnectionState.Offline -> "Offline(reason=${state.reason})"
+}
+
+private fun renderEffect(effect: ConnectionEffect): String = when (effect) {
+    ConnectionEffect.OpenSocket -> "OpenSocket"
+    ConnectionEffect.SendRelayAuth -> "SendRelayAuth"
+    ConnectionEffect.SendAuthenticate -> "SendAuthenticate"
+    ConnectionEffect.CloseSocket -> "CloseSocket"
+    is ConnectionEffect.FailPending -> "FailPending(reason=${effect.reason})"
+    is ConnectionEffect.ScheduleRetry -> "ScheduleRetry(delayMillis=${effect.delayMillis})"
+    ConnectionEffect.CancelRetry -> "CancelRetry"
 }

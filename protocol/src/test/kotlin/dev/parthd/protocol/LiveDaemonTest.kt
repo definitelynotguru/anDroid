@@ -66,7 +66,7 @@ class LiveDaemonTest {
             client = OkHttpClient(),
             handlers = handlers,
             scope = scope,
-            onFrame = recorder,
+            trace = recorder,
         )
         scope.launch { connection.events.collect { events.add(it) } }
         connection.connect()

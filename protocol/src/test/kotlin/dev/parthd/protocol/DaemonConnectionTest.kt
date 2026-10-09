@@ -111,7 +111,7 @@ class DaemonConnectionTest {
         backoff: BackoffPolicy = BackoffPolicy(),
         credential: DaemonCredential = DaemonCredential.ApiKey("test-key"),
         maxQueuedCharacters: Int = DaemonConnection.DEFAULT_MAX_QUEUED_CHARACTERS,
-        onFrame: ((FrameDirection, String) -> Unit)? = null,
+        trace: ((ConnectionTrace) -> Unit)? = null,
     ): DaemonConnection {
         server.start()
         upgrade(socket)
@@ -127,7 +127,7 @@ class DaemonConnectionTest {
             scope = scope,
             backoff = backoff,
             maxQueuedCharacters = maxQueuedCharacters,
-            onFrame = onFrame,
+            trace = trace,
         )
         connection.connect()
         return connection
@@ -227,6 +227,24 @@ class DaemonConnectionTest {
         connection.close()
         assertEquals(ConnectionState.Idle, connection.state.value)
         connection.close()
+    }
+
+    @Test
+    fun tracerSeesThePathToReadyAndBothFrameDirections() = runBlocking {
+        val socket = ServerSocket()
+        val traces = Collections.synchronizedList(mutableListOf<ConnectionTrace>())
+        val connection = connect(Endpoint.Direct(""), socket, trace = { traces += it })
+
+        authenticate(connection, socket)
+        connection.close()
+
+        val lines = traces.filterIsInstance<ConnectionTrace.Line>().map { it.text }
+        assertTrue(lines.any { it.startsWith("Connect : Idle -> Connecting") })
+        assertTrue(lines.any { it.contains("-> Ready(userId=user_1, orgId=org_1)") })
+        assertTrue(lines.any { it.startsWith("socket opened: HTTP 101") })
+        val frames = traces.filterIsInstance<ConnectionTrace.Frame>()
+        assertTrue(frames.any { it.direction == FrameDirection.Up && "daemon.authenticate" in it.text })
+        assertTrue(frames.any { it.direction == FrameDirection.Down && "user_1" in it.text })
     }
 
     @Test
@@ -341,8 +359,8 @@ class DaemonConnectionTest {
         try {
             val markerSeen = CountDownLatch(1)
             val first = ServerSocket()
-            val connection = connect(Endpoint.Direct(""), first, scope = connectionScope) { direction, text ->
-                if (direction == FrameDirection.Down && text.contains("test.marker")) markerSeen.countDown()
+            val connection = connect(Endpoint.Direct(""), first, scope = connectionScope) { trace ->
+                if (trace is ConnectionTrace.Frame && trace.direction == FrameDirection.Down && trace.text.contains("test.marker")) markerSeen.countDown()
             }
             authenticate(connection, first)
 

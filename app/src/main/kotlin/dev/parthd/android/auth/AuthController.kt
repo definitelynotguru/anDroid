@@ -1,6 +1,10 @@
 package dev.parthd.android.auth
 
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.FactoryRestException
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -30,9 +34,22 @@ class AuthController(
     private val workOs: WorkOsAuth,
     private val validate: suspend (Credential) -> Unit,
     private val scope: CoroutineScope,
+    private val debug: DebugLog = DebugLog.None,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : CredentialSource {
-    private val _state = MutableStateFlow(reduceAuth(AuthState.SignedOut, AuthEvent.Restored(vault.load())))
+    private val _state: MutableStateFlow<AuthState> = run {
+        val restored = vault.load()
+        if (restored == null) {
+            debug.record(Category.Auth, "no saved session to restore")
+        } else {
+            registerSecrets(restored)
+            debug.record(Category.Auth, "session restored", data = buildJsonObject {
+                put("kind", kindOf(restored))
+                if (restored is Credential.WorkOs) put("expiresAtMillis", restored.expiresAtMillis)
+            })
+        }
+        MutableStateFlow(reduceAuth(AuthState.SignedOut, AuthEvent.Restored(restored)))
+    }
     val state: StateFlow<AuthState> = _state.asStateFlow()
 
     private var attempt: Job? = null
@@ -48,35 +65,45 @@ class AuthController(
         same
     }
 
-    fun signInWithFactory() = start { emit ->
-        val authorization = workOs.start()
-        emit(
-            AuthEvent.DeviceCodeIssued(
-                AuthState.DeviceCode(
-                    userCode = authorization.userCode,
-                    verificationUri = authorization.verificationUriComplete ?: authorization.verificationUri,
-                    expiresAtMillis = clock() + authorization.expiresInSeconds * 1000,
-                    intervalSeconds = authorization.intervalSeconds,
+    fun signInWithFactory() {
+        debug.record(Category.Auth, "sign-in started", data = buildJsonObject { put("method", "factory") })
+        start { emit ->
+            val authorization = workOs.start()
+            debug.addSecret(authorization.deviceCode)
+            debug.record(Category.Auth, "device code issued", data = buildJsonObject { put("userCode", authorization.userCode) })
+            emit(
+                AuthEvent.DeviceCodeIssued(
+                    AuthState.DeviceCode(
+                        userCode = authorization.userCode,
+                        verificationUri = authorization.verificationUriComplete ?: authorization.verificationUri,
+                        expiresAtMillis = clock() + authorization.expiresInSeconds * 1000,
+                        intervalSeconds = authorization.intervalSeconds,
+                    ),
                 ),
-            ),
-        )
-        val approved = workOs.awaitApproval(authorization) { emit(AuthEvent.IntervalChanged(it)) }
-        emit(AuthEvent.Working)
-        workOs.withOrganization(approved)
+            )
+            debug.record(Category.Auth, "waiting for approval")
+            val approved = workOs.awaitApproval(authorization) { emit(AuthEvent.IntervalChanged(it)) }
+            emit(AuthEvent.Working)
+            workOs.withOrganization(approved)
+        }
     }
 
     fun signInWithApiKey(key: String) {
         val trimmed = key.trim()
         if (trimmed.isEmpty()) return
+        debug.addSecret(trimmed)
+        debug.record(Category.Auth, "sign-in started", data = buildJsonObject { put("method", "api_key") })
         start { Credential.ApiKey(trimmed) }
     }
 
     fun cancel() = synchronized(sessionLock) {
+        debug.record(Category.Auth, "sign-in cancelled")
         attempt?.cancel()
         send(AuthEvent.Cancelled)
     }
 
     fun signOut() = synchronized(sessionLock) {
+        debug.record(Category.Auth, "logout")
         attempt?.cancel()
         // Cleared first and synchronously, so a process death after Log out cannot restore the session.
         vault.clear()
@@ -87,14 +114,18 @@ class AuthController(
         val current = (state.value as? AuthState.SignedIn)?.credential ?: return null
         if (current !is Credential.WorkOs) return current
         if (!forceRefresh && clock() < current.expiresAtMillis - REFRESH_MARGIN_MILLIS) return current
+        debug.record(Category.Auth, "token refresh started", data = buildJsonObject { put("forced", forceRefresh) })
         try {
             val next = workOs.refresh(current.refreshToken)
             val kept = ifStillSignedIn(current) {
+                registerSecrets(next)
                 vault.save(next)
                 send(AuthEvent.Refreshed(next))
             }
+            debug.record(Category.Auth, if (kept) "token refreshed" else "token refresh dropped: session changed")
             if (kept) next else null
         } catch (e: RefreshRejectedException) {
+            debug.record(Category.Auth, "token refresh rejected", data = buildJsonObject { put("status", e.status) })
             ifStillSignedIn(current) {
                 vault.clear()
                 send(AuthEvent.Expired("Your session expired. Sign in again."))
@@ -102,6 +133,7 @@ class AuthController(
             null
         } catch (e: IOException) {
             // Offline or a 5xx: keep the old token, the next call retries.
+            debug.record(Category.Auth, "token refresh unreachable, keeping old token", error = e)
             current
         }
     }
@@ -119,13 +151,18 @@ class AuthController(
                 val credential = obtain { event -> fromAttempt(self) { send(event) } }
                 validate(credential)
                 fromAttempt(self) {
+                    registerSecrets(credential)
                     vault.save(credential)
+                    debug.record(Category.Auth, "sign-in succeeded", data = buildJsonObject { put("kind", kindOf(credential)) })
                     send(AuthEvent.Succeeded(credential))
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fromAttempt(self) { send(AuthEvent.Failed(messageFor(e))) }
+                fromAttempt(self) {
+                    debug.record(Category.Auth, "sign-in failed", data = buildJsonObject { put("message", messageFor(e)) }, error = e)
+                    send(AuthEvent.Failed(messageFor(e)))
+                }
             }
         }
         attempt = job
@@ -139,6 +176,22 @@ class AuthController(
      */
     private inline fun fromAttempt(job: Job, commit: () -> Unit) = synchronized(sessionLock) {
         if (attempt === job && job.isActive) commit()
+    }
+
+    /** Registers every secret a credential holds, so the journal can never store it. */
+    private fun registerSecrets(credential: Credential) {
+        when (credential) {
+            is Credential.ApiKey -> debug.addSecret(credential.key)
+            is Credential.WorkOs -> {
+                debug.addSecret(credential.accessToken)
+                debug.addSecret(credential.refreshToken)
+            }
+        }
+    }
+
+    private fun kindOf(credential: Credential): String = when (credential) {
+        is Credential.ApiKey -> "api_key"
+        is Credential.WorkOs -> "workos"
     }
 
     companion object {

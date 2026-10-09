@@ -48,7 +48,7 @@ class RelayLiveTest {
             client = OkHttpClient(),
             handlers = handlers,
             scope = scope,
-            onFrame = FrameRecorder("relay-live", listOf(apiKey)),
+            trace = FrameRecorder("relay-live", listOf(apiKey)),
         )
         connection.connect()
         try {

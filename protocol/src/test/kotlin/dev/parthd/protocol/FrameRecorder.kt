@@ -11,7 +11,7 @@ import java.io.File
 class FrameRecorder(
     private val scenario: String,
     private val secrets: List<String> = emptyList(),
-) : (FrameDirection, String) -> Unit {
+) : (ConnectionTrace) -> Unit {
     private val recording = System.getProperty("record") == "true"
     private val startedAt = System.nanoTime()
     private val file = File(System.getProperty("fixtureDir", "build/frames"), "$scenario.jsonl")
@@ -27,8 +27,11 @@ class FrameRecorder(
         }
     }
 
-    override fun invoke(direction: FrameDirection, text: String) {
+    override fun invoke(trace: ConnectionTrace) {
         if (!recording) return
+        if (trace !is ConnectionTrace.Frame) return
+        val direction = trace.direction
+        val text = trace.text
         truncateOnce()
         var scrubbed = scrubPattern.replace(text) { "\"${it.groupValues[1]}\":\"<API_KEY>\"" }
         for (secret in secrets) {
