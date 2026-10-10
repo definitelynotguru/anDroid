@@ -30,6 +30,7 @@ data class FactoryColors(
     val errorFill: Color,
     val errorText: Color,
     val codeBackground: Color,
+    val link: Color,
     val isDark: Boolean,
 )
 
@@ -58,6 +59,7 @@ val LightFactoryColors = FactoryColors(
     errorFill = Color(0xFFD72D17),
     errorText = Color(0xFFA91F10),
     codeBackground = Color(0xFFF7F5F3),
+    link = Color(0xFF157AC6),
     isDark = false,
 )
 
@@ -86,5 +88,6 @@ val DarkFactoryColors = FactoryColors(
     errorFill = Color(0xFFD72D17),
     errorText = Color(0xFFF0442E),
     codeBackground = Color(0xFF151311),
+    link = Color(0xFF50ACF2),
     isDark = true,
 )

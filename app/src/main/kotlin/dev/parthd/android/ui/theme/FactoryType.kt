@@ -13,9 +13,14 @@ val Geist = FontFamily(
     Font(R.font.geist_light, FontWeight.Light),
     Font(R.font.geist_regular, FontWeight.Normal),
     Font(R.font.geist_medium, FontWeight.Medium),
+    Font(R.font.geist_semibold, FontWeight.SemiBold),
+    Font(R.font.geist_bold, FontWeight.Bold),
 )
 
-val GeistMono = FontFamily(Font(R.font.geist_mono_regular, FontWeight.Normal))
+val GeistMono = FontFamily(
+    Font(R.font.geist_mono_regular, FontWeight.Normal),
+    Font(R.font.geist_mono_medium, FontWeight.Medium),
+)
 
 // Desktop sizes are scaled up for a phone held in hand (SPEC.md, "Design tokens").
 @Immutable
@@ -36,6 +41,5 @@ val DefaultFactoryType = FactoryType(
     ui = TextStyle(fontFamily = Geist, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 18.sp, letterSpacing = tight),
     caption = TextStyle(fontFamily = Geist, fontWeight = FontWeight.Normal, fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = tight),
     mono = TextStyle(fontFamily = GeistMono, fontWeight = FontWeight.Normal, fontSize = 12.sp, lineHeight = 18.6.sp),
-    // Desktop asks for mono weight 500 but ships only Geist Mono Regular, so it renders at 400.
-    label = TextStyle(fontFamily = GeistMono, fontWeight = FontWeight.Normal, fontSize = 11.sp, lineHeight = 14.sp),
+    label = TextStyle(fontFamily = GeistMono, fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
 )

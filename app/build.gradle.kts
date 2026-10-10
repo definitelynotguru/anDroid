@@ -20,7 +20,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             // Until a release key exists, release builds use the local debug key so they install on a phone.
             signingConfig = signingConfigs.getByName("debug")
         }
@@ -56,6 +56,13 @@ dependencies {
     implementation(libs.lifecycle.process)
     implementation(libs.browser)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.tables)
+    implementation(libs.commonmark.strikethrough)
+    implementation(libs.commonmark.autolink)
+    implementation(libs.commonmark.tasklist)
+    implementation(libs.highlights)
+    implementation(libs.jlatexmath)
     implementation(project(":protocol"))
 
     testImplementation(libs.junit)
@@ -63,6 +70,8 @@ dependencies {
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver3)
+    testImplementation(libs.compose.ui.test.junit4)
+    debugImplementation(libs.compose.ui.test.manifest)
 }
 
 tasks.withType<Test>().configureEach {

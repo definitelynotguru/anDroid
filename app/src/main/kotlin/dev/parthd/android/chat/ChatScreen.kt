@@ -29,7 +29,6 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,11 +40,9 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -274,7 +271,7 @@ private fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workin
         state = list,
         modifier = Modifier.fillMaxSize().widthIn(max = ColumnWidth),
         reverseLayout = true,
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         if (showWorking) {
@@ -292,135 +289,12 @@ private fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workin
     }
 }
 
-@Composable
-private fun TranscriptRow(item: TranscriptItem) {
-    val colors = FactoryTheme.colors
-    when (item) {
-        is TranscriptItem.UserMessage -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            Markdown(
-                text = item.text,
-                style = FactoryTheme.type.body.copy(color = colors.textPrimary),
-                modifier = Modifier
-                    .padding(start = 48.dp)
-                    .alpha(if (item.pending) 0.6f else 1f)
-                    .background(colors.selected, FactoryTheme.shapes.surface)
-                    .border(1.dp, colors.borderInner, FactoryTheme.shapes.surface)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-        }
-        is TranscriptItem.AssistantText -> Markdown(item.text, FactoryTheme.type.body.copy(color = colors.textPrimary))
-        is TranscriptItem.Thinking -> {
-            val label = when {
-                item.streaming -> stringResource(R.string.chat_thinking)
-                item.durationMs != null -> stringResource(R.string.chat_thought_for, formatDuration(item.durationMs))
-                else -> stringResource(R.string.chat_thought)
-            }
-            Expandable(label, null, running = item.streaming) {
-                BasicText(item.text.trim(), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
-            }
-        }
-        is TranscriptItem.ToolRun -> ToolRow(item)
-        is TranscriptItem.ExploredGroup -> Expandable(
-            title = if (item.allReads) {
-                pluralStringResource(R.plurals.chat_explored_files, item.count, item.count)
-            } else {
-                pluralStringResource(R.plurals.chat_explored_searches, item.count, item.count)
-            },
-            header = null,
-            running = item.running,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { item.runs.forEach { ToolRow(it) } }
-        }
-        is TranscriptItem.Interrupted -> BasicText(
-            stringResource(R.string.chat_interrupted),
-            style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
-        )
-        is TranscriptItem.Error -> BasicText(item.message, style = FactoryTheme.type.caption.copy(color = colors.errorText))
-    }
-}
-
 internal fun formatDuration(ms: Long): String {
     val seconds = (ms + 500) / 1000
     return when {
         seconds < 1 -> "1s"
         seconds < 60 -> "${seconds}s"
         else -> "${seconds / 60}m ${seconds % 60}s"
-    }
-}
-
-@Composable
-private fun ToolRow(run: TranscriptItem.ToolRun) {
-    val colors = FactoryTheme.colors
-    val running = run.status == ToolStatus.Running || run.status == ToolStatus.Pending
-    Expandable(run.title, run.header.ifEmpty { null }, running, status = run.status) {
-        val text = when {
-            run.status == ToolStatus.Cancelled -> stringResource(R.string.chat_tool_cancelled)
-            run.result.isNullOrBlank() -> stringResource(if (running) R.string.chat_tool_running else R.string.chat_tool_no_output)
-            else -> run.result.trimEnd()
-        }
-        BasicText(
-            text = text,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 300.dp)
-                .background(colors.surface, FactoryTheme.shapes.surface)
-                .border(1.dp, colors.borderInner, FactoryTheme.shapes.surface)
-                .verticalScroll(rememberScrollState())
-                .padding(8.dp),
-            style = FactoryTheme.type.mono.copy(color = if (run.status == ToolStatus.Error) colors.errorText else colors.textSecondary),
-        )
-    }
-}
-
-/** Desktop's 34dp tool row: chevron, verb in secondary, arguments in tertiary, status at the end. */
-@Composable
-private fun Expandable(
-    title: String,
-    header: String?,
-    running: Boolean,
-    status: ToolStatus? = null,
-    content: @Composable () -> Unit,
-) {
-    val colors = FactoryTheme.colors
-    var open by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 34.dp)
-                .clickable(role = Role.Button) { open = !open },
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                modifier = Modifier.size(12.dp).rotate(if (open) 90f else 0f),
-                colorFilter = ColorFilter.tint(colors.textTertiary),
-            )
-            BasicText(title, style = FactoryTheme.type.mono.copy(color = colors.textSecondary), maxLines = 1)
-            BasicText(
-                header.orEmpty(),
-                modifier = Modifier.weight(1f),
-                style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            when {
-                running -> Spinner()
-                status == ToolStatus.Error -> BasicText("!", style = FactoryTheme.type.mono.copy(color = colors.errorText))
-                status == ToolStatus.Done -> Image(
-                    painter = painterResource(R.drawable.ic_check),
-                    contentDescription = null,
-                    modifier = Modifier.size(12.dp),
-                    colorFilter = ColorFilter.tint(colors.successText),
-                )
-                else -> {}
-            }
-        }
-        if (open) {
-            Box(Modifier.padding(start = 18.dp, top = 2.dp, bottom = 4.dp)) { content() }
-        }
     }
 }
 

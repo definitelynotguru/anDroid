@@ -15,8 +15,13 @@ class FactoryTypeTest {
         Font(R.font.geist_light, FontWeight(300)),
         Font(R.font.geist_regular, FontWeight(400)),
         Font(R.font.geist_medium, FontWeight(500)),
+        Font(R.font.geist_semibold, FontWeight(600)),
+        Font(R.font.geist_bold, FontWeight(700)),
     )
-    private val geistMono = FontFamily(Font(R.font.geist_mono_regular, FontWeight(400)))
+    private val geistMono = FontFamily(
+        Font(R.font.geist_mono_regular, FontWeight(400)),
+        Font(R.font.geist_mono_medium, FontWeight(500)),
+    )
 
     @Test
     fun fontFamiliesMatchBundledFaces() {
@@ -32,7 +37,6 @@ class FactoryTypeTest {
         assertEquals(TextStyle(fontFamily = geist, fontWeight = FontWeight(400), fontSize = 14.sp, lineHeight = 18.sp, letterSpacing = (-0.01).em), type.ui)
         assertEquals(TextStyle(fontFamily = geist, fontWeight = FontWeight(400), fontSize = 13.sp, lineHeight = 18.sp, letterSpacing = (-0.01).em), type.caption)
         assertEquals(TextStyle(fontFamily = geistMono, fontWeight = FontWeight(400), fontSize = 12.sp, lineHeight = 18.6.sp), type.mono)
-        // Desktop bundles only Mono Regular, so its nominal 500 label renders at 400 (UI-REFERENCE.md).
-        assertEquals(TextStyle(fontFamily = geistMono, fontWeight = FontWeight(400), fontSize = 11.sp, lineHeight = 14.sp), type.label)
+        assertEquals(TextStyle(fontFamily = geistMono, fontWeight = FontWeight(500), fontSize = 11.sp, lineHeight = 14.sp), type.label)
     }
 }

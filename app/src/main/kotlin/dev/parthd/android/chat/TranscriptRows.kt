@@ -1,0 +1,339 @@
+package dev.parthd.android.chat
+
+import android.content.ClipData
+import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import dev.parthd.android.R
+import dev.parthd.android.chat.markdown.Markdown
+import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** Desktop's disclosure curve: 280ms open, 200ms close. */
+private val disclosureEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+/** Desktop's lucide icon per tool (`Ahs`). Anything else gets "file". */
+@DrawableRes
+internal fun toolIcon(name: String): Int = when (name) {
+    "Execute" -> R.drawable.ic_terminal
+    "Read" -> R.drawable.ic_book_open
+    "Edit" -> R.drawable.ic_pen_line
+    "MultiEdit", "ApplyPatch" -> R.drawable.ic_file_diff
+    "Create" -> R.drawable.ic_file_plus
+    "Grep" -> R.drawable.ic_search
+    "Glob" -> R.drawable.ic_file_search
+    "LS" -> R.drawable.ic_list_tree
+    "WebSearch" -> R.drawable.ic_globe
+    "FetchUrl" -> R.drawable.ic_link
+    "Task" -> R.drawable.ic_bot
+    "Skill" -> R.drawable.ic_wrench
+    "AskUser" -> R.drawable.ic_circle_help
+    "TodoWrite" -> R.drawable.ic_list
+    else -> R.drawable.ic_file
+}
+
+@Composable
+fun TranscriptRow(item: TranscriptItem) {
+    val colors = FactoryTheme.colors
+    when (item) {
+        is TranscriptItem.UserMessage -> UserMessage(item)
+        is TranscriptItem.AssistantText -> SelectionContainer {
+            Markdown(item.text, FactoryTheme.type.body.copy(color = colors.textPrimary))
+        }
+        is TranscriptItem.Thinking -> ThinkingRow(item)
+        is TranscriptItem.ToolRun -> ToolRow(item)
+        is TranscriptItem.ExploredGroup -> {
+            val files = item.allReads
+            val label = when {
+                item.running && files -> pluralStringResource(R.plurals.chat_exploring_files, item.count, item.count)
+                item.running -> pluralStringResource(R.plurals.chat_exploring_searches, item.count, item.count)
+                files -> pluralStringResource(R.plurals.chat_explored_files, item.count, item.count)
+                else -> pluralStringResource(R.plurals.chat_explored_searches, item.count, item.count)
+            }
+            Disclosure(
+                label = buildAnnotatedString { append(label) },
+                icon = if (files) R.drawable.ic_book_open else R.drawable.ic_search,
+                running = item.running,
+            ) {
+                Column { item.runs.forEach { ToolRow(it, nested = true) } }
+            }
+        }
+        is TranscriptItem.Interrupted -> BasicText(
+            stringResource(R.string.chat_interrupted),
+            Modifier.padding(horizontal = 6.dp),
+            style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+        )
+        is TranscriptItem.Error -> BasicText(item.message, style = FactoryTheme.type.caption.copy(color = colors.errorText))
+    }
+}
+
+/**
+ * Desktop's user message: a full-width box that bleeds 8dp past the text column on each side, on
+ * the bubble color with a border 8% toward the text color. Long press offers "Copy message".
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UserMessage(item: TranscriptItem.UserMessage) {
+    val colors = FactoryTheme.colors
+    val shape = FactoryTheme.shapes.surface
+    val bubble = colors.selected
+    var menu by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val bleed = 8.dp
+    Box(
+        Modifier.layout { measurable, constraints ->
+            val extra = (bleed * 2).roundToPx()
+            val placeable = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + extra, maxWidth = constraints.maxWidth + extra))
+            layout(constraints.maxWidth, placeable.height) { placeable.place(-bleed.roundToPx(), 0) }
+        },
+    ) {
+        Markdown(
+            text = item.text,
+            style = FactoryTheme.type.body.copy(color = colors.textPrimary),
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (item.pending) 0.6f else 1f)
+                .background(bubble, shape)
+                .border(1.dp, lerp(bubble, colors.textPrimary, 0.08f), shape)
+                .combinedClickable(onClick = {}, onLongClick = { menu = true })
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+        )
+        if (menu) {
+            Popup(
+                alignment = Alignment.TopEnd,
+                offset = IntOffset(0, 0),
+                onDismissRequest = { menu = false },
+                properties = PopupProperties(focusable = true),
+            ) {
+                Column(
+                    Modifier
+                        .background(colors.surfaceRaised, shape)
+                        .border(1.dp, colors.borderInner, shape)
+                        .padding(vertical = 4.dp),
+                ) {
+                    MenuItem(R.drawable.ic_copy, stringResource(R.string.chat_copy_message)) {
+                        scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", item.text))) }
+                        menu = false
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuItem(@DrawableRes icon: Int, label: String, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(
+        modifier = Modifier
+            .heightIn(min = 44.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(icon), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+    }
+}
+
+/** The thinking row: "Thinking for 4s" with a live count and shimmer while streaming, then "Thought for 12s". */
+@Composable
+private fun ThinkingRow(item: TranscriptItem.Thinking) {
+    val colors = FactoryTheme.colors
+    var elapsed by remember { mutableLongStateOf(0L) }
+    if (item.streaming) {
+        LaunchedEffect(item.key) {
+            val start = System.currentTimeMillis()
+            while (true) {
+                elapsed = System.currentTimeMillis() - start
+                delay(1_000)
+            }
+        }
+    }
+    val label = when {
+        item.streaming -> if (elapsed >= 1_000) stringResource(R.string.chat_thinking_for, formatDuration(elapsed)) else stringResource(R.string.chat_thinking)
+        item.durationMs != null -> stringResource(R.string.chat_thought_for, formatDuration(item.durationMs))
+        else -> stringResource(R.string.chat_thought)
+    }
+    Disclosure(label = buildAnnotatedString { append(label) }, icon = null, running = item.streaming, showSpinner = false) {
+        Box(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+            Markdown(item.text.trim(), FactoryTheme.type.caption.copy(color = colors.textTertiary))
+        }
+    }
+}
+
+@Composable
+private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
+    val colors = FactoryTheme.colors
+    val running = run.status == ToolStatus.Running || run.status == ToolStatus.Pending
+    val failed = stringResource(R.string.chat_tool_failed)
+    val label = buildAnnotatedString {
+        append(run.title)
+        if (run.header.isNotEmpty()) append(' ').append(run.header)
+        if (run.status == ToolStatus.Error) withStyle(SpanStyle(color = colors.errorText)) { append(failed) }
+    }
+    Disclosure(label, toolIcon(run.name), running, status = run.status, nested = nested) {
+        val text = when {
+            run.status == ToolStatus.Cancelled -> stringResource(R.string.chat_tool_cancelled)
+            run.result.isNullOrBlank() -> stringResource(if (running) R.string.chat_tool_running else R.string.chat_tool_no_output)
+            else -> run.result.trimEnd()
+        }
+        SelectionContainer {
+            BasicText(
+                text = text,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp)
+                    .background(colors.surface, FactoryTheme.shapes.surface)
+                    .border(1.dp, colors.borderInner, FactoryTheme.shapes.surface)
+                    .verticalScroll(rememberScrollState())
+                    .padding(8.dp),
+                style = FactoryTheme.type.mono.copy(color = if (run.status == ToolStatus.Error) colors.errorText else colors.textSecondary),
+            )
+        }
+    }
+}
+
+/** Desktop's 2s linear sweep over a running label. */
+@Composable
+private fun shimmer(base: Color, running: Boolean): Brush? {
+    if (!running) return null
+    val transition = rememberInfiniteTransition(label = "shimmer")
+    val x by transition.animateFloat(
+        initialValue = -300f,
+        targetValue = 900f,
+        animationSpec = infiniteRepeatable(tween(2_000, easing = LinearEasing), RepeatMode.Restart),
+        label = "shimmer x",
+    )
+    val bright = FactoryTheme.colors.textPrimary
+    return Brush.linearGradient(listOf(base, bright, base), start = Offset(x, 0f), end = Offset(x + 200f, 0f))
+}
+
+/**
+ * Desktop's V3 tool row: 34dp (28dp nested), the tool's lucide icon in accent, the label in
+ * secondary text on one line, then the status. Tap expands the content with desktop's curve.
+ */
+@Composable
+private fun Disclosure(
+    label: androidx.compose.ui.text.AnnotatedString,
+    @DrawableRes icon: Int?,
+    running: Boolean,
+    status: ToolStatus? = null,
+    nested: Boolean = false,
+    showSpinner: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    var open by rememberSaveable { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val chevron by animateFloatAsState(if (open) 0f else -90f, tween(200), label = "chevron")
+    val base = FactoryTheme.type.ui.copy(color = colors.textSecondary)
+    val brush = shimmer(colors.textSecondary, running)
+    val style: TextStyle = if (brush != null) base.copy(brush = brush) else base
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = if (nested) 28.dp else 34.dp)
+                .background(if (pressed) colors.hover else Color.Transparent, FactoryTheme.shapes.surface)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button) { open = !open }
+                .padding(horizontal = 6.dp, vertical = 3.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (icon != null) {
+                Image(painterResource(icon), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.accentFill))
+            }
+            BasicText(label, Modifier.weight(1f, fill = false), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            when {
+                running && showSpinner -> Spinner()
+                status == ToolStatus.Done -> Box(Modifier.size(6.dp).background(colors.accentFill, CircleShape))
+                else -> {}
+            }
+            Image(
+                painterResource(R.drawable.ic_chevron_down),
+                contentDescription = null,
+                modifier = Modifier.size(12.dp).rotate(chevron),
+                colorFilter = ColorFilter.tint(colors.textTertiary),
+            )
+        }
+        AnimatedVisibility(
+            visible = open,
+            enter = expandVertically(tween(280, easing = disclosureEasing)) + fadeIn(tween(280, easing = disclosureEasing)),
+            exit = shrinkVertically(tween(200, easing = disclosureEasing)) + fadeOut(tween(200, easing = disclosureEasing)),
+        ) {
+            Box(Modifier.padding(start = 12.dp, top = 2.dp, bottom = 4.dp)) { content() }
+        }
+    }
+}

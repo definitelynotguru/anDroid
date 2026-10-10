@@ -41,14 +41,31 @@
     <string name="chat_thinking">Thinking</string>
     <string name="chat_thought">Thought</string>
     <string name="chat_thought_for">Thought for %1$s</string>
+    <string name="chat_thinking_for">Thinking for %1$s</string>
+    <string name="chat_copy_message">Copy message</string>
+    <string name="chat_tool_failed">" (failed)"</string>
+    <plurals name="chat_exploring_files">
+        <item quantity="one">Exploring %1$d file</item>
+        <item quantity="other">Exploring %1$d files</item>
+    </plurals>
+    <plurals name="chat_exploring_searches">
+        <item quantity="one">Exploring %1$d search</item>
+        <item quantity="other">Exploring %1$d searches</item>
+    </plurals>
     <plurals name="chat_explored_files">
         <item quantity="one">Explored %1$d file</item>
         <item quantity="other">Explored %1$d files</item>
     </plurals>
     <plurals name="chat_explored_searches">
-        <item quantity="one">Explored %1$d location</item>
-        <item quantity="other">Explored %1$d locations</item>
+        <item quantity="one">Explored %1$d search</item>
+        <item quantity="other">Explored %1$d searches</item>
     </plurals>
+    <string name="chat_code">code</string>
+    <string name="chat_copy_code">Copy code</string>
+    <string name="chat_show_more">Show more</string>
+    <string name="chat_show_less">Show less</string>
+    <string name="chat_mermaid_open">Mermaid diagram viewer</string>
+    <string name="chat_mermaid_close">Close diagram</string>
     <string name="chat_interrupted">⎿ Interrupted</string>
     <string name="chat_tool_running">Running</string>
     <string name="chat_tool_cancelled">Cancelled</string>
