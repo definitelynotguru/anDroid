@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -66,6 +67,7 @@ import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.delay
 
 /** The chat column caps at desktop's width. */
 private val ColumnWidth = 768.dp
@@ -194,18 +196,20 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
     }
 }
 
-private enum class ChatTab { Chat, Changes }
+internal enum class ChatTab { Chat, Changes }
 
 /** Chat and Changes, with the uncommitted totals beside Changes once known. */
 @Composable
-private fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -> Unit) {
+internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -> Unit) {
     val colors = FactoryTheme.colors
     val diff = changes.diff
     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
         ChatTab.entries.forEach { tab ->
             val active = tab == selected
+            // Intrinsic width, so the indicator's fillMaxWidth spans this tab rather than the whole row.
             Column(
                 Modifier
+                    .width(IntrinsicSize.Max)
                     .heightIn(min = 40.dp)
                     .clickable(role = Role.Tab) { onSelect(tab) }
                     .padding(horizontal = 8.dp),
@@ -230,6 +234,8 @@ private fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -
     }
     Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderInner))
 }
+
+private const val SLOW_LOAD_MILLIS = 8_000L
 
 private val AUTONOMY_LEVELS = listOf("off", "low", "medium", "high")
 
@@ -315,9 +321,20 @@ private fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            var slow by remember(status) { mutableStateOf(false) }
+            LaunchedEffect(status) {
+                delay(SLOW_LOAD_MILLIS)
+                slow = true
+            }
             Spinner()
             BasicText(
-                stringResource(if (status == ChatStatus.Loading) R.string.chat_loading else R.string.chat_connecting),
+                stringResource(
+                    when {
+                        status == ChatStatus.Connecting -> R.string.chat_connecting
+                        slow -> R.string.chat_loading_slow
+                        else -> R.string.chat_loading
+                    },
+                ),
                 style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
             )
         }

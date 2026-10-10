@@ -76,17 +76,32 @@ class WorkOsAuth(
     suspend fun awaitApproval(authorization: DeviceAuthorization, onInterval: (Long) -> Unit = {}): Credential.WorkOs {
         val deadline = clock() + authorization.expiresInSeconds * 1000
         var interval = authorization.intervalSeconds
+        var lastFailure: IOException? = null
         while (true) {
-            if (clock() >= deadline) throw SignInException(EXPIRED)
-            val response = post(
-                "authenticate",
-                FormBody.Builder()
-                    .add("grant_type", DEVICE_CODE_GRANT)
-                    .add("device_code", authorization.deviceCode)
-                    .add("client_id", clientId)
-                    .build(),
-            )
+            if (clock() >= deadline) throw lastFailure ?: SignInException(EXPIRED)
+            // The browser sends the app to the background mid-flow, where Android may cut its network
+            // for a while. A failed poll is retried until the code expires, so an approval is not lost.
+            val response = try {
+                post(
+                    "authenticate",
+                    FormBody.Builder()
+                        .add("grant_type", DEVICE_CODE_GRANT)
+                        .add("device_code", authorization.deviceCode)
+                        .add("client_id", clientId)
+                        .build(),
+                )
+            } catch (e: IOException) {
+                lastFailure = e
+                sleep(interval * 1000)
+                continue
+            }
             if (response.code in 200..299) return credential(decode(TokenResponse.serializer(), response.body))
+            if (response.code >= 500 || response.code == 429) {
+                lastFailure = SignInException("Factory sign-in is unavailable right now (HTTP ${response.code}).")
+                sleep(interval * 1000)
+                continue
+            }
+            lastFailure = null
             val error = try {
                 json.decodeFromString(TokenError.serializer(), response.body).error
             } catch (e: SerializationException) {

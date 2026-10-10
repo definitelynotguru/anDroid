@@ -45,6 +45,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -226,7 +227,7 @@ class ChatController(
         val started = System.nanoTime()
         val marked = try {
             val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
-            connection.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId)
+            connection.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId, LOAD_TIMEOUT)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -262,6 +263,9 @@ class ChatController(
     companion object {
         /** Enough for a screenful and some scrollback. Older messages are not paged in yet. */
         const val MESSAGE_LIMIT = 100
+
+        /** A long session the daemon has not opened yet can take well over the default 30 s to load. */
+        val LOAD_TIMEOUT = 120.seconds
         const val TURN_START_TIMEOUT_MS = 10_000L
         const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
     }

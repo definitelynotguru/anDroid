@@ -12,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.net.UnknownHostException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -140,8 +141,38 @@ class WorkOsAuthTest {
     }
 
     @Test
-    fun aNonJsonApprovalErrorStopsPollingWithAReadableMessage() = runBlocking {
+    fun aFailedPollIsRetriedSoAnApprovalIsNotLost() = runBlocking {
+        val access = jwt("""{"sub":"user_1","org_id":"org_1","exp":1790000000}""")
+        var drops = 2
+        val flaky = OkHttpClient.Builder().addInterceptor { chain ->
+            if (drops-- > 0) throw UnknownHostException("api.workos.com")
+            chain.proceed(chain.request())
+        }.build()
+        val base = server.url("/").toString().removeSuffix("/")
+        val auth = WorkOsAuth(flaky, workOsBaseUrl = "$base/user_management", clock = { now }, sleep = { sleeps += it; now += it })
         enqueue(502, "<html>Bad gateway</html>")
+        enqueue(200, """{"access_token":"$access","refresh_token":"refresh-1"}""")
+
+        assertEquals("refresh-1", auth.awaitApproval(authorization).refreshToken)
+        assertEquals(listOf(5_000L, 5_000L, 5_000L), sleeps)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun aNetworkThatNeverReturnsFailsWithTheNetworkErrorAtTheDeadline() = runBlocking {
+        val offline = OkHttpClient.Builder().addInterceptor { throw UnknownHostException("api.workos.com") }.build()
+        val auth = WorkOsAuth(offline, workOsBaseUrl = "http://unused", clock = { now }, sleep = { sleeps += it; now += it })
+        try {
+            auth.awaitApproval(authorization.copy(expiresInSeconds = 12))
+            fail("expected UnknownHostException")
+        } catch (e: UnknownHostException) {
+            assertEquals(3, sleeps.size)
+        }
+    }
+
+    @Test
+    fun aNonJsonApprovalErrorStopsPollingWithAReadableMessage() = runBlocking {
+        enqueue(400, "<html>Bad request</html>")
 
         try {
             withTimeout(10_000) { auth.awaitApproval(authorization) }
