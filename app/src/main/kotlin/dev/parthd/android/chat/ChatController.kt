@@ -35,15 +35,18 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface ChatStatus {
     /** The machine has no Ready connection. The last transcript, if any, stays on screen. */
@@ -130,19 +133,35 @@ class ChatController(
         val diff = changes.state.value.diff ?: return false
         if (_status.value != ChatStatus.Ready || state.value.working) return false
         val prompt = gitActionPrompt(action, diff, state.value.cwd) ?: return false
+        if (!gitActionInFlight.compareAndSet(false, true)) return false
         val id = UUID.randomUUID().toString()
         scope.launch {
-            failInto("git/$id") {
-                val connection = connection()
-                connection.call(
-                    DaemonMethods.AddUserMessage,
-                    AddUserMessageParams(sessionId, gitActionMarker(action), messageId = id, skipAgentLoop = true, visibility = "user_only"),
-                )
-                connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, prompt, visibility = "llm_only"))
+            try {
+                failInto("git/$id", keep = true) {
+                    val connection = connection()
+                    connection.call(
+                        DaemonMethods.AddUserMessage,
+                        AddUserMessageParams(sessionId, gitActionMarker(action), messageId = id, skipAgentLoop = true, visibility = "user_only"),
+                    )
+                    // The daemon has no call that removes the marker, so a failed prompt is reported instead.
+                    try {
+                        connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, prompt, visibility = "llm_only"))
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        throw IOException("$GIT_ACTION_NOT_STARTED ${describe(e)}", e)
+                    }
+                    // Working only flips when the daemon's events arrive, so the guard holds until then.
+                    withTimeoutOrNull(TURN_START_TIMEOUT_MS) { session.first { it.working } }
+                }
+            } finally {
+                gitActionInFlight.set(false)
             }
         }
         return true
     }
+
+    private val gitActionInFlight = AtomicBoolean(false)
 
     fun retry() = retries.update { it + 1 }
 
@@ -243,6 +262,8 @@ class ChatController(
     companion object {
         /** Enough for a screenful and some scrollback. Older messages are not paged in yet. */
         const val MESSAGE_LIMIT = 100
+        const val TURN_START_TIMEOUT_MS = 10_000L
+        const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
     }
 }
 

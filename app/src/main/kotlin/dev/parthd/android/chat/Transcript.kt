@@ -94,7 +94,9 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
             if (message.string("visibility") == "llm_only") return emptyList()
             val text = blocks.filter { it.string("type") == "text" }.mapNotNull { it.string("text") }.filter { it.isNotBlank() }
             val joined = text.joinToString("\n\n").trim()
-            if (text.isEmpty()) emptyList() else listOf(parseGitActionMarker(joined)?.let { TranscriptItem.GitActionRow(id, it) } ?: TranscriptItem.UserMessage(id, joined))
+            // Only the app records user_only messages, so typed or pasted marker text stays a plain message.
+            val action = if (message.string("visibility") == "user_only" && text.size == 1) parseGitActionMarker(joined) else null
+            if (text.isEmpty()) emptyList() else listOf(action?.let { TranscriptItem.GitActionRow(id, it) } ?: TranscriptItem.UserMessage(id, joined))
         }
         "assistant" -> blocks.mapIndexedNotNull { index, block ->
             fun text(name: String) = block.string(name)?.let { if (streaming) it else it.trim() }?.takeIf { it.isNotEmpty() }

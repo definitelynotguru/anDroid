@@ -65,6 +65,39 @@ class DiffParsingTest {
     @Test
     fun emptyDiffHasNoFiles() {
         assertEquals(emptyList<FileDiff>(), parseUnifiedDiff(""))
+        assertEquals(emptyList<FileDiff>(), parseUnifiedDiff("  \n\t\n"))
+    }
+
+    @Test
+    fun headerOnlyFilesKeepTheirStatusWithNoLines() {
+        val files = parseUnifiedDiff(
+            """
+            diff --git a/empty.txt b/empty.txt
+            new file mode 100644
+            diff --git a/gone.txt b/gone.txt
+            deleted file mode 100644
+            --- a/gone.txt
+            +++ /dev/null
+            """.trimIndent(),
+        )
+        assertEquals(listOf("empty.txt" to "added", "gone.txt" to "deleted"), files.map { it.path to it.status })
+        assertTrue(files.all { it.lines.isEmpty() && !it.binary })
+    }
+
+    @Test
+    fun applyPatchWithAUnifiedDiffParsesLikeGit() {
+        val unified = """
+            --- a/src/a.kt
+            +++ b/src/a.kt
+            @@ -3,2 +3,2 @@
+             keep
+            -// *** Update File: not a header
+            +*** Begin Patch is just text here
+        """.trimIndent()
+        val file = toolDiff("ApplyPatch", JsonObject(mapOf("patch" to JsonPrimitive(unified)))).single()
+        assertEquals("src/a.kt", file.path)
+        assertEquals(listOf(LineKind.Hunk, LineKind.Context, LineKind.Removed, LineKind.Added), file.lines.map { it.kind })
+        assertEquals(3 to 3, file.lines[1].oldLine to file.lines[1].newLine)
     }
 
     @Test
@@ -126,6 +159,8 @@ class DiffParsingTest {
             ),
         )
         assertEquals(2, multi.single().additions)
+        // Where each edit sits in the file is unknown, so no section claims line numbers.
+        assertTrue(multi.single().lines.all { it.oldLine == null && it.newLine == null })
 
         val patch = toolDiff("ApplyPatch", input("patch" to "*** Begin Patch\n*** Add File: d.kt\n+hi\n*** End Patch"))
         assertEquals("d.kt", patch.single().path)

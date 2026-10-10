@@ -259,6 +259,67 @@ class ChatControllerTest {
         chat.close()
     }
 
+    private suspend fun gitReady(daemon: ScriptedDaemon, pullRequest: String = """{"state":"none"}"""): ChatController {
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
+            "remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
+            "unstagedTotalAdditions":1,"pullRequestStatus":$pullRequest}}"""
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null }
+        return chat
+    }
+
+    @Test
+    fun aStatsOnlyRefreshDropsHunksThatNoLongerMatch() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = gitReady(daemon)
+        chat.changes.refresh()
+        chat.changes.state.await { it.scopes.isNotEmpty() && !it.loading }
+        chat.changes.refresh(statsOnly = true)
+        val after = chat.changes.state.await { !it.loading && it.scopes.isEmpty() }
+        assertTrue(after.diff != null)
+        chat.close()
+    }
+
+    @Test
+    fun viewingAPullRequestSendsNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = gitReady(daemon, """{"state":"open","url":"https://github.com/owner/repo/pull/7"}""")
+        assertFalse(chat.runGitAction(GitAction.ViewPullRequest))
+        delay(100)
+        assertTrue(daemon.calls.none { it.first == "daemon.add_user_message" })
+        chat.close()
+    }
+
+    @Test
+    fun aSecondTapBeforeTheTurnStartsIsIgnored() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = gitReady(daemon)
+        assertTrue(chat.runGitAction(GitAction.Commit))
+        assertFalse(chat.runGitAction(GitAction.Commit))
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.add_user_message" } < 2) delay(10) }
+        assertFalse(chat.runGitAction(GitAction.CommitAndPush))
+        delay(100)
+        assertEquals(2, daemon.calls.count { it.first == "daemon.add_user_message" })
+        chat.close()
+    }
+
+    @Test
+    fun aPromptThatFailsAfterTheMarkerIsReportedAndFreesTheButton() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.add_user_message" && daemon.calls.count { it.first == method } == 2) daemon.failing = setOf(method)
+        }
+        val chat = gitReady(daemon)
+        assertTrue(chat.runGitAction(GitAction.Commit))
+        val failed = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
+        val error = failed.items.filterIsInstance<TranscriptItem.Error>().single()
+        assertTrue(error.message, error.message.startsWith(ChatController.GIT_ACTION_NOT_STARTED))
+        daemon.failing = emptySet()
+        withTimeout(5_000) { while (!chat.runGitAction(GitAction.Commit)) delay(10) }
+        chat.close()
+    }
+
     @Test
     fun aDirectCommitRefreshesTheDiff() = runBlocking {
         val daemon = ScriptedDaemon("[]")

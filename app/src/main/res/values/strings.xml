@@ -212,5 +212,7 @@
     <string name="diff_collapse_all">Collapse all diffs</string>
     <string name="diff_expand_all">Expand all diffs</string>
     <string name="diff_binary">Binary file, preview not available.</string>
+    <string name="diff_renamed_only">Renamed without content changes.</string>
+    <string name="diff_no_content">No content changes.</string>
     <string name="diff_loading">Loading…</string>
 </resources>

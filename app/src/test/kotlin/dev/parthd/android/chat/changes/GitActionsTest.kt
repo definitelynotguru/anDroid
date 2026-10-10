@@ -127,6 +127,96 @@ class GitActionsTest {
     }
 
     @Test
+    fun unknownOrMergedRequestStateBlocksCreateAndView() {
+        listOf(null, "merged", "").forEach { state ->
+            val availability = availabilityOf(diff(unstaged = true, pr = state))
+            assertEquals(RequestState.Unknown, availability.requestState)
+            assertFalse(availability.allows(GitAction.CreatePullRequest))
+            assertFalse(availability.allows(GitAction.CreateDraftPullRequest))
+            assertFalse(availability.allows(GitAction.ViewPullRequest))
+        }
+        val nothing = availabilityOf(null)
+        assertTrue(GitAction.entries.none(nothing::allows))
+        assertEquals(nothing.order.first(), nothing.primary)
+    }
+
+    private fun openAt(url: String?, state: String = "open", remote: String = "git@github.com:owner/repo.git") =
+        diff(remote = remote).copy(pullRequestStatus = PullRequestStatus(state, url = url))
+
+    @Test
+    fun onlyAnHttpsLinkToTheRemotesOwnRequestIsTrusted() {
+        assertEquals("https://github.com/owner/repo/pull/7", requestUrl(openAt("https://github.com/owner/repo/pull/7")))
+        assertEquals(
+            "https://gitlab.com/group/sub/repo/-/merge_requests/3",
+            requestUrl(openAt("https://gitlab.com/group/sub/repo/-/merge_requests/3", remote = "git@gitlab.com:group/sub/repo.git")),
+        )
+        listOf(
+            "http://github.com/owner/repo/pull/7",
+            null,
+            "https://github.com@evil.example/owner/repo/pull/7",
+            "https://user@github.com/owner/repo/pull/7",
+            "https://evil.example/owner/repo/pull/7",
+            "https://github.com/owner/repo/issues/7",
+            "javascript:alert(1)",
+        ).forEach { url ->
+            assertNull(url, requestUrl(openAt(url)))
+            assertFalse(url, availabilityOf(openAt(url)).allows(GitAction.ViewPullRequest))
+        }
+        assertNull(requestUrl(openAt("https://github.com/owner/repo/pull/7", state = "merged")))
+        assertNull(requestUrl(openAt("https://github.com/owner/repo/pull/7", state = "none")))
+    }
+
+    @Test
+    fun detachedHeadCreatesABranchFirst() {
+        val prompt = gitActionPrompt(GitAction.CommitAndPush, diff(unstaged = true).copy(branch = "abc1234", isDetachedHead = true), null)!!
+        assertTrue(prompt.contains("## Steps\n1. HEAD is detached at `abc1234`, so no branch is checked out."))
+        assertTrue(prompt.contains("Push the new branch to its configured remote."))
+        assertTrue(prompt.endsWith("Detached HEAD at: `abc1234`"))
+        assertTrue(gitActionPrompt(GitAction.Push, diff().copy(branch = "HEAD"), null)!!.contains("1. HEAD is detached at `HEAD`"))
+    }
+
+    @Test
+    fun branchRefsLoseTheirPrefixes() {
+        assertEquals("feature", shortBranch("refs/heads/feature"))
+        assertEquals("feature", shortBranch("refs/remotes/origin/feature"))
+        assertEquals("feature", shortBranch("origin/feature"))
+        val prompt = gitActionPrompt(GitAction.Commit, diff(unstaged = true).copy(branch = "refs/heads/feature"), null)!!
+        assertTrue(prompt.endsWith("Branch: `feature`"))
+    }
+
+    @Test
+    fun aBranchThatIsItsOwnBaseAsksBeforeOpeningARequest() {
+        val prompt = gitActionPrompt(GitAction.CreatePullRequest, diff(unstaged = true, defaultBranch = "trunk").copy(branch = "main"), null)!!
+        assertTrue(prompt.contains("`main` is both the checked-out branch and the base of this comparison, so no pull request can be opened from it."))
+        assertTrue(prompt.contains("use AskUser to ask the user to choose between"))
+        // As on desktop: the user moves the work to a new branch, which then targets the one it left.
+        assertTrue(prompt.contains("`gh pr create --base=main`"))
+        assertFalse(prompt.contains("gh pr list"))
+    }
+
+    @Test
+    fun aBaseMissingOnTheRemoteIsLeftOut() {
+        val prompt = gitActionPrompt(GitAction.CreatePullRequest, diff(unstaged = true).copy(baseBranchExistsOnRemote = false), null)!!
+        assertTrue(prompt.contains("`gh pr create`."))
+        assertFalse(prompt.contains("--base"))
+        assertFalse(prompt.contains("Base branch:"))
+    }
+
+    @Test
+    fun gitLabUsesGlabSyntax() {
+        val prompt = gitActionPrompt(GitAction.CreatePullRequest, diff(unstaged = true, remote = "git@gitlab.com:group/repo.git"), null)!!
+        assertTrue(prompt.startsWith("## Overview\nCreate a merge request for the changes in this session."))
+        assertTrue(prompt.contains("`glab mr create --target-branch=main`"))
+        assertTrue(prompt.contains("`glab mr list --source-branch=feature --output json --per-page 1`"))
+    }
+
+    @Test
+    fun viewAndUnknownRemotesHaveNoPrompt() {
+        assertNull(gitActionPrompt(GitAction.ViewPullRequest, diff(pr = "open"), "/repo"))
+        assertNull(gitActionPrompt(GitAction.CreatePullRequest, diff(unstaged = true, remote = "https://example.com/a/b"), "/repo"))
+    }
+
+    @Test
     fun inlineCodeEscapesBackticks() {
         assertEquals("`` a`b ``", code("a`b"))
         assertEquals("`a b`", code("a\n b"))

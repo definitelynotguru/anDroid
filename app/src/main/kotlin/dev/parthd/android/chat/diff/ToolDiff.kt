@@ -5,6 +5,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
+/** Line-anchored, so a unified diff that adds a line mentioning these headers still parses as one. */
+private val envelopeHeader = Regex("^\\*\\*\\* (?:Begin Patch|Add File: |Update File: |Delete File: )", RegexOption.MULTILINE)
+
 private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 
 /**
@@ -51,8 +54,10 @@ fun toolDiff(name: String, input: JsonObject): List<FileDiff> {
         }
         "MultiEdit" -> {
             val edits = (input["edits"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
+            // Each edit's position in the file is unknown, so its numbers would restart at 1; drop them.
             val lines = edits.flatMapIndexed { index, edit ->
                 val hunk = lineDiff(edit.text("old_str").orEmpty(), edit.text("new_str").orEmpty())
+                    .map { it.copy(oldLine = null, newLine = null) }
                 if (index == 0) hunk else listOf(DiffLine(LineKind.Hunk, "@@")) + hunk
             }
             if (lines.isEmpty()) emptyList() else listOf(FileDiff(path, lines = lines))
@@ -63,7 +68,7 @@ fun toolDiff(name: String, input: JsonObject): List<FileDiff> {
         }
         "ApplyPatch" -> {
             val patch = input.text("patch") ?: input.text("input") ?: return emptyList()
-            if (patch.contains("*** Begin Patch") || patch.contains("*** Update File:") || patch.contains("*** Add File:")) {
+            if (envelopeHeader.containsMatchIn(patch)) {
                 parsePatchEnvelope(patch)
             } else {
                 parseUnifiedDiff(patch)

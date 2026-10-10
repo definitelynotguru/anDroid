@@ -346,7 +346,13 @@ private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, o
             if (file.binary || file.lines.isEmpty()) {
                 item(key = "note/${file.path}") {
                     BasicText(
-                        stringResource(R.string.diff_binary),
+                        stringResource(
+                            when {
+                                file.binary -> R.string.diff_binary
+                                file.status == "renamed" -> R.string.diff_renamed_only
+                                else -> R.string.diff_no_content
+                            },
+                        ),
                         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                     )

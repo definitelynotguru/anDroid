@@ -31,7 +31,7 @@ data class ScopeChanges(val files: List<GitDiffFile>, val additions: Int, val de
 
 data class ChangesState(
     val diff: GitDiff? = null,
-    /** Parsed once per fetch, off the main thread. Empty for a stats-only fetch. */
+    /** Parsed once per fetch, off the main thread. Empty after a stats-only fetch. */
     val scopes: Map<DiffScope, ScopeChanges> = emptyMap(),
     val loading: Boolean = false,
     /** `missing_session_cwd`, `not_git_repository`, `git_not_available`, or `unknown`. */
@@ -77,13 +77,14 @@ class ChangesController(
                     }
                     return@launch
                 }
-                // A stats-only answer carries no diff text, so the last parsed hunks stay until a full one lands.
-                val parsed = if (statsOnly) null else withContext(Dispatchers.Default) { scopesOf(data) }
+                // A stats-only answer carries no diff text. Old hunks would no longer match the new
+                // counts, so they are dropped; opening the pane fetches a full diff again.
+                val parsed = if (statsOnly) emptyMap() else withContext(Dispatchers.Default) { scopesOf(data) }
                 _state.update {
                     it.copy(
                         loading = false,
                         diff = data,
-                        scopes = parsed ?: it.scopes,
+                        scopes = parsed,
                         unavailableReason = null,
                         unavailableMessage = null,
                     )

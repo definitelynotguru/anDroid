@@ -36,6 +36,8 @@ data class GitAvailability(
     val hasUncommitted: Boolean = false,
     val remote: Remote? = null,
     val requestState: RequestState = RequestState.Unknown,
+    /** The open PR or MR, only when it is an https link to [remote]'s host. */
+    val requestUrl: String? = null,
 ) {
     val abbreviation: String get() = (remote?.provider ?: Provider.GitHub).abbreviation
 
@@ -44,7 +46,7 @@ data class GitAvailability(
         GitAction.Push -> hasPushable
         GitAction.CreatePullRequest, GitAction.CreateDraftPullRequest ->
             remote != null && (requestState == RequestState.None || requestState == RequestState.Unavailable) && (hasUncommitted || hasCommitted)
-        GitAction.ViewPullRequest -> requestState == RequestState.Open
+        GitAction.ViewPullRequest -> requestState == RequestState.Open && requestUrl != null
     }
 
     /** Desktop's split button: the first allowed action leads; with an open request, View replaces Create. */
@@ -65,17 +67,20 @@ data class GitAvailability(
 fun availabilityOf(diff: GitDiff?): GitAvailability {
     if (diff == null) return GitAvailability()
     val committed = diff.commits.isNotEmpty() || diff.committedFiles.isNotEmpty()
+    val remote = remoteOf(diff.remoteUrl, Provider.entries.firstOrNull { it.wire == diff.pullRequestProvider })
+    val state = when (diff.pullRequestStatus?.state) {
+        "open" -> RequestState.Open
+        "none" -> RequestState.None
+        "unavailable" -> RequestState.Unavailable
+        else -> RequestState.Unknown
+    }
     return GitAvailability(
         hasCommitted = committed,
         hasPushable = diff.pushableCommitCount?.let { it > 0 } ?: committed,
         hasUncommitted = diff.unstagedFiles.isNotEmpty(),
-        remote = remoteOf(diff.remoteUrl, Provider.entries.firstOrNull { it.wire == diff.pullRequestProvider }),
-        requestState = when (diff.pullRequestStatus?.state) {
-            "open" -> RequestState.Open
-            "none" -> RequestState.None
-            "unavailable" -> RequestState.Unavailable
-            else -> RequestState.Unknown
-        },
+        remote = remote,
+        requestState = state,
+        requestUrl = if (state == RequestState.Open && remote != null) trustedRequestUrl(diff.pullRequestStatus?.url, remote) else null,
     )
 }
 
@@ -104,9 +109,24 @@ fun remoteOf(url: String?, fallback: Provider? = null): Remote? {
     return if (valid) Remote(provider, lowerHost, repository) else null
 }
 
-/** The https URL of the open PR or MR, when the daemon reported one. */
-fun requestUrl(diff: GitDiff?): String? =
-    diff?.pullRequestStatus?.takeIf { it.state == "open" }?.url?.takeIf { it.startsWith("https://") }
+private val requestPaths = mapOf(
+    Provider.GitHub to Regex("^/[^/]+/[^/]+/pull/\\d+(?:/|$)"),
+    Provider.GitLab to Regex("^/.+/-/merge_requests/\\d+(?:/|$)"),
+)
+
+/**
+ * Desktop's check before opening a PR link: https, no user info, the remote's own host, and a PR
+ * or MR path. Anything else, including `https://github.com@evil.example/`, is refused.
+ */
+internal fun trustedRequestUrl(url: String?, remote: Remote): String? {
+    val uri = runCatching { URI(url ?: return null) }.getOrNull() ?: return null
+    val ok = uri.scheme == "https" && uri.rawUserInfo == null && uri.host?.lowercase() == remote.host &&
+        requestPaths.getValue(remote.provider).containsMatchIn(uri.rawPath.orEmpty())
+    return if (ok) uri.toString() else null
+}
+
+/** The open PR or MR to open for View, or null when there is none worth trusting. */
+fun requestUrl(diff: GitDiff?): String? = availabilityOf(diff).requestUrl
 
 const val GIT_ACTION_OPEN = "<factory-git-action>"
 const val GIT_ACTION_CLOSE = "</factory-git-action>"
