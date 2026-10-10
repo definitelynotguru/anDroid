@@ -71,14 +71,21 @@ class WorkOsAuth(
 
     /**
      * Polls until the user approves in the browser. Calls [onInterval] when WorkOS asks to slow
-     * down. Throws [SignInException] when the code expires or the user denies it.
+     * down. Throws [SignInException] when the code expires or the user denies it. At expiry the
+     * message names the last poll failure: Factory being unavailable, or Factory being unreachable.
      */
     suspend fun awaitApproval(authorization: DeviceAuthorization, onInterval: (Long) -> Unit = {}): Credential.WorkOs {
         val deadline = clock() + authorization.expiresInSeconds * 1000
         var interval = authorization.intervalSeconds
         var lastFailure: IOException? = null
         while (true) {
-            if (clock() >= deadline) throw lastFailure ?: SignInException(EXPIRED)
+            if (clock() >= deadline) {
+                throw when (lastFailure) {
+                    null -> SignInException(EXPIRED)
+                    is SignInException -> lastFailure
+                    else -> SignInException(EXPIRED_UNREACHABLE, lastFailure)
+                }
+            }
             // The browser sends the app to the background mid-flow, where Android may cut its network
             // for a while. A failed poll is retried until the code expires, so an approval is not lost.
             val response = try {
@@ -197,6 +204,8 @@ class WorkOsAuth(
         const val FACTORY_CLI_CLIENT_ID = "client_01HNM792M5G5G1A2THWPXKFMXB"
         const val DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
         private const val EXPIRED = "The sign-in code expired. Start again."
+        private const val EXPIRED_UNREACHABLE =
+            "The sign-in code expired before Factory could be reached. Check your connection and try again."
         private val json = Json { ignoreUnknownKeys = true }
 
         /** Reads one claim from a JWT payload without verifying it. Null for anything that is not a JWT. */
