@@ -1,6 +1,10 @@
 package dev.parthd.android.chat
 
 import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.chat.changes.ChangesController
+import dev.parthd.android.chat.changes.GitAction
+import dev.parthd.android.chat.changes.gitActionMarker
+import dev.parthd.android.chat.changes.gitActionPrompt
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.AddUserMessageParams
@@ -91,6 +95,11 @@ class ChatController(
     /** From `daemon.list_models`, for the model chip. Disabled models are left out. */
     val models: StateFlow<List<ModelInfo>> = _models.asStateFlow()
 
+    val changes = ChangesController(sessionId, ::connection, scope, debug)
+
+    @Volatile
+    private var changesVisible = false
+
     init {
         scope.launch {
             combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
@@ -98,6 +107,41 @@ class ChatController(
                     if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
                 }
         }
+        // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
+        scope.launch {
+            combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
+                .distinctUntilChanged()
+                .collect { settled -> if (settled) changes.refresh(statsOnly = !changesVisible) }
+        }
+    }
+
+    /** The Changes tab fetches hunks only while it shows; otherwise refreshes are stats only. */
+    fun showChanges(visible: Boolean) {
+        val opened = visible && !changesVisible
+        changesVisible = visible
+        if (opened) changes.refresh()
+    }
+
+    /**
+     * Desktop's git actions hand the work to the droid: a user-only marker the transcript draws as a
+     * git action row, then the llm-only instructions that start the turn. False when it cannot start.
+     */
+    fun runGitAction(action: GitAction): Boolean {
+        val diff = changes.state.value.diff ?: return false
+        if (_status.value != ChatStatus.Ready || state.value.working) return false
+        val prompt = gitActionPrompt(action, diff, state.value.cwd) ?: return false
+        val id = UUID.randomUUID().toString()
+        scope.launch {
+            failInto("git/$id") {
+                val connection = connection()
+                connection.call(
+                    DaemonMethods.AddUserMessage,
+                    AddUserMessageParams(sessionId, gitActionMarker(action), messageId = id, skipAgentLoop = true, visibility = "user_only"),
+                )
+                connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, prompt, visibility = "llm_only"))
+            }
+        }
+        return true
     }
 
     fun retry() = retries.update { it + 1 }

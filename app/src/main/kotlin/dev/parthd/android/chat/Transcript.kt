@@ -1,5 +1,9 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.chat.changes.GitAction
+import dev.parthd.android.chat.changes.parseGitActionMarker
+import dev.parthd.android.chat.diff.FileDiff
+import dev.parthd.android.chat.diff.toolDiff
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -34,6 +38,8 @@ sealed interface TranscriptItem {
         val status: ToolStatus,
         val result: String? = null,
         val messageId: String? = null,
+        /** What an Edit, MultiEdit, Create, or ApplyPatch call changes, for the inline diff card. */
+        val diff: List<FileDiff> = emptyList(),
     ) : TranscriptItem
 
     /** Consecutive Read, Grep, Glob, and LS runs, shown as one row. */
@@ -42,6 +48,9 @@ sealed interface TranscriptItem {
         val allReads: Boolean get() = runs.all { it.name == "Read" }
         val running: Boolean get() = runs.any { it.status == ToolStatus.Pending || it.status == ToolStatus.Running }
     }
+
+    /** A git action started from the Changes tab; [running] while the turn it began is still going. */
+    data class GitActionRow(override val key: String, val action: GitAction, val running: Boolean = false) : TranscriptItem
 
     data class Interrupted(override val key: String) : TranscriptItem
 
@@ -68,7 +77,7 @@ fun resultText(content: JsonElement?): String? {
 
 fun toolRun(id: String, name: String, input: JsonObject, status: ToolStatus, messageId: String? = null): TranscriptItem.ToolRun {
     val display = toolDisplay(name)
-    return TranscriptItem.ToolRun(id, name, display.title, display.header(input), status, messageId = messageId)
+    return TranscriptItem.ToolRun(id, name, display.title, display.header(input), status, messageId = messageId, diff = toolDiff(name, input))
 }
 
 private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
@@ -84,7 +93,8 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
         "user" -> {
             if (message.string("visibility") == "llm_only") return emptyList()
             val text = blocks.filter { it.string("type") == "text" }.mapNotNull { it.string("text") }.filter { it.isNotBlank() }
-            if (text.isEmpty()) emptyList() else listOf(TranscriptItem.UserMessage(id, text.joinToString("\n\n").trim()))
+            val joined = text.joinToString("\n\n").trim()
+            if (text.isEmpty()) emptyList() else listOf(parseGitActionMarker(joined)?.let { TranscriptItem.GitActionRow(id, it) } ?: TranscriptItem.UserMessage(id, joined))
         }
         "assistant" -> blocks.mapIndexedNotNull { index, block ->
             fun text(name: String) = block.string(name)?.let { if (streaming) it else it.trim() }?.takeIf { it.isNotEmpty() }
@@ -175,4 +185,12 @@ fun foldExplored(items: List<TranscriptItem>): List<TranscriptItem> {
     }
     flush()
     return out
+}
+
+/** While [working], the newest git action row spins until a later user message takes over. */
+fun markRunningGitAction(items: List<TranscriptItem>, working: Boolean): List<TranscriptItem> {
+    if (!working) return items
+    val last = items.indexOfLast { it is TranscriptItem.GitActionRow || it is TranscriptItem.UserMessage }
+    val row = items.getOrNull(last) as? TranscriptItem.GitActionRow ?: return items
+    return items.toMutableList().also { it[last] = row.copy(running = true) }
 }

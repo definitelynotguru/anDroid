@@ -44,6 +44,9 @@ data class GitDiff(
     val isDetachedHead: Boolean? = null,
     val defaultBranch: String? = null,
     val pullRequestStatus: PullRequestStatus? = null,
+    /** `github` or `gitlab`, for remotes on hosts other than github.com and gitlab.com. */
+    val pullRequestProvider: String? = null,
+    val baseBranchExistsOnRemote: Boolean? = null,
 )
 
 @Serializable

@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
@@ -229,6 +230,59 @@ class ChatControllerTest {
         connections.value = mapOf("box" to connect(second))
         val reloaded = chat.state.await { state -> state.items.any { it.key == "u0" } }
         assertEquals(listOf(TranscriptItem.UserMessage("u0", "Earlier"), error), reloaded.items)
+        chat.close()
+    }
+
+    @Test
+    fun aGitActionRecordsAMarkerThenHandsTheDroidItsInstructions() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = ""","cwd":"/repo"""")
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
+            "remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
+            "unstagedTotalAdditions":1,"pullRequestStatus":{"state":"none"}}}"""
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null }
+        chat.state.await { it.cwd == "/repo" }
+
+        assertTrue(chat.runGitAction(GitAction.Commit))
+        val sent = withTimeout(5_000) {
+            while (daemon.calls.count { it.first == "daemon.add_user_message" } < 2) delay(10)
+            daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second }
+        }
+        assertEquals("<factory-git-action>\ncommit\n</factory-git-action>", sent[0].getValue("text").jsonPrimitive.content)
+        assertEquals("user_only", sent[0].getValue("visibility").jsonPrimitive.content)
+        assertEquals("true", sent[0].getValue("skipAgentLoop").jsonPrimitive.content)
+        assertEquals("llm_only", sent[1].getValue("visibility").jsonPrimitive.content)
+        assertFalse(sent[1].containsKey("skipAgentLoop"))
+        assertTrue(sent[1].getValue("text").jsonPrimitive.content.endsWith("Working directory: `/repo`"))
+        chat.close()
+    }
+
+    @Test
+    fun aDirectCommitRefreshesTheDiff() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}"""
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null }
+        val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
+
+        chat.changes.commit("  Fix it  ")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
+        assertEquals("Fix it", daemon.calls.single { it.first == "daemon.git_commit" }.second.getValue("message").jsonPrimitive.content)
+        chat.close()
+    }
+
+    @Test
+    fun aRepositoryWithoutGitIsUnavailable() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        val changes = chat.changes.state.await { it.unavailable }
+        assertEquals("not_git_repository", changes.unavailableReason)
+        assertFalse(chat.runGitAction(GitAction.Commit))
         chat.close()
     }
 }

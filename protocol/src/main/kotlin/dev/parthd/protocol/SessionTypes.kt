@@ -254,6 +254,10 @@ data class AddUserMessageParams(
     val text: String,
     val messageId: String? = null,
     val userMessageSource: String? = null,
+    /** Records the message without starting a turn. */
+    val skipAgentLoop: Boolean? = null,
+    /** `user_only` shows it without sending it to the model; `llm_only` the reverse. */
+    val visibility: String? = null,
 )
 
 @Serializable

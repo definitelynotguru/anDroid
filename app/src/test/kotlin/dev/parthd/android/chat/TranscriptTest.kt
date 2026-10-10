@@ -5,6 +5,7 @@ import dev.parthd.android.chat.TranscriptItem.Interrupted
 import dev.parthd.android.chat.TranscriptItem.Thinking
 import dev.parthd.android.chat.TranscriptItem.ToolRun
 import dev.parthd.android.chat.TranscriptItem.UserMessage
+import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.LoadSessionResult
 import dev.parthd.protocol.SessionSettings
@@ -125,5 +126,17 @@ class TranscriptTest {
         )
         assertEquals("Multi Edit" to "/a.kt", header("MultiEdit", """{"file_path":"/a.kt"}"""))
         assertEquals("SomethingNew" to "", header("SomethingNew", """{"x":1}"""))
+    }
+
+    @Test
+    fun aGitActionMarkerBecomesAGitActionRowThatSpinsWhileItsTurnRuns() {
+        val marker = FrameCodec.json.parseToJsonElement(
+            """{"id":"g1","role":"user","visibility":"user_only","content":[{"type":"text","text":"<factory-git-action>\ncommit-and-push\n</factory-git-action>"}]}""",
+        ) as JsonObject
+        val items = transcriptOf(listOf(marker))
+        assertEquals(listOf(TranscriptItem.GitActionRow("g1", GitAction.CommitAndPush)), items)
+        assertEquals(TranscriptItem.GitActionRow("g1", GitAction.CommitAndPush, running = true), markRunningGitAction(items, working = true).single())
+        val later = items + UserMessage("u2", "Thanks")
+        assertEquals(later, markRunningGitAction(later, working = true))
     }
 }

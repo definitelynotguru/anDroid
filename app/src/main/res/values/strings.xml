@@ -149,4 +149,68 @@
     <string name="machine_not_on_relay_body" tools:ignore="TypographyDashes">%1$s isn\'t connected to the relay. Run droid daemon --remote-access on it, or turn on Remote Access in the Factory App.</string>
     <string name="machine_unreachable_body">Could not reach the daemon. It may still be starting.</string>
     <string name="save">Save</string>
+
+    <string name="chat_tab_chat">Chat</string>
+    <string name="chat_tab_changes">Changes</string>
+    <string name="git_action_commit">Commit</string>
+    <string name="git_action_commit_and_push">Commit and push</string>
+    <string name="git_action_push">Push</string>
+    <string name="git_action_create_request">Create %1$s</string>
+    <string name="git_action_create_draft_request">Create draft %1$s</string>
+    <string name="git_action_view_request">View %1$s</string>
+    <string name="git_actions_select">Select Git action</string>
+    <string name="git_disabled_running">Droid is currently running</string>
+    <string name="git_disabled_unsupported_remote">This remote does not support %1$ss</string>
+    <string name="git_disabled_lookup_pending">Checking for an existing %1$s</string>
+    <string name="git_disabled_lookup_failed">Could not check for an existing %1$s</string>
+    <string name="git_unavailable_commit">No changes to commit</string>
+    <string name="git_unavailable_request">No changes to open a %1$s for</string>
+    <string name="git_unavailable_push">No changes to push</string>
+    <string name="git_unavailable_view">This branch has no open %1$s</string>
+    <string name="git_message_commit">Committing changes</string>
+    <string name="git_message_commit_and_push">Committing and pushing changes</string>
+    <string name="git_message_create_draft_request">Creating draft pull request</string>
+    <string name="git_message_create_request">Creating pull request</string>
+    <string name="git_message_push">Pushing changes</string>
+    <string name="git_message_commit_body">Committing the current local changes without pushing them to the remote.</string>
+    <string name="git_message_commit_and_push_body">Committing the current local changes and pushing them to the remote branch.</string>
+    <string name="git_message_create_draft_request_body">Creating a draft pull request based on the current local changes.</string>
+    <string name="git_message_create_request_body">Creating a pull request based on the current local changes.</string>
+    <string name="git_message_push_body">Pushing the commits this branch already has to the remote branch.</string>
+    <string name="diff_scope_uncommitted">Uncommitted</string>
+    <string name="diff_scope_local">Local</string>
+    <string name="diff_scope_committed">Committed</string>
+    <string name="diff_scope_branch">Branch</string>
+    <plurals name="diff_count_uncommitted">
+        <item quantity="one">%d Uncommitted Change</item>
+        <item quantity="other">%d Uncommitted Changes</item>
+    </plurals>
+    <plurals name="diff_count_local">
+        <item quantity="one">%d Local Change</item>
+        <item quantity="other">%d Local Changes</item>
+    </plurals>
+    <plurals name="diff_count_committed">
+        <item quantity="one">%d Committed Change</item>
+        <item quantity="other">%d Committed Changes</item>
+    </plurals>
+    <plurals name="diff_count_branch">
+        <item quantity="one">%d Branch Change</item>
+        <item quantity="other">%d Branch Changes</item>
+    </plurals>
+    <string name="diff_empty_uncommitted">No uncommitted changes detected.</string>
+    <string name="diff_empty_local">No local changes detected.</string>
+    <string name="diff_empty_committed">No committed changes detected.</string>
+    <string name="diff_empty_branch">No branch changes detected.</string>
+    <string name="diff_comparing">Comparing %1$s to %2$s</string>
+    <string name="diff_unavailable">Git diff unavailable</string>
+    <string name="diff_unavailable_missing_cwd">Session is not ready or does not have a working directory.</string>
+    <string name="diff_unavailable_not_git">This session working directory is not a Git repository.</string>
+    <string name="diff_unavailable_no_git">Git is not available in this session environment.</string>
+    <string name="diff_unavailable_unknown">Git diff is unavailable for this session.</string>
+    <string name="diff_commit_message">Commit message…</string>
+    <string name="diff_refresh">Refresh</string>
+    <string name="diff_collapse_all">Collapse all diffs</string>
+    <string name="diff_expand_all">Expand all diffs</string>
+    <string name="diff_binary">Binary file, preview not available.</string>
+    <string name="diff_loading">Loading…</string>
 </resources>

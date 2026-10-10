@@ -71,6 +71,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import dev.parthd.android.R
+import dev.parthd.android.chat.changes.gitActionIcon
+import dev.parthd.android.chat.changes.gitMessageBody
+import dev.parthd.android.chat.changes.gitMessageTitle
+import dev.parthd.android.chat.diff.InlineDiff
+import dev.parthd.android.chat.diff.diffStat
 import dev.parthd.android.chat.markdown.Markdown
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -124,6 +129,12 @@ fun TranscriptRow(item: TranscriptItem) {
                 running = item.running,
             ) {
                 Column { item.runs.forEach { ToolRow(it, nested = true) } }
+            }
+        }
+        is TranscriptItem.GitActionRow -> {
+            val title = gitMessageTitle(item.action)
+            Disclosure(buildAnnotatedString { append(title) }, gitActionIcon(item.action), running = item.running) {
+                BasicText(gitMessageBody(item.action), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
             }
         }
         is TranscriptItem.Interrupted -> BasicText(
@@ -237,12 +248,37 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
     val colors = FactoryTheme.colors
     val running = run.status == ToolStatus.Running || run.status == ToolStatus.Pending
     val failed = stringResource(R.string.chat_tool_failed)
+    val additions = run.diff.sumOf { it.additions }
+    val deletions = run.diff.sumOf { it.deletions }
+    val stat = if (run.diff.isNotEmpty()) diffStat(additions, deletions) else null
     val label = buildAnnotatedString {
         append(run.title)
         if (run.header.isNotEmpty()) append(' ').append(run.header)
+        if (stat != null) {
+            append("  ")
+            append(stat)
+        }
         if (run.status == ToolStatus.Error) withStyle(SpanStyle(color = colors.errorText)) { append(failed) }
     }
     Disclosure(label, toolIcon(run.name), running, status = run.status, nested = nested) {
+        if (run.diff.isNotEmpty() && run.status != ToolStatus.Error) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 300.dp)
+                    .background(colors.surface, FactoryTheme.shapes.surface)
+                    .border(1.dp, colors.borderInner, FactoryTheme.shapes.surface)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                run.diff.forEach { file ->
+                    if (run.diff.size > 1) {
+                        BasicText(file.path, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
+                    }
+                    InlineDiff(file)
+                }
+            }
+            return@Disclosure
+        }
         val text = when {
             run.status == ToolStatus.Cancelled -> stringResource(R.string.chat_tool_cancelled)
             run.result.isNullOrBlank() -> stringResource(if (running) R.string.chat_tool_running else R.string.chat_tool_no_output)
