@@ -1,0 +1,87 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  @font-face { font-family: "Factory Diagram Geist"; src: url("geist.ttf") format("truetype"); }
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  body.zoom { overflow: auto; }
+  #out svg { display: block; height: auto; margin: 0 auto; max-width: 100%; }
+  body.zoom #out svg { max-width: none; }
+</style>
+<script src="mermaid.min.js"></script>
+</head>
+<body>
+<div id="out"></div>
+<script>
+  // Desktop's text color pick for classDef and style lines that set a fill but no color.
+  function luminance(hex) {
+    const m = hex.trim().match(/^#([\da-f]{3}|[\da-f]{6})$/i);
+    if (!m) return null;
+    const h = m[1].length === 3 ? [...m[1]].map(c => c + c).join("") : m[1];
+    return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255)
+      .map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+      .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+  }
+  function contrast(a, b) {
+    const x = luminance(a), y = luminance(b);
+    if (x === null || y === null) return 1;
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  }
+  function fixTextColors(source, t) {
+    return source.split("\n").map(line => {
+      if (!/^\s*(?:classDef|style)\s+\S+\s+/.test(line) || /(?:^|[\s,;])color\s*:/i.test(line)) return line;
+      const fill = line.match(/(?:^|[\s,;])fill\s*:\s*(#[\da-f]+)/i)?.[1];
+      if (!fill || luminance(fill) === null) return line;
+      const color = contrast(fill, t.textOnLightFill) >= contrast(fill, t.textOnDarkFill) ? t.textOnLightFill : t.textOnDarkFill;
+      const semi = line.lastIndexOf(";");
+      return semi === -1 ? `${line},color:${color}` : `${line.slice(0, semi)},color:${color}${line.slice(semi)}`;
+    }).join("\n");
+  }
+  function variables(t) {
+    return {
+      background: "transparent", fontFamily: t.font, fontSize: "14px",
+      primaryColor: t.nodeFill, primaryTextColor: t.fg, primaryBorderColor: t.nodeBorder,
+      secondaryColor: t.subtleFill, secondaryTextColor: t.fg, secondaryBorderColor: t.subtleBorder,
+      tertiaryColor: t.subtleFill, tertiaryTextColor: t.fg, tertiaryBorderColor: t.subtleBorder,
+      lineColor: t.line, textColor: t.fg, titleColor: t.fg, nodeTextColor: t.fg, defaultLinkColor: t.line,
+      edgeLabelBackground: t.accentDim, clusterBkg: t.subtleFill, clusterBorder: t.subtleBorder,
+      actorBkg: t.nodeFill, actorBorder: t.nodeBorder, actorTextColor: t.fg, actorLineColor: t.subtleBorder,
+      signalColor: t.accent, signalTextColor: t.fg, labelBoxBkgColor: t.accentDim, labelBoxBorderColor: t.accentBorder,
+      labelTextColor: t.accentText, loopTextColor: t.accentText, noteBkgColor: t.accentDim, noteTextColor: t.fg,
+      noteBorderColor: t.accentBorder, activationBkgColor: t.accentDim, activationBorderColor: t.accent,
+      classText: t.fg, attributeBackgroundColorOdd: t.subtleFill, attributeBackgroundColorEven: t.nodeFill,
+    };
+  }
+  async function render() {
+    const t = JSON.parse(Diagram.theme());
+    t.font = '"Factory Diagram Geist", system-ui, sans-serif';
+    if (Diagram.zoomable()) document.body.classList.add("zoom");
+    try { await document.fonts.load('14px "Factory Diagram Geist"'); } catch (e) {}
+    mermaid.initialize({
+      startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, theme: "base",
+      themeCSS: "p, span, text { letter-spacing: normal; text-rendering: auto; }",
+      flowchart: { curve: "basis" }, themeVariables: variables(t),
+    });
+    try {
+      const { svg } = await mermaid.render("factory-mermaid", fixTextColors(Diagram.source(), t));
+      const out = document.getElementById("out");
+      out.innerHTML = svg;
+      const el = out.querySelector("svg");
+      for (const rect of el.querySelectorAll(".cluster > rect")) {
+        rect.style.setProperty("fill", t.subtleFill, "important");
+        rect.style.setProperty("stroke", t.subtleBorder, "important");
+      }
+      const box = el.viewBox && el.viewBox.baseVal;
+      if (box && box.width) { el.setAttribute("width", box.width); el.setAttribute("height", box.height); }
+      el.removeAttribute("style");
+      requestAnimationFrame(() => Diagram.rendered(out.getBoundingClientRect().height));
+    } catch (e) {
+      Diagram.failed(String(e && e.message || e));
+    }
+  }
+  render();
+</script>
+</body>
+</html>
