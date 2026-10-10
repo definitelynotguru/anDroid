@@ -37,6 +37,7 @@
     <string name="chat_title_pending" tools:ignore="TypographyEllipsis">Generating title...</string>
     <string name="chat_connecting">Waiting for the machine to connect</string>
     <string name="chat_loading">Loading session</string>
+    <string name="chat_loading_slow">Still loading. Long sessions can take a minute the first time.</string>
     <string name="chat_load_failed">Could not load the session. %1$s</string>
     <string name="chat_thinking">Thinking</string>
     <string name="chat_thought">Thought</string>

@@ -12,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.net.UnknownHostException
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 
@@ -140,8 +141,63 @@ class WorkOsAuthTest {
     }
 
     @Test
-    fun aNonJsonApprovalErrorStopsPollingWithAReadableMessage() = runBlocking {
+    fun aFailedPollIsRetriedSoAnApprovalIsNotLost() = runBlocking {
+        val access = jwt("""{"sub":"user_1","org_id":"org_1","exp":1790000000}""")
+        var drops = 2
+        val flaky = OkHttpClient.Builder().addInterceptor { chain ->
+            if (drops-- > 0) throw UnknownHostException("api.workos.com")
+            chain.proceed(chain.request())
+        }.build()
+        val base = server.url("/").toString().removeSuffix("/")
+        val auth = WorkOsAuth(flaky, workOsBaseUrl = "$base/user_management", clock = { now }, sleep = { sleeps += it; now += it })
         enqueue(502, "<html>Bad gateway</html>")
+        enqueue(200, """{"access_token":"$access","refresh_token":"refresh-1"}""")
+
+        assertEquals("refresh-1", auth.awaitApproval(authorization).refreshToken)
+        assertEquals(listOf(5_000L, 5_000L, 5_000L), sleeps)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun aNetworkThatNeverReturnsFailsWithAnExpiredWhileUnreachableMessageAtTheDeadline() = runBlocking {
+        val offline = OkHttpClient.Builder().addInterceptor { throw UnknownHostException("api.workos.com") }.build()
+        val auth = WorkOsAuth(offline, workOsBaseUrl = "http://unused", clock = { now }, sleep = { sleeps += it; now += it })
+        val error = runCatching { auth.awaitApproval(authorization.copy(expiresInSeconds = 12)) }.exceptionOrNull()
+
+        assertEquals(SignInException::class, error?.let { it::class })
+        assertEquals(
+            "The sign-in code expired before Factory could be reached. Check your connection and try again.",
+            error?.message,
+        )
+        assertEquals(3, sleeps.size)
+    }
+
+    @Test
+    fun aServerErrorOnEveryPollFailsWithTheUnavailableMessageAtTheDeadline() = runBlocking {
+        repeat(3) { enqueue(500, "<html>Internal error</html>") }
+        val error = runCatching { auth.awaitApproval(authorization.copy(expiresInSeconds = 12)) }.exceptionOrNull()
+
+        assertEquals(SignInException::class, error?.let { it::class })
+        assertEquals("Factory sign-in is unavailable right now (HTTP 500).", error?.message)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun aDenialAfterServerErrorsReportsTheDenialNotTheStaleServerError() = runBlocking {
+        enqueue(500, "<html>Internal error</html>")
+        enqueue(429, """{"error":"too_many_requests"}""")
+        enqueue(400, """{"error":"access_denied"}""")
+        val error = runCatching { withTimeout(10_000) { auth.awaitApproval(authorization) } }.exceptionOrNull()
+
+        assertEquals(SignInException::class, error?.let { it::class })
+        assertEquals("Sign-in was denied in the browser.", error?.message)
+        assertEquals(listOf(5_000L, 5_000L), sleeps)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun aNonJsonApprovalErrorStopsPollingWithAReadableMessage() = runBlocking {
+        enqueue(400, "<html>Bad request</html>")
 
         try {
             withTimeout(10_000) { auth.awaitApproval(authorization) }
