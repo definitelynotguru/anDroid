@@ -28,7 +28,7 @@ import java.util.concurrent.LinkedBlockingQueue
 internal const val SESSION = "s1"
 
 /**
- * Answers load_session with [transcript] plus [loadExtra] result fields, [failing] methods and the
+ * Answers load_session with [transcript] plus [loadExtra] result fields, get_git_diff with [gitDiff], [failing] methods and the
  * first [failLoads] loads with an error, everything else with `{}`, and lets the test push frames.
  */
 internal class ScriptedDaemon(
@@ -36,6 +36,7 @@ internal class ScriptedDaemon(
     private val loadExtra: String = "",
     @Volatile var failing: Set<String> = emptySet(),
     @Volatile private var failLoads: Int = 0,
+    @Volatile var gitDiff: String = """{"success":false,"unavailableReason":"not_git_repository"}""",
 ) : WebSocketListener() {
     val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
     val responses = LinkedBlockingQueue<JsonObject>()
@@ -72,6 +73,8 @@ internal class ScriptedDaemon(
                 val sessionId = frame.getValue("params").jsonObject.getValue("sessionId").jsonPrimitive.content
                 """{"sessionId":"$sessionId","settings":{"modelId":"m1","reasoningEffort":"high"}}"""
             }
+            "daemon.get_git_diff" -> gitDiff
+            "daemon.git_commit" -> """{"success":true}"""
             "daemon.list_models" -> """{"models":[{"id":"m1","displayName":"Model One"},{"id":"m2","displayName":"Off","disabled":true}]}"""
             else -> "{}"
         }

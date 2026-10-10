@@ -24,9 +24,10 @@ data class SessionState(
     val settings: SessionSettings? = null,
     val title: String? = null,
     val hasOlderMessages: Boolean = false,
+    val cwd: String? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
-    val transcript: List<TranscriptItem> get() = foldExplored(items)
+    val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items), working)
 
     companion object {
         const val IDLE = "idle"
@@ -42,6 +43,7 @@ fun initialState(load: LoadSessionResult): SessionState {
         settings = load.settings,
         title = load.session.title,
         hasOlderMessages = load.hasOlderMessages,
+        cwd = load.cwd,
     )
 }
 

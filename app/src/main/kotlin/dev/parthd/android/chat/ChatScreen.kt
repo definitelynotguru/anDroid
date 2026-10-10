@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -30,6 +31,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -51,6 +54,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.R
+import dev.parthd.android.chat.changes.ChangesPane
+import dev.parthd.android.chat.changes.ChangesState
+import dev.parthd.android.chat.changes.GitAction
+import dev.parthd.android.chat.changes.GitActionSheet
+import dev.parthd.android.chat.changes.requestUrl
+import dev.parthd.android.chat.diff.diffStat
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
@@ -72,10 +81,39 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
     var picker by rememberSaveable { mutableStateOf<Picker?>(null) }
     val draft = rememberTextFieldState()
 
+    var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
+    val changes by controller.changes.state.collectAsStateWithLifecycle()
+    var gitMenu by rememberSaveable { mutableStateOf(false) }
+    val uriHandler = LocalUriHandler.current
+    DisposableEffect(tab) {
+        controller.showChanges(tab == ChatTab.Changes)
+        onDispose { controller.showChanges(false) }
+    }
+    val onGitAction: (GitAction) -> Unit = { action ->
+        if (action == GitAction.ViewPullRequest) {
+            requestUrl(changes.diff)?.let(uriHandler::openUri)
+        } else if (controller.runGitAction(action)) {
+            tab = ChatTab.Chat
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(colors.page)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             TopBar(state.title ?: fallbackTitle, state.workingState, onBack)
             StatusBanner(status, onRetry = controller::retry)
+            Tabs(tab, changes, onSelect = { tab = it })
+            if (tab == ChatTab.Changes) {
+                ChangesPane(
+                    state = changes,
+                    working = state.working || status != ChatStatus.Ready,
+                    onRefresh = { controller.changes.refresh() },
+                    onCommit = controller.changes::commit,
+                    onAction = onGitAction,
+                    onOpenMenu = { gitMenu = true },
+                    modifier = Modifier.weight(1f),
+                )
+                return@Column
+            }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 val transcript = state.transcript
                 // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
@@ -146,7 +184,51 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
             },
             onDismiss = { picker = null },
         )
+        GitActionSheet(
+            visible = gitMenu && tab == ChatTab.Changes,
+            state = changes,
+            working = state.working || status != ChatStatus.Ready,
+            onAction = onGitAction,
+            onDismiss = { gitMenu = false },
+        )
     }
+}
+
+private enum class ChatTab { Chat, Changes }
+
+/** Chat and Changes, with the uncommitted totals beside Changes once known. */
+@Composable
+private fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -> Unit) {
+    val colors = FactoryTheme.colors
+    val diff = changes.diff
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+        ChatTab.entries.forEach { tab ->
+            val active = tab == selected
+            Column(
+                Modifier
+                    .heightIn(min = 40.dp)
+                    .clickable(role = Role.Tab) { onSelect(tab) }
+                    .padding(horizontal = 8.dp),
+                verticalArrangement = Arrangement.Bottom,
+            ) {
+                Row(
+                    Modifier.padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(
+                        stringResource(if (tab == ChatTab.Chat) R.string.chat_tab_chat else R.string.chat_tab_changes),
+                        style = FactoryTheme.type.ui.copy(color = if (active) colors.textPrimary else colors.textSecondary),
+                    )
+                    if (tab == ChatTab.Changes && diff != null && diff.unstagedFiles.isNotEmpty()) {
+                        BasicText(diffStat(diff.unstagedTotalAdditions, diff.unstagedTotalDeletions), style = FactoryTheme.type.mono)
+                    }
+                }
+                Box(Modifier.align(Alignment.CenterHorizontally).fillMaxWidth().height(2.dp).background(if (active) colors.accentFill else colors.page))
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderInner))
 }
 
 private val AUTONOMY_LEVELS = listOf("off", "low", "medium", "high")

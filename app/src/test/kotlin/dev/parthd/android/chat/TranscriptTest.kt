@@ -5,9 +5,11 @@ import dev.parthd.android.chat.TranscriptItem.Interrupted
 import dev.parthd.android.chat.TranscriptItem.Thinking
 import dev.parthd.android.chat.TranscriptItem.ToolRun
 import dev.parthd.android.chat.TranscriptItem.UserMessage
+import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.LoadSessionResult
 import dev.parthd.protocol.SessionSettings
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -125,5 +127,37 @@ class TranscriptTest {
         )
         assertEquals("Multi Edit" to "/a.kt", header("MultiEdit", """{"file_path":"/a.kt"}"""))
         assertEquals("SomethingNew" to "", header("SomethingNew", """{"x":1}"""))
+    }
+
+    private fun user(text: String, visibility: String?) = FrameCodec.json.parseToJsonElement(
+        buildString {
+            append("""{"id":"u1","role":"user",""")
+            if (visibility != null) append(""""visibility":"$visibility",""")
+            append(""""content":[{"type":"text","text":${FrameCodec.json.encodeToString(String.serializer(), text)}}]}""")
+        },
+    ) as JsonObject
+
+    @Test
+    fun onlyAUserOnlyMarkerBecomesAGitActionRow() {
+        val marker = "<factory-git-action>\ncommit\n</factory-git-action>"
+        assertEquals(emptyList<TranscriptItem>(), transcriptOf(listOf(user(marker, "llm_only"))))
+        assertEquals(listOf(UserMessage("u1", marker)), transcriptOf(listOf(user(marker, null))))
+        val surrounded = "hello\n$marker"
+        assertEquals(listOf(UserMessage("u1", surrounded)), transcriptOf(listOf(user(surrounded, "user_only"))))
+        val view = "<factory-git-action>\nview-pull-request\n</factory-git-action>"
+        assertEquals(listOf(UserMessage("u1", view)), transcriptOf(listOf(user(view, "user_only"))))
+        assertEquals(listOf(TranscriptItem.GitActionRow("u1", GitAction.Commit)), transcriptOf(listOf(user("  $marker\n", "user_only"))))
+    }
+
+    @Test
+    fun aGitActionMarkerBecomesAGitActionRowThatSpinsWhileItsTurnRuns() {
+        val marker = FrameCodec.json.parseToJsonElement(
+            """{"id":"g1","role":"user","visibility":"user_only","content":[{"type":"text","text":"<factory-git-action>\ncommit-and-push\n</factory-git-action>"}]}""",
+        ) as JsonObject
+        val items = transcriptOf(listOf(marker))
+        assertEquals(listOf(TranscriptItem.GitActionRow("g1", GitAction.CommitAndPush)), items)
+        assertEquals(TranscriptItem.GitActionRow("g1", GitAction.CommitAndPush, running = true), markRunningGitAction(items, working = true).single())
+        val later = items + UserMessage("u2", "Thanks")
+        assertEquals(later, markRunningGitAction(later, working = true))
     }
 }
