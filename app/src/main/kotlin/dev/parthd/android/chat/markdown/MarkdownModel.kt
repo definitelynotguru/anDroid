@@ -176,25 +176,26 @@ internal fun fenceDisplayMath(text: String): String {
             trimmed.startsWith("\\[") -> "\\[" to "\\]"
             else -> null to null
         }
-        if (open == null || close == null) {
+        val rest = open?.let { trimmed.removePrefix(it).trimEnd() }.orEmpty()
+        val oneLine = close != null && rest.length > close.length && rest.endsWith(close) && rest.removeSuffix(close).isNotBlank()
+        // Only a bare delimiter line opens a block; "$$5 off" or indented code stays text.
+        val opens = close != null && !line.startsWith("    ") && !line.startsWith("\t") && (rest.isEmpty() || oneLine)
+        if (!opens) {
             out.append(line).append('\n')
             index++
             continue
         }
         val body = StringBuilder()
-        val rest = trimmed.removePrefix(open)
         var closed = false
-        if (rest.trimEnd().endsWith(close) && rest.trimEnd().length >= close.length) {
-            body.append(rest.trimEnd().removeSuffix(close))
+        index++
+        if (oneLine) {
+            body.append(rest.removeSuffix(close!!).trim())
             closed = true
-            index++
         } else {
-            if (rest.isNotBlank()) body.append(rest).append('\n')
-            index++
             while (index < lines.size) {
                 val inner = lines[index].trimEnd()
                 index++
-                if (inner.endsWith(close)) {
+                if (inner.endsWith(close!!)) {
                     body.append(inner.removeSuffix(close))
                     closed = true
                     break

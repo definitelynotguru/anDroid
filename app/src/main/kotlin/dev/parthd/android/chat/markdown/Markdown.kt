@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,8 +53,29 @@ fun Markdown(text: String, style: TextStyle, modifier: Modifier = Modifier) {
     MarkdownBlocks(blocks, style, modifier)
 }
 
+/**
+ * A key that follows a block when blocks are inserted above it, so a code block's "Show more" or a
+ * diagram's state stays with its own source. Code and diagrams are told apart by their first line,
+ * which no longer changes once a streaming fence has moved past it.
+ */
+internal fun blockKeys(blocks: List<MdBlock>): List<String> {
+    val seen = mutableMapOf<String, Int>()
+    return blocks.mapIndexed { index, block ->
+        val base = when (block) {
+            is MdBlock.Code -> "code:${block.language}:${block.text.substringBefore('\n')}"
+            is MdBlock.Mermaid -> "mermaid:${block.source.substringBefore('\n')}"
+            is MdBlock.Math -> "math:${block.tex}"
+            else -> return@mapIndexed "block:$index"
+        }
+        val count = seen.getOrDefault(base, 0)
+        seen[base] = count + 1
+        "$base#$count"
+    }
+}
+
 @Composable
 fun MarkdownBlocks(blocks: List<MdBlock>, style: TextStyle, modifier: Modifier = Modifier) {
+    val keys = remember(blocks) { blockKeys(blocks) }
     Column(modifier) {
         blocks.forEachIndexed { index, block ->
             if (index > 0) {
@@ -64,7 +86,7 @@ fun MarkdownBlocks(blocks: List<MdBlock>, style: TextStyle, modifier: Modifier =
                 }
                 Box(Modifier.height(gap))
             }
-            Block(block, style)
+            key(keys[index]) { Block(block, style) }
         }
     }
 }

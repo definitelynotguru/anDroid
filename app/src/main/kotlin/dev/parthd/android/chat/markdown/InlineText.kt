@@ -21,9 +21,18 @@ internal const val MATH_ID = "math:"
 
 class MathText(val text: AnnotatedString, val math: List<String>)
 
+/** Model and user text can hold any URL; only web links become tappable. */
+internal fun isWebLink(url: String): Boolean {
+    val scheme = url.substringBefore(':', "").lowercase()
+    return (scheme == "http" || scheme == "https") && url.length > scheme.length + 3
+}
+
 fun inlineText(inlines: List<MdInline>, styles: InlineStyles): MathText {
     val math = mutableListOf<String>()
     val text = buildAnnotatedString {
+        fun link(url: String, content: () -> Unit) {
+            if (isWebLink(url)) withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = styles.link)))) { content() } else content()
+        }
         fun walk(nodes: List<MdInline>) {
             for (node in nodes) {
                 when (node) {
@@ -33,12 +42,8 @@ fun inlineText(inlines: List<MdInline>, styles: InlineStyles): MathText {
                     // Desktop draws strong at 800; Geist Bold is the nearest shipped weight.
                     is MdInline.Strong -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { walk(node.children) }
                     is MdInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { walk(node.children) }
-                    is MdInline.Link -> withLink(LinkAnnotation.Url(node.url, TextLinkStyles(SpanStyle(color = styles.link)))) {
-                        walk(node.children.ifEmpty { listOf(MdInline.Text(node.url)) })
-                    }
-                    is MdInline.Image -> withLink(LinkAnnotation.Url(node.url, TextLinkStyles(SpanStyle(color = styles.link)))) {
-                        append(node.alt.ifBlank { node.url })
-                    }
+                    is MdInline.Link -> link(node.url) { walk(node.children.ifEmpty { listOf(MdInline.Text(node.url)) }) }
+                    is MdInline.Image -> link(node.url) { append(node.alt.ifBlank { node.url }) }
                     is MdInline.Math -> {
                         appendInlineContent(MATH_ID + math.size, node.tex)
                         math += node.tex

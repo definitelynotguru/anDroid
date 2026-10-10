@@ -25,11 +25,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -114,7 +116,9 @@ private fun diagramView(context: Context, bridge: DiagramBridge, zoomable: Boole
 fun MermaidBlock(source: String, closed: Boolean) {
     val colors = FactoryTheme.colors
     val theme = mermaidTheme(colors)
-    val cacheKey = "${colors.isDark}\n$source"
+    val width = LocalWindowInfo.current.containerSize.width
+    // The diagram's height depends on the width it was laid out at, so rotation renders it again.
+    val cacheKey = "${colors.isDark}\n$width\n$source"
     var height by remember(cacheKey) { mutableStateOf(renderedHeights[cacheKey]) }
     var failed by remember(cacheKey) { mutableStateOf(false) }
     var zoomed by remember { mutableStateOf(false) }
@@ -129,20 +133,22 @@ fun MermaidBlock(source: String, closed: Boolean) {
             .border(1.dp, colors.borderOuter, shape)
             .padding(8.dp),
     ) {
-        AndroidView(
-            factory = { context ->
-                val bridge = DiagramBridge(
-                    source,
-                    theme,
-                    zoomable = false,
-                    onRendered = { renderedHeights[cacheKey] = it; height = it },
-                    onFailed = { failed = true },
-                )
-                diagramView(context, bridge, zoomable = false)
-            },
-            onRelease = { it.destroy() },
-            modifier = Modifier.fillMaxWidth().height((height ?: 120).dp),
-        )
+        key(cacheKey) {
+            AndroidView(
+                factory = { context ->
+                    val bridge = DiagramBridge(
+                        source,
+                        theme,
+                        zoomable = false,
+                        onRendered = { renderedHeights[cacheKey] = it; height = it },
+                        onFailed = { failed = true },
+                    )
+                    diagramView(context, bridge, zoomable = false)
+                },
+                onRelease = { it.destroy() },
+                modifier = Modifier.fillMaxWidth().height((height ?: 120).dp),
+            )
+        }
         // The WebView would eat the tap, so a transparent layer on top takes it.
         Box(
             Modifier.matchParentSize().clickable(role = Role.Button, onClickLabel = stringResource(R.string.chat_mermaid_open)) { zoomed = true },

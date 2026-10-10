@@ -106,4 +106,72 @@ class MarkdownModelTest {
         assertEquals(colors.accentFill, keyword.item.color)
         assertEquals(0, highlight("plain", "", colors).spanStyles.size)
     }
+
+    @Test
+    fun dollarGuardsKeepTyposAndPricesAsText() {
+        assertEquals(listOf(MdBlock.Paragraph(listOf(text("a $ $ b")))), parseMarkdown("a \$ \$ b"))
+        assertEquals(listOf(MdBlock.Paragraph(listOf(text("\$x \$ y")))), parseMarkdown("\$x \$ y"))
+        assertEquals(listOf(MdBlock.Paragraph(listOf(text("\$x\$5")))), parseMarkdown("\$x\$5"))
+        assertEquals(listOf(MdBlock.Paragraph(listOf(MdInline.Math("e^x")))), parseMarkdown("\$e^x\$"))
+    }
+
+    @Test
+    fun unclosedDisplayMathStreamsAsMath() {
+        assertEquals(listOf(MdBlock.Math("\\sum_{i=1}^n i")), parseMarkdown("$$\n\\sum_{i=1}^n i"))
+    }
+
+    @Test
+    fun onlyABareDelimiterLineOpensDisplayMath() {
+        assertEquals(
+            listOf(MdBlock.Paragraph(listOf(text("$$5 off"), text(" "), text("hello")))).flatten(),
+            parseMarkdown("$$5 off\nhello").flatten(),
+        )
+        assertEquals(listOf(MdBlock.Math("x^2")), parseMarkdown("$$ x^2 $$"))
+        assertEquals(listOf(MdBlock.Code("", "$$\nnot math")), parseMarkdown("    $$\n    not math"))
+    }
+
+    /** Paragraph text without caring how commonmark split it into nodes. */
+    private fun List<MdBlock>.flatten(): List<String> = map { block ->
+        if (block is MdBlock.Paragraph) {
+            block.inlines.joinToString("") { (it as? MdInline.Text)?.text ?: if (it == MdInline.SoftBreak) " " else "?" }
+        } else {
+            block.toString()
+        }
+    }
+
+    @Test
+    fun highlightSkipsHugeBlocksAndUnknownLanguages() {
+        val colors = dev.parthd.android.ui.theme.DarkFactoryColors
+        val huge = "val x = 1\n".repeat(2_001)
+        assertEquals(0, highlight(huge, "kotlin", colors).spanStyles.size)
+        assertEquals("val x", highlight("val x", "notalang", colors).text)
+    }
+
+    @Test
+    fun emptyLinksShowTheirUrlAndOnlyWebLinksAreTappable() {
+        val styles = InlineStyles(androidx.compose.ui.text.SpanStyle(), androidx.compose.ui.graphics.Color.Blue)
+        fun render(markdown: String) = inlineText((parseMarkdown(markdown).single() as MdBlock.Paragraph).inlines, styles).text
+
+        val empty = render("[](https://factory.ai)")
+        assertEquals("https://factory.ai", empty.text)
+        assertEquals(1, empty.getLinkAnnotations(0, empty.length).size)
+
+        val image = render("![](https://x.dev/y.png)")
+        assertEquals("https://x.dev/y.png", image.text)
+        assertEquals(1, image.getLinkAnnotations(0, image.length).size)
+
+        val script = render("[tap](javascript:alert(1))")
+        assertEquals("tap", script.text)
+        assertEquals(0, script.getLinkAnnotations(0, script.length).size)
+        assertEquals(0, render("[hosts](file:///etc/hosts)").let { it.getLinkAnnotations(0, it.length).size })
+    }
+
+    @Test
+    fun blockKeysFollowCodeWhenBlocksAreInsertedAbove() {
+        val code = MdBlock.Code("kotlin", "val x = 1\nval y = 2")
+        val before = blockKeys(listOf(MdBlock.Paragraph(listOf(text("a"))), code))
+        val after = blockKeys(listOf(MdBlock.Paragraph(listOf(text("new"))), MdBlock.Paragraph(listOf(text("a"))), code))
+        assertEquals(before.last(), after.last())
+        assertEquals(2, blockKeys(listOf(code, code)).toSet().size)
+    }
 }
