@@ -281,19 +281,43 @@ class MissionsTest {
     }
 
     @Test
-    fun elapsedPrefersTheListedTimeThenSpansTheLog() {
+    fun theLogsRunsWinOverTheListedTime() {
         val log = listOf(
             MissionProgressEntry.MissionAccepted("2025-06-01T10:00:00Z", "x"),
             MissionProgressEntry.MissionRunStarted("2025-06-01T10:30:00.000+00:00"),
         )
         val now = 1_748_775_600_000 + 3_600_000
-        assertEquals(42L, elapsedMs(42, MissionSnapshot(MissionState.Running, progressLog = log), now))
-        assertEquals(30 * 60_000L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = log), now))
-        assertEquals(now - 1_748_772_000_000, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), now))
+        assertEquals(90 * 60_000L, elapsedMs(42, MissionSnapshot(MissionState.Running, progressLog = log), now))
+        assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = log), now))
         assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Running), now))
-        assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = listOf(MissionProgressEntry.MissionAccepted("not a time", "x"))), now))
+        assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = listOf(MissionProgressEntry.MissionRunStarted("not a time"))), now))
         assertEquals("2h 5m", formatElapsed(125 * 60_000L))
         assertEquals("45s", formatElapsed(45_000))
+    }
+
+    @Test
+    fun activeTimeSumsTheRunsInTheLogAndLeavesOutPausesAndPlanning() {
+        // Planned and paused months ago, then resumed half an hour ago: once read as 3147h 36m.
+        val now = 1_781_185_000_000
+        val accepted = now - 3147 * 3_600_000L - 36 * 60_000L
+        fun iso(ms: Long) = java.time.Instant.ofEpochMilli(ms).toString()
+        val log = listOf(
+            MissionProgressEntry.MissionAccepted(iso(accepted), "Lunex VM"),
+            MissionProgressEntry.MissionRunStarted(iso(accepted + 60_000)),
+            MissionProgressEntry.MissionPaused(iso(accepted + 6 * 60_000)),
+            MissionProgressEntry.MissionResumed(iso(now - 30 * 60_000)),
+        )
+        assertEquals(35 * 60_000L, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), now))
+        assertEquals(35 * 60_000L, elapsedMs(9_999_999, MissionSnapshot(MissionState.Running, progressLog = log), now))
+        // Not running, a run left open ends at the last entry.
+        val unclosed = listOf(log[1], MissionProgressEntry.MissionAccepted(iso(accepted + 11 * 60_000), "x"))
+        assertEquals(10 * 60_000L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = unclosed), now))
+        // No run in the log yet: the daemon's time, else unknown.
+        val planned = MissionSnapshot(MissionState.Planning, progressLog = log.take(1))
+        assertEquals(null, elapsedMs(null, planned, now))
+        assertEquals(42L, elapsedMs(42, planned, now))
+        assertEquals("—", activeTime(null))
+        assertEquals("35m", activeTime(35 * 60_000L))
     }
 
     @Test
@@ -318,7 +342,7 @@ class MissionsTest {
         assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), 1_748_773_800_000 - 60_000))
         assertEquals(60_000L, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), 1_748_773_800_000 + 60_000))
         val unreadableEnd = listOf(MissionProgressEntry.MissionAccepted("2025-06-01T10:00:00Z", "x"), MissionProgressEntry.MissionResumed("garbled"))
-        assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = unreadableEnd), 1_748_772_000_000 + 60_000))
+        assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = unreadableEnd), 1_748_772_000_000 + 60_000))
     }
 
     @Test

@@ -163,7 +163,7 @@ fun MissionContent(
                 if (resuming) ResumingChip() else StateChip(missionState)
                 Spacer(Modifier.weight(1f))
                 val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
-                elapsed?.let { BasicText(formatElapsed(it), style = FactoryTheme.type.mono.copy(color = colors.textSecondary)) }
+                BasicText(stringResource(R.string.mission_active_time, activeTime(elapsed)), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FeatureProgress(completed, total, Modifier.weight(1f))

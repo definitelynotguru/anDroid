@@ -133,19 +133,48 @@ internal fun epochMillis(iso: String): Long? = runCatching { Instant.parse(iso) 
 
 private fun epochSeconds(iso: String): Long? = epochMillis(iso)?.div(1000)
 
+private val RUN_STATES = setOf(MissionState.Initializing, MissionState.Running, MissionState.OrchestratorTurn)
+
 /**
- * The daemon's active time when the list reported it, counting on from [listedAtMs] while the
- * orchestrator drives the run. Else from the first log entry to the last one once completed, or to
- * [nowMs] while the run goes on.
+ * Desktop's active time: every run in the log, from a run start or resume to the next pause. A run
+ * still open counts to [nowMs] while the mission runs, else to the last entry. Null before any run.
+ */
+internal fun loggedActiveMs(mission: MissionSnapshot, nowMs: Long): Long? {
+    var total = 0L
+    var open: Long? = null
+    var last: Long? = null
+    var ran = false
+    for (entry in mission.progressLog) {
+        val at = epochMillis(entry.timestamp) ?: continue
+        last = at
+        when (entry) {
+            is MissionProgressEntry.MissionRunStarted, is MissionProgressEntry.MissionResumed -> {
+                ran = true
+                if (open == null) open = at
+            }
+            is MissionProgressEntry.MissionPaused -> {
+                open?.let { total += (at - it).coerceAtLeast(0) }
+                open = null
+            }
+            else -> {}
+        }
+    }
+    open?.let { started -> (if (mission.state in RUN_STATES) nowMs else last)?.let { total += (it - started).coerceAtLeast(0) } }
+    return if (ran) total.coerceAtLeast(0) else null
+}
+
+/**
+ * The log's active time, as desktop prefers it. Else the daemon's [listed] time, counting on from
+ * [listedAtMs] while the orchestrator drives the run. Null when neither is known.
  */
 fun elapsedMs(listed: Long?, mission: MissionSnapshot, nowMs: Long, listedAtMs: Long? = null): Long? {
-    if (listed != null) {
-        return if (listedAtMs != null && canPause(mission.state)) listed + (nowMs - listedAtMs).coerceAtLeast(0) else listed
-    }
-    val start = mission.progressLog.firstNotNullOfOrNull { epochMillis(it.timestamp) } ?: return null
-    val end = if (mission.state == MissionState.Completed) mission.progressLog.asReversed().firstNotNullOfOrNull { epochMillis(it.timestamp) } ?: nowMs else nowMs
-    return (end - start).coerceAtLeast(0)
+    loggedActiveMs(mission, nowMs)?.let { return it }
+    if (listed == null) return null
+    return if (listedAtMs != null && canPause(mission.state)) listed + (nowMs - listedAtMs).coerceAtLeast(0) else listed
 }
+
+/** Desktop shows a dash while the active time is unknown. */
+fun activeTime(ms: Long?): String = ms?.let(::formatElapsed) ?: "—"
 
 fun formatElapsed(ms: Long): String {
     val minutes = ms / 60_000

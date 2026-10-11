@@ -107,6 +107,14 @@ class MissionScreensTest {
     }
 
     @Test
+    fun theHeaderShowsTheActiveTimeOrADashWhenItIsUnknown() {
+        showMission()
+        compose.onNodeWithText("Active time: —").assertIsDisplayed()
+        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, elapsedMs = 35 * 60_000L)
+        compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+    }
+
+    @Test
     fun theLiveStateWinsOverTheListedOne() {
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
         showMission()
