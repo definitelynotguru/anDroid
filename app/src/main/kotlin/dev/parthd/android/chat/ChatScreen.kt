@@ -66,7 +66,13 @@ private val ColumnWidth = 768.dp
 
 /** [embedded] leaves out the top bar and the tabs, for a screen that brings its own. */
 @Composable
-fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () -> Unit, embedded: Boolean = false) {
+fun ChatScreen(
+    controller: ChatController,
+    fallbackTitle: String?,
+    onBack: () -> Unit,
+    embedded: Boolean = false,
+    onStartMission: (() -> Unit)? = null,
+) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
     val status by controller.status.collectAsStateWithLifecycle()
@@ -191,6 +197,12 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
                     onMode = {
                         controller.setInteractionMode(it)
                         picker = null
+                    },
+                    onStartMission = onStartMission?.let { start ->
+                        {
+                            picker = null
+                            start()
+                        }
                     },
                 )
             }

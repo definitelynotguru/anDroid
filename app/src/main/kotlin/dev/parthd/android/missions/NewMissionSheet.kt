@@ -47,14 +47,16 @@ fun NewMissionSheet(
     onProceed: () -> Unit,
     onBackToForm: () -> Unit,
     onDismiss: () -> Unit,
+    initialMachineId: String? = null,
+    initialFolder: String? = null,
 ) {
     val colors = FactoryTheme.colors
-    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    var picked by rememberSaveable { mutableStateOf(initialMachineId) }
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()
     val suggestions = machine?.let(folders).orEmpty()
     val name = rememberTextFieldState()
     val goal = rememberTextFieldState()
-    val folder = rememberTextFieldState()
+    val folder = rememberTextFieldState(initialFolder.orEmpty())
     LaunchedEffect(machine?.machine?.id) {
         if (folder.text.isBlank()) suggestions.firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
     }

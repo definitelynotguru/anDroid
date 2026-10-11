@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
+import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
@@ -324,13 +325,13 @@ private fun Bars(active: Int, total: Int) {
 }
 
 @Composable
-private fun TextChip(text: String, description: String = text, filled: Boolean = false, leading: @Composable (() -> Unit)? = null, onClick: () -> Unit) {
+private fun TextChip(text: String, description: String = text, filled: Boolean = false, leading: @Composable (() -> Unit)? = null, onClick: (() -> Unit)?) {
     val colors = FactoryTheme.colors
     Row(
         Modifier
             .heightIn(min = 40.dp)
             .chipFrame(if (filled) colors.textPrimary else colors.borderInner, if (filled) colors.textPrimary else null, 26.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .semantics { contentDescription = description }
             .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -405,6 +406,10 @@ internal fun SettingsChips(
                 contentAlignment = Alignment.Center,
             ) { Bars(autonomyBars(level), 3) }
         }
+    }
+    if (isMission(settings)) {
+        TextChip(stringResource(R.string.mode_mission), filled = true, onClick = null)
+        return
     }
     val spec = isSpec(settings)
     TextChip(stringResource(if (spec) R.string.mode_spec else R.string.mode_normal), filled = spec) { onOpen(ComposerPicker.Mode) }
@@ -487,6 +492,7 @@ internal fun ColumnScope.PickerContent(
     onModel: (ModelInfo) -> Unit,
     onAutonomy: (String) -> Unit,
     onMode: (String) -> Unit,
+    onStartMission: (() -> Unit)? = null,
 ) {
     when (picker) {
         ComposerPicker.Model -> ModelPicker(models, settings?.modelId, onModel)
@@ -501,10 +507,12 @@ internal fun ColumnScope.PickerContent(
             listOf(
                 Choice(MODE_NORMAL, stringResource(R.string.mode_normal), stringResource(R.string.mode_normal_body)),
                 Choice(MODE_SPEC, stringResource(R.string.mode_spec), stringResource(R.string.mode_spec_body)),
+            ) + listOfNotNull(
+                // Desktop switches the open session into Mission mode in place; here it starts a new mission instead.
+                onStartMission?.let { Choice(MODE_MISSION, stringResource(R.string.mode_start_mission), stringResource(R.string.mode_mission_body)) },
             ),
             if (isSpec(settings)) MODE_SPEC else MODE_NORMAL,
-            onMode,
-        )
+        ) { mode -> if (mode == MODE_MISSION) onStartMission?.invoke() else onMode(mode) }
         ComposerPicker.Skills -> SkillList(skills)
         ComposerPicker.Mcp -> McpList(mcpServers)
     }

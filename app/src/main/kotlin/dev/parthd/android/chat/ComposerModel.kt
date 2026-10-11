@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
@@ -156,6 +157,9 @@ internal fun restoredDraft(current: String, unsent: String): String =
     if (current.isBlank()) unsent else "$unsent\n\n$current"
 
 internal fun isSpec(settings: SessionSettings?) = settings?.interactionMode == MODE_SPEC
+
+/** A mission orchestrator stays in Mission mode, as desktop locks it there. */
+internal fun isMission(settings: SessionSettings?) = settings?.interactionMode == MODE_MISSION
 
 /** Keeps the reasoning effort when [model] supports it, else takes the model's default. */
 internal fun modelChange(settings: SessionSettings, model: ModelInfo): String? {

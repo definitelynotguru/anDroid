@@ -46,4 +46,7 @@
         <item quantity="one">%d other mission is running on this computer</item>
         <item quantity="other">%d other missions are running on this computer</item>
     </plurals>
+    <string name="mode_mission">Mission Mode</string>
+    <string name="mode_start_mission">Start a mission</string>
+    <string name="mode_mission_body">Plan and ship long-horizon projects with Droids working in parallel.</string>
 </resources>

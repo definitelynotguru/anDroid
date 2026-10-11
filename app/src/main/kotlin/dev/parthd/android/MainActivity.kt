@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -80,6 +81,8 @@ class MainActivity : ComponentActivity() {
                     // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
                     var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     var newMission by rememberSaveable { mutableStateOf(false) }
+                    // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
+                    var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
                     val missions by app.missions.state.collectAsStateWithLifecycle()
                     val missionApprovals by app.missions.pendingApprovals.collectAsStateWithLifecycle()
                     val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
@@ -87,6 +90,13 @@ class MainActivity : ComponentActivity() {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
                             newMission = false
+                            val from = missionFrom
+                            val session = openSession
+                            if (from != null && session != null && session.machineId == from.machineId && session.sessionId == from.sessionId) {
+                                app.chats.close(session.machineId, session.sessionId)
+                                openSession = null
+                            }
+                            missionFrom = null
                             missionsOpen = true
                             openMission = OpenSession(it.machineId, it.sessionId, "")
                         }
@@ -102,6 +112,24 @@ class MainActivity : ComponentActivity() {
                             openSession = OpenSession(it.machineId, it.sessionId, "")
                         }
                     }
+                    val newMissionSheet: @Composable (String?, String?) -> Unit = { machineId, folder ->
+                        val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
+                        NewMissionSheet(
+                            visible = newMission,
+                            machines = machines.filter { it.status == MachineStatus.Online },
+                            folders = { ui -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() },
+                            state = creatingMission,
+                            onStart = app.newMission::start,
+                            onProceed = app.newMission::proceed,
+                            onBackToForm = app.newMission::acknowledge,
+                            onDismiss = {
+                                if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
+                                newMission = false
+                            },
+                            initialMachineId = machineId,
+                            initialFolder = folder,
+                        )
+                    }
                     val mission = openMission
                     if (current != null) {
                         val close = {
@@ -113,11 +141,23 @@ class MainActivity : ComponentActivity() {
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                             ?.title
                         key(current.machineId, current.sessionId) {
-                            ChatScreen(
-                                controller = app.chats.open(current.machineId, current.sessionId),
-                                fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
-                                onBack = close,
-                            )
+                            val controller = app.chats.open(current.machineId, current.sessionId)
+                            Box {
+                                ChatScreen(
+                                    controller = controller,
+                                    fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
+                                    onBack = close,
+                                    onStartMission = {
+                                        if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                        missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
+                                        newMission = true
+                                    },
+                                )
+                                val from = missionFrom
+                                if (from != null && from.sessionId == current.sessionId) {
+                                    newMissionSheet(from.machineId, from.cwd)
+                                }
+                            }
                         }
                     } else if (mission != null) {
                         val close = {
@@ -153,20 +193,7 @@ class MainActivity : ComponentActivity() {
                                 canStart = online.isNotEmpty(),
                                 onRefresh = app.missions::refresh,
                             )
-                            val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
-                            NewMissionSheet(
-                                visible = newMission,
-                                machines = online,
-                                folders = { ui -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() },
-                                state = creatingMission,
-                                onStart = app.newMission::start,
-                                onProceed = app.newMission::proceed,
-                                onBackToForm = app.newMission::acknowledge,
-                                onDismiss = {
-                                    if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
-                                    newMission = false
-                                },
-                            )
+                            newMissionSheet(null, null)
                         }
                     } else saved.SaveableStateProvider("home") {
                         Box {
@@ -278,6 +305,16 @@ class MainActivity : ComponentActivity() {
 }
 
 /** The session on screen. Saved across rotation and process death as three strings. */
+/** The session "Start a mission" was picked in, whose machine and folder the New Mission sheet starts with. */
+private data class MissionOrigin(val machineId: String, val sessionId: String, val cwd: String?) {
+    companion object {
+        val Saver = Saver<MissionOrigin?, ArrayList<String?>>(
+            save = { it?.let { origin -> arrayListOf(origin.machineId, origin.sessionId, origin.cwd) } },
+            restore = { MissionOrigin(it[0]!!, it[1]!!, it[2]) },
+        )
+    }
+}
+
 private data class OpenSession(val machineId: String, val sessionId: String, val title: String) {
     companion object {
         val Saver = Saver<OpenSession?, ArrayList<String>>(
