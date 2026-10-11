@@ -2,9 +2,12 @@ package dev.parthd.android
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -133,7 +136,7 @@ class MainActivity : ComponentActivity() {
                                     exportOpenUnhandled = false
                                     exporter.dismiss()
                                 },
-                                onShareDiagnostics = { openInCustomTab(ExportIntents.diagnosticsIssueUrl(app.facts)) },
+                                onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
                                 onLogOut = app.auth::signOut,
                                 sessions = sessions,
                                 onSession = { openSession = OpenSession(it.machineId, it.id, it.title) },
@@ -184,6 +187,12 @@ class MainActivity : ComponentActivity() {
     private fun needsStoragePermission(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+
+    private fun shareDiagnostics(url: String) {
+        if (openInCustomTab(url)) return
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(getString(R.string.share_diagnostics), url))
+        Toast.makeText(this, R.string.share_diagnostics_no_browser, Toast.LENGTH_LONG).show()
+    }
 
     private fun openInCustomTab(url: String): Boolean = try {
         CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, url.toUri())

@@ -127,6 +127,7 @@
     <string name="export_no_handler">Saved to Download/anDroid/%1$s. Open it in your Files app.</string>
     <string name="export_dismiss">Dismiss</string>
     <string name="share_diagnostics">Share diagnostics</string>
+    <string name="share_diagnostics_no_browser">No browser found. The issue link was copied.</string>
 
     <string name="machine_kind_byom">Local</string>
     <string name="machine_kind_managed">Droid Computer</string>
