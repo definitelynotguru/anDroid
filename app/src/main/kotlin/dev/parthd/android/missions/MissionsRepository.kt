@@ -41,6 +41,7 @@ sealed interface MissionsState {
 /**
  * Mission orchestrators on every Ready machine in [connections], from `list_available_sessions`
  * with mission metadata, plus each machine's opened sessions for the workers' pending approvals.
+ * Machines are asked only between [show] and its matching hide.
  * [scope] must run on a single thread: [watches] is confined to it.
  */
 class MissionsRepository(
@@ -58,6 +59,7 @@ class MissionsRepository(
     private val watches = mutableMapOf<String, Watch>()
     private val names = machineNames.stateIn(scope, SharingStarted.Eagerly, emptyMap())
     private val refreshRequests = MutableStateFlow(0)
+    private val shown = MutableStateFlow(0)
 
     val state: StateFlow<MissionsState> = combine(connections, lists, names) { ready, known, names ->
         val answered = ready.keys.filter { known[it]?.missions != null }
@@ -99,17 +101,25 @@ class MissionsRepository(
     /** Asks every Ready machine now, instead of at its next tick. */
     fun refresh() = refreshRequests.update { it + 1 }
 
+    /** Polls only while some caller is shown, asking at once. Call the result when it is hidden again. */
+    fun show(): () -> Unit {
+        shown.update { it + 1 }
+        refresh()
+        return { shown.update { it - 1 } }
+    }
+
     private suspend fun follow(id: String, connection: DaemonConnection) {
-        var seenRequest = refreshRequests.value
         while (true) {
+            shown.first { it > 0 }
+            // A refresh from before this poll is answered by it, so it must not wake the wait below.
+            val seenRequest = refreshRequests.value
             val missions = attempt(id, "missions") { listMissions(connection) }
             val opened = attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }
             lists.update { known ->
                 val last = known[id]
                 known + (id to Lists(missions ?: last?.missions, opened ?: last?.opened.orEmpty()))
             }
-            val request = withTimeoutOrNull(interval) { refreshRequests.first { it != seenRequest } }
-            if (request != null) seenRequest = request
+            withTimeoutOrNull(interval) { refreshRequests.first { it != seenRequest } }
         }
     }
 

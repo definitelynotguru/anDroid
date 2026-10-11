@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.chat.ChatScreen
@@ -166,7 +167,10 @@ class MainActivity : ComponentActivity() {
                         }
                         BackHandler(onBack = close)
                         val listed = (missions as? MissionsState.Loaded)?.missions?.firstOrNull { it.machineId == mission.machineId && it.sessionId == mission.sessionId }
-                        LaunchedEffect(mission) { app.missions.refresh() }
+                        LifecycleStartEffect(mission) {
+                            val hide = app.missions.show()
+                            onStopOrDispose { hide() }
+                        }
                         key(mission.machineId, mission.sessionId) {
                             MissionScreen(
                                 controller = app.chats.open(mission.machineId, mission.sessionId),
@@ -179,7 +183,10 @@ class MainActivity : ComponentActivity() {
                         }
                     } else if (missionsOpen) saved.SaveableStateProvider("missions") {
                         BackHandler { missionsOpen = false }
-                        LaunchedEffect(Unit) { app.missions.refresh() }
+                        LifecycleStartEffect(Unit) {
+                            val hide = app.missions.show()
+                            onStopOrDispose { hide() }
+                        }
                         val online = machines.filter { it.status == MachineStatus.Online }
                         Box {
                             MissionsScreen(
@@ -304,7 +311,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** The session on screen. Saved across rotation and process death as three strings. */
 /** The session "Start a mission" was picked in, whose machine and folder the New Mission sheet starts with. */
 private data class MissionOrigin(val machineId: String, val sessionId: String, val cwd: String?) {
     companion object {
@@ -315,6 +321,7 @@ private data class MissionOrigin(val machineId: String, val sessionId: String, v
     }
 }
 
+/** The session on screen. Saved across rotation and process death as three strings. */
 private data class OpenSession(val machineId: String, val sessionId: String, val title: String) {
     companion object {
         val Saver = Saver<OpenSession?, ArrayList<String>>(

@@ -36,6 +36,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /** Answers each request by method name and params, or with an error for null. */
@@ -119,6 +120,7 @@ class MissionsRepositoryTest {
         }
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(mapOf("box" to "Workstation")))
+        repo.show()
 
         val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
         val params = daemon.calls.first { it.first == "daemon.list_available_sessions" }.second
@@ -151,12 +153,37 @@ class MissionsRepositoryTest {
         }
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()))
+        repo.show()
 
         val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
         assertEquals(listOf("o1", "o2"), rows.map { it.sessionId })
         val pages = daemon.calls.filter { it.first == "daemon.list_available_sessions" }.take(2).map { it.second }
         assertEquals(listOf(null, "1700000900"), pages.map { it["endBefore"]?.jsonPrimitive?.content })
         assertEquals(true, pages[1].getValue("filter").jsonObject.getValue("missionSessions").jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun nothingIsAskedWhileNoMissionsScreenIsShown() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> missions
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 100.milliseconds)
+        delay(400)
+        assertEquals(emptyList<String>(), daemon.calls.map { it.first })
+
+        val hide = repo.show()
+        repo.state.await { it is MissionsState.Loaded }
+        hide()
+        delay(200)
+        val asked = daemon.calls.size
+        repo.refresh()
+        delay(400)
+        assertEquals(asked, daemon.calls.size)
     }
 
     @Test
@@ -171,6 +198,7 @@ class MissionsRepositoryTest {
         }
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
         repo.state.await { it is MissionsState.Loaded }
 
         repo.refresh()
