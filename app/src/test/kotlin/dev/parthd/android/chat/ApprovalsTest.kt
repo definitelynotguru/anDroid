@@ -52,9 +52,15 @@ class ApprovalsTest {
                 PermissionOption(" ", "proceed_always"),
                 PermissionOption("", "proceed_auto_run_medium"),
                 PermissionOption("", "cancel"),
+                PermissionOption("", "_"),
+                PermissionOption("", " "),
+                PermissionOption("", ""),
             ),
         )
-        assertEquals(listOf("Yes, allow", "Proceed always", "Proceed auto run medium", "Cancel"), answerableOptions(request).map { it.label })
+        val options = answerableOptions(request)
+        assertEquals(listOf("Yes, allow", "Proceed always", "Proceed auto run medium", "Cancel", "_"), options.map { it.label })
+        assertEquals(listOf("proceed_once", "proceed_always", "proceed_auto_run_medium", "cancel", "_"), options.map { it.value })
+        assertEquals(listOf("cancel"), answerableOptions(request.copy(options = listOf(PermissionOption("", "")))).map { it.value })
     }
 
     @Test

@@ -90,12 +90,18 @@ private val RISK_LEVELS = setOf("low", "medium", "high")
 /** Tools whose row shows a path rather than a command, as on desktop. */
 private val FILE_TOOLS = setOf("Create", "Edit", "MultiEdit", "Read", "ApplyPatch")
 
-/** A blank label would leave its row empty, so it is named from its value instead, as in "Proceed always". */
+/**
+ * A blank label would leave its row empty, so it is named from its value instead, as in "Proceed always".
+ * An option with a blank value cannot be sent back as an answer, so it is left out.
+ */
 internal fun answerableOptions(request: PermissionRequest): List<PermissionOption> =
     request.options
-        .filter { it.value != PROCEED_EDIT }
+        .filter { it.value != PROCEED_EDIT && it.value.isNotBlank() }
         .ifEmpty { listOf(PermissionOption("Cancel", CANCEL)) }
-        .map { if (it.label.isBlank()) it.copy(label = it.value.replace('_', ' ').replaceFirstChar(Char::uppercaseChar)) else it }
+        .map { if (it.label.isBlank()) it.copy(label = labelFromValue(it.value)) else it }
+
+private fun labelFromValue(value: String): String =
+    value.replace('_', ' ').trim().replaceFirstChar(Char::uppercaseChar).ifEmpty { value }
 
 private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
