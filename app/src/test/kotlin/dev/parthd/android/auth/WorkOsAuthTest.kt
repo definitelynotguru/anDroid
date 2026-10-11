@@ -159,15 +159,40 @@ class WorkOsAuthTest {
     }
 
     @Test
-    fun aNetworkThatNeverReturnsFailsWithTheNetworkErrorAtTheDeadline() = runBlocking {
+    fun aNetworkThatNeverReturnsFailsWithAnExpiredWhileUnreachableMessageAtTheDeadline() = runBlocking {
         val offline = OkHttpClient.Builder().addInterceptor { throw UnknownHostException("api.workos.com") }.build()
         val auth = WorkOsAuth(offline, workOsBaseUrl = "http://unused", clock = { now }, sleep = { sleeps += it; now += it })
-        try {
-            auth.awaitApproval(authorization.copy(expiresInSeconds = 12))
-            fail("expected UnknownHostException")
-        } catch (e: UnknownHostException) {
-            assertEquals(3, sleeps.size)
-        }
+        val error = runCatching { auth.awaitApproval(authorization.copy(expiresInSeconds = 12)) }.exceptionOrNull()
+
+        assertEquals(SignInException::class, error?.let { it::class })
+        assertEquals(
+            "The sign-in code expired before Factory could be reached. Check your connection and try again.",
+            error?.message,
+        )
+        assertEquals(3, sleeps.size)
+    }
+
+    @Test
+    fun aServerErrorOnEveryPollFailsWithTheUnavailableMessageAtTheDeadline() = runBlocking {
+        repeat(3) { enqueue(500, "<html>Internal error</html>") }
+        val error = runCatching { auth.awaitApproval(authorization.copy(expiresInSeconds = 12)) }.exceptionOrNull()
+
+        assertEquals(SignInException::class, error?.let { it::class })
+        assertEquals("Factory sign-in is unavailable right now (HTTP 500).", error?.message)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun aDenialAfterServerErrorsReportsTheDenialNotTheStaleServerError() = runBlocking {
+        enqueue(500, "<html>Internal error</html>")
+        enqueue(429, """{"error":"too_many_requests"}""")
+        enqueue(400, """{"error":"access_denied"}""")
+        val error = runCatching { withTimeout(10_000) { auth.awaitApproval(authorization) } }.exceptionOrNull()
+
+        assertEquals(SignInException::class, error?.let { it::class })
+        assertEquals("Sign-in was denied in the browser.", error?.message)
+        assertEquals(listOf(5_000L, 5_000L), sleeps)
+        assertEquals(3, server.requestCount)
     }
 
     @Test
