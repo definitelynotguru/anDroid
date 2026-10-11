@@ -52,6 +52,14 @@ class MissionApprovalsTest {
     }
 
     @Test
+    fun aSpecPlanStillRendersItsMarkdown() {
+        show(missionRequest("ExitSpecMode", ConfirmationDetails("exit_spec_mode", plan = "## Spec plan\n\n- **Step one** wire the API")))
+        compose.onNodeWithText("Spec plan").assertIsDisplayed()
+        compose.onNodeWithText("Step one", substring = true).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("## Spec plan", substring = true).fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun aProposalWithoutATitleUsesDesktopsToolName() {
         show(missionRequest("ProposeMission", ConfirmationDetails("propose_mission", proposal = proposal)))
         compose.onNodeWithText("Propose Mission").assertIsDisplayed()
