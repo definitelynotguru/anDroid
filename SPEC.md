@@ -270,10 +270,11 @@ Desktop's sidebar plus right pane does not fit a phone. anDroid keeps the same p
 | **Session details** | Session details dialog | Session ID, machine, directory, daemon version, model, context usage |
 | **All sessions** | `/sessions/all` | REST-backed list across machines, with search via `daemon.search_sessions` when the machine is online and REST otherwise. Filters: Machine, Status |
 | **Settings** | `/settings` | Account and sign-out, machines and connection modes, appearance presets, notifications and sounds, session defaults (model, reasoning, autonomy) |
+| **Missions** | Mission Control | Opened from the "Missions" button beside Projects on Home. Desktop's filters All, Running (every state but Paused and Completed), Paused, Completed; rows with title, state chip, repository, machine, feature progress, and age, from `daemon.list_available_sessions` with `includeMissionMetadata` and the `missionSessions` filter. Empty copy "No missions yet" (or "No running/paused/completed missions"). New Mission takes a name, goal, machine, and folder, runs `daemon.inspect_mission_readiness` ("Repository not agent-ready", "Proceed anyway" acknowledges), then `initialize_session` in `mission` mode, private, tagged `mission-v2` as the orchestrator with a client-made id, and sends the goal. Detail: title, state chip, elapsed, "n/m features", Pause (`interrupt_session`) or Resume (desktop's "[resume the mission]"), and tabs **Chat**, **Features** (grouped by milestone), **Log**, **Workers** ("Worker #N" or "Validator #N", running or done with exit code, "Needs approval"; tap opens the worker's chat). The snapshot comes from `load_session` and follows mission events. Not in v1: mission settings, killing workers, handoffs, proposals, and Mission mode in the composer |
 
 On tablets and foldables wider than 840dp, Home becomes a 320dp left pane and the session tabs become a right pane, matching desktop. The chat column caps at 768dp.
 
-Desktop features not in anDroid v1: Mission Control, Software Factory, Automations, Customize (skills, plugins, MCP setup), Review, the in-app Browser, Side chat, the Agents tab, org and admin settings, and analytics. All of them need either screens that do not fit a phone or methods not probed.
+Desktop features not in anDroid v1: Software Factory, Automations, Customize (skills, plugins, MCP setup), Review, the in-app Browser, Side chat, the Agents tab, org and admin settings, and analytics. All of them need either screens that do not fit a phone or methods not probed.
 
 ### Chat components
 
