@@ -30,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -120,6 +121,19 @@ class ChatTranscriptTest {
         compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
         compose.onAllNodesWithContentDescription("Loading session settings").assertCountEquals(2)
         controller.close()
+    }
+
+    @Test
+    fun aFailedLoadDropsTheSettingsPlaceholders() {
+        val broker = ApprovalsBroker()
+        DaemonHarness(broker).use { daemons ->
+            val connection = runBlocking { daemons.connect(ScriptedDaemon("[]", failLoads = 1)) }
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+            runBlocking { controller.status.await { it is ChatStatus.Failed } }
+            compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+            compose.onAllNodesWithContentDescription("Loading session settings").assertCountEquals(0)
+            controller.close()
+        }
     }
 
     @Test

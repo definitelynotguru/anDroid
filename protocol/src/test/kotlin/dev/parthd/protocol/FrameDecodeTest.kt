@@ -104,6 +104,16 @@ class FrameDecodeTest {
     }
 
     @Test
+    fun aModelWithoutAVariantBadgeAndASkillWithoutContentStillDecode() {
+        val bare = FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"x","displayName":"X"}""")
+        assertEquals(null, bare.variantBadge)
+        val badged = FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"x","displayName":"X","variantBadge":"Flash"}""")
+        assertEquals("Flash", badged.variantBadge)
+        assertEquals(null, FrameCodec.json.decodeFromString(SkillInfo.serializer(), """{"name":"review"}""").content)
+        assertEquals("# Review", FrameCodec.json.decodeFromString(SkillInfo.serializer(), """{"name":"review","content":"# Review"}""").content)
+    }
+
+    @Test
     fun scriptConfirmationDecodesItsCallsAndSkipsAMalformedOne() {
         val decoded = FrameCodec.json.decodeFromString(
             PermissionRequest.serializer(),
