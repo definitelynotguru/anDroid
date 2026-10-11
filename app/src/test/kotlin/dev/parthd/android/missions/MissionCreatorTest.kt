@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
@@ -20,6 +21,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 
 class MissionCreatorTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -179,6 +181,22 @@ class MissionCreatorTest {
         creator.start(draft.copy(cwd = "/work/other"))
         assertEquals(NewMissionState.Created("box", "mission-2"), creator.state.await { it is NewMissionState.Created })
         assertEquals(2, daemon.methods().count { it == "daemon.initialize_session" })
+    }
+
+    @Test
+    fun aSecondStartWhileStartingIsIgnored() = runBlocking {
+        val release = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.inspect_mission_readiness") release.await() }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        assertEquals(NewMissionState.Starting, creator.state.value)
+        creator.start(draft)
+        release.countDown()
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        delay(200)
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), daemon.methods())
     }
 
     @Test
