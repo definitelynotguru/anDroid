@@ -19,8 +19,11 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+
+internal const val PULL_INDICATOR_TAG = "pull indicator"
 
 private val PullThreshold = 64.dp
 private val RefreshingHeight = 32.dp
@@ -64,7 +67,7 @@ fun PullToRefresh(refreshing: Boolean, onRefresh: () -> Unit, modifier: Modifier
     val height = with(density) { if (refreshing) maxOf(pull, RefreshingHeight.toPx()).toDp() else pull.toDp() }
     Column(modifier.nestedScroll(connection)) {
         if (height > 0.dp) {
-            Box(Modifier.fillMaxWidth().height(height), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().height(height).testTag(PULL_INDICATOR_TAG), contentAlignment = Alignment.Center) {
                 Spinner(Modifier.alpha(if (refreshing) 1f else (pull / threshold).coerceIn(0f, 1f)))
             }
         }
