@@ -127,4 +127,11 @@ class ComposerModelTest {
         assertEquals(SendBlock.Empty, sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false))
         assertNull(sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false))
     }
+
+    @Test
+    fun aRefusedMessageReturnsAboveWhatWasTypedSince() {
+        assertEquals("Hello", restoredDraft("", "Hello"))
+        assertEquals("Hello", restoredDraft(" \n", "Hello"))
+        assertEquals("Hello\n\nMore", restoredDraft("More", "Hello"))
+    }
 }

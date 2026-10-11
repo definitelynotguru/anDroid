@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +72,9 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
     val skills by controller.skills.collectAsStateWithLifecycle()
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     val draft = rememberTextFieldState()
+    LaunchedEffect(controller) {
+        controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
+    }
 
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
     val changes by controller.changes.state.collectAsStateWithLifecycle()

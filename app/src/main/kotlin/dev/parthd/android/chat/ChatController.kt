@@ -31,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -106,6 +108,11 @@ class ChatController(
 
     /** From `daemon.list_skills`; null until it answers. */
     val skills: StateFlow<List<SkillInfo>?> = _skills.asStateFlow()
+
+    private val _unsentTexts = Channel<String>(Channel.UNLIMITED)
+
+    /** The text of each send the daemon refused, so the composer can take it back. */
+    val unsentTexts: Flow<String> = _unsentTexts.receiveAsFlow()
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
@@ -181,7 +188,8 @@ class ChatController(
         val id = UUID.randomUUID().toString()
         session.update { sent(it, id, message) }
         scope.launch {
-            failInto(id, keep = true) { connection().call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, message, messageId = id)) }
+            val delivered = failInto(id, keep = true) { connection().call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, message, messageId = id)) }
+            if (!delivered) _unsentTexts.trySend(message)
         }
         return true
     }
@@ -252,16 +260,18 @@ class ChatController(
 
     private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
 
-    /** [keep] carries the error row over later reloads. */
-    private suspend fun failInto(id: String, keep: Boolean = false, block: suspend () -> Unit) {
+    /** [keep] carries the error row over later reloads. False when [block] failed. */
+    private suspend fun failInto(id: String, keep: Boolean = false, block: suspend () -> Unit): Boolean {
         try {
             block()
+            return true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             debug.record(Category.Sessions, "chat call failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             if (keep) failedSends.update { it + TranscriptItem.Error("error/$id", describe(e)) }
             session.update { unsent(it, id, describe(e)) }
+            return false
         }
     }
 

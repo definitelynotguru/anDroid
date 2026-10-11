@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonObject
@@ -220,7 +221,8 @@ class ChatControllerTest {
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.settings != null }
 
-        assertTrue(chat.send("Hello"))
+        assertTrue(chat.send(" Hello "))
+        assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
         val failed = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
         val id = first.calls.single { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
         val error = TranscriptItem.Error("error/$id", "daemon.add_user_message refused")
