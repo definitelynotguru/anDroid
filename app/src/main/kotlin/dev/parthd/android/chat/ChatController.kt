@@ -413,14 +413,21 @@ class ChatSessions(
     /** By machine, from [loadDefaults]. */
     val defaults: StateFlow<Map<String, SessionDefaults>> = _defaults.asStateFlow()
 
-    /** `daemon.get_default_settings` and `daemon.list_models`, once per machine. */
+    init {
+        // Signing out drops every connection, and the next user's machines may have other defaults.
+        scope.launch { connections.collect { if (it.isEmpty()) _defaults.value = emptyMap() } }
+    }
+
+    /**
+     * `daemon.get_default_settings` and `daemon.list_models`, fetched again on every call since they
+     * can change between sheet opens. The cached ones stay in [defaults] until the answer replaces them.
+     */
     fun loadDefaults(machineId: String) {
-        if (machineId in _defaults.value) return
         val connection = connections.value[machineId] ?: return
         scope.launch {
             val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return@launch
             val modelId = settings.modelId ?: return@launch
-            val models = listModels(connection, debug).orEmpty()
+            val models = listModels(connection, debug) ?: return@launch
             val start = SessionSettings(
                 modelId = modelId,
                 reasoningEffort = settings.reasoningEffort ?: models.firstOrNull { it.id == modelId }?.defaultReasoningEffort.orEmpty(),

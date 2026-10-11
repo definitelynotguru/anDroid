@@ -37,6 +37,8 @@ internal class ScriptedDaemon(
     @Volatile var failing: Set<String> = emptySet(),
     @Volatile private var failLoads: Int = 0,
     @Volatile var gitDiff: String = """{"success":false,"unavailableReason":"not_git_repository"}""",
+    @Volatile var defaultSettings: String =
+        """{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]}""",
 ) : WebSocketListener() {
     val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
     val responses = LinkedBlockingQueue<JsonObject>()
@@ -78,7 +80,7 @@ internal class ScriptedDaemon(
             "daemon.list_models" ->
                 """{"models":[{"id":"m1","displayName":"Model One","supportedReasoningEfforts":["low","medium","high"],"defaultReasoningEffort":"medium"},""" +
                     """{"id":"m2","displayName":"Off","disabled":true},{"id":"m3","displayName":"Model Three","supportedReasoningEfforts":["none","low"],"defaultReasoningEffort":"none"}]}"""
-            "daemon.get_default_settings" -> """{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]}"""
+            "daemon.get_default_settings" -> defaultSettings
             else -> "{}"
         }
         webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":$result}""")
