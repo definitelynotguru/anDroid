@@ -205,8 +205,8 @@ fun workerRows(mission: MissionSnapshot): List<WorkerRow> {
     return ids.map { id ->
         val feature = featureOf(mission, id)
         val state = mission.workerStates[id]
-        // A worker can be reported started without a state entry, so the log is the fallback for its end.
-        val completed = if (state == null) mission.progressLog.filterIsInstance<MissionProgressEntry.WorkerCompleted>().lastOrNull { it.workerSessionId == id } else null
+        // A worker's state can miss its end, or be missing entirely, so the log is the fallback for it.
+        val completed = mission.progressLog.filterIsInstance<MissionProgressEntry.WorkerCompleted>().lastOrNull { it.workerSessionId == id }
         val name = if (isValidator(feature)) "Validator #${++validators}" else "Worker #${++workers}"
         WorkerRow(
             sessionId = id,

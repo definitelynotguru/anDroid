@@ -156,6 +156,24 @@ class MissionsTest {
     }
 
     @Test
+    fun aStartedStateYieldsToACompletedLogEntryAndACompletedAtAloneIsDone() {
+        val t = "2025-06-01T10:00:00Z"
+        val mixed = MissionSnapshot(
+            state = MissionState.Running,
+            workerSessionIds = listOf("w1", "w2"),
+            workerStates = mapOf("w1" to WorkerState(t), "w2" to WorkerState(t, completedAt = "2025-06-01T10:20:00Z")),
+            progressLog = listOf(MissionProgressEntry.WorkerCompleted("2025-06-01T10:20:00Z", "w1", "checkout-form", successState = "failure", exitCode = 2)),
+        )
+        assertEquals(
+            listOf(
+                WorkerRow("w1", "Worker #1", running = false, exitCode = 2, feature = null),
+                WorkerRow("w2", "Worker #2", running = false, exitCode = null, feature = null),
+            ),
+            workerRows(mixed),
+        )
+    }
+
+    @Test
     fun logLinesFollowDesktopsTemplates() {
         val t = "2025-06-01T10:00:00Z"
         val lines = listOf(
