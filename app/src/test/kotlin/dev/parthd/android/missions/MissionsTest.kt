@@ -329,6 +329,10 @@ class MissionsTest {
         val planned = MissionSnapshot(MissionState.Planning, progressLog = log.take(1))
         assertEquals(null, elapsedMs(null, planned, now))
         assertEquals(42L, elapsedMs(42, planned, now))
+        // A log that ends on its run start counts nothing, so the daemon's time stands.
+        val justStarted = MissionSnapshot(MissionState.Completed, progressLog = listOf(log[1]))
+        assertEquals(0L, elapsedMs(null, justStarted, now))
+        assertEquals(42L, elapsedMs(42, justStarted, now))
         assertEquals("—", activeTime(null))
         assertEquals("35m", activeTime(35 * 60_000L))
     }

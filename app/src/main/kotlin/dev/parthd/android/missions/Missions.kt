@@ -182,10 +182,11 @@ internal fun loggedActiveMs(mission: MissionSnapshot, nowMs: Long): Long? {
 
 /**
  * The log's active time, as desktop prefers it. Else the daemon's [listed] time, counting on from
- * [listedAtMs] while the orchestrator drives the run. Null when neither is known.
+ * [listedAtMs] while the orchestrator drives the run. Null when neither is known. A log that ends
+ * on an unclosed run start counts zero, so it gives way to a listed time.
  */
 fun elapsedMs(listed: Long?, mission: MissionSnapshot, nowMs: Long, listedAtMs: Long? = null): Long? {
-    loggedActiveMs(mission, nowMs)?.let { return it }
+    loggedActiveMs(mission, nowMs)?.takeIf { it > 0 || listed == null }?.let { return it }
     if (listed == null) return null
     return if (listedAtMs != null && canPause(mission.state)) listed + (nowMs - listedAtMs).coerceAtLeast(0) else listed
 }
