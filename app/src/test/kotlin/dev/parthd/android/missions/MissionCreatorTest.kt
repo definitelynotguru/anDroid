@@ -200,6 +200,21 @@ class MissionCreatorTest {
     }
 
     @Test
+    fun signedOutOrDisconnectedFailsPlainlyAndSendsNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val signedOut = MissionCreator(scope, connections, { null }, newId = { "mission-1" })
+
+        signedOut.start(draft)
+        assertEquals(NewMissionState.Failed("You are signed out."), signedOut.state.await { it is NewMissionState.Failed })
+
+        creator.start(draft.copy(machineId = "elsewhere"))
+        assertEquals(NewMissionState.Failed("The machine is not connected."), creator.state.await { it is NewMissionState.Failed })
+
+        assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
+    }
+
+    @Test
     fun aMissingNameOrGoalFailsAtOnce() {
         creator.start(draft.copy(goal = "  "))
         assertTrue(creator.state.value is NewMissionState.Failed)
