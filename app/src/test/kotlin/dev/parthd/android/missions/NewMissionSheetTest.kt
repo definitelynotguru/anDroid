@@ -32,7 +32,7 @@ import org.robolectric.annotation.Config
 class NewMissionSheetTest {
     @get:Rule val compose = createComposeRule()
 
-    private val machines = listOf(machine("a", "Alpha", "/alpha"), machine("b", "Beta", "/beta"))
+    private var machines = listOf(machine("a", "Alpha", "/alpha"), machine("b", "Beta", "/beta"))
     private var visible by mutableStateOf(true)
     private var initialMachine by mutableStateOf<String?>(null)
     private var initialFolder by mutableStateOf<String?>(null)
@@ -103,6 +103,17 @@ class NewMissionSheetTest {
         field(GOAL).performTextInput("Goal")
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
         assertEquals(listOf(MissionDraft("a", "/alpha", "Fresh", "Goal")), started)
+    }
+
+    @Test
+    fun switchingToAMachineWithNoSuggestionDropsTheOldFolder() {
+        machines = listOf(machine("a", "Alpha", "/alpha"), machine("b", "Beta", "/tmp/scratch"))
+        show()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        field(NAME).performTextInput("Name")
+        field(GOAL).performTextInput("Goal")
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(emptyList<MissionDraft>(), started.filter { it.cwd == "/alpha" })
     }
 
     @Test

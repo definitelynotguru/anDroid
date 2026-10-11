@@ -116,7 +116,8 @@ fun NewMissionSheet(
                 PickRow(ui.machine.name, selected = ui == machine) {
                     if (ui != machine) {
                         picked = ui.machine.id
-                        missionFolders(folders(ui)).firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
+                        // The last machine's folder means nothing here, so it goes even when there is no suggestion.
+                        missionFolders(folders(ui)).firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd) ?: folder.clearText()
                     }
                 }
             }
