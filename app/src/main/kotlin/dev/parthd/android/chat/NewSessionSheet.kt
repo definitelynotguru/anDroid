@@ -19,6 +19,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,6 +38,7 @@ import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.SessionSettings
 
 /**
@@ -66,11 +68,18 @@ fun NewSessionSheet(
     val machineId = machine?.machine?.id
     LaunchedEffect(visible, machineId) { if (visible && machineId != null) onLoadDefaults(machineId) }
     val loaded = machineId?.let(defaults)
-    var chosen by remember(loaded) { mutableStateOf(loaded?.settings) }
+    // The user's picks over the machine's defaults. They survive rotation and are dropped when the sheet closes.
+    var picks by rememberSaveable(machineId, stateSaver = settingsSaver) { mutableStateOf<SessionSettings?>(null) }
+    val chosen = picks ?: loaded?.settings
     var picker by remember { mutableStateOf<ComposerPicker?>(null) }
-    LaunchedEffect(visible) { if (!visible) picker = null }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            picks = null
+            picker = null
+        }
+    }
 
-    BottomSheet(visible, onDismiss) {
+    BottomSheet(visible, onDismiss = { if (picker != null) picker = null else onDismiss() }) {
         val open = picker
         val settings = chosen
         if (open != null && loaded != null && settings != null) {
@@ -82,15 +91,15 @@ fun NewSessionSheet(
                 skills = emptyList(),
                 mcpServers = emptyList(),
                 onModel = { model ->
-                    chosen = settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort)
+                    picks = settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort)
                     picker = null
                 },
                 onAutonomy = {
-                    chosen = settings.copy(autonomyLevel = it)
+                    picks = settings.copy(autonomyLevel = it)
                     picker = null
                 },
                 onMode = {
-                    chosen = settings.copy(interactionMode = it)
+                    picks = settings.copy(interactionMode = it)
                     picker = null
                 },
             )
@@ -130,9 +139,9 @@ fun NewSessionSheet(
                         onOpen = { picker = it },
                         onCycleEffort = {
                             val model = loaded.models.firstOrNull { it.id == settings.modelId }
-                            nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { chosen = settings.copy(reasoningEffort = it) }
+                            nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { picks = settings.copy(reasoningEffort = it) }
                         },
-                        onCycleAutonomy = { chosen = settings.copy(autonomyLevel = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels)) },
+                        onCycleAutonomy = { picks = settings.copy(autonomyLevel = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels)) },
                     )
                 }
             }
@@ -158,6 +167,11 @@ fun NewSessionSheet(
         }
     }
 }
+
+private val settingsSaver = Saver<SessionSettings?, String>(
+    save = { settings -> settings?.let { FrameCodec.json.encodeToString(SessionSettings.serializer(), it) } },
+    restore = { FrameCodec.json.decodeFromString(SessionSettings.serializer(), it) },
+)
 
 @Composable
 private fun PickRow(text: String, selected: Boolean, onClick: () -> Unit) {
