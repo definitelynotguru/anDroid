@@ -1,0 +1,124 @@
+package dev.parthd.android.missions
+
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.protocol.DaemonConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MissionCreatorTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val daemons = DaemonHarness(ApprovalsBroker())
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" })
+    private val draft = MissionDraft("box", " /work/shop ", " Checkout redesign ", " Rebuild the checkout. ")
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        daemons.close()
+    }
+
+    private fun ScriptedDaemon.methods() = calls.map { it.first }.filterNot { it == "daemon.get_default_settings" }
+
+    private fun ScriptedDaemon.params(method: String) = calls.first { it.first == method }.second
+
+    @Test
+    fun aWarningWaitsForProceedThenTheMissionIsInitializedTaggedAndGivenItsGoal() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.inspect_mission_readiness" to
+                    """{"isGitRepo":true,"hasRemote":true,"remoteUrl":"git@x:y.git","isEmpty":false,"warning":{"state":"low_score","level":2}}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        val warned = creator.state.await { it is NewMissionState.NotReady } as NewMissionState.NotReady
+        assertTrue(warned.reason, warned.reason.startsWith("This repository scores 2/5"))
+        assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
+        assertEquals("/work/shop", daemon.params("daemon.inspect_mission_readiness").getValue("cwd").jsonPrimitive.content)
+
+        creator.proceed()
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(
+            listOf("daemon.inspect_mission_readiness", "daemon.acknowledge_mission_readiness_warning", "daemon.initialize_session", "daemon.add_user_message"),
+            daemon.methods(),
+        )
+        assertEquals("/work/shop", daemon.params("daemon.acknowledge_mission_readiness_warning").getValue("cwd").jsonPrimitive.content)
+        val init = daemon.params("daemon.initialize_session")
+        assertEquals("mission", init.getValue("interactionMode").jsonPrimitive.content)
+        assertEquals("private", init.getValue("privacyLevel").jsonPrimitive.content)
+        assertEquals("Checkout redesign", init.getValue("title").jsonPrimitive.content)
+        assertEquals("mission-1", init.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("high", init.getValue("autonomyLevel").jsonPrimitive.content)
+        assertEquals(
+            JsonArray(
+                listOf(
+                    JsonObject(
+                        mapOf(
+                            "name" to JsonPrimitive("mission-v2"),
+                            "metadata" to JsonObject(mapOf("kind" to JsonPrimitive("orchestrator"), "missionId" to JsonPrimitive("mission-1"))),
+                        ),
+                    ),
+                ),
+            ),
+            init.getValue("tags"),
+        )
+        val goal = daemon.params("daemon.add_user_message")
+        assertEquals("mission-1", goal.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("Rebuild the checkout.", goal.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun anOkRepositoryStartsWithoutAskingAndAFailedCheckCountsAsOk() = runBlocking {
+        val ok = ScriptedDaemon("[]", answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false,"warning":{"state":"ok"}}"""))
+        connections.value = mapOf("box" to daemons.connect(ok))
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Created }
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), ok.methods())
+
+        creator.acknowledge()
+        val broken = ScriptedDaemon("[]", failing = setOf("daemon.inspect_mission_readiness"))
+        connections.value = mapOf("box" to daemons.connect(broken))
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Created }
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), broken.methods())
+    }
+
+    @Test
+    fun aRefusedInitializeIsShownPlainlyAndSendsNoGoal() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            failing = setOf("daemon.initialize_session"),
+            answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        assertEquals(NewMissionState.Failed("daemon.initialize_session refused"), creator.state.await { it is NewMissionState.Failed })
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session"), daemon.methods())
+    }
+
+    @Test
+    fun aMissingNameOrGoalFailsAtOnce() {
+        creator.start(draft.copy(goal = "  "))
+        assertTrue(creator.state.value is NewMissionState.Failed)
+    }
+}
