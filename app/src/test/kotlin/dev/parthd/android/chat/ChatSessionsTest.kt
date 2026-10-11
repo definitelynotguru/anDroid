@@ -1,6 +1,7 @@
 package dev.parthd.android.chat
 
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -104,6 +105,18 @@ class ChatSessionsTest {
             mapOf("modelId" to "m3", "reasoningEffort" to "low", "interactionMode" to "spec", "autonomyLevel" to "off"),
             listOf("modelId", "reasoningEffort", "interactionMode", "autonomyLevel").associateWith { params.getValue(it).jsonPrimitive.content },
         )
+    }
+
+    @Test
+    fun anEmptyEffortIsLeftOutOfInitializeSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", SessionSettings("m1", "", interactionMode = MODE_NORMAL, autonomyLevel = "high"))
+        sessions.creating.await { it is NewSessionState.Created }
+        val params = daemon.initializeCalls().single()
+        assertEquals("m1", params.getValue("modelId").jsonPrimitive.content)
+        assertFalse(params.containsKey("reasoningEffort"))
     }
 
     private suspend fun ScriptedDaemon.awaitCalls(method: String, count: Int) = withTimeout(5_000) {

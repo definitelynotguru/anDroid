@@ -468,6 +468,18 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aModelThatSupportsTheCurrentEffortSendsOnlyTheModel() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyWithModels(daemon)
+
+        chat.setModel(chat.models.value.single { it.id == "m1" })
+        val sent = daemon.settingsCalls(1).single()
+        assertEquals("m1", sent.getValue("modelId").jsonPrimitive.content)
+        assertEquals(setOf("sessionId", "modelId"), sent.keys)
+        chat.close()
+    }
+
+    @Test
     fun mcpStatusShowsAndSurvivesAReload() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
