@@ -139,6 +139,34 @@ class MissionCreatorTest {
     }
 
     @Test
+    fun retriesThatFailAgainKeepTheUnsentMissionSoTheGoalStillGoesToIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val box = daemons.connect(daemon)
+        connections.value = mapOf("box" to box)
+
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Failed }
+
+        creator.start(draft)
+        val goalFailedAgain = creator.state.await { it is NewMissionState.Failed && daemon.methods().count { m -> m == "daemon.add_user_message" } == 2 }
+        assertEquals("mission-1", (goalFailedAgain as NewMissionState.Failed).unsent?.sessionId)
+
+        connections.value = emptyMap()
+        creator.start(draft)
+        val disconnected = creator.state.await { it is NewMissionState.Failed && it.message == "The machine is not connected." }
+        assertEquals("mission-1", (disconnected as NewMissionState.Failed).unsent?.sessionId)
+
+        creator.start(draft.copy(goal = " "))
+        assertEquals("mission-1", (creator.state.value as NewMissionState.Failed).unsent?.sessionId)
+
+        connections.value = mapOf("box" to box)
+        daemon.failing = emptySet()
+        creator.start(draft)
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
+    }
+
+    @Test
     fun aChangedFormAfterAFailedGoalStartsANewMission() = runBlocking {
         var ids = 0
         val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-${++ids}" })

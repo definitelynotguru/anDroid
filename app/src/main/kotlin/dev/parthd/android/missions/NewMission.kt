@@ -69,13 +69,13 @@ class MissionCreator(
     fun start(draft: MissionDraft) {
         if (_state.value == NewMissionState.Starting) return
         val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
+        val unsent = (_state.value as? NewMissionState.Failed)?.unsent
         if (clean.name.isEmpty() || clean.goal.isEmpty() || clean.cwd.isEmpty()) {
-            _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.")
+            _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.", unsent)
             return
         }
-        val unsent = (_state.value as? NewMissionState.Failed)?.unsent
         if (unsent != null && unsent.draft.copy(goal = clean.goal) == clean) {
-            run(clean) { connection -> sendGoal(connection, clean, unsent.sessionId) }
+            run(clean, keep = unsent) { connection -> sendGoal(connection, clean, unsent.sessionId) }
             return
         }
         run(clean) { connection ->
@@ -111,7 +111,8 @@ class MissionCreator(
         _state.value = NewMissionState.Idle
     }
 
-    private fun run(draft: MissionDraft, block: suspend (DaemonConnection) -> NewMissionState) {
+    /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
+    private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState) {
         _state.value = NewMissionState.Starting
         scope.launch {
             _state.value = try {
@@ -120,7 +121,7 @@ class MissionCreator(
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                NewMissionState.Failed(describe(e))
+                NewMissionState.Failed(describe(e), keep)
             }
         }
     }
