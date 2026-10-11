@@ -54,6 +54,10 @@ class AnDroidApp : Application() {
     /** Lives here, not in the Activity, so an export survives rotation and Log out. */
     lateinit var exporter: LogExporter
         private set
+
+    /** App and device facts for the export header and Share diagnostics. */
+    lateinit var facts: HeaderFacts
+        private set
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun exportLogs() {
@@ -104,6 +108,15 @@ class AnDroidApp : Application() {
         }
         @Suppress("DEPRECATION")
         val packageInfo = packageManager.getPackageInfo(packageName, 0)
+        facts = HeaderFacts(
+            packageName = packageName,
+            versionName = packageInfo.versionName ?: "unknown",
+            versionCode = PackageInfoCompat.getLongVersionCode(packageInfo),
+            manufacturer = Build.MANUFACTURER,
+            model = Build.MODEL,
+            sdkInt = Build.VERSION.SDK_INT,
+            release = Build.VERSION.RELEASE,
+        )
         exporter = LogExporter(
             debug = debug,
             journal = journal,
@@ -116,15 +129,7 @@ class AnDroidApp : Application() {
             probeTargets = machines::probeTargets,
             sink = MediaStoreDownloadSink.android(this),
             cacheDir = cacheDir,
-            facts = HeaderFacts(
-                packageName = packageName,
-                versionName = packageInfo.versionName ?: "unknown",
-                versionCode = PackageInfoCompat.getLongVersionCode(packageInfo),
-                manufacturer = Build.MANUFACTURER,
-                model = Build.MODEL,
-                sdkInt = Build.VERSION.SDK_INT,
-                release = Build.VERSION.RELEASE,
-            ),
+            facts = facts,
         )
         // P6's foreground service will keep sockets open in the background; until then they close.
         ProcessLifecycleOwner.get().lifecycle.addObserver(

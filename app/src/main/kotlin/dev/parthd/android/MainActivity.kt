@@ -2,9 +2,12 @@ package dev.parthd.android
 
 import android.Manifest
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -65,6 +68,12 @@ class MainActivity : ComponentActivity() {
                     val saved = rememberSaveableStateHolder()
                     var newSession by rememberSaveable { mutableStateOf(false) }
                     val creating by app.chats.creating.collectAsStateWithLifecycle()
+                    val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
+                    val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
+                    // The export banner would otherwise sit under the sheet's scrim, still readable.
+                    val sheetOpen = openMachine != null || newSession
+                    // Keyed on the export too, so one that finishes while a sheet is open is hidden as well.
+                    LaunchedEffect(sheetOpen, exportState) { if (sheetOpen) exporter.dismiss() }
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
@@ -128,12 +137,19 @@ class MainActivity : ComponentActivity() {
                                     exportOpenUnhandled = false
                                     exporter.dismiss()
                                 },
+                                onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
                                 onLogOut = app.auth::signOut,
                                 sessions = sessions,
                                 onSession = { openSession = OpenSession(it.machineId, it.id, it.title) },
                                 onNewSession = {
                                     if (creating is NewSessionState.Failed) app.chats.acknowledge()
                                     newSession = true
+                                },
+                                sessionsUpdatedAt = sessionsUpdatedAt,
+                                refreshing = refreshing,
+                                onRefresh = {
+                                    app.machines.refresh()
+                                    app.sessions.refresh()
                                 },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
@@ -172,6 +188,12 @@ class MainActivity : ComponentActivity() {
     private fun needsStoragePermission(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+
+    private fun shareDiagnostics(url: String) {
+        if (openInCustomTab(url)) return
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(getString(R.string.share_diagnostics), url))
+        Toast.makeText(this, R.string.share_diagnostics_no_browser, Toast.LENGTH_LONG).show()
+    }
 
     private fun openInCustomTab(url: String): Boolean = try {
         CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(this, url.toUri())

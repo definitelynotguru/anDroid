@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.res.painterResource
@@ -81,6 +82,8 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+internal const val ROW_STATUS_TAG = "row status"
 
 /** Desktop's disclosure curve: 280ms open, 200ms close. */
 private val disclosureEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
@@ -353,8 +356,8 @@ private fun Disclosure(
             }
             BasicText(label, Modifier.weight(1f, fill = false), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
             when {
-                running && showSpinner -> Spinner()
-                status == ToolStatus.Done -> Box(Modifier.size(6.dp).background(colors.accentFill, CircleShape))
+                running && showSpinner -> Spinner(Modifier.testTag(ROW_STATUS_TAG))
+                status == ToolStatus.Error -> Box(Modifier.size(6.dp).background(colors.errorText, CircleShape).testTag(ROW_STATUS_TAG))
                 else -> {}
             }
             Image(
