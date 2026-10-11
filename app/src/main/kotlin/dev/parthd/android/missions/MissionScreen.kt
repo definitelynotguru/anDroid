@@ -87,7 +87,7 @@ fun MissionScreen(
     }
     MissionContent(
         orchestratorId = controller.sessionId,
-        title = state.mission?.title ?: listed?.title ?: state.title ?: fallbackTitle,
+        title = (state.mission?.title ?: listed?.title ?: state.title ?: fallbackTitle)?.let(::decodeEntities),
         mission = state.mission,
         listed = listed,
         status = status,

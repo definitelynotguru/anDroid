@@ -114,7 +114,7 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
             sessionId = session.sessionId,
             machineId = machineId,
             machineName = machineName,
-            title = (mission?.title ?: session.title)?.takeIf { it.isNotBlank() } ?: "Mission",
+            title = (mission?.title ?: session.title)?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: "Mission",
             state = mission?.state ?: MissionState.Unknown,
             repository = cwd?.let(::lastSegment),
             completedFeatures = mission?.completedFeatures ?: 0,
@@ -125,6 +125,23 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
             fetchedAtMs = fetchedAtMs,
         )
     }
+
+private val ENTITY = Regex("&(#[0-9]+|#[xX][0-9a-fA-F]+|amp|lt|gt|quot|apos);")
+
+/** Titles can arrive HTML-escaped, so the common named entities and numeric ones are turned back into text. */
+fun decodeEntities(text: String): String = ENTITY.replace(text) { match ->
+    when (val name = match.groupValues[1]) {
+        "amp" -> "&"
+        "lt" -> "<"
+        "gt" -> ">"
+        "quot" -> "\""
+        "apos" -> "'"
+        else -> {
+            val code = if (name[1] == 'x' || name[1] == 'X') name.drop(2).toIntOrNull(16) else name.drop(1).toIntOrNull()
+            code?.takeIf { Character.isValidCodePoint(it) && it != 0 }?.let { String(Character.toChars(it)) } ?: match.value
+        }
+    }
+}
 
 fun lastSegment(path: String): String = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
 

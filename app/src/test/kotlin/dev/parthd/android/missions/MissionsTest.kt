@@ -91,6 +91,19 @@ class MissionsTest {
     }
 
     @Test
+    fun titlesDecodeHtmlEntities() {
+        val row = missionRows(
+            "box",
+            "Workstation",
+            listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)), mission = MissionSummary(MissionState.Running, title = "Lunex VM - 8-bit Virtual CPU &amp; Assembly Emulator"))),
+        ).single()
+        assertEquals("Lunex VM - 8-bit Virtual CPU & Assembly Emulator", row.title)
+        assertEquals("<a href=\"x\">Tom's</a> & co", decodeEntities("&lt;a href=&quot;x&quot;&gt;Tom&#39;s&lt;/a&gt; &amp; co"))
+        assertEquals("caf\u00e9 \u2014 \ud83d\ude80 it's", decodeEntities("caf&#233; &#x2014; &#X1F680; it&apos;s"))
+        assertEquals("&amp;lt; stays once, &bogus; &#0; &#xZZ; & alone", decodeEntities("&amp;amp;lt; stays once, &bogus; &#0; &#xZZ; & alone"))
+    }
+
+    @Test
     fun runningIsEveryStateButPausedAndCompleted() {
         val running = MissionState.entries.filter(MissionFilter.Running::matches)
         assertEquals(MissionState.entries - MissionState.Paused - MissionState.Completed, running)
