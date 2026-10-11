@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionFeature
+import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import org.junit.Assert.assertEquals
@@ -30,6 +31,8 @@ class MissionScreensTest {
     private var mission by mutableStateOf(MissionSnapshot(MissionState.Running, workerSessionIds = listOf("w1", "w2")))
     private var tab by mutableStateOf(MissionTab.Features)
     private var waits by mutableStateOf(mapOf("w2" to WorkerWait.Approval))
+    private var listed by mutableStateOf<MissionRow?>(null)
+    private var refuse: (String) -> Unit = {}
     private val actions = mutableListOf<String>()
 
     private fun showMission() = compose.setContent {
@@ -39,7 +42,7 @@ class MissionScreensTest {
                     orchestratorId = "o1",
                     title = "Checkout",
                     mission = mission,
-                    listed = null,
+                    listed = listed,
                     status = ChatStatus.Ready,
                     nowMs = 0,
                     tab = tab,
@@ -48,7 +51,11 @@ class MissionScreensTest {
                     onBack = {},
                     onRetry = {},
                     onPause = { actions += "pause" },
-                    onResume = { actions += "resume" },
+                    onResume = { onRefused ->
+                        actions += "resume"
+                        refuse = onRefused
+                        true
+                    },
                     onOpenWorker = { actions += "open ${it.sessionId}" },
                     chat = {},
                 )
@@ -70,6 +77,40 @@ class MissionScreensTest {
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("Resume").fetchSemanticsNodes().size)
         assertEquals(listOf("pause", "resume"), actions)
+    }
+
+    @Test
+    fun resumeWaitsAsResumingUntilTheStateOrTheLastLogEntryChanges() {
+        mission = mission.copy(state = MissionState.Paused)
+        showMission()
+        compose.onNodeWithText("Resume").performClick()
+        // The disabled button and the header chip both read Resuming, as on desktop.
+        assertEquals(2, compose.onAllNodesWithText("Resuming").fetchSemanticsNodes().size)
+        compose.onAllNodesWithText("Resuming")[0].performClick()
+        assertEquals(listOf("resume"), actions)
+
+        mission = mission.copy(progressLog = listOf(MissionProgressEntry.MissionResumed("2025-06-01T10:00:00Z")))
+        compose.onNodeWithText("Resume").performClick()
+        assertEquals(listOf("resume", "resume"), actions)
+    }
+
+    @Test
+    fun aRefusedResumeSaysWhyAndOffersResumeAgain() {
+        mission = mission.copy(state = MissionState.Paused)
+        showMission()
+        compose.onNodeWithText("Resume").performClick()
+        compose.runOnIdle { refuse("The session is gone.") }
+        compose.onNodeWithText("Could not resume the mission. The session is gone.").assertIsDisplayed()
+        compose.onNodeWithText("Resume").performClick()
+        assertEquals(listOf("resume", "resume"), actions)
+    }
+
+    @Test
+    fun theLiveStateWinsOverTheListedOne() {
+        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
+        showMission()
+        compose.onNodeWithText("Pause").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Paused").fetchSemanticsNodes().size)
     }
 
     @Test

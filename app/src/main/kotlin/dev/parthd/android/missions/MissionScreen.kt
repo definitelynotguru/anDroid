@@ -98,7 +98,7 @@ fun MissionScreen(
         onBack = onBack,
         onRetry = controller::retry,
         onPause = controller::stop,
-        onResume = { controller.send(MISSION_RESUME_TEXT) },
+        onResume = { onRefused -> controller.send(MISSION_RESUME_TEXT) { _, reason -> onRefused(reason) } },
         onOpenWorker = onOpenWorker,
         chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true) },
     )
@@ -118,7 +118,8 @@ fun MissionContent(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onPause: () -> Unit,
-    onResume: () -> Unit,
+    /** Sends the resume, false when it could not go out; a refusal later arrives at its callback. */
+    onResume: (onRefused: (reason: String) -> Unit) -> Boolean,
     onOpenWorker: (WorkerRow) -> Unit,
     chat: @Composable () -> Unit,
 ) {
@@ -129,17 +130,37 @@ fun MissionContent(
     val workers = mission?.let(::workerRows).orEmpty()
     val waiting = workers.count { waitOf(it.sessionId) != null }
     val ready = status == ChatStatus.Ready
+    // The orchestrator can run for a while before it reports a new state, so a sent resume holds until it does.
+    var resumedAt by rememberSaveable { mutableStateOf<String?>(null) }
+    var resumeError by rememberSaveable { mutableStateOf<String?>(null) }
+    val key = resumeKey(mission?.takeIf { it.state != MissionState.Unknown } ?: listed?.let { MissionSnapshot(it.state) })
+    val resuming = key != null && key == resumedAt
     Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
         MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
             when {
                 canPause(missionState) -> FactoryButton(stringResource(R.string.mission_pause), onPause, style = ButtonStyle.Secondary, enabled = ready)
-                canResume(missionState) -> FactoryButton(stringResource(R.string.mission_resume), onResume, enabled = ready)
+                resuming -> FactoryButton(stringResource(R.string.mission_resuming), {}, enabled = false)
+                canResume(missionState) -> FactoryButton(
+                    stringResource(R.string.mission_resume),
+                    {
+                        resumeError = null
+                        val sent = onResume { reason ->
+                            resumedAt = null
+                            resumeError = reason
+                        }
+                        if (sent) resumedAt = key
+                    },
+                    enabled = ready,
+                )
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            resumeError?.let {
+                BasicText(stringResource(R.string.mission_resume_failed, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(stringResource(R.string.mission_label))
-                StateChip(missionState)
+                if (resuming) ResumingChip() else StateChip(missionState)
                 Spacer(Modifier.weight(1f))
                 val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
                 elapsed?.let { BasicText(formatElapsed(it), style = FactoryTheme.type.mono.copy(color = colors.textSecondary)) }

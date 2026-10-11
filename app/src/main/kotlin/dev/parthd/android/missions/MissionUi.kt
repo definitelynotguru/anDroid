@@ -48,6 +48,20 @@ internal fun StateChip(state: MissionState, modifier: Modifier = Modifier) {
     )
 }
 
+/** Desktop's header while a resume waits on the orchestrator: Resuming, tinted as running. */
+@Composable
+internal fun ResumingChip(modifier: Modifier = Modifier) {
+    val colors = FactoryTheme.colors
+    BasicText(
+        text = stringResource(R.string.mission_resuming),
+        modifier = modifier
+            .border(1.dp, colors.borderInner, FactoryTheme.shapes.control)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        style = FactoryTheme.type.label.copy(color = colors.accentText),
+        maxLines = 1,
+    )
+}
+
 /** Completed over total features, in desktop's progress green. */
 @Composable
 internal fun FeatureProgress(completed: Int, total: Int, modifier: Modifier = Modifier) {

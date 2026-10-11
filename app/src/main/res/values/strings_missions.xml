@@ -23,6 +23,8 @@
     <string name="mission_label">Mission</string>
     <string name="mission_pause">Pause</string>
     <string name="mission_resume">Resume</string>
+    <string name="mission_resuming">Resuming</string>
+    <string name="mission_resume_failed">Could not resume the mission. %1$s</string>
     <plurals name="mission_features_count">
         <item quantity="one">%1$d/%2$d feature</item>
         <item quantity="other">%1$d/%2$d features</item>

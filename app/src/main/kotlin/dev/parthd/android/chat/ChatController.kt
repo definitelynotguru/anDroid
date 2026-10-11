@@ -182,14 +182,27 @@ class ChatController(
     fun retry() = retries.update { it + 1 }
 
     /** False, changing nothing, unless the session is [ChatStatus.Ready] and [text] is not blank. */
-    fun send(text: String): Boolean {
+    fun send(text: String): Boolean = send(text) { _, _ -> _unsentTexts.trySend(text.trim()) }
+
+    /** As [send], but a refusal goes to [onRefused] with the daemon's reason instead of back to the composer. */
+    fun send(text: String, onRefused: (text: String, reason: String) -> Unit): Boolean {
         val message = text.trim()
         if (message.isEmpty() || _status.value != ChatStatus.Ready) return false
         val id = UUID.randomUUID().toString()
         session.update { sent(it, id, message) }
         scope.launch {
-            val delivered = failInto(id, keep = true) { connection().call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, message, messageId = id)) }
-            if (!delivered) _unsentTexts.trySend(message)
+            var reason: String? = null
+            val delivered = failInto(id, keep = true) {
+                try {
+                    connection().call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, message, messageId = id))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    reason = describe(e)
+                    throw e
+                }
+            }
+            if (!delivered) onRefused(message, reason.orEmpty())
         }
         return true
     }

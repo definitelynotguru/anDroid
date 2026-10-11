@@ -37,6 +37,16 @@ fun canPause(state: MissionState) = state == MissionState.Running || state == Mi
 
 fun canResume(state: MissionState) = state == MissionState.Paused
 
+/**
+ * Desktop's resume mark: set only while paused, and changed by a new state or a new last progress
+ * entry. A resume sent at one mark shows as Resuming until the mark moves on.
+ */
+fun resumeKey(mission: MissionSnapshot?): String? {
+    if (mission?.state != MissionState.Paused) return null
+    val last = mission.progressLog.lastOrNull()
+    return "${mission.state.wire}:${mission.progressLog.size}:${last?.timestamp}:${last?.javaClass?.simpleName}"
+}
+
 data class MissionRow(
     val sessionId: String,
     val machineId: String,
