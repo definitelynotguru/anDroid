@@ -215,6 +215,24 @@ class MissionCreatorTest {
     }
 
     @Test
+    fun aRetryWithOnlyTheGoalEditedSendsItToTheSameMission() = runBlocking {
+        var ids = 0
+        val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-${++ids}" })
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Failed }
+        daemon.failing = emptySet()
+        creator.start(draft.copy(goal = " Rebuild the checkout page. "))
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
+        val goal = daemon.calls.last { it.first == "daemon.add_user_message" }.second
+        assertEquals("mission-1", goal.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("Rebuild the checkout page.", goal.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
     fun aMissingNameOrGoalFailsAtOnce() {
         creator.start(draft.copy(goal = "  "))
         assertTrue(creator.state.value is NewMissionState.Failed)
