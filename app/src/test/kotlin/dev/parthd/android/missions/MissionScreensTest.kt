@@ -107,6 +107,32 @@ class MissionScreensTest {
     }
 
     @Test
+    fun aRefusalClearsOnceTheMissionMovesOn() {
+        mission = mission.copy(state = MissionState.Paused)
+        showMission()
+        compose.onNodeWithText("Resume").performClick()
+        compose.runOnIdle { refuse("The session is gone.") }
+        compose.onNodeWithText("Could not resume the mission. The session is gone.").assertIsDisplayed()
+        mission = mission.copy(state = MissionState.Running)
+        compose.waitForIdle()
+        mission = mission.copy(state = MissionState.Paused)
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Could not resume the mission. The session is gone.").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aHoldEndsWhenTheMissionLeavesPausedEvenIfItReturnsToTheSameMark() {
+        mission = mission.copy(state = MissionState.Paused)
+        showMission()
+        compose.onNodeWithText("Resume").performClick()
+        mission = mission.copy(state = MissionState.Running)
+        compose.waitForIdle()
+        mission = mission.copy(state = MissionState.Paused)
+        compose.onNodeWithText("Resume").performClick()
+        assertEquals(listOf("resume", "resume"), actions)
+    }
+
+    @Test
     fun theHeaderShowsTheActiveTimeOrADashWhenItIsUnknown() {
         showMission()
         compose.onNodeWithText("Active time: —").assertIsDisplayed()

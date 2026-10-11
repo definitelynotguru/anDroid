@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -87,7 +88,8 @@ fun MissionScreen(
     }
     MissionContent(
         orchestratorId = controller.sessionId,
-        title = (state.mission?.title ?: listed?.title ?: state.title ?: fallbackTitle)?.let(::decodeEntities),
+        // The listed row and the fallback are decoded already; decoding them again would turn "&amp;amp;" into "&".
+        title = state.mission?.title?.let(::decodeEntities) ?: listed?.title ?: state.title?.let(::decodeEntities) ?: fallbackTitle,
         mission = state.mission,
         listed = listed,
         status = status,
@@ -133,7 +135,14 @@ fun MissionContent(
     // The orchestrator can run for a while before it reports a new state, so a sent resume holds until it does.
     var resumedAt by rememberSaveable { mutableStateOf<String?>(null) }
     var resumeError by rememberSaveable { mutableStateOf<String?>(null) }
+    var failedAt by rememberSaveable { mutableStateOf<String?>(null) }
     val key = resumeKey(mission?.takeIf { it.state != MissionState.Unknown } ?: listed?.let { MissionSnapshot(it.state) })
+    // A mark that moves on ends the hold and the failure shown for it, so a later pause that lands
+    // on a mark seen before starts clean.
+    LaunchedEffect(key) {
+        if (resumedAt != key) resumedAt = null
+        if (failedAt != key) resumeError = null
+    }
     val resuming = key != null && key == resumedAt
     Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
         MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
@@ -144,8 +153,10 @@ fun MissionContent(
                     stringResource(R.string.mission_resume),
                     {
                         resumeError = null
+                        val sentAt = key
                         val sent = onResume { reason ->
                             resumedAt = null
+                            failedAt = sentAt
                             resumeError = reason
                         }
                         if (sent) resumedAt = key
@@ -155,7 +166,7 @@ fun MissionContent(
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            resumeError?.let {
+            resumeError?.takeIf { failedAt == key }?.let {
                 BasicText(stringResource(R.string.mission_resume_failed, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
