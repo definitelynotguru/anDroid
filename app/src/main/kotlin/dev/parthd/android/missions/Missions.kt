@@ -1,0 +1,264 @@
+package dev.parthd.android.missions
+
+import dev.parthd.protocol.AvailableSession
+import dev.parthd.protocol.MissionFeature
+import dev.parthd.protocol.MissionProgressEntry
+import dev.parthd.protocol.MissionSnapshot
+import dev.parthd.protocol.MissionState
+import java.time.Instant
+import java.time.OffsetDateTime
+
+/** Desktop's Resume sends this to the orchestrator. */
+const val MISSION_RESUME_TEXT = "[resume the mission]"
+
+/** Desktop's orchestrator tag name; its metadata carries the kind and mission id. */
+const val MISSION_TAG = "mission-v2"
+const val MODE_MISSION = "mission"
+const val KIND_ORCHESTRATOR = "orchestrator"
+const val KIND_AGENT = "agent"
+
+/** Desktop's status labels. Null for a state this client does not know. */
+fun stateLabel(state: MissionState): String? = when (state) {
+    MissionState.Planning -> "Planning"
+    MissionState.AwaitingInput -> "Awaiting input"
+    MissionState.Initializing -> "Initializing"
+    MissionState.Running -> "Running"
+    MissionState.Paused -> "Paused"
+    MissionState.OrchestratorTurn -> "Orchestrator turn"
+    MissionState.Completed -> "Completed"
+    MissionState.Unknown -> null
+}
+
+/** Pause shows while the orchestrator is driving the run, as on desktop. */
+fun canPause(state: MissionState) = state == MissionState.Running || state == MissionState.OrchestratorTurn
+
+fun canResume(state: MissionState) = state == MissionState.Paused
+
+data class MissionRow(
+    val sessionId: String,
+    val machineId: String,
+    val machineName: String,
+    /** "Mission" when neither the mission nor the session has a title, as desktop shows it. */
+    val title: String,
+    val state: MissionState,
+    /** The last segment of the working directory. */
+    val repository: String?,
+    val completedFeatures: Int,
+    val totalFeatures: Int,
+    /** Unix epoch seconds. */
+    val createdAt: Long,
+    /** Unix epoch seconds. */
+    val updatedAt: Long,
+    /** The daemon's active time for the run, when it reports one. */
+    val elapsedMs: Long?,
+)
+
+/** Desktop's Mission Control filters. Running is every state but Paused and Completed. */
+enum class MissionFilter(val label: String, val empty: String) {
+    All("All", "No missions yet"),
+    Running("Running", "No running missions"),
+    Paused("Paused", "No paused missions"),
+    Completed("Completed", "No completed missions"),
+    ;
+
+    fun matches(state: MissionState): Boolean = when (this) {
+        All -> true
+        Running -> state != MissionState.Paused && state != MissionState.Completed
+        Paused -> state == MissionState.Paused
+        Completed -> state == MissionState.Completed
+    }
+}
+
+private fun kindOf(session: AvailableSession): Set<String> = session.tags.mapNotNull { it.metadata?.get("kind") }.toSet()
+
+/**
+ * Orchestrators only, as desktop lists them: a session with mission metadata or a mission tag,
+ * and no tag that marks it a worker. Archived sessions are left out.
+ */
+fun missionRows(machineId: String, machineName: String, sessions: List<AvailableSession>): List<MissionRow> = sessions
+    .filter { session ->
+        val kinds = kindOf(session)
+        session.archivedAt == null && KIND_AGENT !in kinds && (session.mission != null || KIND_ORCHESTRATOR in kinds)
+    }
+    .map { session ->
+        val mission = session.mission
+        val cwd = mission?.workingDirectory ?: session.cwd
+        MissionRow(
+            sessionId = session.sessionId,
+            machineId = machineId,
+            machineName = machineName,
+            title = (mission?.title ?: session.title)?.takeIf { it.isNotBlank() } ?: "Mission",
+            state = mission?.state ?: MissionState.Unknown,
+            repository = cwd?.let(::lastSegment),
+            completedFeatures = mission?.completedFeatures ?: 0,
+            totalFeatures = mission?.totalFeatures ?: 0,
+            createdAt = session.createdAt ?: mission?.createdAt?.let(::epochSeconds) ?: session.updatedAt,
+            updatedAt = session.updatedAt,
+            elapsedMs = mission?.elapsedMs,
+        )
+    }
+
+fun lastSegment(path: String): String = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
+
+internal fun epochMillis(iso: String): Long? = runCatching { Instant.parse(iso) }.recoverCatching { OffsetDateTime.parse(iso).toInstant() }
+    .getOrNull()?.toEpochMilli()
+
+private fun epochSeconds(iso: String): Long? = epochMillis(iso)?.div(1000)
+
+/**
+ * The daemon's active time when the list reported it, else from the first log entry to the last
+ * one once completed, or to [nowMs] while the run goes on.
+ */
+fun elapsedMs(listed: Long?, mission: MissionSnapshot, nowMs: Long): Long? {
+    if (listed != null) return listed
+    val start = mission.progressLog.firstNotNullOfOrNull { epochMillis(it.timestamp) } ?: return null
+    val end = if (mission.state == MissionState.Completed) mission.progressLog.lastOrNull()?.let { epochMillis(it.timestamp) } ?: nowMs else nowMs
+    return (end - start).coerceAtLeast(0)
+}
+
+fun formatElapsed(ms: Long): String {
+    val minutes = ms / 60_000
+    return when {
+        minutes < 1 -> "${ms / 1000}s"
+        minutes < 60 -> "${minutes}m"
+        else -> "${minutes / 60}h ${minutes % 60}m"
+    }
+}
+
+private val VALIDATOR_SKILLS = setOf("scrutiny-validator", "user-testing-validator")
+
+fun isValidator(feature: MissionFeature?) = feature?.skillName in VALIDATOR_SKILLS
+
+/** Desktop's label for an id: dashes become spaces and the first letter is capitalized. */
+fun featureLabel(id: String): String = id.replace('-', ' ').replaceFirstChar { it.uppercaseChar() }
+
+/** Desktop's milestone title: dashes become spaces and every word is capitalized. */
+fun milestoneTitle(milestone: String): String =
+    milestone.replace('-', ' ').split(' ').joinToString(" ") { word -> word.replaceFirstChar { it.uppercaseChar() } }
+
+data class MilestoneGroup(val number: Int, val milestone: String, val features: List<MissionFeature>) {
+    val heading: String get() = "Milestone $number · ${milestoneTitle(milestone)}"
+}
+
+private const val UNASSIGNED = "Unassigned"
+
+private val STATUS_ORDER = listOf("completed", "in_progress", "pending", "cancelled")
+
+/**
+ * Desktop's grouping: by milestone in first-seen order, then finished milestones first, then
+ * started ones, then pending ones, ties kept in plan order. Inside a milestone, completed
+ * features come first, then in progress, pending, and cancelled.
+ */
+fun groupFeatures(features: List<MissionFeature>): List<MilestoneGroup> {
+    val groups = LinkedHashMap<String, MutableList<MissionFeature>>()
+    val firstIndex = mutableMapOf<String, Int>()
+    val firstWorkIndex = mutableMapOf<String, Int>()
+    features.forEachIndexed { index, feature ->
+        val key = feature.milestone?.takeIf { it.isNotBlank() } ?: UNASSIGNED
+        groups.getOrPut(key) { mutableListOf() } += feature
+        firstIndex.putIfAbsent(key, index)
+        if (!isValidator(feature)) firstWorkIndex.putIfAbsent(key, index)
+    }
+    fun rank(list: List<MissionFeature>): Int {
+        val completed = list.any { it.status == "completed" }
+        val inProgress = list.any { it.status == "in_progress" }
+        val pending = list.any { it.status == "pending" }
+        return when {
+            completed && !inProgress && !pending -> 0
+            completed || inProgress -> 1
+            pending -> 2
+            else -> 3
+        }
+    }
+    return groups.entries
+        .sortedWith(compareBy({ rank(it.value) }, { firstWorkIndex[it.key] ?: firstIndex.getValue(it.key) }))
+        .mapIndexed { index, (milestone, list) ->
+            MilestoneGroup(index + 1, milestone, list.sortedBy { STATUS_ORDER.indexOf(it.status).let { order -> if (order < 0) STATUS_ORDER.size else order } })
+        }
+}
+
+data class WorkerRow(
+    val sessionId: String,
+    /** "Worker #2" or "Validator #1", numbered separately as desktop does. */
+    val name: String,
+    val running: Boolean,
+    val exitCode: Int?,
+    /** The feature it works on, as desktop labels it. */
+    val feature: String?,
+)
+
+private fun featureOf(mission: MissionSnapshot, workerSessionId: String): MissionFeature? = mission.features.lastOrNull {
+    workerSessionId in it.workerSessionIds || it.currentWorkerSessionId == workerSessionId || it.completedWorkerSessionId == workerSessionId
+}
+
+/** Every worker the mission knows of, in the order they were reported. */
+fun workerRows(mission: MissionSnapshot): List<WorkerRow> {
+    val ids = (mission.workerSessionIds + mission.workerStates.keys).distinct()
+    var workers = 0
+    var validators = 0
+    return ids.map { id ->
+        val feature = featureOf(mission, id)
+        val state = mission.workerStates[id]
+        val name = if (isValidator(feature)) "Validator #${++validators}" else "Worker #${++workers}"
+        WorkerRow(
+            sessionId = id,
+            name = name,
+            running = state?.exitCode == null && state?.completedAt == null,
+            exitCode = state?.exitCode,
+            feature = feature?.id?.let(::featureLabel),
+        )
+    }
+}
+
+/** One progress log entry as a line of text, from desktop's templates. */
+fun logLine(entry: MissionProgressEntry, mission: MissionSnapshot, orchestratorId: String): String {
+    val names = workerRows(mission).associate { it.sessionId to it.name }
+    val featureById = mission.features.associateBy { it.id }
+
+    fun role(workerSessionId: String?, feature: MissionFeature?): String = when {
+        workerSessionId != null && workerSessionId == orchestratorId -> "Orchestrator"
+        workerSessionId != null && workerSessionId in names -> names.getValue(workerSessionId)
+        isValidator(feature) -> "Validator"
+        else -> "Worker"
+    }
+
+    fun feature(featureId: String?, workerSessionId: String?): MissionFeature? =
+        featureId?.let(featureById::get) ?: workerSessionId?.let { featureOf(mission, it) }
+
+    fun target(featureId: String?, workerSessionId: String?): String? =
+        (feature(featureId, workerSessionId)?.id ?: featureId)?.trim()?.takeIf { it.isNotEmpty() }?.let(::featureLabel)
+
+    return when (entry) {
+        is MissionProgressEntry.MissionAccepted -> "Mission accepted"
+        is MissionProgressEntry.MissionPaused -> "Mission paused"
+        is MissionProgressEntry.MissionResumed -> "Mission resumed"
+        is MissionProgressEntry.MissionRunStarted -> entry.message?.takeIf { it.isNotBlank() }?.let { "Run started · $it" } ?: "Run started"
+        is MissionProgressEntry.HandoffItemsDismissed -> "Handoff items dismissed"
+        is MissionProgressEntry.MilestoneValidationTriggered -> "Validator started ${milestoneTitle(entry.milestone)}"
+        is MissionProgressEntry.WorkerStarted -> {
+            val who = role(entry.workerSessionId, feature(entry.featureId, entry.workerSessionId))
+            val what = target(entry.featureId, entry.workerSessionId) ?: entry.workerSessionId
+            val from = entry.substitutedFromModelId
+            if (from == null) "$who started $what" else "$who started $what ($from blocked by org policy, using ${entry.modelId ?: "fallback model"})"
+        }
+        is MissionProgressEntry.WorkerSelectedFeature ->
+            "${role(entry.workerSessionId, feature(entry.featureId, entry.workerSessionId))} selected ${target(entry.featureId, entry.workerSessionId) ?: entry.featureId}"
+        is MissionProgressEntry.WorkerCompleted ->
+            "${role(entry.workerSessionId, feature(entry.featureId, entry.workerSessionId))} completed ${target(entry.featureId, entry.workerSessionId) ?: entry.featureId}"
+        is MissionProgressEntry.WorkerPaused -> {
+            val who = role(entry.workerSessionId, feature(entry.featureId, entry.workerSessionId))
+            "$who paused ${target(entry.featureId, entry.workerSessionId) ?: entry.workerSessionId}"
+        }
+        is MissionProgressEntry.WorkerFailed -> {
+            val who = role(entry.workerSessionId, feature(null, entry.workerSessionId))
+            val what = target(null, entry.workerSessionId)
+            val reason = entry.reason.trim().takeIf { it.isNotEmpty() }
+            buildString {
+                append("$who failed")
+                what?.let { append(" $it") }
+                reason?.let { append(" · $it") }
+            }
+        }
+        is MissionProgressEntry.Unknown -> featureLabel(entry.type.replace('_', ' '))
+    }
+}

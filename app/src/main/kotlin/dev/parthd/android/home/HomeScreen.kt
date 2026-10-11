@@ -80,6 +80,7 @@ fun HomeScreen(
     sessionsUpdatedAt: Long? = null,
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
+    onMissions: () -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     var confirmLogOut by rememberSaveable { mutableStateOf(false) }
@@ -210,7 +211,11 @@ fun HomeScreen(
                         }
                     }
                     item(key = "projects label") {
-                        SectionLabel(stringResource(R.string.home_projects), Modifier.padding(start = 4.dp, top = 20.dp, bottom = 6.dp))
+                        // The text button's inner padding is pulled into the end margin, so its label lines up with the ages.
+                        Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            SectionLabel(stringResource(R.string.home_projects), Modifier.weight(1f))
+                            FactoryButton(stringResource(R.string.missions), onMissions, Modifier.offset(x = 12.dp), style = ButtonStyle.Text)
+                        }
                     }
                     when (sessions) {
                         SessionsState.NoMachine -> item(key = "sessions empty") {
