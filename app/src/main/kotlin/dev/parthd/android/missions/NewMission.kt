@@ -1,0 +1,152 @@
+package dev.parthd.android.missions
+
+import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.chat.describe
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.DebugLog
+import dev.parthd.protocol.AddUserMessageParams
+import dev.parthd.protocol.CwdParams
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.InitializeSessionParams
+import dev.parthd.protocol.MissionReadiness
+import dev.parthd.protocol.NoParams
+import dev.parthd.protocol.SessionTag
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.IOException
+import java.util.UUID
+
+data class MissionDraft(val machineId: String, val cwd: String, val name: String, val goal: String)
+
+sealed interface NewMissionState {
+    data object Idle : NewMissionState
+
+    /** `inspect_mission_readiness`, then initialize and the goal. */
+    data object Starting : NewMissionState
+
+    /** The repository is not agent-ready; "Proceed anyway" continues with [draft]. */
+    data class NotReady(val draft: MissionDraft, val reason: String) : NewMissionState
+
+    data class Created(val machineId: String, val sessionId: String) : NewMissionState
+
+    data class Failed(val message: String) : NewMissionState
+}
+
+/** Desktop's readiness warnings, cut to their first sentence. */
+fun readinessReason(warning: MissionReadiness.ReadinessWarning): String = when (warning.state) {
+    "no_git" -> "This folder is not a git repository, so its agent readiness cannot be checked."
+    "no_remote" -> "This repository has no remote, so its agent readiness cannot be checked."
+    "no_report" -> "This repository has no agent readiness report yet, so it may not be ready for a mission."
+    "low_score" -> "This repository scores ${warning.level ?: 0}/5 for agent readiness, which is low for a mission."
+    else -> "This repository may not be ready for a mission."
+} + " Missions work best when the project can validate its own changes."
+
+/**
+ * Desktop's New Mission: a readiness check, then `initialize_session` in mission mode with the
+ * orchestrator tag, then the goal as the first message.
+ */
+class MissionCreator(
+    private val scope: CoroutineScope,
+    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val credentials: CredentialSource,
+    private val debug: DebugLog = DebugLog.None,
+    private val newId: () -> String = { UUID.randomUUID().toString() },
+) {
+    private val _state = MutableStateFlow<NewMissionState>(NewMissionState.Idle)
+    val state: StateFlow<NewMissionState> = _state.asStateFlow()
+
+    fun start(draft: MissionDraft) {
+        if (_state.value == NewMissionState.Starting) return
+        val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
+        if (clean.name.isEmpty() || clean.goal.isEmpty() || clean.cwd.isEmpty()) {
+            _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.")
+            return
+        }
+        run(clean) { connection ->
+            // Desktop treats a readiness check that fails as ok, so it never blocks a mission.
+            val warning = try {
+                connection.call(DaemonMethods.InspectMissionReadiness, CwdParams(clean.cwd)).warning
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                null
+            }
+            if (warning != null && warning.state != "ok") NewMissionState.NotReady(clean, readinessReason(warning)) else launch(connection, clean)
+        }
+    }
+
+    /** "Proceed anyway": acknowledges the warning for the folder and starts the mission. */
+    fun proceed() {
+        val draft = (_state.value as? NewMissionState.NotReady)?.draft ?: return
+        run(draft) { connection ->
+            try {
+                connection.call(DaemonMethods.AcknowledgeMissionReadinessWarning, CwdParams(draft.cwd))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "acknowledge_mission_readiness_warning failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+            }
+            launch(connection, draft)
+        }
+    }
+
+    fun acknowledge() {
+        _state.value = NewMissionState.Idle
+    }
+
+    private fun run(draft: MissionDraft, block: suspend (DaemonConnection) -> NewMissionState) {
+        _state.value = NewMissionState.Starting
+        scope.launch {
+            _state.value = try {
+                block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                NewMissionState.Failed(describe(e))
+            }
+        }
+    }
+
+    private suspend fun launch(connection: DaemonConnection, draft: MissionDraft): NewMissionState {
+        val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
+        val autonomy = try {
+            connection.call(DaemonMethods.GetDefaultSettings, NoParams).autonomyLevel
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        // Desktop picks the session id itself, so the orchestrator tag can name it as the mission.
+        val sessionId = newId()
+        val result = connection.call(
+            DaemonMethods.InitializeSession,
+            InitializeSessionParams(
+                cwd = draft.cwd,
+                token = credential.bearer,
+                sessionId = sessionId,
+                autonomyLevel = autonomy,
+                interactionMode = MODE_MISSION,
+                title = draft.name,
+                privacyLevel = "private",
+                tags = listOf(SessionTag(MISSION_TAG, mapOf("kind" to KIND_ORCHESTRATOR, "missionId" to sessionId))),
+            ),
+        )
+        try {
+            connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(result.sessionId, draft.goal))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw IOException("The mission was created but its goal was not sent. ${describe(e)}", e)
+        }
+        return NewMissionState.Created(draft.machineId, result.sessionId)
+    }
+}
