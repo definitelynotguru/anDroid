@@ -307,6 +307,11 @@ class ChatController(
 
     private suspend fun attach(connection: DaemonConnection) = coroutineScope {
         _status.value = ChatStatus.Loading
+        // The model list does not depend on the session, and a long session can take a minute to
+        // load, so it is fetched alongside and the model chip has its name when the settings arrive.
+        if (_models.value.isEmpty()) {
+            launch { _models.value = listModels(connection, debug) ?: return@launch }
+        }
         // Subscribed before load_session goes out, so no event after its answer is lost. Events that
         // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
         val events = Channel<SessionEvent>(Channel.UNLIMITED)
@@ -338,9 +343,6 @@ class ChatController(
             put("workingState", loaded.workingState)
             put("pendingPermissions", loaded.pendingPermissions.size)
         })
-        if (_models.value.isEmpty()) {
-            launch { _models.value = listModels(connection, debug) ?: return@launch }
-        }
         // Skills can change while disconnected, and no event reports them, so every connection asks again.
         launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
         // load_session carries no MCP status, so the newest report before its mark still applies.

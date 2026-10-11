@@ -101,13 +101,28 @@ internal fun groupModels(models: List<ModelInfo>): ModelGroups {
 
 internal fun isRouter(model: ModelInfo) = model.modelProvider == "factory" && model.kind == "router"
 
+/** The model chip's name. A model missing from the list falls back as desktop's does: a custom id loses its `custom:` prefix. */
+internal fun modelLabel(modelId: String, models: List<ModelInfo>): String {
+    val model = models.firstOrNull { it.id == modelId }
+    return listOfNotNull(model?.shortDisplayName, model?.displayName, modelId.removePrefix(CUSTOM_PREFIX))
+        .firstOrNull { it.isNotBlank() } ?: modelId
+}
+
+private const val CUSTOM_PREFIX = "custom:"
+
+/** Desktop puts a router's variant badge in parentheses after its name. */
+internal fun modelRowLabel(model: ModelInfo): String {
+    val name = model.displayName.ifBlank { model.id }
+    return if (isRouter(model) && !model.variantBadge.isNullOrBlank()) "$name (${model.variantBadge})" else name
+}
+
 private fun searchKey(text: String) = text.lowercase().replace(Regex("[^a-z0-9]+"), "")
 
-/** Desktop's match: every word of [query], stripped to letters and digits, appears in the model's names or id. */
+/** Desktop's match: every word of [query], stripped to letters and digits, appears in the model's names, id, or variant badge. */
 internal fun matchesModel(query: String, model: ModelInfo): Boolean {
     val words = query.trim().split(Regex("\\s+")).map(::searchKey).filter { it.isNotEmpty() }
     if (words.isEmpty()) return true
-    val haystack = searchKey("${model.displayName} ${model.shortDisplayName.orEmpty()} ${model.id}")
+    val haystack = searchKey("${model.displayName} ${model.shortDisplayName.orEmpty()} ${model.id} ${model.variantBadge.orEmpty()}")
     return words.all { it in haystack }
 }
 

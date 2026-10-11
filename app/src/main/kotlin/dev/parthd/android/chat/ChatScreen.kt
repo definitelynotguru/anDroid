@@ -150,7 +150,8 @@ fun ChatScreen(
                     onSend = { if (controller.send(draft.text.toString())) draft.clearText() },
                     onStop = controller::stop,
                     controls = {
-                        state.settings?.let { settings ->
+                        val settings = state.settings
+                        if (settings != null) {
                             SettingsChips(
                                 settings,
                                 models,
@@ -158,9 +159,11 @@ fun ChatScreen(
                                 onCycleEffort = controller::cycleReasoningEffort,
                                 onCycleAutonomy = controller::cycleAutonomy,
                             )
+                        } else if (status !is ChatStatus.Failed) {
+                            LoadingChips()
                         }
                         state.mcpServers?.let { servers -> McpChip(servers) { picker = ComposerPicker.Mcp } }
-                        skills?.takeIf { it.isNotEmpty() }?.let { SkillsChip(it) { picker = ComposerPicker.Skills } }
+                        SkillsChip(skills) { picker = ComposerPicker.Skills }
                     },
                     answer = when {
                         permission != null -> {

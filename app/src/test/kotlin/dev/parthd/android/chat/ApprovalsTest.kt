@@ -43,6 +43,27 @@ class ApprovalsTest {
     }
 
     @Test
+    fun aBlankOptionLabelFallsBackToANameFromItsValue() {
+        val request = PermissionRequest(
+            sessionId = "s1",
+            requestId = "r1",
+            options = listOf(
+                PermissionOption("Yes, allow", "proceed_once"),
+                PermissionOption(" ", "proceed_always"),
+                PermissionOption("", "proceed_auto_run_medium"),
+                PermissionOption("", "cancel"),
+                PermissionOption("", "_"),
+                PermissionOption("", " "),
+                PermissionOption("", ""),
+            ),
+        )
+        val options = answerableOptions(request)
+        assertEquals(listOf("Yes, allow", "Proceed always", "Proceed auto run medium", "Cancel", "_"), options.map { it.label })
+        assertEquals(listOf("proceed_once", "proceed_always", "proceed_auto_run_medium", "cancel", "_"), options.map { it.value })
+        assertEquals(listOf("cancel"), answerableOptions(request.copy(options = listOf(PermissionOption("", "")))).map { it.value })
+    }
+
+    @Test
     fun scriptCallsSpreadIntoOneRowEachAndMalformedCallsAreDropped() {
         val script = ToolConfirmation(
             ToolUse("t1", "Script"),

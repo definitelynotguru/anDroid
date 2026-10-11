@@ -389,6 +389,18 @@ class ChatControllerTest {
     }
 
     @Test
+    fun pickingAutonomyOffSendsItAndShowsIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyWithModels(daemon)
+
+        chat.setAutonomy("off")
+        val sent = daemon.settingsCalls(1).single()
+        assertEquals(mapOf("sessionId" to SESSION, "autonomyLevel" to "off"), sent.mapValues { it.value.jsonPrimitive.content })
+        chat.state.await { it.settings?.autonomyLevel == "off" }
+        chat.close()
+    }
+
+    @Test
     fun specModeSendsTheInteractionModeAndARefusalRestoresIt() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyWithModels(daemon)
@@ -452,6 +464,15 @@ class ChatControllerTest {
         val settled = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
         assertEquals("m3", settled.settings?.modelId)
         assertEquals("low", settled.settings?.autonomyLevel)
+        chat.close()
+    }
+
+    @Test
+    fun theModelsLoadWithoutWaitingForTheSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failLoads = 1)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it is ChatStatus.Failed }
+        assertEquals(listOf("m1", "m3"), chat.models.await { it.isNotEmpty() }.map { it.id })
         chat.close()
     }
 

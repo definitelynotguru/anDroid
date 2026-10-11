@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.Composer
 import dev.parthd.android.chat.ComposerPicker
 import dev.parthd.android.chat.ComposerPrompt
+import dev.parthd.android.chat.LoadingChips
 import dev.parthd.android.chat.McpChip
 import dev.parthd.android.chat.PickerContent
 import dev.parthd.android.chat.SendBlock
@@ -105,6 +106,18 @@ private fun States() {
             onSend = {},
             onStop = {},
             controls = { SettingsChips(normal.copy(modelId = "glm-5.3", reasoningEffort = "none"), sampleModels, {}, {}, {}) },
+            rotatePhrases = false,
+        )
+        Composer(
+            draft = rememberTextFieldState(),
+            prompt = ComposerPrompt.WaitingForSession,
+            status = StatusMode.Idle,
+            queued = 0,
+            working = false,
+            block = SendBlock.NotReady,
+            onSend = {},
+            onStop = {},
+            controls = { LoadingChips() },
             rotatePhrases = false,
         )
     }
