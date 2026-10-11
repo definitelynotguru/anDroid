@@ -66,17 +66,18 @@ class MissionCreatorTest {
         assertEquals("/work/shop", daemon.params("daemon.acknowledge_mission_readiness_warning").getValue("cwd").jsonPrimitive.content)
         val init = daemon.params("daemon.initialize_session")
         assertEquals("mission", init.getValue("interactionMode").jsonPrimitive.content)
-        assertEquals("private", init.getValue("privacyLevel").jsonPrimitive.content)
+        assertEquals("orchestrator", init.getValue("decompSessionType").jsonPrimitive.content)
         assertEquals("Checkout redesign", init.getValue("title").jsonPrimitive.content)
         assertEquals("mission-1", init.getValue("sessionId").jsonPrimitive.content)
         assertEquals("high", init.getValue("autonomyLevel").jsonPrimitive.content)
+        assertEquals(null, init["privacyLevel"])
         assertEquals(
             JsonArray(
                 listOf(
                     JsonObject(
                         mapOf(
-                            "name" to JsonPrimitive("mission-v2"),
-                            "metadata" to JsonObject(mapOf("kind" to JsonPrimitive("orchestrator"), "missionId" to JsonPrimitive("mission-1"))),
+                            "name" to JsonPrimitive("mission-session"),
+                            "metadata" to JsonObject(mapOf("role" to JsonPrimitive("orchestrator"), "missionId" to JsonPrimitive("mission-1"))),
                         ),
                     ),
                 ),
@@ -115,6 +116,23 @@ class MissionCreatorTest {
 
         creator.start(draft)
         assertEquals(NewMissionState.Failed("daemon.initialize_session refused"), creator.state.await { it is NewMissionState.Failed })
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session"), daemon.methods())
+    }
+
+    @Test
+    fun aSessionThatComesBackOutOfMissionModeFailsAndGetsNoGoal() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false}""",
+                "daemon.initialize_session" to """{"sessionId":"mission-1","settings":{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto"}}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        val failed = creator.state.await { it !is NewMissionState.Starting && it !is NewMissionState.Idle }
+        assertEquals(NewMissionState.Failed("The machine started a plain session instead of a mission. Its droid may not support missions yet."), failed)
         assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session"), daemon.methods())
     }
 

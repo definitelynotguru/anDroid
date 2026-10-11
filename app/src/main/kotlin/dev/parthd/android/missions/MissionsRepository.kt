@@ -152,7 +152,7 @@ class MissionsRepository(
                     limit = SessionsRepository.PAGE_SIZE,
                     endBefore = cursor,
                     includeMissionMetadata = true,
-                    filter = SessionListFilter(missionSessions = true),
+                    filter = SessionListFilter(missionSessions = true, missionVersion = "v1"),
                 ),
             )
             all += page.sessions

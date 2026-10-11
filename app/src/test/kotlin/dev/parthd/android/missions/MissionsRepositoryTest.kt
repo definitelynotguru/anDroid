@@ -103,11 +103,11 @@ class MissionsRepositoryTest {
     private suspend fun <T> StateFlow<T>.await(predicate: (T) -> Boolean): T = withTimeout(5_000) { first(predicate) }
 
     private val missions = """{"sessions":[
-        {"sessionId":"o1","updatedAt":1700000300,"tags":[{"name":"mission-v2","metadata":{"kind":"orchestrator","missionId":"o1"}}],
+        {"sessionId":"o1","updatedAt":1700000300,"tags":[{"name":"mission-session","metadata":{"role":"orchestrator","missionId":"o1"}}],
          "mission":{"state":"running","title":"Checkout","workingDirectory":"/work/shop","completedFeatures":2,"totalFeatures":5}},
         {"sessionId":"o2","updatedAt":1700000200,"mission":{"state":"paused","title":"Search","workingDirectory":"/work/search"}},
         {"sessionId":"o3","updatedAt":1700000100,"mission":{"state":"completed","title":"Billing"}},
-        {"sessionId":"w1","updatedAt":1700000400,"tags":[{"name":"mission-v2","metadata":{"kind":"agent","missionId":"o1"}}]}
+        {"sessionId":"w1","updatedAt":1700000400,"tags":[{"name":"mission-session","metadata":{"role":"worker","missionId":"o1"}}]}
     ]}"""
 
     @Test
@@ -128,6 +128,7 @@ class MissionsRepositoryTest {
         val params = daemon.calls.first { it.first == "daemon.list_available_sessions" }.second
         assertEquals(true, params.getValue("includeMissionMetadata").jsonPrimitive.boolean)
         assertEquals(true, params.getValue("filter").jsonObject.getValue("missionSessions").jsonPrimitive.boolean)
+        assertEquals("v1", params.getValue("filter").jsonObject.getValue("missionVersion").jsonPrimitive.content)
 
         assertEquals(listOf("o1", "o2", "o3"), rows.map { it.sessionId })
         assertEquals("Workstation", rows.first().machineName)
@@ -142,7 +143,7 @@ class MissionsRepositoryTest {
     @Test
     fun theListFollowsTheCursorUntilEveryMissionIsLoaded() = runBlocking {
         // Workers fill the first page, so the second orchestrator only shows up on the next one.
-        val first = (1..60).joinToString(",") { """{"sessionId":"w$it","updatedAt":${1700001000 - it},"tags":[{"name":"mission-v2","metadata":{"kind":"agent","missionId":"o1"}}]}""" }
+        val first = (1..60).joinToString(",") { """{"sessionId":"w$it","updatedAt":${1700001000 - it},"tags":[{"name":"mission-session","metadata":{"role":"worker","missionId":"o1"}}]}""" }
         val daemon = FakeDaemon { method, params ->
             when (method) {
                 "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {

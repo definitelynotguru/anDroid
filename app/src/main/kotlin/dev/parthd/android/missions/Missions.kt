@@ -11,11 +11,14 @@ import java.time.OffsetDateTime
 /** Desktop's Resume sends this to the orchestrator. */
 const val MISSION_RESUME_TEXT = "[resume the mission]"
 
-/** Desktop's orchestrator tag name; its metadata carries the kind and mission id. */
-const val MISSION_TAG = "mission-v2"
+/** Desktop's Missions v1 tag; its metadata carries the role and the orchestrator's session id as the mission id. */
+const val MISSION_TAG = "mission-session"
 const val MODE_MISSION = "mission"
-const val KIND_ORCHESTRATOR = "orchestrator"
-const val KIND_AGENT = "agent"
+const val ROLE_ORCHESTRATOR = "orchestrator"
+const val ROLE_WORKER = "worker"
+private const val LEGACY_ORCHESTRATOR_TAG = "mission-orchestrator"
+private const val LEGACY_WORKER_TAG = "mission-worker"
+private const val V2_TAG = "mission-v2"
 
 /** Desktop's status labels. Null for a state this client does not know. */
 fun stateLabel(state: MissionState): String? = when (state) {
@@ -71,16 +74,28 @@ enum class MissionFilter(val label: String, val empty: String) {
     }
 }
 
-private fun kindOf(session: AvailableSession): Set<String> = session.tags.mapNotNull { it.metadata?.get("kind") }.toSet()
+/** Desktop's mission role for a session, from its type, its mission tag, or a legacy or v2 tag. */
+internal fun missionRole(session: AvailableSession): String? {
+    session.decompSessionType?.takeIf { it == ROLE_ORCHESTRATOR || it == ROLE_WORKER }?.let { return it }
+    val tags = session.tags
+    // Any worker mark wins, so a session tagged both ways never lists as a mission of its own.
+    val roles = tags.filter { it.name == MISSION_TAG }.mapNotNull { it.metadata?.get("role") }
+    if (ROLE_WORKER in roles) return ROLE_WORKER
+    if (ROLE_ORCHESTRATOR in roles) return ROLE_ORCHESTRATOR
+    tags.firstOrNull { it.name == V2_TAG }?.metadata?.get("kind")?.let { return if (it == ROLE_ORCHESTRATOR) ROLE_ORCHESTRATOR else ROLE_WORKER }
+    if (tags.any { it.name == LEGACY_ORCHESTRATOR_TAG }) return ROLE_ORCHESTRATOR
+    if (tags.any { it.name == LEGACY_WORKER_TAG }) return ROLE_WORKER
+    return null
+}
 
 /**
- * Orchestrators only, as desktop lists them: a session with mission metadata or a mission tag,
- * and no tag that marks it a worker. Archived sessions are left out.
+ * Orchestrators only, as desktop lists them: a session marked as one, or an unmarked session with
+ * mission metadata and no tags at all. Workers, other tagged sessions, and archived ones are left out.
  */
 fun missionRows(machineId: String, machineName: String, sessions: List<AvailableSession>, fetchedAtMs: Long? = null): List<MissionRow> = sessions
     .filter { session ->
-        val kinds = kindOf(session)
-        session.archivedAt == null && KIND_AGENT !in kinds && (session.mission != null || KIND_ORCHESTRATOR in kinds)
+        val role = missionRole(session)
+        session.archivedAt == null && (role == ROLE_ORCHESTRATOR || (role == null && session.mission != null && session.tags.isEmpty()))
     }
     .map { session ->
         val mission = session.mission

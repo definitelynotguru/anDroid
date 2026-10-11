@@ -53,8 +53,8 @@ fun readinessReason(warning: MissionReadiness.ReadinessWarning): String = when (
 } + " Missions work best when the project can validate its own changes."
 
 /**
- * Desktop's New Mission: a readiness check, then `initialize_session` in mission mode with the
- * orchestrator tag, then the goal as the first message.
+ * Desktop's Missions v1 start: a readiness check, then `initialize_session` in mission mode as an
+ * orchestrator tagged with its own session id as the mission id, then the goal as the first message.
  */
 class MissionCreator(
     private val scope: CoroutineScope,
@@ -146,10 +146,16 @@ class MissionCreator(
                 autonomyLevel = autonomy,
                 interactionMode = MODE_MISSION,
                 title = draft.name,
-                privacyLevel = "private",
-                tags = listOf(SessionTag(MISSION_TAG, mapOf("kind" to KIND_ORCHESTRATOR, "missionId" to sessionId))),
+                decompSessionType = ROLE_ORCHESTRATOR,
+                tags = listOf(SessionTag(MISSION_TAG, mapOf("role" to ROLE_ORCHESTRATOR, "missionId" to sessionId))),
             ),
         )
+        // A droid without missions answers with a plain session, which must not pass as a mission.
+        val mode = result.settings.interactionMode
+        if (mode != null && mode != MODE_MISSION) {
+            debug.record(Category.Sessions, "mission started out of mission mode", data = buildJsonObject { put("interactionMode", mode) })
+            return NewMissionState.Failed("The machine started a plain session instead of a mission. Its droid may not support missions yet.")
+        }
         return sendGoal(connection, draft, result.sessionId)
     }
 

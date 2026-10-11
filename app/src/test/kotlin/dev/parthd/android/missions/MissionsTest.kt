@@ -15,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MissionsTest {
-    private fun tag(kind: String) = SessionTag(MISSION_TAG, mapOf("kind" to kind, "missionId" to "m"))
+    private fun tag(role: String) = SessionTag(MISSION_TAG, mapOf("role" to role, "missionId" to "m"))
 
     @Test
     fun rowsKeepOnlyOrchestratorsAndCarryTheListedMission() {
@@ -26,13 +26,13 @@ class MissionsTest {
                 updatedAt = 1_700_000_500,
                 title = "Session title",
                 cwd = "/elsewhere",
-                tags = listOf(tag(KIND_ORCHESTRATOR)),
+                tags = listOf(tag(ROLE_ORCHESTRATOR)),
                 mission = MissionSummary(MissionState.Running, title = "Checkout redesign", workingDirectory = "/work/shop/", completedFeatures = 3, totalFeatures = 8, elapsedMs = 60_000),
             ),
-            AvailableSession(sessionId = "w1", updatedAt = 1, tags = listOf(tag(KIND_AGENT))),
+            AvailableSession(sessionId = "w1", updatedAt = 1, tags = listOf(tag(ROLE_WORKER))),
             AvailableSession(sessionId = "gone", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", mission = MissionSummary(MissionState.Completed)),
             AvailableSession(sessionId = "plain", updatedAt = 1, title = "Not a mission"),
-            AvailableSession(sessionId = "o2", updatedAt = 1_700_000_100, cwd = "/work/api", tags = listOf(tag(KIND_ORCHESTRATOR))),
+            AvailableSession(sessionId = "o2", updatedAt = 1_700_000_100, cwd = "/work/api", tags = listOf(tag(ROLE_ORCHESTRATOR))),
         )
 
         val rows = missionRows("box", "Workstation", sessions)
@@ -48,16 +48,16 @@ class MissionsTest {
     @Test
     fun anyWorkerTagOrArchiveDropsARowAndBlankTitlesAndMissingTimesFallBack() {
         val sessions = listOf(
-            AvailableSession(sessionId = "both", updatedAt = 1, tags = listOf(tag(KIND_ORCHESTRATOR), tag(KIND_AGENT))),
-            AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(KIND_AGENT)), mission = MissionSummary(MissionState.Running, title = "Worker")),
-            AvailableSession(sessionId = "archived", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", tags = listOf(tag(KIND_ORCHESTRATOR))),
+            AvailableSession(sessionId = "both", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR), tag(ROLE_WORKER))),
+            AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(ROLE_WORKER)), mission = MissionSummary(MissionState.Running, title = "Worker")),
+            AvailableSession(sessionId = "archived", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", tags = listOf(tag(ROLE_ORCHESTRATOR))),
             AvailableSession(
                 sessionId = "blank",
                 updatedAt = 1_700_000_500,
                 title = "Session title",
                 mission = MissionSummary(MissionState.Running, title = "  ", createdAt = "2023-11-14T22:13:20Z"),
             ),
-            AvailableSession(sessionId = "untimed", updatedAt = 1_700_000_400, title = " ", tags = listOf(tag(KIND_ORCHESTRATOR))),
+            AvailableSession(sessionId = "untimed", updatedAt = 1_700_000_400, title = " ", tags = listOf(tag(ROLE_ORCHESTRATOR))),
         )
 
         val rows = missionRows("box", "Workstation", sessions)
@@ -65,6 +65,29 @@ class MissionsTest {
         assertEquals(listOf("blank", "untimed"), rows.map { it.sessionId })
         assertEquals(listOf("Mission", "Mission"), rows.map { it.title })
         assertEquals(listOf(1_700_000_000L, 1_700_000_400L), rows.map { it.createdAt })
+    }
+
+    @Test
+    fun anOrchestratorIsKnownByItsTypeItsTagOrALegacyTagAndOtherSessionsStayOut() {
+        val listed = MissionSummary(MissionState.Running, title = "Listed")
+        val sessions = listOf(
+            AvailableSession(sessionId = "by-type", updatedAt = 6, decompSessionType = "orchestrator"),
+            AvailableSession(sessionId = "by-tag", updatedAt = 5, tags = listOf(tag(ROLE_ORCHESTRATOR))),
+            AvailableSession(sessionId = "legacy", updatedAt = 4, tags = listOf(SessionTag("mission-orchestrator", mapOf("missionId" to "legacy")))),
+            AvailableSession(sessionId = "untagged", updatedAt = 3, mission = listed),
+            AvailableSession(sessionId = "worker-type", updatedAt = 2, decompSessionType = "worker", mission = listed),
+            AvailableSession(sessionId = "legacy-worker", updatedAt = 2, tags = listOf(SessionTag("mission-worker", mapOf("missionId" to "legacy"))), mission = listed),
+            AvailableSession(sessionId = "v2-worker", updatedAt = 2, tags = listOf(SessionTag("mission-v2", mapOf("kind" to "agent", "missionId" to "m"))), mission = listed),
+            // A chat that carries mission metadata but no orchestrator mark, as a raw title showed up in the list.
+            AvailableSession(
+                sessionId = "chat",
+                updatedAt = 1,
+                title = "user?chat.Responding to user greeting message.",
+                tags = listOf(SessionTag("btw-fork")),
+                mission = MissionSummary(MissionState.Running, title = "user?chat.Responding to user greeting message."),
+            ),
+        )
+        assertEquals(listOf("by-type", "by-tag", "legacy", "untagged"), missionRows("box", "Workstation", sessions).map { it.sessionId })
     }
 
     @Test
@@ -267,7 +290,7 @@ class MissionsTest {
 
     @Test
     fun rowsRememberWhenTheyWereFetched() {
-        val rows = missionRows("box", "Workstation", listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(KIND_ORCHESTRATOR)))), fetchedAtMs = 123)
+        val rows = missionRows("box", "Workstation", listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)))), fetchedAtMs = 123)
         assertEquals(123L, rows.single().fetchedAtMs)
     }
 
