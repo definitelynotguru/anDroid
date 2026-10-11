@@ -3,6 +3,7 @@ package dev.parthd.android.chat
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -482,6 +483,32 @@ class ChatControllerTest {
         withTimeout(5_000) { while (second.calls.none { it.first == "daemon.load_session" }) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
         assertEquals(servers, chat.state.value.mcpServers)
+        chat.close()
+    }
+
+    @Test
+    fun mcpStatusThatArrivesDuringTheLoadIsKept() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.load_session") daemon.notify("""{"type":"mcp_status_changed","servers":[{"name":"linear","status":"connected"}]}""")
+        }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+
+        val servers = chat.state.await { it.mcpServers != null }.mcpServers.orEmpty()
+        assertEquals(listOf(SessionEvent.McpServer("linear", "connected")), servers)
+        chat.close()
+    }
+
+    @Test
+    fun aReconnectRefetchesTheSkills() = runBlocking {
+        val first = ScriptedDaemon("[]", skills = """[{"name":"review"}]""")
+        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        assertEquals(listOf("review"), chat.skills.await { it != null }.orEmpty().map { it.name })
+
+        val second = ScriptedDaemon("[]", skills = """[{"name":"review"},{"name":"deploy"}]""")
+        connections.value = mapOf("box" to connect(second))
+        chat.skills.await { it?.size == 2 }
         chat.close()
     }
 

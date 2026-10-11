@@ -341,10 +341,15 @@ class ChatController(
         if (_models.value.isEmpty()) {
             launch { _models.value = listModels(connection, debug) ?: return@launch }
         }
-        if (_skills.value == null) {
-            launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } }
+        // Skills can change while disconnected, and no event reports them, so every connection asks again.
+        launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
+        // load_session carries no MCP status, so the newest report before its mark still applies.
+        var mcp: SessionEvent.McpStatusChanged? = null
+        for (event in events) {
+            if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
+            if (event is SessionEvent.McpStatusChanged) mcp = event
         }
-        for (event in events) if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
+        mcp?.let { status -> session.update { reduce(it, status) } }
         for (event in events) {
             if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
         }
