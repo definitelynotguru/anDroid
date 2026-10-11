@@ -71,7 +71,11 @@ fun MissionsScreen(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).semantics { contentDescription = filtersLabel },
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            MissionFilter.entries.forEach { FilterChip(it.label, it == filter) { filter = it } }
+            val listed = (state as? MissionsState.Loaded)?.missions
+            MissionFilter.entries.forEach { chip ->
+                val text = listed?.let { rows -> stringResource(R.string.missions_filter_count, chip.label, rows.count { chip.matches(it.state) }) } ?: chip.label
+                FilterChip(text, chip == filter) { filter = chip }
+            }
         }
         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {

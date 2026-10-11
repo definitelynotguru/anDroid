@@ -190,14 +190,15 @@ class MissionScreensTest {
             }
         }
         compose.onNodeWithText("No missions yet").assertIsDisplayed()
+        compose.onNodeWithText("All (0)").assertIsDisplayed()
 
         state = MissionsState.Loaded(rows)
         compose.onNodeWithText("Search").assertIsDisplayed()
-        // The filter chip comes before the row's state chip.
-        compose.onAllNodesWithText("Running")[0].performClick()
+        listOf("All (2)", "Running (1)", "Paused (0)", "Completed (1)").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+        compose.onNodeWithText("Running (1)").performClick()
         assertEquals(0, compose.onAllNodesWithText("Search").fetchSemanticsNodes().size)
         compose.onNodeWithText("Checkout").performClick()
-        compose.onNodeWithText("Paused").performClick()
+        compose.onNodeWithText("Paused (0)").performClick()
         compose.onNodeWithText("No paused missions").assertIsDisplayed()
         assertEquals(listOf("o1"), opened)
     }
