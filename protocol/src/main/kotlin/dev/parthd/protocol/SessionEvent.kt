@@ -215,6 +215,40 @@ sealed interface SessionEvent {
         val archivedAt: String? = null,
     ) : SessionEvent
 
+    @Serializable
+    data class MissionStateChanged(
+        override val sessionId: String,
+        val state: MissionState,
+        val updatedAt: String? = null,
+    ) : SessionEvent
+
+    /** Always the full feature list. */
+    @Serializable
+    data class MissionFeaturesChanged(
+        override val sessionId: String,
+        val features: List<MissionFeature> = emptyList(),
+    ) : SessionEvent
+
+    /** `mission_progress_entry`. Always the full progress log, not just the new entry. */
+    @Serializable
+    data class MissionProgressChanged(
+        override val sessionId: String,
+        val progressLog: List<MissionProgressEntry> = emptyList(),
+    ) : SessionEvent
+
+    @Serializable
+    data class MissionHeartbeat(override val sessionId: String, val timestamp: String) : SessionEvent
+
+    @Serializable
+    data class MissionWorkerStarted(override val sessionId: String, val workerSessionId: String) : SessionEvent
+
+    @Serializable
+    data class MissionWorkerCompleted(
+        override val sessionId: String,
+        val workerSessionId: String,
+        val exitCode: Int,
+    ) : SessionEvent
+
     /**
      * Published by [DaemonConnection.callMarked] where the response to [requestId] arrived among
      * the events. Never decoded from a notification.
@@ -279,6 +313,12 @@ object SessionEventSerializer : JsonContentPolymorphicSerializer<SessionEvent>(S
             "mcp_status_changed" -> SessionEvent.McpStatusChanged.serializer()
             "agent_turn_completed" -> SessionEvent.AgentTurnCompleted.serializer()
             "error" -> SessionEvent.DroidError.serializer()
+            "mission_state_changed" -> SessionEvent.MissionStateChanged.serializer()
+            "mission_features_changed" -> SessionEvent.MissionFeaturesChanged.serializer()
+            "mission_progress_entry" -> SessionEvent.MissionProgressChanged.serializer()
+            "mission_heartbeat" -> SessionEvent.MissionHeartbeat.serializer()
+            "mission_worker_started" -> SessionEvent.MissionWorkerStarted.serializer()
+            "mission_worker_completed" -> SessionEvent.MissionWorkerCompleted.serializer()
             "daemon.terminal_data" -> SessionEvent.TerminalData.serializer()
             "daemon.terminal_exit" -> SessionEvent.TerminalExit.serializer()
             SessionEvent.ARCHIVE_STATE_CHANGED -> SessionEvent.ArchiveStateChanged.serializer()
