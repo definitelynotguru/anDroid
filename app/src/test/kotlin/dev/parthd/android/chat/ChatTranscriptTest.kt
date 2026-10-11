@@ -15,6 +15,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -110,6 +111,15 @@ class ChatTranscriptTest {
         assertEquals("Listed", headerTitle("  NEW SESSION  ", "Listed", items))
         assertEquals("Fix the login race", headerTitle("Untitled ", " untitled", items))
         assertEquals("Listed", headerTitle("   ", "Listed", items))
+    }
+
+    @Test
+    fun theSettingsChipsHoldTheirPlaceUntilTheSessionLoads() {
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val controller = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+        compose.onAllNodesWithContentDescription("Loading session settings").assertCountEquals(2)
+        controller.close()
     }
 
     @Test

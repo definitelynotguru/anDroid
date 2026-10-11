@@ -54,6 +54,7 @@
     <string name="effort_xhigh">Extra High</string>
     <string name="effort_max">Max</string>
     <string name="chat_autonomy">Autonomy</string>
+    <string name="chat_settings_loading">Loading session settings</string>
     <string name="autonomy_off">Off</string>
     <string name="autonomy_low">Low</string>
     <string name="autonomy_medium">Medium</string>

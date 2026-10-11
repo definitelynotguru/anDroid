@@ -317,11 +317,37 @@ private fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawBe
 private fun chipText() = FactoryTheme.type.caption.copy(fontSize = 12.sp, color = FactoryTheme.colors.textPrimary)
 
 @Composable
-private fun Bars(active: Int, total: Int) {
+private fun Bars(active: Int, total: Int, muted: Boolean = false) {
     val colors = FactoryTheme.colors
+    val on = if (muted) colors.borderStrong else colors.accentFill
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-        repeat(total) { Box(Modifier.size(6.dp, 11.dp).background(if (it < active) colors.accentFill else colors.borderInner, RoundedCornerShape(1.dp))) }
+        repeat(total) { Box(Modifier.size(6.dp, 11.dp).background(if (it < active) on else colors.borderInner, RoundedCornerShape(1.dp))) }
     }
+}
+
+/**
+ * Desktop's loading state for the model and autonomy chips: a blank bar where the label goes and
+ * three muted bars, at the chips' usual size, so nothing shifts when the settings arrive.
+ */
+@Composable
+internal fun LoadingChips() {
+    val colors = FactoryTheme.colors
+    val loading = stringResource(R.string.chat_settings_loading)
+    @Composable
+    fun chip(labelWidth: Dp, frameHeight: Dp) = Row(
+        Modifier
+            .heightIn(min = 40.dp)
+            .chipFrame(colors.borderInner, null, frameHeight)
+            .semantics { contentDescription = loading }
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(labelWidth, 12.dp).background(colors.borderInner, RoundedCornerShape(2.dp)))
+        Bars(3, 3, muted = true)
+    }
+    chip(72.dp, 28.dp)
+    chip(48.dp, 26.dp)
 }
 
 @Composable

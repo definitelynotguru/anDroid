@@ -456,6 +456,15 @@ class ChatControllerTest {
     }
 
     @Test
+    fun theModelsLoadWithoutWaitingForTheSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failLoads = 1)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it is ChatStatus.Failed }
+        assertEquals(listOf("m1", "m3"), chat.models.await { it.isNotEmpty() }.map { it.id })
+        chat.close()
+    }
+
+    @Test
     fun aModelWithoutTheCurrentEffortTakesItsDefault() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyWithModels(daemon)
