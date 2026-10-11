@@ -2,9 +2,12 @@ package dev.parthd.android.chat
 
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.LoadSessionResult
+import dev.parthd.protocol.MissionSnapshot
+import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.WorkerState
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -27,6 +30,8 @@ data class SessionState(
     val cwd: String? = null,
     /** Null until the daemon reports MCP status; load_session does not carry it. */
     val mcpServers: List<SessionEvent.McpServer>? = null,
+    /** Set on a mission orchestrator, from load_session and then the `mission_*` events. */
+    val mission: MissionSnapshot? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items), working)
@@ -46,6 +51,7 @@ fun initialState(load: LoadSessionResult): SessionState {
         title = load.session.title,
         hasOlderMessages = load.hasOlderMessages,
         cwd = load.cwd,
+        mission = load.mission,
     )
 }
 
@@ -120,8 +126,28 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     is SessionEvent.TitleUpdated -> state.copy(title = event.title)
     is SessionEvent.McpStatusChanged -> state.copy(mcpServers = event.servers)
     is SessionEvent.DroidError -> state.copy(items = state.items + TranscriptItem.Error("error/${state.items.size}", event.message))
+    // Desktop ignores a state it does not know, so the last known one stays.
+    is SessionEvent.MissionStateChanged -> state.withMission {
+        it.copy(state = if (event.state == MissionState.Unknown) it.state else event.state, updatedAt = event.updatedAt ?: it.updatedAt)
+    }
+    is SessionEvent.MissionFeaturesChanged -> state.withMission { it.copy(features = event.features) }
+    is SessionEvent.MissionProgressChanged -> state.withMission { it.copy(progressLog = event.progressLog) }
+    is SessionEvent.MissionWorkerStarted -> state.withMission {
+        if (event.workerSessionId in it.workerSessionIds) it else it.copy(workerSessionIds = it.workerSessionIds + event.workerSessionId)
+    }
+    is SessionEvent.MissionWorkerCompleted -> state.withMission {
+        val worker = it.workerStates[event.workerSessionId] ?: WorkerState(startedAt = "")
+        it.copy(
+            workerSessionIds = if (event.workerSessionId in it.workerSessionIds) it.workerSessionIds else it.workerSessionIds + event.workerSessionId,
+            workerStates = it.workerStates + (event.workerSessionId to worker.copy(exitCode = event.exitCode)),
+        )
+    }
     else -> state
 }
+
+// A mission created moments ago can load with no snapshot yet, so its first event starts one.
+private fun SessionState.withMission(transform: (MissionSnapshot) -> MissionSnapshot): SessionState =
+    copy(mission = transform(mission ?: MissionSnapshot(state = MissionState.Unknown)))
 
 private fun messageIdOf(item: TranscriptItem): String? = when (item) {
     is TranscriptItem.AssistantText -> item.messageId
