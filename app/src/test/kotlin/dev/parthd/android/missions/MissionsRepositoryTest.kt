@@ -38,8 +38,8 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
 
-/** Answers each request by method name, or with an error for null. */
-private class FakeDaemon(private val methods: (String) -> String?) : WebSocketListener() {
+/** Answers each request by method name and params, or with an error for null. */
+private class FakeDaemon(private val methods: (String, JsonObject) -> String?) : WebSocketListener() {
     val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
 
     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -50,8 +50,9 @@ private class FakeDaemon(private val methods: (String) -> String?) : WebSocketLi
             webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":{"userId":"user_1","orgId":"org_1"}}""")
             return
         }
-        calls += method to (frame["params"]?.jsonObject ?: JsonObject(emptyMap()))
-        val result = methods(method)
+        val params = frame["params"]?.jsonObject ?: JsonObject(emptyMap())
+        calls += method to params
+        val result = methods(method, params)
         webSocket.send(
             if (result != null) {
                 """{"jsonrpc":"2.0","type":"response","id":"$id","result":$result}"""
@@ -108,7 +109,7 @@ class MissionsRepositoryTest {
 
     @Test
     fun asksForMissionMetadataAndTheFiltersSplitTheRowsByState() = runBlocking {
-        val daemon = FakeDaemon { method ->
+        val daemon = FakeDaemon { method, _ ->
             when (method) {
                 "daemon.list_available_sessions" -> missions
                 "daemon.list_opened_sessions" ->
@@ -134,9 +135,34 @@ class MissionsRepositoryTest {
     }
 
     @Test
+    fun theListFollowsTheCursorUntilEveryMissionIsLoaded() = runBlocking {
+        // Workers fill the first page, so the second orchestrator only shows up on the next one.
+        val first = (1..60).joinToString(",") { """{"sessionId":"w$it","updatedAt":${1700001000 - it},"tags":[{"name":"mission-v2","metadata":{"kind":"agent","missionId":"o1"}}]}""" }
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}},$first],"hasMore":true,"nextCursor":1700000900}"""
+                    "1700000900" -> """{"sessions":[{"sessionId":"o2","updatedAt":1700000100,"mission":{"state":"paused","title":"Search"}}],"hasMore":false}"""
+                    else -> null
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()))
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1", "o2"), rows.map { it.sessionId })
+        val pages = daemon.calls.filter { it.first == "daemon.list_available_sessions" }.take(2).map { it.second }
+        assertEquals(listOf(null, "1700000900"), pages.map { it["endBefore"]?.jsonPrimitive?.content })
+        assertEquals(true, pages[1].getValue("filter").jsonObject.getValue("missionSessions").jsonPrimitive.boolean)
+    }
+
+    @Test
     fun aFailedPollKeepsTheLastRowsAndRefreshAsksAgain() = runBlocking {
         val polls = AtomicInteger()
-        val daemon = FakeDaemon { method ->
+        val daemon = FakeDaemon { method, _ ->
             when (method) {
                 "daemon.list_available_sessions" -> if (polls.incrementAndGet() == 2) null else missions
                 "daemon.list_opened_sessions" -> """{"sessions":[]}"""

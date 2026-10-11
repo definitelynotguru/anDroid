@@ -102,16 +102,7 @@ class MissionsRepository(
     private suspend fun follow(id: String, connection: DaemonConnection) {
         var seenRequest = refreshRequests.value
         while (true) {
-            val missions = attempt(id, "missions") {
-                connection.call(
-                    DaemonMethods.ListAvailableSessions,
-                    ListAvailableSessionsParams(
-                        limit = SessionsRepository.PAGE_SIZE,
-                        includeMissionMetadata = true,
-                        filter = SessionListFilter(missionSessions = true),
-                    ),
-                ).sessions
-            }
+            val missions = attempt(id, "missions") { listMissions(connection) }
             val opened = attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }
             lists.update { known ->
                 val last = known[id]
@@ -119,6 +110,30 @@ class MissionsRepository(
             }
             val request = withTimeoutOrNull(interval) { refreshRequests.first { it != seenRequest } }
             if (request != null) seenRequest = request
+        }
+    }
+
+    /**
+     * Every page, since workers share the mission filter and can push orchestrators past the first.
+     * The filter keeps the set small, so there is no cap beyond a cursor that stops moving.
+     */
+    private suspend fun listMissions(connection: DaemonConnection): List<AvailableSession> {
+        val all = mutableListOf<AvailableSession>()
+        var cursor: Long? = null
+        while (true) {
+            val page = connection.call(
+                DaemonMethods.ListAvailableSessions,
+                ListAvailableSessionsParams(
+                    limit = SessionsRepository.PAGE_SIZE,
+                    endBefore = cursor,
+                    includeMissionMetadata = true,
+                    filter = SessionListFilter(missionSessions = true),
+                ),
+            )
+            all += page.sessions
+            val next = page.nextCursor
+            if (!page.hasMore || next == null || next == cursor || page.sessions.isEmpty()) return all
+            cursor = next
         }
     }
 
