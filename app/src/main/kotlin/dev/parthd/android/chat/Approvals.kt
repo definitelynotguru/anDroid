@@ -1,0 +1,532 @@
+package dev.parthd.android.chat
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import dev.parthd.android.R
+import dev.parthd.android.chat.markdown.Markdown
+import dev.parthd.android.ui.components.ButtonStyle
+import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.AskUserAnswer
+import dev.parthd.protocol.AskUserQuestion
+import dev.parthd.protocol.AskUserRequest
+import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.PermissionOption
+import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.ToolUse
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+/** proceed_edit needs an edited spec, which this app cannot produce yet. */
+private const val PROCEED_EDIT = "proceed_edit"
+
+private const val CANCEL = "cancel"
+
+private val RISK_LEVELS = setOf("low", "medium", "high")
+
+/** Tools whose row shows a path rather than a command, as on desktop. */
+private val FILE_TOOLS = setOf("Create", "Edit", "MultiEdit", "Read", "ApplyPatch")
+
+internal fun answerableOptions(request: PermissionRequest): List<PermissionOption> =
+    request.options.filter { it.value != PROCEED_EDIT }.ifEmpty { listOf(PermissionOption("Cancel", CANCEL)) }
+
+private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+
+/**
+ * One row per tool use, with a Script's calls spread into a row each. Calls without a type or name
+ * are dropped, and a Script whose calls are all dropped keeps its own row, so nothing is approved blind.
+ */
+internal fun pendingTools(request: PermissionRequest): List<ToolConfirmation> = request.toolUses.flatMap { tool ->
+    val calls = tool.details?.calls.orEmpty()
+    if (tool.confirmationType != ToolConfirmation.SCRIPT || calls.isEmpty()) return@flatMap listOf(tool)
+    calls.mapIndexedNotNull { index, call ->
+        val confirmation = call.confirmation?.takeIf { it.type.isNotEmpty() }
+        val name = call.toolName?.takeIf { it.isNotEmpty() }
+        if (confirmation == null || name == null) return@mapIndexedNotNull null
+        val input = call.toolInput as? JsonObject ?: JsonObject(emptyMap())
+        ToolConfirmation(ToolUse("${tool.toolUse.id}:$index", name, input), confirmation.type, confirmation)
+    }.ifEmpty { listOf(tool) }
+}
+
+/** `low`, `medium`, or `high`, from the confirmation first and the model's own guess second. */
+internal fun riskLevel(tool: ToolConfirmation): String? =
+    (tool.details?.impactLevel ?: tool.toolUse.input.text("riskLevel"))?.lowercase()?.takeIf { it in RISK_LEVELS }
+
+internal fun riskReason(tool: ToolConfirmation): String? =
+    tool.details?.riskLevelReason?.takeIf { it.isNotBlank() } ?: tool.toolUse.input.text("riskLevelReason")
+
+internal fun toolTitle(tool: ToolConfirmation): String {
+    val name = tool.toolUse.name
+    if (name == "Execute") tool.toolUse.input.text("summary")?.let { return it }
+    return toolDisplay(name).title
+}
+
+internal fun toolCommand(tool: ToolConfirmation): String? {
+    val input = tool.toolUse.input
+    val details = tool.details
+    val name = tool.toolUse.name
+    val command = when (name) {
+        "Execute" -> input.text("command") ?: details?.fullCommand ?: details?.command
+        in FILE_TOOLS -> input.text("file_path") ?: details?.filePath
+        else -> details?.fullCommand ?: details?.command ?: details?.filePath ?: toolDisplay(name).header(input)
+    }
+    return command?.takeIf { it.isNotBlank() }
+}
+
+internal fun isDroidShield(tool: ToolConfirmation) = tool.confirmationType == ToolConfirmation.DROID_SHIELD
+
+/** Picked options in the question's order, then the typed answer. Empty when unanswered. */
+internal fun answerText(question: AskUserQuestion, picked: Set<String>, typed: String): String =
+    (question.options.filter { it in picked } + listOfNotNull(typed.trim().takeIf { it.isNotEmpty() })).joinToString(", ")
+
+/** The position after [from], wrapping, of the first question not in [answered]; null when all are. */
+internal fun nextUnanswered(questions: List<AskUserQuestion>, answered: Set<Int>, from: Int): Int? =
+    (1..questions.size).map { (from + it) % questions.size }.firstOrNull { questions[it].index !in answered }
+
+/** Question index to picked options, flattened for a Bundle. */
+internal val PickedAnswersSaver: Saver<SnapshotStateMap<Int, Set<String>>, Any> = listSaver(
+    save = { picked -> picked.flatMap { (index, options) -> listOf(index, ArrayList(options)) } },
+    restore = { saved ->
+        mutableStateMapOf<Int, Set<String>>().apply {
+            saved.chunked(2).forEach { (index, options) -> put(index as Int, (options as List<*>).map { it as String }.toSet()) }
+        }
+    },
+)
+
+/** Question index to typed answer. Only the text is kept, not the selection. */
+internal val TypedAnswersSaver: Saver<Map<Int, TextFieldState>, Any> = listSaver(
+    save = { typed -> typed.flatMap { (index, state) -> listOf(index, state.text.toString()) } },
+    restore = { saved -> saved.chunked(2).associate { (index, text) -> index as Int to TextFieldState(text as String) } },
+)
+
+/** Question index to the answer committed for it. */
+internal val CommittedAnswersSaver: Saver<SnapshotStateMap<Int, String>, Any> = listSaver(
+    save = { answers -> answers.flatMap { (index, answer) -> listOf(index, answer) } },
+    restore = { saved -> mutableStateMapOf<Int, String>().apply { saved.chunked(2).forEach { (index, answer) -> put(index as Int, answer as String) } } },
+)
+
+@Composable
+private fun OfflineNote() {
+    BasicText(
+        stringResource(R.string.chat_offline_answer),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.warningText),
+    )
+}
+
+/** The rows a tap can pick, numbered from 1. The highlighted row has the selected fill. */
+@Composable
+private fun OptionRow(number: Int, highlighted: Boolean, enabled: Boolean, role: Role, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .background(if (highlighted) colors.selected else Color.Transparent, FactoryTheme.shapes.control)
+            .clickable(enabled = enabled, role = role, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText("$number", Modifier.widthIn(min = 12.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
+        content()
+    }
+}
+
+/**
+ * Replaces the composer's input while a permission is pending: the tools waiting on it, then the
+ * daemon's options as a numbered list. [position] and [total] count queued requests.
+ */
+@Composable
+internal fun PermissionPrompt(request: PermissionRequest, position: Int, total: Int, online: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
+    // Keyed so the next request in the queue starts fresh, even when its options are identical.
+    key(request.requestId) {
+        var sent by remember { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth()) {
+            PendingToolsPanel(request, position, total)
+            SegmentDivider()
+            if (!online) OfflineNote()
+            val options = answerableOptions(request)
+            // Checked here, not only through `enabled`, since a second key press can land before the rows recompose.
+            PermissionOptions(options, enabled = online && !sent) { option ->
+                if (!sent) {
+                    sent = true
+                    onAnswer(PermissionAnswer(option.value))
+                }
+            }
+            if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+        }
+    }
+}
+
+@Composable
+private fun EditUnsupportedNote() {
+    BasicText(
+        stringResource(R.string.chat_permission_edit_unsupported),
+        Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+        style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary),
+    )
+}
+
+/** Touch picks a row; a hardware keyboard moves the highlight with Up and Down and picks with Enter. */
+@Composable
+private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
+    val colors = FactoryTheme.colors
+    var highlight by remember(options) { mutableIntStateOf(0) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { focus.requestFocus() }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .focusRequester(focus)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionUp -> highlight = (highlight - 1).coerceAtLeast(0)
+                    Key.DirectionDown -> highlight = (highlight + 1).coerceAtMost(options.lastIndex)
+                    Key.Enter, Key.NumPadEnter -> onSelect(options[highlight])
+                    else -> return@onPreviewKeyEvent false
+                }
+                true
+            }
+            .focusable()
+            .padding(4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.forEachIndexed { index, option ->
+            OptionRow(index + 1, index == highlight, enabled, Role.Button, onClick = { onSelect(option) }) {
+                BasicText(
+                    option.label,
+                    Modifier.weight(1f),
+                    style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary),
+                )
+            }
+        }
+    }
+}
+
+/** Desktop's pending-commands panel. Spec plans render in full, since a phone has no other place to read them. */
+@Composable
+private fun PendingToolsPanel(request: PermissionRequest, position: Int, total: Int) {
+    val colors = FactoryTheme.colors
+    Column(
+        Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (total > 1) {
+            BasicText(
+                stringResource(R.string.chat_approval_position, position, total),
+                Modifier.align(Alignment.End),
+                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                maxLines = 1,
+            )
+        }
+        pendingTools(request).forEach { tool ->
+            PendingToolRow(tool)
+            tool.details?.plan?.takeIf { it.isNotBlank() }?.let { Markdown(it, FactoryTheme.type.caption.copy(color = colors.textPrimary)) }
+        }
+    }
+}
+
+@Composable
+private fun riskText(level: String) = when (level) {
+    "low" -> stringResource(R.string.chat_risk_low) to FactoryTheme.colors.textSecondary
+    "medium" -> stringResource(R.string.chat_risk_medium) to FactoryTheme.colors.warningText
+    else -> stringResource(R.string.chat_risk_high) to FactoryTheme.colors.errorText
+}
+
+/** Title, then risk and command on one wrapping line, capped at three lines until tapped. */
+@Composable
+private fun PendingToolRow(tool: ToolConfirmation) {
+    val colors = FactoryTheme.colors
+    val shield = isDroidShield(tool)
+    val command = toolCommand(tool)
+    val reason = riskReason(tool)
+    val risk = riskLevel(tool)?.let { riskText(it) }
+    var expanded by rememberSaveable(tool.toolUse.id) { mutableStateOf(false) }
+    var shieldOpen by rememberSaveable(tool.toolUse.id) { mutableStateOf(false) }
+    val expandable = command != null || reason != null
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(enabled = expandable, onClickLabel = stringResource(if (expanded) R.string.chat_show_less else R.string.chat_show_more)) {
+                expanded = !expanded
+            },
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_terminal), null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(colors.accentFill))
+            BasicText(
+                if (shield) stringResource(R.string.chat_droid_shield_title) else toolTitle(tool),
+                Modifier.weight(1f),
+                style = FactoryTheme.type.ui.copy(color = if (shield) colors.warningText else colors.textPrimary),
+                maxLines = if (expanded) Int.MAX_VALUE else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        val mono = FactoryTheme.type.mono
+        val line = buildAnnotatedString {
+            if (risk != null && !shield) {
+                withStyle(SpanStyle(color = risk.second)) { append(risk.first) }
+                if (command != null) withStyle(SpanStyle(color = colors.textTertiary)) { append(" • ") }
+            }
+            if (command != null) {
+                // A zero-width space after each space lets lines break before tokens like ":app:test", which
+                // Unicode line breaking otherwise glues to the word before.
+                withStyle(SpanStyle(fontFamily = mono.fontFamily, fontSize = mono.fontSize, color = colors.textSecondary)) { append(command.replace(" ", " \u200B")) }
+            }
+        }
+        if (line.isNotEmpty()) {
+            BasicText(
+                line,
+                Modifier.padding(start = 18.dp),
+                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                maxLines = if (expanded) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (expanded && reason != null) {
+            BasicText(reason, Modifier.padding(start = 18.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+        }
+        val shieldReason = tool.details?.reason?.takeIf { it.isNotBlank() }
+        if (shield && shieldReason != null) {
+            BasicText(
+                stringResource(if (shieldOpen) R.string.chat_droid_shield_hide else R.string.chat_droid_shield_show),
+                Modifier
+                    .padding(start = 18.dp)
+                    .clickable(role = Role.Button) { shieldOpen = !shieldOpen }
+                    .padding(vertical = 6.dp),
+                style = FactoryTheme.type.caption.copy(color = colors.textSecondary, textDecoration = TextDecoration.Underline),
+            )
+            if (shieldOpen) {
+                BasicText(shieldReason, Modifier.padding(start = 18.dp), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+            }
+        }
+    }
+}
+
+/**
+ * Replaces the composer's input while an AskUser is pending: one question at a time behind topic
+ * tabs. A single-select pick answers its question at once; the request goes out once every
+ * question has an answer.
+ */
+@Composable
+internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onAnswer: (AskUserAnswer) -> Unit) {
+    val colors = FactoryTheme.colors
+    val questions = request.questions
+    var current by rememberSaveable(request.requestId) { mutableIntStateOf(0) }
+    val picked = rememberSaveable(request.requestId, saver = PickedAnswersSaver) { mutableStateMapOf() }
+    val typed = rememberSaveable(request.requestId, saver = TypedAnswersSaver) { questions.associate { it.index to TextFieldState() } }
+    val answers = rememberSaveable(request.requestId, saver = CommittedAnswersSaver) { mutableStateMapOf() }
+    var sent by remember(request.requestId) { mutableStateOf(false) }
+    val enabled = online && !sent
+    val question = questions.getOrNull(current)
+
+    fun submit() {
+        sent = true
+        onAnswer(AskUserAnswer(questions.map { AskUserAnswer.Answer(it.index, it.question, answers[it.index].orEmpty()) }))
+    }
+
+    fun commit(question: AskUserQuestion, answer: String) {
+        answers[question.index] = answer
+        val next = nextUnanswered(questions, answers.keys, current)
+        if (next == null) submit() else current = next
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        if (!online) OfflineNote()
+        if (questions.size > 1) {
+            TopicTabs(questions, current, enabled) { current = it }
+            SegmentDivider()
+        }
+        val typedState = question?.let { typed.getValue(it.index) }
+        val draft = question?.let { answerText(it, picked[it.index].orEmpty(), typedState?.text?.toString().orEmpty()) }.orEmpty()
+        val typedText = typedState?.text?.toString()?.trim().orEmpty()
+        val canCommit = question != null && (if (question.multiSelect) draft.isNotEmpty() else typedText.isNotEmpty())
+        val commitCurrent = {
+            if (question == null) {
+                submit()
+            } else if (canCommit) {
+                commit(question, if (question.multiSelect) draft else typedText)
+            }
+        }
+        if (question != null && typedState != null) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 4.dp, vertical = 2.dp).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Markdown(question.question, FactoryTheme.type.body.copy(color = colors.textPrimary))
+                    if (question.multiSelect) {
+                        BasicText(stringResource(R.string.chat_ask_select_all), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+                    }
+                }
+                val chosen = picked[question.index].orEmpty()
+                question.options.forEachIndexed { index, option ->
+                    val checked = option in chosen
+                    OptionRow(
+                        index + 1,
+                        highlighted = checked,
+                        enabled = enabled,
+                        role = if (question.multiSelect) Role.Checkbox else Role.RadioButton,
+                        onClick = {
+                            if (question.multiSelect) {
+                                picked[question.index] = if (checked) chosen - option else chosen + option
+                            } else {
+                                picked[question.index] = setOf(option)
+                                commit(question, option)
+                            }
+                        },
+                    ) {
+                        if (question.multiSelect) Checkbox(checked)
+                        BasicText(option, Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary))
+                    }
+                }
+                FreeTextRow(question.options.size + 1, typedState, enabled, onDone = commitCurrent)
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FactoryButton(
+                stringResource(R.string.cancel),
+                onClick = {
+                    sent = true
+                    onAnswer(AskUserAnswer(emptyList(), cancelled = true))
+                },
+                style = ButtonStyle.Secondary,
+                enabled = enabled,
+            )
+            val othersOpen = questions.withIndex().any { (position, it) -> position != current && it.index !in answers }
+            FactoryButton(
+                stringResource(if (othersOpen) R.string.chat_ask_next else R.string.chat_submit),
+                onClick = commitCurrent,
+                enabled = enabled && (question == null || canCommit),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopicTabs(questions: List<AskUserQuestion>, current: Int, enabled: Boolean, onSelect: (Int) -> Unit) {
+    val colors = FactoryTheme.colors
+    val caption = FactoryTheme.type.caption
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        questions.forEachIndexed { position, question ->
+            if (position > 0) BasicText("→", style = caption.copy(color = colors.textTertiary))
+            BasicText(
+                question.topic.ifBlank { stringResource(R.string.chat_ask_topic_fallback, question.index) },
+                Modifier
+                    .heightIn(min = 36.dp)
+                    .clickable(enabled = enabled, role = Role.Tab) { onSelect(position) }
+                    .padding(horizontal = 4.dp, vertical = 9.dp),
+                style = caption.copy(color = if (position == current) colors.accentFill else colors.textSecondary),
+            )
+        }
+    }
+}
+
+@Composable
+private fun Checkbox(checked: Boolean) {
+    val colors = FactoryTheme.colors
+    val shape = FactoryTheme.shapes.control
+    Box(
+        Modifier
+            .size(14.dp)
+            .background(if (checked) colors.accentFill else Color.Transparent, shape)
+            .border(1.5.dp, if (checked) colors.accentFill else colors.borderStrong, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) Image(painterResource(R.drawable.ic_check), null, Modifier.size(10.dp), colorFilter = ColorFilter.tint(colors.onAccent))
+    }
+}
+
+/** The last numbered row, a free-text answer. Done commits it like the primary button. */
+@Composable
+private fun FreeTextRow(number: Int, state: TextFieldState, enabled: Boolean, onDone: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val style = FactoryTheme.type.ui.copy(color = colors.textPrimary)
+    val focus = remember { FocusRequester() }
+    OptionRow(number, highlighted = state.text.isNotBlank(), enabled = enabled, role = Role.Button, onClick = { focus.requestFocus() }) {
+        BasicTextField(
+            state = state,
+            modifier = Modifier.weight(1f).focusRequester(focus),
+            enabled = enabled,
+            textStyle = style,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            onKeyboardAction = { onDone() },
+            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
+            cursorBrush = SolidColor(colors.accentFill),
+            decorator = { inner ->
+                Box {
+                    if (state.text.isEmpty()) BasicText(stringResource(R.string.chat_ask_free_text), style = style.copy(color = colors.textTertiary))
+                    inner()
+                }
+            },
+        )
+    }
+}

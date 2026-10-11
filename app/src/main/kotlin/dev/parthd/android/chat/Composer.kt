@@ -93,7 +93,9 @@ enum class ComposerPicker { Model, Autonomy, Mode, Skills, Mcp }
 
 /**
  * Desktop's composer: bordered segments for the status line, the input, and the controls, joined
- * without double borders. [controls] fill the scrolling part of the controls row.
+ * without double borders. [controls] fill the scrolling part of the controls row. [answer], set
+ * while a permission or question waits on the user, takes the input's place and hides Send and
+ * the mic.
  */
 @Composable
 internal fun Composer(
@@ -107,6 +109,7 @@ internal fun Composer(
     onStop: () -> Unit,
     controls: @Composable RowScope.() -> Unit,
     rotatePhrases: Boolean = true,
+    answer: (@Composable () -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
@@ -121,7 +124,7 @@ internal fun Composer(
             StatusLine(status, queued, rotatePhrases)
             SegmentDivider()
         }
-        InputSegment(draft, placeholder(prompt))
+        if (answer != null) answer() else InputSegment(draft, placeholder(prompt))
         SegmentDivider()
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -133,15 +136,17 @@ internal fun Composer(
                 verticalAlignment = Alignment.CenterVertically,
                 content = controls,
             )
-            VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
+            if (answer == null) {
+                VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
+            }
             if (working) StopButton(onStop)
-            if (!working || draft.text.isNotBlank()) SendButton(block, onSend)
+            if (answer == null && (!working || draft.text.isNotBlank())) SendButton(block, onSend)
         }
     }
 }
 
 @Composable
-private fun SegmentDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(FactoryTheme.colors.borderInner))
+internal fun SegmentDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(FactoryTheme.colors.borderInner))
 
 @Composable
 private fun placeholder(prompt: ComposerPrompt) = stringResource(

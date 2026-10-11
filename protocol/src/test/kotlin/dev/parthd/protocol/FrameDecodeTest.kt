@@ -95,6 +95,31 @@ class FrameDecodeTest {
     }
 
     @Test
+    fun scriptConfirmationDecodesItsCallsAndSkipsAMalformedOne() {
+        val decoded = FrameCodec.json.decodeFromString(
+            PermissionRequest.serializer(),
+            """
+            {"sessionId":"s1","requestId":"r1","options":[],"toolUses":[
+              {"toolUse":{"id":"t1","name":"Script","input":{}},"confirmationType":"script",
+               "details":{"type":"script","impactLevel":"medium","calls":[
+                 {"toolName":"Execute","toolInput":{"command":"ls"},"confirmation":{"type":"exec","command":"ls","impactLevel":"low"}},
+                 {"toolName":"Edit","toolInput":"not an object","confirmation":{"filePath":"a.kt"}}
+               ]}},
+              {"toolUse":{"id":"t2","name":"Execute","input":{}},"confirmationType":"droid_shield_violation",
+               "details":{"type":"droid_shield_violation","command":"git push","reason":"Secret in diff"}}
+            ]}
+            """.trimIndent(),
+        )
+
+        val calls = decoded.toolUses.first().details!!.calls
+        assertEquals(listOf("Execute", "Edit"), calls.map { it.toolName })
+        assertEquals("exec", calls.first().confirmation?.type)
+        assertEquals("", calls.last().confirmation?.type)
+        assertEquals(ToolConfirmation.DROID_SHIELD, decoded.toolUses.last().confirmationType)
+        assertEquals("Secret in diff", decoded.toolUses.last().details?.reason)
+    }
+
+    @Test
     fun workingStateChangeDecodesToItsTypedCase() {
         val events = allNotifications().mapNotNull { SessionEvent.fromNotification(it) }
         val working = events.filterIsInstance<SessionEvent.WorkingStateChanged>()
