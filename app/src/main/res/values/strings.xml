@@ -130,7 +130,7 @@
     <string name="chat_risk_medium">Medium Risk</string>
     <string name="chat_risk_high">High Risk</string>
     <!-- Desktop's exact copy, em dash included. -->
-    <string name="chat_offline_answer">Offline — connect to answer</string>
+    <string name="chat_offline_answer">Offline. Reconnect to answer.</string>
     <string name="chat_ask_select_all">Select all that apply</string>
     <string name="chat_ask_free_text">Or type your own answer…</string>
     <string name="chat_ask_next">Next question</string>

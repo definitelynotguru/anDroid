@@ -129,7 +129,7 @@ class ApprovalPromptsTest {
     @Test
     fun offlineDisablesThePermissionRows() {
         showPermission(online = false)
-        compose.onNodeWithText("Offline — connect to answer").assertIsDisplayed()
+        compose.onNodeWithText("Offline. Reconnect to answer.").assertIsDisplayed()
         compose.onNodeWithText("Yes, allow").assertIsNotEnabled()
         tap("Yes, allow")
         assertEquals(emptyList<PermissionAnswer>(), permissionAnswers)
@@ -138,7 +138,7 @@ class ApprovalPromptsTest {
     @Test
     fun offlineDisablesTheQuestionRows() {
         showQuestions(color, online = false)
-        compose.onNodeWithText("Offline — connect to answer").assertIsDisplayed()
+        compose.onNodeWithText("Offline. Reconnect to answer.").assertIsDisplayed()
         compose.onNodeWithText("Red").assertIsNotEnabled()
         compose.onNodeWithText("Cancel").assertIsNotEnabled()
     }
