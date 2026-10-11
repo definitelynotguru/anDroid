@@ -1,5 +1,8 @@
 package dev.parthd.android.chat
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
@@ -91,6 +94,40 @@ class ApprovalPromptsTest {
             pressKey(Key.Enter)
         }
         assertEquals(listOf(PermissionAnswer("proceed_always")), permissionAnswers)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun aQuickSecondEnterDoesNotAnswerTwice() {
+        showPermission()
+        compose.onNode(isFocused()).performKeyInput {
+            pressKey(Key.Enter)
+            pressKey(Key.Enter)
+        }
+        assertEquals(listOf(PermissionAnswer("proceed_once")), permissionAnswers)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun theNextRequestStartsAtTheFirstOptionEvenWithTheSameOptions() {
+        var request by mutableStateOf(permission)
+        compose.setContent { FactoryTheme { PermissionPrompt(request, 1, 2, online = true) { permissionAnswers += it } } }
+        compose.onNode(isFocused()).performKeyInput {
+            pressKey(Key.DirectionDown)
+            pressKey(Key.DirectionDown)
+            pressKey(Key.Enter)
+        }
+        request = permission.copy(requestId = "r2")
+        compose.waitForIdle()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        assertEquals(listOf(PermissionAnswer("cancel"), PermissionAnswer("proceed_once")), permissionAnswers)
+    }
+
+    @Test
+    fun aLoneEditOptionStillExplainsWhyOnlyCancelIsLeft() {
+        showPermission(permission.copy(options = listOf(PermissionOption("Edit plan", "proceed_edit"))))
+        compose.onNodeWithText("Cancel").assertIsDisplayed()
+        compose.onNodeWithText("Editing the plan is only available on desktop.").assertIsDisplayed()
     }
 
     @Test

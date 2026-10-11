@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -89,7 +90,10 @@ internal fun answerableOptions(request: PermissionRequest): List<PermissionOptio
 
 private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
-/** One row per tool use, with a Script's calls spread into a row each. Calls without a type or name are dropped. */
+/**
+ * One row per tool use, with a Script's calls spread into a row each. Calls without a type or name
+ * are dropped, and a Script whose calls are all dropped keeps its own row, so nothing is approved blind.
+ */
 internal fun pendingTools(request: PermissionRequest): List<ToolConfirmation> = request.toolUses.flatMap { tool ->
     val calls = tool.details?.calls.orEmpty()
     if (tool.confirmationType != ToolConfirmation.SCRIPT || calls.isEmpty()) return@flatMap listOf(tool)
@@ -99,7 +103,7 @@ internal fun pendingTools(request: PermissionRequest): List<ToolConfirmation> = 
         if (confirmation == null || name == null) return@mapIndexedNotNull null
         val input = call.toolInput as? JsonObject ?: JsonObject(emptyMap())
         ToolConfirmation(ToolUse("${tool.toolUse.id}:$index", name, input), confirmation.type, confirmation)
-    }
+    }.ifEmpty { listOf(tool) }
 }
 
 /** `low`, `medium`, or `high`, from the confirmation first and the model's own guess second. */
@@ -193,24 +197,33 @@ private fun OptionRow(number: Int, highlighted: Boolean, enabled: Boolean, role:
  */
 @Composable
 internal fun PermissionPrompt(request: PermissionRequest, position: Int, total: Int, online: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
-    var sent by remember(request.requestId) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
-        PendingToolsPanel(request, position, total)
-        SegmentDivider()
-        if (!online) OfflineNote()
-        val options = answerableOptions(request)
-        PermissionOptions(options, enabled = online && !sent) { option ->
-            sent = true
-            onAnswer(PermissionAnswer(option.value))
-        }
-        if (options.size != request.options.size && request.options.isNotEmpty()) {
-            BasicText(
-                stringResource(R.string.chat_permission_edit_unsupported),
-                Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
-                style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary),
-            )
+    // Keyed so the next request in the queue starts fresh, even when its options are identical.
+    key(request.requestId) {
+        var sent by remember { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth()) {
+            PendingToolsPanel(request, position, total)
+            SegmentDivider()
+            if (!online) OfflineNote()
+            val options = answerableOptions(request)
+            // Checked here, not only through `enabled`, since a second key press can land before the rows recompose.
+            PermissionOptions(options, enabled = online && !sent) { option ->
+                if (!sent) {
+                    sent = true
+                    onAnswer(PermissionAnswer(option.value))
+                }
+            }
+            if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
         }
     }
+}
+
+@Composable
+private fun EditUnsupportedNote() {
+    BasicText(
+        stringResource(R.string.chat_permission_edit_unsupported),
+        Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+        style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary),
+    )
 }
 
 /** Touch picks a row; a hardware keyboard moves the highlight with Up and Down and picks with Enter. */

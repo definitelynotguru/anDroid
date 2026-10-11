@@ -69,6 +69,16 @@ class ApprovalsTest {
     }
 
     @Test
+    fun aScriptWhoseCallsAreAllMalformedKeepsItsOwnRow() {
+        val script = ToolConfirmation(
+            ToolUse("t1", "Script"),
+            ToolConfirmation.SCRIPT,
+            ConfirmationDetails("script", calls = listOf(ScriptCall("Read", input(), ConfirmationDetails("")), ScriptCall(null, input(), ConfirmationDetails("exec")))),
+        )
+        assertEquals(listOf(script), pendingTools(PermissionRequest("s1", "r1", toolUses = listOf(script))))
+    }
+
+    @Test
     fun aScriptWithoutCallsKeepsItsOwnRow() {
         val script = ToolConfirmation(ToolUse("t1", "Script"), ToolConfirmation.SCRIPT, ConfirmationDetails("script"))
         assertEquals(listOf(script), pendingTools(PermissionRequest("s1", "r1", toolUses = listOf(script))))
