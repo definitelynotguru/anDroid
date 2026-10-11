@@ -139,6 +139,22 @@ class MissionCreatorTest {
     }
 
     @Test
+    fun aSessionThatReportsNoModeIsPlainToo() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false}""",
+                "daemon.initialize_session" to """{"sessionId":"mission-1","settings":{"modelId":"m1","reasoningEffort":"high"}}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        assertTrue(creator.state.await { it !is NewMissionState.Starting && it !is NewMissionState.Idle } is NewMissionState.Failed)
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session"), daemon.methods())
+    }
+
+    @Test
     fun aGoalThatFailsToSendIsRetriedOnTheSameMissionInsteadOfStartingAnother() = runBlocking {
         val daemon = ScriptedDaemon(
             "[]",

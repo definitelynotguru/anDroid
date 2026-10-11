@@ -160,8 +160,9 @@ class MissionCreator(
             ),
         )
         // A droid without missions answers with a plain session, which must not pass as a mission.
+        // Any droid that runs missions knows the mode setting, so a session that reports none is plain too.
         val mode = result.settings.interactionMode
-        if (mode != null && mode != MODE_MISSION) {
+        if (mode != MODE_MISSION) {
             debug.record(Category.Sessions, "mission started out of mission mode", data = buildJsonObject { put("interactionMode", mode) })
             return NewMissionState.Failed("The machine started a plain session instead of a mission. Its droid may not support missions yet.")
         }
