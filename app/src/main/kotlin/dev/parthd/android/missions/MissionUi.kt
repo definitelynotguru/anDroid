@@ -78,7 +78,7 @@ internal fun FilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 internal fun MissionTopBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
     val colors = FactoryTheme.colors
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = stringResource(R.string.back), onClick = onBack),
             contentAlignment = Alignment.Center,

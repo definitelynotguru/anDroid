@@ -79,7 +79,7 @@ class MissionScreensTest {
         mission = mission.copy(features = listOf(MissionFeature("cart-api", status = "completed", milestone = "core-api")))
         compose.onNodeWithText("Milestone 1 · Core Api").assertIsDisplayed()
         compose.onNodeWithText("Cart api").assertIsDisplayed()
-        compose.onNodeWithText("1/1 features").assertIsDisplayed()
+        compose.onNodeWithText("1/1 feature").assertIsDisplayed()
     }
 
     @Test
