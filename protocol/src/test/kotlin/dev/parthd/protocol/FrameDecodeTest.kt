@@ -137,14 +137,14 @@ class FrameDecodeTest {
         val frame = Frame.Notification(
             "daemon.session_notification",
             FrameCodec.json.parseToJsonElement(
-                """{"sessionId":"s1","notification":{"type":"mission_heartbeat","timestamp":"2026-10-07T00:00:00Z"}}""",
+                """{"sessionId":"s1","notification":{"type":"hook_execution_started","hookName":"lint"}}""",
             ).jsonObject,
         )
 
         val event = SessionEvent.fromNotification(frame)
 
         val expected = JsonObject(frame.params!!.getValue("notification").jsonObject + ("sessionId" to JsonPrimitive("s1")))
-        assertEquals(SessionEvent.Unknown("s1", "mission_heartbeat", expected), event)
+        assertEquals(SessionEvent.Unknown("s1", "hook_execution_started", expected), event)
     }
 
     @Test
