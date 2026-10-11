@@ -117,6 +117,43 @@ class MissionCreatorTest {
     }
 
     @Test
+    fun aGoalThatFailsToSendIsRetriedOnTheSameMissionInsteadOfStartingAnother() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            failing = setOf("daemon.add_user_message"),
+            answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        val failed = creator.state.await { it is NewMissionState.Failed } as NewMissionState.Failed
+        assertTrue(failed.message, failed.message.startsWith("The mission was created but its goal was not sent."))
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), daemon.methods())
+
+        daemon.failing = emptySet()
+        creator.start(draft)
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
+        val goals = daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("sessionId").jsonPrimitive.content }
+        assertEquals(listOf("mission-1", "mission-1"), goals)
+    }
+
+    @Test
+    fun aChangedFormAfterAFailedGoalStartsANewMission() = runBlocking {
+        var ids = 0
+        val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-${++ids}" })
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Failed }
+        daemon.failing = emptySet()
+        creator.start(draft.copy(cwd = "/work/other"))
+        assertEquals(NewMissionState.Created("box", "mission-2"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(2, daemon.methods().count { it == "daemon.initialize_session" })
+    }
+
+    @Test
     fun aMissingNameOrGoalFailsAtOnce() {
         creator.start(draft.copy(goal = "  "))
         assertTrue(creator.state.value is NewMissionState.Failed)

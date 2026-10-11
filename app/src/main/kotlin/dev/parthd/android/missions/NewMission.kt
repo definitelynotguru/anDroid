@@ -36,8 +36,12 @@ sealed interface NewMissionState {
 
     data class Created(val machineId: String, val sessionId: String) : NewMissionState
 
-    data class Failed(val message: String) : NewMissionState
+    /** [unsent] is a mission that was created but never got its goal, so a retry can resend it. */
+    data class Failed(val message: String, val unsent: UnsentGoal? = null) : NewMissionState
 }
+
+/** The orchestrator [draft] created as [sessionId], still waiting for its goal. */
+data class UnsentGoal(val draft: MissionDraft, val sessionId: String)
 
 /** Desktop's readiness warnings, cut to their first sentence. */
 fun readinessReason(warning: MissionReadiness.ReadinessWarning): String = when (warning.state) {
@@ -67,6 +71,11 @@ class MissionCreator(
         val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
         if (clean.name.isEmpty() || clean.goal.isEmpty() || clean.cwd.isEmpty()) {
             _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.")
+            return
+        }
+        val unsent = (_state.value as? NewMissionState.Failed)?.unsent
+        if (unsent != null && unsent.draft.copy(goal = clean.goal) == clean) {
+            run(clean) { connection -> sendGoal(connection, clean, unsent.sessionId) }
             return
         }
         run(clean) { connection ->
@@ -140,13 +149,16 @@ class MissionCreator(
                 tags = listOf(SessionTag(MISSION_TAG, mapOf("kind" to KIND_ORCHESTRATOR, "missionId" to sessionId))),
             ),
         )
-        try {
-            connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(result.sessionId, draft.goal))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            throw IOException("The mission was created but its goal was not sent. ${describe(e)}", e)
-        }
-        return NewMissionState.Created(draft.machineId, result.sessionId)
+        return sendGoal(connection, draft, result.sessionId)
+    }
+
+    private suspend fun sendGoal(connection: DaemonConnection, draft: MissionDraft, sessionId: String): NewMissionState = try {
+        connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, draft.goal))
+        NewMissionState.Created(draft.machineId, sessionId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        debug.record(Category.Sessions, "mission goal failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+        NewMissionState.Failed("The mission was created but its goal was not sent. ${describe(e)}", UnsentGoal(draft, sessionId))
     }
 }
