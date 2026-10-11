@@ -191,13 +191,13 @@ class ChatController(
     }
 
     fun setModel(model: ModelInfo) {
-        val settings = state.value.settings ?: return
+        val settings = session.value.settings ?: return
         updateSettings(UpdateSessionSettingsParams(sessionId, modelId = model.id, reasoningEffort = modelChange(settings, model)))
     }
 
     /** The reasoning meter's tap: the current model's next effort. */
     fun cycleReasoningEffort() {
-        val settings = state.value.settings ?: return
+        val settings = session.value.settings ?: return
         val model = _models.value.firstOrNull { it.id == settings.modelId } ?: return
         val next = nextEffort(settings.reasoningEffort, model.supportedReasoningEfforts) ?: return
         if (next != settings.reasoningEffort) updateSettings(UpdateSessionSettingsParams(sessionId, reasoningEffort = next))
@@ -206,7 +206,7 @@ class ChatController(
     fun setAutonomy(level: String) = updateSettings(UpdateSessionSettingsParams(sessionId, autonomyLevel = level))
 
     fun cycleAutonomy() {
-        val settings = state.value.settings ?: return
+        val settings = session.value.settings ?: return
         setAutonomy(nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels))
     }
 
@@ -221,20 +221,28 @@ class ChatController(
 
     /**
      * Shown at once, so a second tap on a cycling chip steps from the new value; settings_updated
-     * confirms it, and a refusal puts the old settings back.
+     * confirms it, and a refusal puts the old settings back. Callers read [session], since [state]
+     * trails it by a dispatch and a quick second tap would repeat the first.
      */
     private fun updateSettings(params: UpdateSessionSettingsParams) {
         val before = session.value.settings ?: return
         session.update { it.copy(settings = it.settings?.applying(params)) }
+        settingsUpdates.trySend(params to before)
+    }
+
+    // One sender, so quick taps reach the daemon in the order they were made and the last one wins.
+    private val settingsUpdates = Channel<Pair<UpdateSessionSettingsParams, SessionSettings>>(Channel.UNLIMITED).also { updates ->
         scope.launch {
-            failInto("settings/${UUID.randomUUID()}") {
-                try {
-                    connection().call(DaemonMethods.UpdateSessionSettings, params)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    session.update { it.copy(settings = before) }
-                    throw e
+            for ((params, before) in updates) {
+                failInto("settings/${UUID.randomUUID()}") {
+                    try {
+                        connection().call(DaemonMethods.UpdateSessionSettings, params)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        session.update { it.copy(settings = before) }
+                        throw e
+                    }
                 }
             }
         }

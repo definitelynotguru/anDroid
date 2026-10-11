@@ -365,7 +365,7 @@ class ChatControllerTest {
         val chat = readyWithModels(daemon)
 
         chat.cycleReasoningEffort()
-        assertEquals("low", chat.state.value.settings?.reasoningEffort)
+        chat.state.await { it.settings?.reasoningEffort == "low" }
         chat.cycleReasoningEffort()
         val sent = daemon.settingsCalls(2)
         assertEquals(listOf("low", "medium"), sent.map { it.getValue("reasoningEffort").jsonPrimitive.content })
