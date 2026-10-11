@@ -49,6 +49,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
@@ -79,6 +80,10 @@ import kotlinx.serialization.json.contentOrNull
 private const val PROCEED_EDIT = "proceed_edit"
 
 private const val CANCEL = "cancel"
+
+private const val PROPOSE_MISSION = "propose_mission"
+private const val START_MISSION_RUN = "start_mission_run"
+private const val RECOMMEND_MISSION = "recommend_mission"
 
 private val RISK_LEVELS = setOf("low", "medium", "high")
 
@@ -115,6 +120,7 @@ internal fun riskReason(tool: ToolConfirmation): String? =
 
 internal fun toolTitle(tool: ToolConfirmation): String {
     val name = tool.toolUse.name
+    if (tool.confirmationType == PROPOSE_MISSION) tool.details?.title?.takeIf { it.isNotBlank() }?.let { return it }
     if (name == "Execute") tool.toolUse.input.text("summary")?.let { return it }
     return toolDisplay(name).title
 }
@@ -130,6 +136,20 @@ internal fun toolCommand(tool: ToolConfirmation): String? {
     }
     return command?.takeIf { it.isNotBlank() }
 }
+
+/** The markdown a spec or mission review shows in full. */
+internal fun reviewMarkdown(tool: ToolConfirmation): String? = when (tool.confirmationType) {
+    PROPOSE_MISSION -> tool.details?.proposal
+    else -> tool.details?.plan
+}?.takeIf { it.isNotBlank() }
+
+/** Why the agent suggests a mission, which desktop shows as plain text under the title. */
+internal fun recommendReason(tool: ToolConfirmation): String? =
+    if (tool.confirmationType != RECOMMEND_MISSION) null else tool.details?.reason?.takeIf { it.isNotBlank() } ?: tool.toolUse.input.text("reason")
+
+/** How many other missions already run on the machine, for `start_mission_run`; null when none. */
+internal fun otherRunningMissions(tool: ToolConfirmation): Int? =
+    if (tool.confirmationType != START_MISSION_RUN) null else tool.details?.runningMissionCount?.takeIf { it > 0 }
 
 internal fun isDroidShield(tool: ToolConfirmation) = tool.confirmationType == ToolConfirmation.DROID_SHIELD
 
@@ -263,7 +283,7 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
     }
 }
 
-/** Desktop's pending-commands panel. Spec plans render in full, since a phone has no other place to read them. */
+/** Desktop's pending-commands panel. Spec plans and mission proposals render in full, since a phone has no other place to read them. */
 @Composable
 private fun PendingToolsPanel(request: PermissionRequest, position: Int, total: Int) {
     val colors = FactoryTheme.colors
@@ -281,7 +301,7 @@ private fun PendingToolsPanel(request: PermissionRequest, position: Int, total: 
         }
         pendingTools(request).forEach { tool ->
             PendingToolRow(tool)
-            tool.details?.plan?.takeIf { it.isNotBlank() }?.let { Markdown(it, FactoryTheme.type.caption.copy(color = colors.textPrimary)) }
+            reviewMarkdown(tool)?.let { Markdown(it, FactoryTheme.type.caption.copy(color = colors.textPrimary)) }
         }
     }
 }
@@ -345,6 +365,14 @@ private fun PendingToolRow(tool: ToolConfirmation) {
         }
         if (expanded && reason != null) {
             BasicText(reason, Modifier.padding(start = 18.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+        }
+        recommendReason(tool)?.let { BasicText(it, Modifier.padding(start = 18.dp), style = FactoryTheme.type.caption.copy(color = colors.textSecondary)) }
+        otherRunningMissions(tool)?.let { count ->
+            BasicText(
+                pluralStringResource(R.plurals.mission_other_running, count, count),
+                Modifier.padding(start = 18.dp),
+                style = FactoryTheme.type.caption.copy(color = colors.warningText),
+            )
         }
         val shieldReason = tool.details?.reason?.takeIf { it.isNotBlank() }
         if (shield && shieldReason != null) {

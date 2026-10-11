@@ -42,4 +42,8 @@
     <string name="feature_in_progress">In progress</string>
     <string name="feature_pending">Not started</string>
     <string name="feature_cancelled">Cancelled</string>
+    <plurals name="mission_other_running">
+        <item quantity="one">%d other mission is running on this computer</item>
+        <item quantity="other">%d other missions are running on this computer</item>
+    </plurals>
 </resources>
