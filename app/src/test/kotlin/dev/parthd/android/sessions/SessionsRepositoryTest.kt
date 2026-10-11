@@ -247,4 +247,46 @@ class SessionsRepositoryTest {
         val all = repository.awaitLoaded { groups -> groups.size == 2 }
         assertEquals(listOf("s1", "s2"), all.flatMap { g -> g.sessions.map { it.id } })
     }
+
+    @Test
+    fun refreshFetchesBothListsAtOnceAndStampsTheUpdate() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val openedCalls = AtomicInteger()
+        val box = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> {
+                    availableCalls.incrementAndGet()
+                    """{"sessions":[{"sessionId":"s1","updatedAt":1700000900,"title":"One","cwd":"/work/alpha"}],"hasMore":false,"nextCursor":null}"""
+                }
+                "daemon.list_opened_sessions" -> {
+                    openedCalls.incrementAndGet()
+                    """{"sessions":[]}"""
+                }
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            scope = repoScope,
+            connections = connections,
+            machineNames = MutableStateFlow(mapOf("box" to "Box")),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+            clock = { 42_000L },
+        )
+        repository.refresh()
+        assertEquals(false, repository.refreshing.value)
+
+        connections.value = mapOf("box" to connect(box))
+        repository.awaitLoaded { it.isNotEmpty() }
+        assertEquals(42_000L, withTimeout(5_000) { repository.updatedAt.first { it != null } })
+        val opened = openedCalls.get()
+        val available = availableCalls.get()
+
+        repository.refresh()
+        assertTrue(repository.refreshing.value)
+        withTimeout(5_000) { repository.refreshing.first { !it } }
+        assertEquals(opened + 1, openedCalls.get())
+        assertEquals(available + 1, availableCalls.get())
+    }
 }
