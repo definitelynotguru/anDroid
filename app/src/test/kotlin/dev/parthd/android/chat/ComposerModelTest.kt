@@ -85,6 +85,22 @@ class ComposerModelTest {
         assertTrue(matchesModel("  CLAUDE   5.5 ", opus))
         assertTrue(matchesModel("claude-opus", opus))
         assertFalse(matchesModel("opus sonnet", opus))
+        assertTrue(matchesModel("flash", ModelInfo("glm-5.3-flash", "GLM-5.3-Flash", modelProvider = "factory")))
+        // Desktop searches the variant badge too, which a router names its variant with.
+        assertTrue(matchesModel("flash", ModelInfo("glm-auto", "GLM Auto", modelProvider = "factory", kind = "router", variantBadge = "Flash")))
+    }
+
+    @Test
+    fun theModelChipNamesTheModelAndCleansUpACustomIdItCannotFind() {
+        val custom = ModelInfo("custom:MiMo-V2.5-Pro---OpenGateWay-Go-12", "MiMo V2.5 Pro", isCustom = true)
+        assertEquals("MiMo V2.5 Pro", modelLabel(custom.id, listOf(custom)))
+        assertEquals("Opus 5.5", modelLabel("claude-opus-5-5", listOf(model("claude-opus-5-5", "anthropic", short = "Opus 5.5"))))
+        assertEquals("MiMo-V2.5-Pro---OpenGateWay-Go-12", modelLabel(custom.id, emptyList()))
+        assertEquals("My Llama", modelLabel("custom:My Llama", emptyList()))
+        assertEquals("custom:", modelLabel("custom:", emptyList()))
+        assertEquals("claude-opus-5-5", modelLabel("claude-opus-5-5", emptyList()))
+        assertEquals("GLM Auto (Flash)", modelRowLabel(ModelInfo("glm-auto", "GLM Auto", modelProvider = "factory", kind = "router", variantBadge = "Flash")))
+        assertEquals("GLM-5.3", modelRowLabel(ModelInfo("glm-5.3", "GLM-5.3", modelProvider = "factory", variantBadge = "Flash")))
     }
 
     @Test

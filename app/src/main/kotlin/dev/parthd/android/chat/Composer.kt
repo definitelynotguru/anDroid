@@ -382,7 +382,7 @@ internal fun SettingsChips(
 ) {
     val colors = FactoryTheme.colors
     val model = models.firstOrNull { it.id == settings.modelId }
-    val name = model?.shortDisplayName ?: model?.displayName ?: settings.modelId
+    val name = modelLabel(settings.modelId, models)
     val supported = model?.supportedReasoningEfforts.orEmpty()
     val meter = reasoningMeter(settings.reasoningEffort, supported)
     Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 28.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -608,7 +608,7 @@ private fun ModelRow(model: ModelInfo, selected: Boolean, modifier: Modifier, on
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText(
-            model.displayName,
+            modelRowLabel(model),
             Modifier.weight(1f),
             style = FactoryTheme.type.caption.copy(color = colors.textPrimary),
             maxLines = 1,

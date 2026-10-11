@@ -84,6 +84,7 @@ data class ModelInfo(
     val disabled: Boolean = false,
     val disabledReason: String? = null,
     val kind: String? = null,
+    val variantBadge: String? = null,
 )
 
 @Serializable
