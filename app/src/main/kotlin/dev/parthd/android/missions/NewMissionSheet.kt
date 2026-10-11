@@ -17,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -80,6 +81,12 @@ fun NewMissionSheet(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 BasicText(stringResource(R.string.mission_not_ready), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
                 BasicText(state.reason, style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
+                if (state.reportHint) {
+                    BasicText(stringResource(R.string.mission_readiness_hint), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+                }
+                val uris = LocalUriHandler.current
+                val docs = stringResource(R.string.mission_readiness_docs_url)
+                FactoryButton(stringResource(R.string.mission_readiness_docs), { uris.openUri(docs) }, style = ButtonStyle.Text)
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     FactoryButton(stringResource(R.string.mission_back), onBackToForm, style = ButtonStyle.Text)
                     FactoryButton(stringResource(R.string.mission_proceed), onProceed)

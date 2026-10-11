@@ -6,6 +6,7 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.MissionReadiness
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,7 +54,8 @@ class MissionCreatorTest {
 
         creator.start(draft)
         val warned = creator.state.await { it is NewMissionState.NotReady } as NewMissionState.NotReady
-        assertTrue(warned.reason, warned.reason.startsWith("This repository scores 2/5"))
+        assertTrue(warned.reason, warned.reason.contains("Your current score is a 2/5."))
+        assertTrue(warned.reportHint)
         assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
         assertEquals("/work/shop", daemon.params("daemon.inspect_mission_readiness").getValue("cwd").jsonPrimitive.content)
 
@@ -248,6 +250,23 @@ class MissionCreatorTest {
         val goal = daemon.calls.last { it.first == "daemon.add_user_message" }.second
         assertEquals("mission-1", goal.getValue("sessionId").jsonPrimitive.content)
         assertEquals("Rebuild the checkout page.", goal.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun readinessWarningsUseDesktopsFullText() {
+        val tail = " Missions can only run effectively when there are strong validation capabilities built into the project. " +
+            "By proceeding, you are claiming that these capabilities exist or taking the risk that the Mission will incorrectly infer how to QA your application."
+        fun reason(state: String, level: Int? = null) = readinessReason(MissionReadiness.ReadinessWarning(state, level))
+        assertEquals("You are about to run a Mission on a repository that is not yet agent-ready enough for this. Your current score is a 2/5.$tail", reason("low_score", 2))
+        assertEquals(
+            "You are about to run a Mission on a repository that has no agent readiness report yet, so we cannot confirm it is agent-ready enough for this.$tail",
+            reason("no_report"),
+        )
+        assertEquals(
+            "You are about to run a Mission on a git repository that has no remote configured, so we cannot evaluate its agent readiness.$tail",
+            reason("no_remote"),
+        )
+        assertEquals("You are about to run a Mission on a folder that is not a git repository, so we cannot evaluate its agent readiness.$tail", reason("no_git"))
     }
 
     @Test

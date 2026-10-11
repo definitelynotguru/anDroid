@@ -19,6 +19,9 @@
     <string name="mission_failed">Could not start the mission. %1$s</string>
     <string name="mission_not_ready">Repository not agent-ready</string>
     <string name="mission_proceed">Proceed anyway</string>
+    <string name="mission_readiness_hint">Send /readiness-report in a Git project</string>
+    <string name="mission_readiness_docs">Read about agent readiness</string>
+    <string name="mission_readiness_docs_url" translatable="false">https://docs.factory.ai/web/agent-readiness/overview</string>
     <string name="mission_back">Go back</string>
     <string name="mission_label">Mission</string>
     <string name="mission_pause">Pause</string>
