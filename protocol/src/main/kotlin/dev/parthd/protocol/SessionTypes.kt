@@ -104,6 +104,9 @@ data class SessionTag(val name: String, val metadata: Map<String, String>? = nul
 data class SessionListFilter(
     val missionSessions: Boolean? = null,
     val includeBtwForks: Boolean? = null,
+    /** `v1` or `v2`. Only `list_available_sessions` reads this and [missionStates]. */
+    val missionVersion: String? = null,
+    val missionStates: List<MissionState>? = null,
 )
 
 @Serializable
@@ -135,6 +138,8 @@ data class ListAvailableSessionsParams(
     /** Unix epoch seconds cursor, from [ListAvailableSessionsResult.nextCursor]. */
     val endBefore: Long? = null,
     val includeArchived: Boolean? = null,
+    /** Fills [AvailableSession.mission] on mission orchestrators. */
+    val includeMissionMetadata: Boolean? = null,
     val filter: SessionListFilter? = null,
 )
 
@@ -164,6 +169,8 @@ data class AvailableSession(
     val callingSessionId: String? = null,
     val organizationId: String? = null,
     val tags: List<SessionTag> = emptyList(),
+    @Serializable(with = MissionSummaryOrNull::class)
+    val mission: MissionSummary? = null,
 )
 
 @Serializable
@@ -180,6 +187,9 @@ data class InitializeSessionParams(
     val title: String? = null,
     val sessionOriginHint: String? = null,
     val tags: List<SessionTag>? = null,
+    val missionSettings: MissionSettings? = null,
+    /** `private` or `organization`. */
+    val privacyLevel: String? = null,
 )
 
 /** Messages are rendered later by the chat screen, so they stay untyped here. */
@@ -222,6 +232,9 @@ data class LoadSessionResult(
     val tokenUsage: TokenUsage? = null,
     val inclusiveTokenUsage: TokenUsage? = null,
     val lastCallTokenUsage: TokenUsage? = null,
+    /** Set only on a mission orchestrator. */
+    @Serializable(with = MissionSnapshotOrNull::class)
+    val mission: MissionSnapshot? = null,
 )
 
 @Serializable
@@ -268,11 +281,12 @@ data class UpdateSessionSettingsParams(
     val sessionId: String,
     val modelId: String? = null,
     val reasoningEffort: String? = null,
-    /** `auto` or `spec`. */
+    /** `auto`, `spec`, `agi` or `mission`. */
     val interactionMode: String? = null,
     val autonomyLevel: String? = null,
     val specModeModelId: String? = null,
     val specModeReasoningEffort: String? = null,
+    val missionSettings: MissionSettings? = null,
 )
 
 @Serializable

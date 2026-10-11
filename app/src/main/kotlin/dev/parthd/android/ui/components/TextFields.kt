@@ -25,8 +25,9 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
 
 /**
- * A single-line field in the desktop style: surface fill, 1dp inner border, 2dp radius. [secure]
- * hides the text but still accepts a paste.
+ * A field in the desktop style: surface fill, 1dp inner border, 2dp radius. [secure] hides the
+ * text but still accepts a paste. [multiLine] grows from three to eight lines and keeps Enter
+ * for new lines.
  */
 @Composable
 fun FactoryTextField(
@@ -36,6 +37,7 @@ fun FactoryTextField(
     secure: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
     onDone: () -> Unit = {},
+    multiLine: Boolean = false,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.control
@@ -47,8 +49,8 @@ fun FactoryTextField(
                 .heightIn(min = 40.dp)
                 .background(colors.surface, shape)
                 .border(1.dp, colors.borderInner, shape)
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.CenterStart,
+                .padding(horizontal = 10.dp, vertical = if (multiLine) 10.dp else 0.dp),
+            contentAlignment = if (multiLine) Alignment.TopStart else Alignment.CenterStart,
         ) {
             if (state.text.isEmpty()) {
                 BasicText(placeholder, style = textStyle.copy(color = colors.textTertiary))
@@ -58,7 +60,7 @@ fun FactoryTextField(
     }
     val keyboard = KeyboardOptions(
         keyboardType = if (secure) KeyboardType.Password else keyboardType,
-        imeAction = ImeAction.Done,
+        imeAction = if (multiLine) ImeAction.Default else ImeAction.Done,
         autoCorrectEnabled = false,
     )
     val action = KeyboardActionHandler { onDone() }
@@ -81,7 +83,7 @@ fun FactoryTextField(
             textStyle = textStyle,
             keyboardOptions = keyboard,
             onKeyboardAction = action,
-            lineLimits = TextFieldLineLimits.SingleLine,
+            lineLimits = if (multiLine) TextFieldLineLimits.MultiLine(minHeightInLines = 3, maxHeightInLines = 8) else TextFieldLineLimits.SingleLine,
             cursorBrush = cursor,
             decorator = decorator,
         )

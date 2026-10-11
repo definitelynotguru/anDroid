@@ -1,0 +1,335 @@
+package dev.parthd.android.missions
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.parthd.android.R
+import dev.parthd.android.chat.ChatController
+import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.StatusBanner
+import dev.parthd.android.ui.components.ButtonStyle
+import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.components.SectionLabel
+import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.components.StatusDot
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.MissionFeature
+import dev.parthd.protocol.MissionSnapshot
+import dev.parthd.protocol.MissionState
+import kotlinx.coroutines.delay
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+enum class MissionTab { Chat, Features, Log, Workers }
+
+/**
+ * One mission, on its orchestrator's [controller]: the snapshot comes from load_session on every
+ * connection and then from the `mission_*` events. Pause interrupts the orchestrator and Resume
+ * sends desktop's resume message.
+ */
+@Composable
+fun MissionScreen(
+    controller: ChatController,
+    listed: MissionRow?,
+    fallbackTitle: String?,
+    pendingApprovals: (workerSessionId: String) -> Int,
+    onBack: () -> Unit,
+    onOpenWorker: (WorkerRow) -> Unit,
+) {
+    val state by controller.state.collectAsStateWithLifecycle()
+    val status by controller.status.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableStateOf(MissionTab.Chat) }
+    val now by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(30_000)
+            value = System.currentTimeMillis()
+        }
+    }
+    MissionContent(
+        orchestratorId = controller.sessionId,
+        title = state.mission?.title ?: listed?.title ?: state.title ?: fallbackTitle,
+        mission = state.mission,
+        listed = listed,
+        status = status,
+        nowMs = now,
+        tab = tab,
+        onTab = { tab = it },
+        pendingApprovals = pendingApprovals,
+        onBack = onBack,
+        onRetry = controller::retry,
+        onPause = controller::stop,
+        onResume = { controller.send(MISSION_RESUME_TEXT) },
+        onOpenWorker = onOpenWorker,
+        chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true) },
+    )
+}
+
+@Composable
+fun MissionContent(
+    orchestratorId: String,
+    title: String?,
+    mission: MissionSnapshot?,
+    listed: MissionRow?,
+    status: ChatStatus,
+    nowMs: Long,
+    tab: MissionTab,
+    onTab: (MissionTab) -> Unit,
+    pendingApprovals: (workerSessionId: String) -> Int,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onOpenWorker: (WorkerRow) -> Unit,
+    chat: @Composable () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    val missionState = mission?.state?.takeIf { it != MissionState.Unknown } ?: listed?.state ?: MissionState.Unknown
+    val total = mission?.features?.size ?: listed?.totalFeatures ?: 0
+    val completed = mission?.features?.count { it.status == "completed" } ?: listed?.completedFeatures ?: 0
+    val workers = mission?.let(::workerRows).orEmpty()
+    val waiting = workers.count { pendingApprovals(it.sessionId) > 0 }
+    val ready = status == ChatStatus.Ready
+    Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
+        MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
+            when {
+                canPause(missionState) -> FactoryButton(stringResource(R.string.mission_pause), onPause, style = ButtonStyle.Secondary, enabled = ready)
+                canResume(missionState) -> FactoryButton(stringResource(R.string.mission_resume), onResume, enabled = ready)
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel(stringResource(R.string.mission_label))
+                StateChip(missionState)
+                Spacer(Modifier.weight(1f))
+                val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
+                elapsed?.let { BasicText(formatElapsed(it), style = FactoryTheme.type.mono.copy(color = colors.textSecondary)) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                FeatureProgress(completed, total, Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
+                BasicText(pluralStringResource(R.plurals.mission_features_count, total, completed, total), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
+            }
+        }
+        MissionTabs(tab, waiting, onTab)
+        if (tab == MissionTab.Chat) {
+            Box(Modifier.fillMaxWidth().weight(1f)) { chat() }
+            return@Column
+        }
+        StatusBanner(status, onRetry)
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            when (tab) {
+                MissionTab.Features -> FeaturesPane(mission?.features.orEmpty())
+                MissionTab.Log -> LogPane(mission, orchestratorId)
+                MissionTab.Workers -> WorkersPane(workers, pendingApprovals, onOpenWorker)
+                MissionTab.Chat -> {}
+            }
+        }
+    }
+}
+
+@Composable
+private fun MissionTabs(selected: MissionTab, waitingWorkers: Int, onSelect: (MissionTab) -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 0.dp).padding(top = 4.dp)) {
+        MissionTab.entries.forEach { tab ->
+            val active = tab == selected
+            Column(
+                Modifier
+                    .width(IntrinsicSize.Max)
+                    .heightIn(min = 40.dp)
+                    .clickable(role = Role.Tab) { onSelect(tab) }
+                    .padding(horizontal = 8.dp),
+                verticalArrangement = Arrangement.Bottom,
+            ) {
+                Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(
+                        stringResource(
+                            when (tab) {
+                                MissionTab.Chat -> R.string.mission_tab_chat
+                                MissionTab.Features -> R.string.mission_tab_features
+                                MissionTab.Log -> R.string.mission_tab_log
+                                MissionTab.Workers -> R.string.mission_tab_workers
+                            },
+                        ),
+                        style = FactoryTheme.type.ui.copy(color = if (active) colors.textPrimary else colors.textSecondary),
+                    )
+                    if (tab == MissionTab.Workers && waitingWorkers > 0) StatusDot(colors.accentFill)
+                }
+                Box(Modifier.align(Alignment.CenterHorizontally).fillMaxWidth().height(2.dp).background(if (active) colors.accentFill else colors.page))
+            }
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderInner))
+}
+
+@Composable
+private fun EmptyPane(text: String) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        BasicText(text, style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textSecondary))
+    }
+}
+
+@Composable
+private fun FeaturesPane(features: List<MissionFeature>) {
+    val groups = groupFeatures(features)
+    if (groups.isEmpty()) return EmptyPane(stringResource(R.string.mission_no_features))
+    val colors = FactoryTheme.colors
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        for (group in groups) {
+            item(key = "milestone ${group.milestone}") {
+                BasicText(
+                    group.heading,
+                    Modifier.padding(top = if (group.number == 1) 0.dp else 16.dp, bottom = 6.dp),
+                    style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                )
+            }
+            items(group.features, key = { "feature ${it.id}" }) { FeatureRow(it) }
+        }
+    }
+}
+
+@Composable
+private fun FeatureRow(feature: MissionFeature) {
+    val colors = FactoryTheme.colors
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        FeatureStatusIcon(feature.status, Modifier.padding(top = 3.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            BasicText(
+                featureLabel(feature.id),
+                style = FactoryTheme.type.ui.copy(color = if (feature.status == "cancelled") colors.textTertiary else colors.textPrimary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (feature.description.isNotBlank()) {
+                BasicText(
+                    feature.description,
+                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeatureStatusIcon(status: String, modifier: Modifier = Modifier) {
+    val colors = FactoryTheme.colors
+    val description = stringResource(
+        when (status) {
+            "completed" -> R.string.feature_completed
+            "in_progress" -> R.string.feature_in_progress
+            "cancelled" -> R.string.feature_cancelled
+            else -> R.string.feature_pending
+        },
+    )
+    Box(modifier.size(14.dp).semantics { contentDescription = description }, contentAlignment = Alignment.Center) {
+        when (status) {
+            "completed" -> Image(painterResource(R.drawable.ic_check), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.successText))
+            "cancelled" -> Image(painterResource(R.drawable.ic_x), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.errorText))
+            "in_progress" -> StatusDot(colors.warningFill)
+            else -> Box(Modifier.size(8.dp).border(1.dp, colors.borderStrong, CircleShape))
+        }
+    }
+}
+
+private val TIME = DateTimeFormatter.ofPattern("HH:mm")
+
+private fun clockTime(iso: String): String =
+    epochMillis(iso)?.let { TIME.format(Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())) } ?: ""
+
+@Composable
+private fun LogPane(mission: MissionSnapshot?, orchestratorId: String) {
+    val entries = mission?.progressLog.orEmpty()
+    if (mission == null || entries.isEmpty()) return EmptyPane(stringResource(R.string.mission_no_log))
+    val colors = FactoryTheme.colors
+    // Reversed so the newest line is in view on open, as a chat would be.
+    LazyColumn(Modifier.fillMaxSize(), reverseLayout = true, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        items(entries.asReversed().withIndex().toList(), key = { (index, _) -> entries.size - index }) { (_, entry) ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                BasicText(clockTime(entry.timestamp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
+                BasicText(logLine(entry, mission, orchestratorId), Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+            }
+        }
+    }
+}
+
+@Composable
+private fun WorkersPane(workers: List<WorkerRow>, pendingApprovals: (String) -> Int, onOpen: (WorkerRow) -> Unit) {
+    if (workers.isEmpty()) return EmptyPane(stringResource(R.string.mission_no_workers))
+    val colors = FactoryTheme.colors
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
+        items(workers, key = { it.sessionId }) { worker ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clickable(role = Role.Button) { onOpen(worker) }
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    BasicText(worker.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+                    worker.feature?.let {
+                        BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                when {
+                    pendingApprovals(worker.sessionId) > 0 -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StatusDot(colors.accentFill)
+                        BasicText(stringResource(R.string.mission_needs_approval), style = FactoryTheme.type.caption.copy(color = colors.accentText))
+                    }
+                    worker.running -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spinner()
+                        BasicText(stringResource(R.string.mission_worker_running), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+                    }
+                    else -> BasicText(
+                        worker.exitCode?.let { stringResource(R.string.mission_worker_exit, it) } ?: stringResource(R.string.mission_worker_done),
+                        style = FactoryTheme.type.caption.copy(color = if ((worker.exitCode ?: 0) != 0) colors.errorText else colors.textTertiary),
+                    )
+                }
+            }
+        }
+    }
+}

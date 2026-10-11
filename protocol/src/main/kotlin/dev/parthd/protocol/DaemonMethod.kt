@@ -42,6 +42,12 @@ object DaemonMethods {
     val ListCommands = method("daemon.list_commands", SessionIdParams.serializer(), ListCommandsResult.serializer())
     val ListSkills = method("daemon.list_skills", SessionIdParams.serializer(), ListSkillsResult.serializer())
 
+    val InspectMissionReadiness =
+        method("daemon.inspect_mission_readiness", CwdParams.serializer(), MissionReadiness.serializer())
+    val AcknowledgeMissionReadinessWarning =
+        method("daemon.acknowledge_mission_readiness_warning", CwdParams.serializer(), EmptyResult.serializer())
+    val KillWorkerSession = method("daemon.kill_worker_session", KillWorkerSessionParams.serializer(), EmptyResult.serializer())
+
     val GetGitDiff = method("daemon.get_git_diff", GetGitDiffParams.serializer(), GetGitDiffResult.serializer())
     val ListGitBranches = method("daemon.list_git_branches", ListGitBranchesParams.serializer(), GitBranches.serializer())
     val GetGitBranchDivergence =

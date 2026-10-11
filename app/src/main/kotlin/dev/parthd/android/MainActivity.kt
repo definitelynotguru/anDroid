@@ -15,6 +15,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -25,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.chat.ChatScreen
@@ -35,6 +37,11 @@ import dev.parthd.android.home.HomeScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineSheet
+import dev.parthd.android.missions.MissionScreen
+import dev.parthd.android.missions.MissionsScreen
+import dev.parthd.android.missions.MissionsState
+import dev.parthd.android.missions.NewMissionSheet
+import dev.parthd.android.missions.NewMissionState
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.signin.SignInScreen
@@ -71,8 +78,38 @@ class MainActivity : ComponentActivity() {
                     val newSessionDefaults by app.chats.defaults.collectAsStateWithLifecycle()
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
+                    var missionsOpen by rememberSaveable { mutableStateOf(false) }
+                    // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
+                    var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
+                    var newMission by rememberSaveable { mutableStateOf(false) }
+                    // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
+                    var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
+                    val missions by app.missions.state.collectAsStateWithLifecycle()
+                    val missionApprovals by app.missions.pendingApprovals.collectAsStateWithLifecycle()
+                    val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
+                    LaunchedEffect(creatingMission) {
+                        (creatingMission as? NewMissionState.Created)?.let {
+                            app.newMission.acknowledge()
+                            val session = openSession
+                            when (missionLanding(newMission, missionFrom, session)) {
+                                MissionLanding.ListOnly -> {
+                                    app.missions.refresh()
+                                    return@LaunchedEffect
+                                }
+                                MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
+                                    app.chats.close(s.machineId, s.sessionId)
+                                    openSession = null
+                                }
+                                MissionLanding.Open -> Unit
+                            }
+                            newMission = false
+                            missionFrom = null
+                            missionsOpen = true
+                            openMission = OpenSession(it.machineId, it.sessionId, "")
+                        }
+                    }
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
-                    val sheetOpen = openMachine != null || newSession
+                    val sheetOpen = openMachine != null || newSession || newMission
                     // Keyed on the export too, so one that finishes while a sheet is open is hidden as well.
                     LaunchedEffect(sheetOpen, exportState) { if (sheetOpen) exporter.dismiss() }
                     LaunchedEffect(creating) {
@@ -82,6 +119,25 @@ class MainActivity : ComponentActivity() {
                             openSession = OpenSession(it.machineId, it.sessionId, "")
                         }
                     }
+                    val newMissionSheet: @Composable (String?, String?) -> Unit = { machineId, folder ->
+                        val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
+                        NewMissionSheet(
+                            visible = newMission,
+                            machines = machines.filter { it.status == MachineStatus.Online },
+                            folders = { ui -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() },
+                            state = creatingMission,
+                            onStart = app.newMission::start,
+                            onProceed = app.newMission::proceed,
+                            onBackToForm = app.newMission::acknowledge,
+                            onDismiss = {
+                                if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
+                                newMission = false
+                            },
+                            initialMachineId = machineId,
+                            initialFolder = folder,
+                        )
+                    }
+                    val mission = openMission
                     if (current != null) {
                         val close = {
                             app.chats.close(current.machineId, current.sessionId)
@@ -92,11 +148,65 @@ class MainActivity : ComponentActivity() {
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                             ?.title
                         key(current.machineId, current.sessionId) {
-                            ChatScreen(
-                                controller = app.chats.open(current.machineId, current.sessionId),
-                                fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
+                            val controller = app.chats.open(current.machineId, current.sessionId)
+                            Box {
+                                ChatScreen(
+                                    controller = controller,
+                                    fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
+                                    onBack = close,
+                                    onStartMission = {
+                                        if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                        missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
+                                        newMission = true
+                                    },
+                                )
+                                val from = missionFrom
+                                if (from != null && from.sessionId == current.sessionId) {
+                                    newMissionSheet(from.machineId, from.cwd)
+                                }
+                            }
+                        }
+                    } else if (mission != null) {
+                        val close = {
+                            app.chats.close(mission.machineId, mission.sessionId)
+                            openMission = null
+                        }
+                        BackHandler(onBack = close)
+                        val listed = (missions as? MissionsState.Loaded)?.missions?.firstOrNull { it.machineId == mission.machineId && it.sessionId == mission.sessionId }
+                        LifecycleStartEffect(mission) {
+                            val hide = app.missions.show()
+                            onStopOrDispose { hide() }
+                        }
+                        key(mission.machineId, mission.sessionId) {
+                            MissionScreen(
+                                controller = app.chats.open(mission.machineId, mission.sessionId),
+                                listed = listed,
+                                fallbackTitle = mission.title.ifEmpty { null },
+                                pendingApprovals = { worker -> missionApprovals[mission.machineId to worker] ?: 0 },
                                 onBack = close,
+                                onOpenWorker = { openSession = OpenSession(mission.machineId, it.sessionId, it.name) },
                             )
+                        }
+                    } else if (missionsOpen) saved.SaveableStateProvider("missions") {
+                        BackHandler { missionsOpen = false }
+                        LifecycleStartEffect(Unit) {
+                            val hide = app.missions.show()
+                            onStopOrDispose { hide() }
+                        }
+                        val online = machines.filter { it.status == MachineStatus.Online }
+                        Box {
+                            MissionsScreen(
+                                state = missions,
+                                onBack = { missionsOpen = false },
+                                onMission = { openMission = OpenSession(it.machineId, it.sessionId, it.title) },
+                                onNewMission = {
+                                    if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                    newMission = true
+                                },
+                                canStart = online.isNotEmpty(),
+                                onRefresh = app.missions::refresh,
+                            )
+                            newMissionSheet(null, null)
                         }
                     } else saved.SaveableStateProvider("home") {
                         Box {
@@ -152,6 +262,7 @@ class MainActivity : ComponentActivity() {
                                     app.machines.refresh()
                                     app.sessions.refresh()
                                 },
+                                onMissions = { missionsOpen = true },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(
@@ -206,12 +317,31 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/** The session "Start a mission" was picked in, whose machine and folder the New Mission sheet starts with. */
+internal data class MissionOrigin(val machineId: String, val sessionId: String, val cwd: String?) {
+    companion object {
+        val Saver = Saver<MissionOrigin?, ArrayList<String?>>(
+            save = { it?.let { origin -> arrayListOf(origin.machineId, origin.sessionId, origin.cwd) } },
+            restore = { MissionOrigin(it[0]!!, it[1]!!, it[2]) },
+        )
+    }
+}
+
 /** The session on screen. Saved across rotation and process death as three strings. */
-private data class OpenSession(val machineId: String, val sessionId: String, val title: String) {
+internal data class OpenSession(val machineId: String, val sessionId: String, val title: String) {
     companion object {
         val Saver = Saver<OpenSession?, ArrayList<String>>(
             save = { it?.let { open -> arrayListOf(open.machineId, open.sessionId, open.title) } },
             restore = { OpenSession(it[0], it[1], it[2]) },
         )
     }
+}
+
+internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }
+
+/** Where a created mission leads. One whose sheet was dismissed while it started is only listed. */
+internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen: OpenSession?): MissionLanding = when {
+    !sheetOpen -> MissionLanding.ListOnly
+    origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
+    else -> MissionLanding.Open
 }

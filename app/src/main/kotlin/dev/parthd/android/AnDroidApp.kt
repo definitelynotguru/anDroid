@@ -26,6 +26,8 @@ import dev.parthd.android.debug.export.MediaStoreDownloadSink
 import dev.parthd.android.debug.export.Snapshots
 import dev.parthd.android.machines.MachinePrefsStore
 import dev.parthd.android.machines.MachinesRepository
+import dev.parthd.android.missions.MissionCreator
+import dev.parthd.android.missions.MissionsRepository
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +51,10 @@ class AnDroidApp : Application() {
     lateinit var sessions: SessionsRepository
         private set
     lateinit var chats: ChatSessions
+        private set
+    lateinit var missions: MissionsRepository
+        private set
+    lateinit var newMission: MissionCreator
         private set
 
     /** Lives here, not in the Activity, so an export survives rotation and Log out. */
@@ -90,10 +96,23 @@ class AnDroidApp : Application() {
             debug = debug,
             requests = approvals,
         )
+        val machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } }
         sessions = SessionsRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             connections = machines.readyConnections,
-            machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } },
+            machineNames = machineNames,
+            debug = debug,
+        )
+        missions = MissionsRepository(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
+            connections = machines.readyConnections,
+            machineNames = machineNames,
+            debug = debug,
+        )
+        newMission = MissionCreator(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            connections = machines.readyConnections,
+            credentials = auth,
             debug = debug,
         )
         chats = ChatSessions(

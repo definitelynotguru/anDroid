@@ -92,6 +92,35 @@ private val questions = AskUserRequest(
     ),
 )
 
+private val missionProposal = PermissionRequest(
+    "o1",
+    "r3",
+    toolUses = listOf(
+        ToolConfirmation(
+            ToolUse("t4", "ProposeMission"),
+            "propose_mission",
+            ConfirmationDetails(
+                "propose_mission",
+                title = "Checkout redesign",
+                proposal = """
+                    Rebuild checkout as a single page with saved addresses and retryable payments.
+
+                    ### Milestone 1 · Core API
+                    - **Cart API** with server-side totals
+                    - **Price rules** for coupons and tax
+
+                    ### Milestone 2 · Checkout UI
+                    - **Checkout form** with inline validation
+                    - **Address autofill** from saved addresses
+
+                    Each milestone ends with a scrutiny validator run.
+                """.trimIndent(),
+            ),
+        ),
+    ),
+    options = listOf(PermissionOption("Yes, approve the mission", "proceed_once"), PermissionOption("Edit plan", "proceed_edit"), PermissionOption("No, keep planning", "cancel")),
+)
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w400dp-h1400dp-xxhdpi")
@@ -114,6 +143,12 @@ class ApprovalsScreenshotTest {
     fun approvalsLight() = compose.screenshot("approvals-light", dark = false, prepare = showShield) { Approvals() }
 
     @Test
+    fun missionApprovalDark() = compose.screenshot("mission-approval-dark") { MissionApproval() }
+
+    @Test
+    fun missionApprovalLight() = compose.screenshot("mission-approval-light", dark = false) { MissionApproval() }
+
+    @Test
     fun askUserDark() = compose.screenshot("askuser-dark", prepare = checkSome) { AskUser() }
 
     @Test
@@ -121,7 +156,7 @@ class ApprovalsScreenshotTest {
 }
 
 @Composable
-private fun Waiting(answer: @Composable () -> Unit) = Composer(
+private fun Waiting(chips: SessionSettings = settings, answer: @Composable () -> Unit) = Composer(
     draft = rememberTextFieldState(),
     prompt = ComposerPrompt.SelectOption,
     status = StatusMode.Waiting,
@@ -130,7 +165,7 @@ private fun Waiting(answer: @Composable () -> Unit) = Composer(
     block = null,
     onSend = {},
     onStop = {},
-    controls = { SettingsChips(settings, models, {}, {}, {}) },
+    controls = { SettingsChips(chips, models, {}, {}, {}) },
     rotatePhrases = false,
     answer = answer,
 )
@@ -140,6 +175,13 @@ private fun Approvals() {
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Waiting { PermissionPrompt(execute, 1, 2, online = true) {} }
         Waiting { PermissionPrompt(shield, 1, 1, online = true) {} }
+    }
+}
+
+@Composable
+private fun MissionApproval() {
+    Column(Modifier.padding(12.dp)) {
+        Waiting(settings.copy(interactionMode = "mission", autonomyLevel = "high")) { PermissionPrompt(missionProposal, 1, 1, online = true) {} }
     }
 }
 

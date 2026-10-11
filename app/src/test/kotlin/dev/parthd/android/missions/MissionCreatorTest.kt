@@ -1,0 +1,240 @@
+package dev.parthd.android.missions
+
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.protocol.DaemonConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+
+class MissionCreatorTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val daemons = DaemonHarness(ApprovalsBroker())
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" })
+    private val draft = MissionDraft("box", " /work/shop ", " Checkout redesign ", " Rebuild the checkout. ")
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        daemons.close()
+    }
+
+    private fun ScriptedDaemon.methods() = calls.map { it.first }.filterNot { it == "daemon.get_default_settings" }
+
+    private fun ScriptedDaemon.params(method: String) = calls.first { it.first == method }.second
+
+    @Test
+    fun aWarningWaitsForProceedThenTheMissionIsInitializedTaggedAndGivenItsGoal() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.inspect_mission_readiness" to
+                    """{"isGitRepo":true,"hasRemote":true,"remoteUrl":"git@x:y.git","isEmpty":false,"warning":{"state":"low_score","level":2}}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        val warned = creator.state.await { it is NewMissionState.NotReady } as NewMissionState.NotReady
+        assertTrue(warned.reason, warned.reason.startsWith("This repository scores 2/5"))
+        assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
+        assertEquals("/work/shop", daemon.params("daemon.inspect_mission_readiness").getValue("cwd").jsonPrimitive.content)
+
+        creator.proceed()
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(
+            listOf("daemon.inspect_mission_readiness", "daemon.acknowledge_mission_readiness_warning", "daemon.initialize_session", "daemon.add_user_message"),
+            daemon.methods(),
+        )
+        assertEquals("/work/shop", daemon.params("daemon.acknowledge_mission_readiness_warning").getValue("cwd").jsonPrimitive.content)
+        val init = daemon.params("daemon.initialize_session")
+        assertEquals("mission", init.getValue("interactionMode").jsonPrimitive.content)
+        assertEquals("private", init.getValue("privacyLevel").jsonPrimitive.content)
+        assertEquals("Checkout redesign", init.getValue("title").jsonPrimitive.content)
+        assertEquals("mission-1", init.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("high", init.getValue("autonomyLevel").jsonPrimitive.content)
+        assertEquals(
+            JsonArray(
+                listOf(
+                    JsonObject(
+                        mapOf(
+                            "name" to JsonPrimitive("mission-v2"),
+                            "metadata" to JsonObject(mapOf("kind" to JsonPrimitive("orchestrator"), "missionId" to JsonPrimitive("mission-1"))),
+                        ),
+                    ),
+                ),
+            ),
+            init.getValue("tags"),
+        )
+        val goal = daemon.params("daemon.add_user_message")
+        assertEquals("mission-1", goal.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("Rebuild the checkout.", goal.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun anOkRepositoryStartsWithoutAskingAndAFailedCheckCountsAsOk() = runBlocking {
+        val ok = ScriptedDaemon("[]", answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false,"warning":{"state":"ok"}}"""))
+        connections.value = mapOf("box" to daemons.connect(ok))
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Created }
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), ok.methods())
+
+        creator.acknowledge()
+        val broken = ScriptedDaemon("[]", failing = setOf("daemon.inspect_mission_readiness"))
+        connections.value = mapOf("box" to daemons.connect(broken))
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Created }
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), broken.methods())
+    }
+
+    @Test
+    fun aRefusedInitializeIsShownPlainlyAndSendsNoGoal() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            failing = setOf("daemon.initialize_session"),
+            answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        assertEquals(NewMissionState.Failed("daemon.initialize_session refused"), creator.state.await { it is NewMissionState.Failed })
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session"), daemon.methods())
+    }
+
+    @Test
+    fun aGoalThatFailsToSendIsRetriedOnTheSameMissionInsteadOfStartingAnother() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            failing = setOf("daemon.add_user_message"),
+            answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        val failed = creator.state.await { it is NewMissionState.Failed } as NewMissionState.Failed
+        assertTrue(failed.message, failed.message.startsWith("The mission was created but its goal was not sent."))
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), daemon.methods())
+
+        daemon.failing = emptySet()
+        creator.start(draft)
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
+        val goals = daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("sessionId").jsonPrimitive.content }
+        assertEquals(listOf("mission-1", "mission-1"), goals)
+    }
+
+    @Test
+    fun retriesThatFailAgainKeepTheUnsentMissionSoTheGoalStillGoesToIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val box = daemons.connect(daemon)
+        connections.value = mapOf("box" to box)
+
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Failed }
+
+        creator.start(draft)
+        val goalFailedAgain = creator.state.await { it is NewMissionState.Failed && daemon.methods().count { m -> m == "daemon.add_user_message" } == 2 }
+        assertEquals("mission-1", (goalFailedAgain as NewMissionState.Failed).unsent?.sessionId)
+
+        connections.value = emptyMap()
+        creator.start(draft)
+        val disconnected = creator.state.await { it is NewMissionState.Failed && it.message == "The machine is not connected." }
+        assertEquals("mission-1", (disconnected as NewMissionState.Failed).unsent?.sessionId)
+
+        creator.start(draft.copy(goal = " "))
+        assertEquals("mission-1", (creator.state.value as NewMissionState.Failed).unsent?.sessionId)
+
+        connections.value = mapOf("box" to box)
+        daemon.failing = emptySet()
+        creator.start(draft)
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
+    }
+
+    @Test
+    fun aChangedFormAfterAFailedGoalStartsANewMission() = runBlocking {
+        var ids = 0
+        val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-${++ids}" })
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Failed }
+        daemon.failing = emptySet()
+        creator.start(draft.copy(cwd = "/work/other"))
+        assertEquals(NewMissionState.Created("box", "mission-2"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(2, daemon.methods().count { it == "daemon.initialize_session" })
+    }
+
+    @Test
+    fun aSecondStartWhileStartingIsIgnored() = runBlocking {
+        val release = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.inspect_mission_readiness") release.await() }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        assertEquals(NewMissionState.Starting, creator.state.value)
+        creator.start(draft)
+        release.countDown()
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        delay(200)
+        assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), daemon.methods())
+    }
+
+    @Test
+    fun signedOutOrDisconnectedFailsPlainlyAndSendsNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val signedOut = MissionCreator(scope, connections, { null }, newId = { "mission-1" })
+
+        signedOut.start(draft)
+        assertEquals(NewMissionState.Failed("You are signed out."), signedOut.state.await { it is NewMissionState.Failed })
+
+        creator.start(draft.copy(machineId = "elsewhere"))
+        assertEquals(NewMissionState.Failed("The machine is not connected."), creator.state.await { it is NewMissionState.Failed })
+
+        assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
+    }
+
+    @Test
+    fun aRetryWithOnlyTheGoalEditedSendsItToTheSameMission() = runBlocking {
+        var ids = 0
+        val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-${++ids}" })
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Failed }
+        daemon.failing = emptySet()
+        creator.start(draft.copy(goal = " Rebuild the checkout page. "))
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+        assertEquals(1, daemon.methods().count { it == "daemon.initialize_session" })
+        val goal = daemon.calls.last { it.first == "daemon.add_user_message" }.second
+        assertEquals("mission-1", goal.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("Rebuild the checkout page.", goal.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun aMissingNameOrGoalFailsAtOnce() {
+        creator.start(draft.copy(goal = "  "))
+        assertTrue(creator.state.value is NewMissionState.Failed)
+    }
+}

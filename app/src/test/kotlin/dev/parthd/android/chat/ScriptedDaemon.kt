@@ -29,8 +29,8 @@ internal const val SESSION = "s1"
 
 /**
  * Answers load_session with [transcript] plus [loadExtra] result fields, get_git_diff with [gitDiff], get_default_settings with
- * [defaultSettings], list_skills with [skills], [failing] methods and the first [failLoads] loads with an error, everything else
- * with `{}`, and lets the test push frames.
+ * [defaultSettings], list_skills with [skills], [failing] methods and the first [failLoads] loads with an error, any method in
+ * [answers] with its result, everything else with `{}`, and lets the test push frames.
  */
 internal class ScriptedDaemon(
     private val transcript: String,
@@ -41,6 +41,7 @@ internal class ScriptedDaemon(
     @Volatile var defaultSettings: String =
         """{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]}""",
     @Volatile var skills: String = "[]",
+    @Volatile var answers: Map<String, String> = emptyMap(),
 ) : WebSocketListener() {
     val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
     val responses = LinkedBlockingQueue<JsonObject>()
@@ -71,7 +72,7 @@ internal class ScriptedDaemon(
             webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","error":{"code":-32000,"message":"$method refused"}}""")
             return
         }
-        val result = when (method) {
+        val result = answers[method] ?: when (method) {
             "daemon.load_session" -> """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}$loadExtra}"""
             "daemon.initialize_session" -> {
                 val sessionId = frame.getValue("params").jsonObject.getValue("sessionId").jsonPrimitive.content

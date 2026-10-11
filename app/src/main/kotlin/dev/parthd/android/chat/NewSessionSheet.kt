@@ -174,7 +174,7 @@ private val settingsSaver = Saver<SessionSettings?, String>(
 )
 
 @Composable
-private fun PickRow(text: String, selected: Boolean, onClick: () -> Unit) {
+internal fun PickRow(text: String, selected: Boolean, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
     BasicText(
         text = text,

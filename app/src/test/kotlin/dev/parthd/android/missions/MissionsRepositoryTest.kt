@@ -1,0 +1,348 @@
+package dev.parthd.android.missions
+
+import dev.parthd.protocol.AskUserRequest
+import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonCredential
+import dev.parthd.protocol.Endpoint
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.ServerRequestHandlers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/** Answers each request by method name and params, or with an error for null. */
+private class FakeDaemon(private val methods: (String, JsonObject) -> String?) : WebSocketListener() {
+    val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
+
+    override fun onMessage(webSocket: WebSocket, text: String) {
+        val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
+        val id = frame["id"]?.jsonPrimitive?.content ?: return
+        val method = frame["method"]?.jsonPrimitive?.content ?: return
+        if (method == "daemon.authenticate") {
+            webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":{"userId":"user_1","orgId":"org_1"}}""")
+            return
+        }
+        val params = frame["params"]?.jsonObject ?: JsonObject(emptyMap())
+        calls += method to params
+        val result = methods(method, params)
+        webSocket.send(
+            if (result != null) {
+                """{"jsonrpc":"2.0","type":"response","id":"$id","result":$result}"""
+            } else {
+                """{"jsonrpc":"2.0","type":"response","id":"$id","error":{"code":-32603,"message":"Internal error"}}"""
+            },
+        )
+    }
+
+    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        webSocket.close(code, null)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MissionsRepositoryTest {
+    private val servers = mutableListOf<MockWebServer>()
+    private val connectionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+    private val client = OkHttpClient()
+
+    private object NoAnswers : ServerRequestHandlers {
+        override suspend fun onPermission(request: PermissionRequest) = awaitCancellation()
+
+        override suspend fun onAskUser(request: AskUserRequest) = awaitCancellation()
+    }
+
+    @After
+    fun tearDown() {
+        repoScope.cancel()
+        connectionScope.cancel()
+        servers.forEach { it.close() }
+    }
+
+    private suspend fun connect(daemon: FakeDaemon): DaemonConnection {
+        val server = MockWebServer().also { servers += it }
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build())
+        server.start()
+        val connection = DaemonConnection(Endpoint.Direct("ws://127.0.0.1:${server.port}"), DaemonCredential.ApiKey("synthetic-key"), client, NoAnswers, connectionScope)
+        connection.connect()
+        withTimeout(5_000) { connection.state.first { it is ConnectionState.Ready } }
+        return connection
+    }
+
+    private suspend fun <T> StateFlow<T>.await(predicate: (T) -> Boolean): T = withTimeout(5_000) { first(predicate) }
+
+    private val missions = """{"sessions":[
+        {"sessionId":"o1","updatedAt":1700000300,"tags":[{"name":"mission-v2","metadata":{"kind":"orchestrator","missionId":"o1"}}],
+         "mission":{"state":"running","title":"Checkout","workingDirectory":"/work/shop","completedFeatures":2,"totalFeatures":5}},
+        {"sessionId":"o2","updatedAt":1700000200,"mission":{"state":"paused","title":"Search","workingDirectory":"/work/search"}},
+        {"sessionId":"o3","updatedAt":1700000100,"mission":{"state":"completed","title":"Billing"}},
+        {"sessionId":"w1","updatedAt":1700000400,"tags":[{"name":"mission-v2","metadata":{"kind":"agent","missionId":"o1"}}]}
+    ]}"""
+
+    @Test
+    fun asksForMissionMetadataAndTheFiltersSplitTheRowsByState() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> missions
+                "daemon.list_opened_sessions" ->
+                    """{"sessions":[{"sessionId":"w1","updatedAt":1700000400,"workingState":"waiting_for_tool_confirmation","pendingPermissionRequestCount":1}]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(mapOf("box" to "Workstation")), clock = { 42 })
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        val params = daemon.calls.first { it.first == "daemon.list_available_sessions" }.second
+        assertEquals(true, params.getValue("includeMissionMetadata").jsonPrimitive.boolean)
+        assertEquals(true, params.getValue("filter").jsonObject.getValue("missionSessions").jsonPrimitive.boolean)
+
+        assertEquals(listOf("o1", "o2", "o3"), rows.map { it.sessionId })
+        assertEquals("Workstation", rows.first().machineName)
+        assertEquals(42L, rows.first().fetchedAtMs)
+        assertEquals(listOf("o1"), rows.filter { MissionFilter.Running.matches(it.state) }.map { it.sessionId })
+        assertEquals(listOf("o2"), rows.filter { MissionFilter.Paused.matches(it.state) }.map { it.sessionId })
+        assertEquals(listOf("o3"), rows.filter { MissionFilter.Completed.matches(it.state) }.map { it.sessionId })
+        assertEquals(MissionState.Running, rows.first().state)
+        assertEquals(mapOf(("box" to "w1") to 1), repo.pendingApprovals.await { it.isNotEmpty() })
+    }
+
+    @Test
+    fun theListFollowsTheCursorUntilEveryMissionIsLoaded() = runBlocking {
+        // Workers fill the first page, so the second orchestrator only shows up on the next one.
+        val first = (1..60).joinToString(",") { """{"sessionId":"w$it","updatedAt":${1700001000 - it},"tags":[{"name":"mission-v2","metadata":{"kind":"agent","missionId":"o1"}}]}""" }
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}},$first],"hasMore":true,"nextCursor":1700000900}"""
+                    "1700000900" -> """{"sessions":[{"sessionId":"o2","updatedAt":1700000100,"mission":{"state":"paused","title":"Search"}}],"hasMore":false}"""
+                    else -> null
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()))
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1", "o2"), rows.map { it.sessionId })
+        val pages = daemon.calls.filter { it.first == "daemon.list_available_sessions" }.take(2).map { it.second }
+        assertEquals(listOf(null, "1700000900"), pages.map { it["endBefore"]?.jsonPrimitive?.content })
+        assertEquals(true, pages[1].getValue("filter").jsonObject.getValue("missionSessions").jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun aCursorThatDoesNotMoveOlderEndsTheListWithTheRowsSoFar() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}}],"hasMore":true,"nextCursor":1700000900}"""
+                    else -> """{"sessions":[],"hasMore":true,"nextCursor":1700000900}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1"), rows.map { it.sessionId })
+        delay(200)
+        val pages = daemon.calls.filter { it.first == "daemon.list_available_sessions" }
+        val polls = pages.count { it.second["endBefore"] == null }
+        assertTrue("${pages.size} pages for $polls polls", pages.size <= 2 * polls)
+    }
+
+    @Test
+    fun moreWithNoCursorEndsTheListAfterOnePage() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}}],"hasMore":true}"""
+                else -> """{"sessions":[]}"""
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1"), rows.map { it.sessionId })
+        delay(200)
+        assertEquals(listOf(null), daemon.calls.filter { it.first == "daemon.list_available_sessions" }.map { it.second["endBefore"] })
+    }
+
+    @Test
+    fun aCursorThatMovesNewerEndsTheList() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}}],"hasMore":true,"nextCursor":1700000900}"""
+                    "1700000900" -> """{"sessions":[{"sessionId":"o2","updatedAt":1700000800,"mission":{"state":"paused","title":"Search"}}],"hasMore":true,"nextCursor":1700000950}"""
+                    else -> """{"sessions":[{"sessionId":"o3","updatedAt":1700000700,"mission":{"state":"paused","title":"Billing"}}],"hasMore":false}"""
+                }
+                else -> """{"sessions":[]}"""
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1", "o2"), rows.map { it.sessionId })
+        delay(200)
+        val pages = daemon.calls.filter { it.first == "daemon.list_available_sessions" }.map { it.second["endBefore"]?.jsonPrimitive?.content }
+        assertEquals(listOf(null, "1700000900"), pages)
+    }
+
+    @Test
+    fun anEmptyPageWithMoreBehindItIsSkipped() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[],"hasMore":true,"nextCursor":1700000900}"""
+                    "1700000900" -> """{"sessions":[{"sessionId":"o2","updatedAt":1700000100,"mission":{"state":"paused","title":"Search"}}],"hasMore":false}"""
+                    else -> null
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o2"), rows.map { it.sessionId })
+    }
+
+    @Test
+    fun anEmptyMachineDoesNotShowAnEmptyListWhileAnotherIsStillLoading() = runBlocking {
+        val empty = FakeDaemon { _, _ -> """{"sessions":[]}""" }
+        val release = CountDownLatch(1)
+        val slow = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> {
+                    release.await()
+                    missions
+                }
+                else -> """{"sessions":[]}"""
+            }
+        }
+        val connections = MutableStateFlow(mapOf("a" to connect(empty), "b" to connect(slow)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        withTimeout(5_000) { while (empty.calls.none { it.first == "daemon.list_opened_sessions" }) delay(10) }
+        delay(200)
+        assertEquals(MissionsState.Loading, repo.state.value)
+
+        release.countDown()
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1", "o2", "o3"), rows.map { it.sessionId })
+    }
+
+    @Test
+    fun workersWaitingOnAQuestionCountAsWaitingToo() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> missions
+                "daemon.list_opened_sessions" -> """{"sessions":[
+                    {"sessionId":"w1","updatedAt":1,"workingState":"waiting_for_tool_confirmation","pendingPermissionRequestCount":1,"pendingAskUserRequestCount":1},
+                    {"sessionId":"w2","updatedAt":1,"workingState":"waiting_for_tool_confirmation","pendingAskUserRequestCount":1},
+                    {"sessionId":"w3","updatedAt":1,"workingState":"idle"}
+                ]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        assertEquals(mapOf(("box" to "w1") to 2, ("box" to "w2") to 1), repo.pendingApprovals.await { it.isNotEmpty() })
+    }
+
+    @Test
+    fun nothingIsAskedWhileNoMissionsScreenIsShown() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> missions
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 100.milliseconds)
+        delay(400)
+        assertEquals(emptyList<String>(), daemon.calls.map { it.first })
+
+        val hide = repo.show()
+        repo.state.await { it is MissionsState.Loaded }
+        hide()
+        delay(200)
+        val asked = daemon.calls.size
+        repo.refresh()
+        delay(400)
+        assertEquals(asked, daemon.calls.size)
+    }
+
+    @Test
+    fun aFailedPollKeepsTheLastRowsAndRefreshAsksAgain() = runBlocking {
+        val polls = AtomicInteger()
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> if (polls.incrementAndGet() == 2) null else missions
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+        repo.state.await { it is MissionsState.Loaded }
+
+        repo.refresh()
+        withTimeout(5_000) { while (polls.get() < 2) delay(10) }
+        delay(100)
+        assertEquals(3, (repo.state.value as MissionsState.Loaded).missions.size)
+
+        connections.value = emptyMap()
+        repo.state.await { it == MissionsState.NoMachine }
+        Unit
+    }
+}

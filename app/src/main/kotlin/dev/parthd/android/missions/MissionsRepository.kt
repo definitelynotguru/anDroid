@@ -1,0 +1,172 @@
+package dev.parthd.android.missions
+
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.DebugLog
+import dev.parthd.android.sessions.SessionsRepository
+import dev.parthd.protocol.AvailableSession
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonError
+import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ListAvailableSessionsParams
+import dev.parthd.protocol.ListOpenedSessionsParams
+import dev.parthd.protocol.OpenedSession
+import dev.parthd.protocol.SessionListFilter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+sealed interface MissionsState {
+    data object NoMachine : MissionsState
+
+    data object Loading : MissionsState
+
+    /** Newest first. May be empty. */
+    data class Loaded(val missions: List<MissionRow>) : MissionsState
+}
+
+/**
+ * Mission orchestrators on every Ready machine in [connections], from `list_available_sessions`
+ * with mission metadata, plus each machine's opened sessions for the workers' pending approvals.
+ * Machines are asked only between [show] and its matching hide.
+ * [scope] must run on a single thread: [watches] is confined to it.
+ */
+class MissionsRepository(
+    private val scope: CoroutineScope,
+    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    machineNames: Flow<Map<String, String>>,
+    private val debug: DebugLog = DebugLog.None,
+    private val interval: Duration = INTERVAL,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private class Lists(val missions: List<AvailableSession>?, val missionsAtMs: Long?, val opened: List<OpenedSession>)
+
+    private class Watch(val connection: DaemonConnection, val job: Job)
+
+    private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
+    private val watches = mutableMapOf<String, Watch>()
+    private val names = machineNames.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    private val refreshRequests = MutableStateFlow(0)
+    private val shown = MutableStateFlow(0)
+
+    val state: StateFlow<MissionsState> = combine(connections, lists, names) { ready, known, names ->
+        val answered = ready.keys.filter { known[it]?.missions != null }
+        val rows = answered
+            .flatMap { id -> known.getValue(id).let { missionRows(id, names[id] ?: id, it.missions.orEmpty(), it.missionsAtMs) } }
+            .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId })
+        when {
+            ready.isEmpty() -> MissionsState.NoMachine
+            answered.isEmpty() -> MissionsState.Loading
+            // Rows from answered machines show at once, but "No missions yet" waits for every machine's first poll.
+            rows.isEmpty() && ready.keys.any { it !in known } -> MissionsState.Loading
+            else -> MissionsState.Loaded(rows)
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, MissionsState.NoMachine)
+
+    /** Pending permission requests and questions by machine and session, from the opened sessions list. */
+    val pendingApprovals: StateFlow<Map<Pair<String, String>, Int>> = combine(connections, lists) { ready, known ->
+        ready.keys.flatMap { id ->
+            known[id]?.opened.orEmpty()
+                .map { (id to it.sessionId) to it.pendingPermissionRequestCount + it.pendingAskUserRequestCount }
+                .filter { it.second > 0 }
+        }.toMap()
+    }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    init {
+        scope.launch {
+            connections.collect { ready ->
+                for (id in watches.keys - ready.keys) {
+                    watches.remove(id)?.job?.cancel()
+                    lists.update { it - id }
+                }
+                for ((id, connection) in ready) {
+                    if (watches[id]?.connection === connection) continue
+                    watches.remove(id)?.job?.cancel()
+                    lists.update { it - id }
+                    watches[id] = Watch(connection, scope.launch { follow(id, connection) })
+                }
+            }
+        }
+    }
+
+    /** Asks every Ready machine now, instead of at its next tick. */
+    fun refresh() = refreshRequests.update { it + 1 }
+
+    /** Polls only while some caller is shown, asking at once. Call the result when it is hidden again. */
+    fun show(): () -> Unit {
+        shown.update { it + 1 }
+        refresh()
+        return { shown.update { it - 1 } }
+    }
+
+    private suspend fun follow(id: String, connection: DaemonConnection) {
+        while (true) {
+            shown.first { it > 0 }
+            // A refresh from before this poll is answered by it, so it must not wake the wait below.
+            val seenRequest = refreshRequests.value
+            val missions = attempt(id, "missions") { listMissions(connection) }
+            val missionsAtMs = clock()
+            val opened = attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }
+            lists.update { known ->
+                val last = known[id]
+                known + (id to Lists(missions ?: last?.missions, if (missions != null) missionsAtMs else last?.missionsAtMs, opened ?: last?.opened.orEmpty()))
+            }
+            withTimeoutOrNull(interval) { refreshRequests.first { it != seenRequest } }
+        }
+    }
+
+    /**
+     * Every page, since workers share the mission filter and can push orchestrators past the first.
+     * The filter keeps the set small, so there is no cap beyond a cursor that stops moving older.
+     * An empty page can still have more behind it, so only the cursor ends the list.
+     */
+    private suspend fun listMissions(connection: DaemonConnection): List<AvailableSession> {
+        val all = mutableListOf<AvailableSession>()
+        var cursor: Long? = null
+        while (true) {
+            val page = connection.call(
+                DaemonMethods.ListAvailableSessions,
+                ListAvailableSessionsParams(
+                    limit = SessionsRepository.PAGE_SIZE,
+                    endBefore = cursor,
+                    includeMissionMetadata = true,
+                    filter = SessionListFilter(missionSessions = true),
+                ),
+            )
+            all += page.sessions
+            val next = page.nextCursor
+            if (!page.hasMore || next == null || (cursor != null && next >= cursor)) return all
+            cursor = next
+        }
+    }
+
+    private suspend fun <T> attempt(id: String, what: String, block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        val message = when (e) {
+            is DaemonError -> "${e.code} ${e.message}"
+            else -> e.message ?: e.javaClass.name
+        }
+        debug.record(Category.Sessions, "$what failed", machine = names.value[id] ?: id, data = buildJsonObject { put("message", message) }, error = e)
+        null
+    }
+
+    companion object {
+        val INTERVAL = 15.seconds
+    }
+}

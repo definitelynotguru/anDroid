@@ -64,8 +64,15 @@ import kotlinx.coroutines.delay
 /** The chat column caps at desktop's width. */
 private val ColumnWidth = 768.dp
 
+/** [embedded] leaves out the top bar and the tabs, for a screen that brings its own. */
 @Composable
-fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () -> Unit) {
+fun ChatScreen(
+    controller: ChatController,
+    fallbackTitle: String?,
+    onBack: () -> Unit,
+    embedded: Boolean = false,
+    onStartMission: (() -> Unit)? = null,
+) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
     val status by controller.status.collectAsStateWithLifecycle()
@@ -95,9 +102,9 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
 
     Box(Modifier.fillMaxSize().background(colors.page)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            TopBar(headerTitle(state.title, fallbackTitle, state.items), state.workingState, onBack)
+            if (!embedded) TopBar(headerTitle(state.title, fallbackTitle, state.items), state.workingState, onBack)
             StatusBanner(status, onRetry = controller::retry)
-            Tabs(tab, changes, onSelect = { tab = it })
+            if (!embedded) Tabs(tab, changes, onSelect = { tab = it })
             if (tab == ChatTab.Changes) {
                 ChangesPane(
                     state = changes,
@@ -190,6 +197,12 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
                     onMode = {
                         controller.setInteractionMode(it)
                         picker = null
+                    },
+                    onStartMission = onStartMission?.let { start ->
+                        {
+                            picker = null
+                            start()
+                        }
                     },
                 )
             }
