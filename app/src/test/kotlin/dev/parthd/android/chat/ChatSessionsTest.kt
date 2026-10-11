@@ -1,6 +1,7 @@
 package dev.parthd.android.chat
 
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -8,9 +9,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -83,5 +86,83 @@ class ChatSessionsTest {
         sessions.create("box", "/a")
         sessions.creating.await { it is NewSessionState.Created }
         assertEquals(2, daemon.initializeCalls().size)
+    }
+
+    @Test
+    fun thePickedSettingsGoToInitializeSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.loadDefaults("box")
+        val defaults = sessions.defaults.await { "box" in it }.getValue("box")
+        assertEquals("m1", defaults.settings.modelId)
+        assertEquals(listOf("m1", "m3"), defaults.models.map { it.id })
+
+        sessions.create("box", "/a", defaults.settings.copy(modelId = "m3", reasoningEffort = "low", interactionMode = MODE_SPEC, autonomyLevel = "off"))
+        sessions.creating.await { it is NewSessionState.Created }
+        val params = daemon.initializeCalls().single()
+        assertEquals(
+            mapOf("modelId" to "m3", "reasoningEffort" to "low", "interactionMode" to "spec", "autonomyLevel" to "off"),
+            listOf("modelId", "reasoningEffort", "interactionMode", "autonomyLevel").associateWith { params.getValue(it).jsonPrimitive.content },
+        )
+    }
+
+    @Test
+    fun anEmptyEffortIsLeftOutOfInitializeSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", SessionSettings("m1", "", interactionMode = MODE_NORMAL, autonomyLevel = "high"))
+        sessions.creating.await { it is NewSessionState.Created }
+        val params = daemon.initializeCalls().single()
+        assertEquals("m1", params.getValue("modelId").jsonPrimitive.content)
+        assertFalse(params.containsKey("reasoningEffort"))
+    }
+
+    private suspend fun ScriptedDaemon.awaitCalls(method: String, count: Int) = withTimeout(5_000) {
+        while (calls.count { it.first == method } < count) delay(10)
+    }
+
+    @Test
+    fun aFailedModelListIsNotCachedSoTheNextOpenRetries() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.list_models"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.loadDefaults("box")
+        daemon.awaitCalls("daemon.list_models", 1)
+        delay(200)
+        assertFalse("box" in sessions.defaults.value)
+
+        daemon.failing = emptySet()
+        sessions.loadDefaults("box")
+        assertEquals(listOf("m1", "m3"), sessions.defaults.await { "box" in it }.getValue("box").models.map { it.id })
+    }
+
+    @Test
+    fun eachOpenRefetchesTheDefaultsAndKeepsTheCachedOnesUntilTheyAnswer() = runBlocking<Unit> {
+        val answer = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        sessions.loadDefaults("box")
+        assertEquals("high", sessions.defaults.await { "box" in it }.getValue("box").settings.autonomyLevel)
+
+        daemon.defaultSettings = """{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"off"}"""
+        daemon.beforeAnswer = { method -> if (method == "daemon.get_default_settings") answer.await(5, TimeUnit.SECONDS) }
+        sessions.loadDefaults("box")
+        daemon.awaitCalls("daemon.get_default_settings", 2)
+        assertEquals("high", sessions.defaults.value.getValue("box").settings.autonomyLevel)
+        answer.countDown()
+        sessions.defaults.await { it["box"]?.settings?.autonomyLevel == "off" }
+    }
+
+    @Test
+    fun signingOutForgetsEveryMachinesDefaults() = runBlocking<Unit> {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        sessions.loadDefaults("box")
+        sessions.defaults.await { "box" in it }
+
+        connections.value = emptyMap()
+        sessions.defaults.await { it.isEmpty() }
     }
 }

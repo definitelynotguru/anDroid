@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
                     val saved = rememberSaveableStateHolder()
                     var newSession by rememberSaveable { mutableStateOf(false) }
                     val creating by app.chats.creating.collectAsStateWithLifecycle()
+                    val newSessionDefaults by app.chats.defaults.collectAsStateWithLifecycle()
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
@@ -165,6 +166,8 @@ class MainActivity : ComponentActivity() {
                                 visible = newSession,
                                 machines = machines.filter { it.status == MachineStatus.Online },
                                 folders = { ui -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() },
+                                defaults = { machineId -> newSessionDefaults[machineId] },
+                                onLoadDefaults = app.chats::loadDefaults,
                                 state = creating,
                                 onStart = app.chats::create,
                                 onDismiss = { newSession = false },

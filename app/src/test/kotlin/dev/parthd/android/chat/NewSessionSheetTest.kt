@@ -1,0 +1,110 @@
+package dev.parthd.android.chat
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionSettings
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w411dp-h891dp")
+class NewSessionSheetTest {
+    @get:Rule val compose = createComposeRule()
+
+    private var visible by mutableStateOf(true)
+    private var dismissed = 0
+    private val started = mutableListOf<SessionSettings?>()
+
+    private val restoration = StateRestorationTester(compose)
+
+    private fun show() {
+        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val defaults = SessionDefaults(
+            SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
+            listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+        )
+        restoration.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = visible,
+                    machines = listOf(machine),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    state = NewSessionState.Idle,
+                    onStart = { _, _, settings -> started += settings },
+                    onDismiss = { dismissed++ },
+                )
+            }
+        }
+    }
+
+    private fun pickSpecMode() {
+        compose.onNodeWithText(NORMAL).performClick()
+        compose.onNodeWithText(SPEC).performClick()
+        compose.onNodeWithText(SPEC).assertIsDisplayed()
+    }
+
+    @Test
+    fun aPickSurvivesThePickerButAReopenedSheetStartsFromTheDefaults() {
+        show()
+        pickSpecMode()
+        compose.onNodeWithText(START).performClick()
+        assertEquals(MODE_SPEC, started.last()?.interactionMode)
+
+        visible = false
+        compose.waitForIdle()
+        visible = true
+        compose.waitForIdle()
+        compose.onNodeWithText(NORMAL).assertIsDisplayed()
+        compose.onNodeWithText(START).performClick()
+        assertEquals(MODE_NORMAL, started.last()?.interactionMode)
+    }
+
+    @Test
+    fun aPickSurvivesRotation() {
+        show()
+        pickSpecMode()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText(START).performClick()
+        assertEquals(MODE_SPEC, started.last()?.interactionMode)
+    }
+
+    @Test
+    fun theBackdropOverAPickerReturnsToTheForm() {
+        show()
+        compose.onNodeWithText(NORMAL).performClick()
+        compose.onNodeWithText(SPEC).assertIsDisplayed()
+
+        compose.onRoot().performTouchInput { click(Offset(centerX, 10f)) }
+        compose.onNodeWithText(START).assertIsDisplayed()
+        assertEquals(0, dismissed)
+    }
+
+    private companion object {
+        const val NORMAL = "Normal Mode"
+        const val SPEC = "Spec Mode"
+        const val START = "Start session"
+    }
+}

@@ -1,6 +1,9 @@
 package dev.parthd.android.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +18,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -33,15 +38,22 @@ import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.SessionSettings
 
-/** Picks a connected machine and a folder, then starts a session there. */
+/**
+ * Picks a connected machine, a folder, and the composer's model, autonomy, and mode, then starts a
+ * session there. The pickers open in place of the form, since a sheet cannot stack on a sheet.
+ */
 @Composable
 fun NewSessionSheet(
     visible: Boolean,
     machines: List<MachineUi>,
     folders: (MachineUi) -> List<String>,
+    defaults: (machineId: String) -> SessionDefaults?,
+    onLoadDefaults: (machineId: String) -> Unit,
     state: NewSessionState,
-    onStart: (machineId: String, cwd: String) -> Unit,
+    onStart: (machineId: String, cwd: String, settings: SessionSettings?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
@@ -53,8 +65,46 @@ fun NewSessionSheet(
         if (folder.text.isBlank()) suggestions.firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
     }
     val creating = state == NewSessionState.Creating
+    val machineId = machine?.machine?.id
+    LaunchedEffect(visible, machineId) { if (visible && machineId != null) onLoadDefaults(machineId) }
+    val loaded = machineId?.let(defaults)
+    // The user's picks over the machine's defaults. They survive rotation and are dropped when the sheet closes.
+    var picks by rememberSaveable(machineId, stateSaver = settingsSaver) { mutableStateOf<SessionSettings?>(null) }
+    val chosen = picks ?: loaded?.settings
+    var picker by remember { mutableStateOf<ComposerPicker?>(null) }
+    LaunchedEffect(visible) {
+        if (!visible) {
+            picks = null
+            picker = null
+        }
+    }
 
-    BottomSheet(visible, onDismiss) {
+    BottomSheet(visible, onDismiss = { if (picker != null) picker = null else onDismiss() }) {
+        val open = picker
+        val settings = chosen
+        if (open != null && loaded != null && settings != null) {
+            BackHandler { picker = null }
+            PickerContent(
+                picker = open,
+                settings = settings,
+                models = loaded.models,
+                skills = emptyList(),
+                mcpServers = emptyList(),
+                onModel = { model ->
+                    picks = settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort)
+                    picker = null
+                },
+                onAutonomy = {
+                    picks = settings.copy(autonomyLevel = it)
+                    picker = null
+                },
+                onMode = {
+                    picks = settings.copy(interactionMode = it)
+                    picker = null
+                },
+            )
+            return@BottomSheet
+        }
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicText(stringResource(R.string.new_session), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             SectionLabel(stringResource(R.string.new_session_machine), Modifier.padding(top = 8.dp))
@@ -77,6 +127,24 @@ fun NewSessionSheet(
                     PickRow(path, selected = folder.text.toString() == path) { folder.setTextAndPlaceCursorAtEnd(path) }
                 }
             }
+            if (loaded != null && settings != null) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingsChips(
+                        settings,
+                        loaded.models,
+                        onOpen = { picker = it },
+                        onCycleEffort = {
+                            val model = loaded.models.firstOrNull { it.id == settings.modelId }
+                            nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { picks = settings.copy(reasoningEffort = it) }
+                        },
+                        onCycleAutonomy = { picks = settings.copy(autonomyLevel = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels)) },
+                    )
+                }
+            }
             if (state is NewSessionState.Failed) {
                 BasicText(stringResource(R.string.new_session_failed, state.message), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             }
@@ -92,13 +160,18 @@ fun NewSessionSheet(
                 FactoryButton(stringResource(R.string.cancel), onDismiss, style = ButtonStyle.Text)
                 FactoryButton(
                     stringResource(R.string.new_session_start),
-                    { machine?.let { onStart(it.machine.id, folder.text.toString()) } },
+                    { machine?.let { onStart(it.machine.id, folder.text.toString(), chosen) } },
                     enabled = machine != null && folder.text.isNotBlank() && !creating,
                 )
             }
         }
     }
 }
+
+private val settingsSaver = Saver<SessionSettings?, String>(
+    save = { settings -> settings?.let { FrameCodec.json.encodeToString(SessionSettings.serializer(), it) } },
+    restore = { FrameCodec.json.decodeFromString(SessionSettings.serializer(), it) },
+)
 
 @Composable
 private fun PickRow(text: String, selected: Boolean, onClick: () -> Unit) {

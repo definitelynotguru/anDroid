@@ -25,6 +25,8 @@ data class SessionState(
     val title: String? = null,
     val hasOlderMessages: Boolean = false,
     val cwd: String? = null,
+    /** Null until the daemon reports MCP status; load_session does not carry it. */
+    val mcpServers: List<SessionEvent.McpServer>? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items), working)
@@ -116,6 +118,7 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     }
     is SessionEvent.SettingsUpdated -> state.copy(settings = state.settings?.let { merge(it, event.settings) })
     is SessionEvent.TitleUpdated -> state.copy(title = event.title)
+    is SessionEvent.McpStatusChanged -> state.copy(mcpServers = event.servers)
     is SessionEvent.DroidError -> state.copy(items = state.items + TranscriptItem.Error("error/${state.items.size}", event.message))
     else -> state
 }
@@ -199,7 +202,7 @@ private fun settle(item: TranscriptItem): TranscriptItem = when (item) {
     else -> item
 }
 
-private fun merge(settings: SessionSettings, patch: SessionEvent.SettingsPatch) = settings.copy(
+internal fun merge(settings: SessionSettings, patch: SessionEvent.SettingsPatch) = settings.copy(
     modelId = patch.modelId ?: settings.modelId,
     reasoningEffort = patch.reasoningEffort ?: settings.reasoningEffort,
     interactionMode = patch.interactionMode ?: settings.interactionMode,
