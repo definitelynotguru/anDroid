@@ -74,10 +74,12 @@ class MissionsRepository(
         }
     }.stateIn(scope, SharingStarted.Eagerly, MissionsState.NoMachine)
 
-    /** Pending permission requests by machine and session, from the opened sessions list. */
+    /** Pending permission requests and questions by machine and session, from the opened sessions list. */
     val pendingApprovals: StateFlow<Map<Pair<String, String>, Int>> = combine(connections, lists) { ready, known ->
         ready.keys.flatMap { id ->
-            known[id]?.opened.orEmpty().filter { it.pendingPermissionRequestCount > 0 }.map { (id to it.sessionId) to it.pendingPermissionRequestCount }
+            known[id]?.opened.orEmpty()
+                .map { (id to it.sessionId) to it.pendingPermissionRequestCount + it.pendingAskUserRequestCount }
+                .filter { it.second > 0 }
         }.toMap()
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 

@@ -209,6 +209,26 @@ class MissionsRepositoryTest {
     }
 
     @Test
+    fun workersWaitingOnAQuestionCountAsWaitingToo() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> missions
+                "daemon.list_opened_sessions" -> """{"sessions":[
+                    {"sessionId":"w1","updatedAt":1,"workingState":"waiting_for_tool_confirmation","pendingPermissionRequestCount":1,"pendingAskUserRequestCount":1},
+                    {"sessionId":"w2","updatedAt":1,"workingState":"waiting_for_tool_confirmation","pendingAskUserRequestCount":1},
+                    {"sessionId":"w3","updatedAt":1,"workingState":"idle"}
+                ]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        assertEquals(mapOf(("box" to "w1") to 2, ("box" to "w2") to 1), repo.pendingApprovals.await { it.isNotEmpty() })
+    }
+
+    @Test
     fun nothingIsAskedWhileNoMissionsScreenIsShown() = runBlocking {
         val daemon = FakeDaemon { method, _ ->
             when (method) {
