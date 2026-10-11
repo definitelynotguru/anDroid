@@ -128,18 +128,12 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).widthIn(max = ColumnWidth).align(Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                state.pendingPermissions.firstOrNull()?.let { request ->
-                    PermissionCard(request, onAnswer = { controller.answer(request.requestId, it) })
-                }
-                if (state.pendingPermissions.isEmpty()) {
-                    state.pendingQuestions.firstOrNull()?.let { request ->
-                        AskUserCard(request, onAnswer = { controller.answer(request.requestId, it) })
-                    }
-                }
                 if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
                 val ready = status == ChatStatus.Ready
                 val pendingPermission = state.pendingPermissions.isNotEmpty()
                 val pendingQuestion = state.pendingQuestions.isNotEmpty()
+                val permission = state.pendingPermissions.firstOrNull()
+                val question = state.pendingQuestions.firstOrNull()
                 Composer(
                     draft = draft,
                     prompt = composerPrompt(ready, state.items.isEmpty(), state.working, pendingPermission, pendingQuestion),
@@ -161,6 +155,17 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
                         }
                         state.mcpServers?.let { servers -> McpChip(servers) { picker = ComposerPicker.Mcp } }
                         skills?.takeIf { it.isNotEmpty() }?.let { SkillsChip(it) { picker = ComposerPicker.Skills } }
+                    },
+                    answer = when {
+                        permission != null -> {
+                            {
+                                PermissionPrompt(permission, 1, state.pendingPermissions.size, ready) { controller.answer(permission.requestId, it) }
+                            }
+                        }
+                        question != null -> {
+                            { AskUserPrompt(question, ready) { controller.answer(question.requestId, it) } }
+                        }
+                        else -> null
                     },
                 )
                 Spacer(Modifier.height(4.dp))

@@ -16,8 +16,16 @@ import java.io.File
 import ru.noties.jlatexmath.JLatexMathAndroid
 import androidx.test.core.app.ApplicationProvider
 
-/** Renders [content] at a phone's width and writes it to `build/screenshots/[name].png` for review. */
-fun ComposeContentTestRule.screenshot(name: String, dark: Boolean = true, content: @Composable () -> Unit) {
+/**
+ * Renders [content] at a phone's width and writes it to `build/screenshots/[name].png` for review.
+ * [prepare] runs after the first composition, for taps that put the content in the state to capture.
+ */
+fun ComposeContentTestRule.screenshot(
+    name: String,
+    dark: Boolean = true,
+    prepare: ComposeContentTestRule.() -> Unit = {},
+    content: @Composable () -> Unit,
+) {
     // The library's init provider does not run under Robolectric.
     JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
     setContent {
@@ -25,6 +33,8 @@ fun ComposeContentTestRule.screenshot(name: String, dark: Boolean = true, conten
             Box(Modifier.width(400.dp).background(FactoryTheme.colors.page)) { content() }
         }
     }
+    waitForIdle()
+    prepare()
     waitForIdle()
     val bitmap = onRoot().captureToImage().asAndroidBitmap()
     val dir = File("build/screenshots").apply { mkdirs() }

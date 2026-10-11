@@ -1,6 +1,7 @@
 package dev.parthd.protocol
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -18,10 +19,15 @@ data class PermissionRequest(
 @Serializable
 data class ToolConfirmation(
     val toolUse: ToolUse,
-    /** `exec`, `edit`, `create`, `apply_patch`, `exit_spec_mode`, `propose_mission`, `start_mission_run`, `mcp_tool`, ... */
+    /** `exec`, `edit`, `create`, `apply_patch`, `exit_spec_mode`, `propose_mission`, `start_mission_run`, `mcp_tool`, `droid_shield_violation`, `script`, ... */
     val confirmationType: String,
     val details: ConfirmationDetails? = null,
-)
+) {
+    companion object {
+        const val DROID_SHIELD = "droid_shield_violation"
+        const val SCRIPT = "script"
+    }
+}
 
 @Serializable
 data class ToolUse(
@@ -36,7 +42,8 @@ data class PermissionOption(val label: String, val value: String)
 /** The union of every confirmation detail shape. Which fields are set depends on [type]. */
 @Serializable
 data class ConfirmationDetails(
-    val type: String,
+    // Defaulted so one malformed Script call does not fail the whole request.
+    val type: String = "",
     val fullCommand: String? = null,
     val command: String? = null,
     val extractedCommands: List<String> = emptyList(),
@@ -60,6 +67,15 @@ data class ConfirmationDetails(
     /** For `start_mission_run`: the missions already running. */
     val runningMissionCount: Int? = null,
     val runningMissionSessionIds: List<String> = emptyList(),
+    /** The tool calls a `script` confirmation bundles, each with its own confirmation. */
+    val calls: List<ScriptCall> = emptyList(),
+)
+
+@Serializable
+data class ScriptCall(
+    val toolName: String? = null,
+    val toolInput: JsonElement? = null,
+    val confirmation: ConfirmationDetails? = null,
 )
 
 data class PermissionAnswer(
