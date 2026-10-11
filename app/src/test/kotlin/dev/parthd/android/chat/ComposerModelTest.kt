@@ -1,6 +1,7 @@
 package dev.parthd.android.chat
 
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -126,6 +127,28 @@ class ComposerModelTest {
         assertEquals(SendBlock.PendingQuestion, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = true))
         assertEquals(SendBlock.Empty, sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false))
         assertNull(sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false))
+    }
+
+    @Test
+    fun aPendingPermissionWinsOverAPendingQuestion() {
+        for (hasText in listOf(true, false)) {
+            assertEquals(ComposerPrompt.SelectOption, composerPrompt(ready = true, empty = !hasText, working = false, pendingPermission = true, pendingQuestion = true))
+            assertEquals(SendBlock.PendingPermission, sendBlock(ready = true, hasText = hasText, pendingPermission = true, pendingQuestion = true))
+        }
+    }
+
+    private fun mcp(vararg statuses: String) = statuses.mapIndexed { i, status -> SessionEvent.McpServer("server$i", status) }
+
+    @Test
+    fun theMcpChipCountsConnectedServersAndFlagsAnyFailure() {
+        assertEquals(0, mcpConnected(mcp()))
+        assertFalse(mcpFailed(mcp()))
+        assertEquals(0, mcpConnected(mcp("connecting", "connecting")))
+        assertFalse(mcpFailed(mcp("connecting", "connecting")))
+        assertEquals(1, mcpConnected(mcp("connected", "failed", "connecting")))
+        assertTrue(mcpFailed(mcp("connected", "failed", "connecting")))
+        assertEquals(3, mcpConnected(mcp("connected", "connected", "connected")))
+        assertFalse(mcpFailed(mcp("connected", "connected", "connected")))
     }
 
     @Test
