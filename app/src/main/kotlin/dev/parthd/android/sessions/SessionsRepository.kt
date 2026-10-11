@@ -98,6 +98,8 @@ class SessionsRepository(
                     watches.remove(id)?.job?.cancel()
                     lists.update { it - id }
                 }
+                // No machine is left (sign-out, or every link down), so no list backs the stamp.
+                if (ready.isEmpty()) _updatedAt.value = null
                 for ((id, connection) in ready) {
                     if (watches[id]?.connection === connection) continue
                     watches.remove(id)?.job?.cancel()

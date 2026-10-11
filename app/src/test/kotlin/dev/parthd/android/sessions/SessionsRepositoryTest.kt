@@ -290,6 +290,9 @@ class SessionsRepositoryTest {
         withTimeout(5_000) { repository.refreshing.first { !it } }
         assertEquals(opened + 1, openedCalls.get())
         assertEquals(available + 1, availableCalls.get())
+
+        connections.value = emptyMap()
+        assertEquals(null, withTimeout(5_000) { repository.updatedAt.first { it == null } })
     }
 
     @Test
