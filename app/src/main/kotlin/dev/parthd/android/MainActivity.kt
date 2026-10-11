@@ -90,13 +90,19 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(creatingMission) {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
-                            newMission = false
-                            val from = missionFrom
                             val session = openSession
-                            if (from != null && session != null && session.machineId == from.machineId && session.sessionId == from.sessionId) {
-                                app.chats.close(session.machineId, session.sessionId)
-                                openSession = null
+                            when (missionLanding(newMission, missionFrom, session)) {
+                                MissionLanding.ListOnly -> {
+                                    app.missions.refresh()
+                                    return@LaunchedEffect
+                                }
+                                MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
+                                    app.chats.close(s.machineId, s.sessionId)
+                                    openSession = null
+                                }
+                                MissionLanding.Open -> Unit
                             }
+                            newMission = false
                             missionFrom = null
                             missionsOpen = true
                             openMission = OpenSession(it.machineId, it.sessionId, "")
@@ -312,7 +318,7 @@ class MainActivity : ComponentActivity() {
 }
 
 /** The session "Start a mission" was picked in, whose machine and folder the New Mission sheet starts with. */
-private data class MissionOrigin(val machineId: String, val sessionId: String, val cwd: String?) {
+internal data class MissionOrigin(val machineId: String, val sessionId: String, val cwd: String?) {
     companion object {
         val Saver = Saver<MissionOrigin?, ArrayList<String?>>(
             save = { it?.let { origin -> arrayListOf(origin.machineId, origin.sessionId, origin.cwd) } },
@@ -322,11 +328,20 @@ private data class MissionOrigin(val machineId: String, val sessionId: String, v
 }
 
 /** The session on screen. Saved across rotation and process death as three strings. */
-private data class OpenSession(val machineId: String, val sessionId: String, val title: String) {
+internal data class OpenSession(val machineId: String, val sessionId: String, val title: String) {
     companion object {
         val Saver = Saver<OpenSession?, ArrayList<String>>(
             save = { it?.let { open -> arrayListOf(open.machineId, open.sessionId, open.title) } },
             restore = { OpenSession(it[0], it[1], it[2]) },
         )
     }
+}
+
+internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }
+
+/** Where a created mission leads. One whose sheet was dismissed while it started is only listed. */
+internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen: OpenSession?): MissionLanding = when {
+    !sheetOpen -> MissionLanding.ListOnly
+    origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
+    else -> MissionLanding.Open
 }
