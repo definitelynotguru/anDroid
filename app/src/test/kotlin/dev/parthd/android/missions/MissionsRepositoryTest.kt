@@ -136,7 +136,7 @@ class MissionsRepositoryTest {
         assertEquals(listOf("o2"), rows.filter { MissionFilter.Paused.matches(it.state) }.map { it.sessionId })
         assertEquals(listOf("o3"), rows.filter { MissionFilter.Completed.matches(it.state) }.map { it.sessionId })
         assertEquals(MissionState.Running, rows.first().state)
-        assertEquals(mapOf(("box" to "w1") to 1), repo.pendingApprovals.await { it.isNotEmpty() })
+        assertEquals(mapOf(("box" to "w1") to WorkerWait.Approval), repo.waits.await { it.isNotEmpty() })
     }
 
     @Test
@@ -278,7 +278,7 @@ class MissionsRepositoryTest {
     }
 
     @Test
-    fun workersWaitingOnAQuestionCountAsWaitingToo() = runBlocking {
+    fun aWorkerWaitingOnAQuestionIsToldApartFromOneWaitingOnApproval() = runBlocking {
         val daemon = FakeDaemon { method, _ ->
             when (method) {
                 "daemon.list_available_sessions" -> missions
@@ -294,7 +294,7 @@ class MissionsRepositoryTest {
         val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
         repo.show()
 
-        assertEquals(mapOf(("box" to "w1") to 2, ("box" to "w2") to 1), repo.pendingApprovals.await { it.isNotEmpty() })
+        assertEquals(mapOf(("box" to "w1") to WorkerWait.Approval, ("box" to "w2") to WorkerWait.Question), repo.waits.await { it.isNotEmpty() })
     }
 
     @Test

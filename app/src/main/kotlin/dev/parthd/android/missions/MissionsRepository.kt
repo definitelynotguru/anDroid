@@ -29,6 +29,9 @@ import kotlinx.serialization.json.put
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
+/** What a worker waits on the user for. */
+enum class WorkerWait { Approval, Question }
+
 sealed interface MissionsState {
     data object NoMachine : MissionsState
 
@@ -76,12 +79,18 @@ class MissionsRepository(
         }
     }.stateIn(scope, SharingStarted.Eagerly, MissionsState.NoMachine)
 
-    /** Pending permission requests and questions by machine and session, from the opened sessions list. */
-    val pendingApprovals: StateFlow<Map<Pair<String, String>, Int>> = combine(connections, lists) { ready, known ->
+    /** What each session waits on the user for, by machine and session, from the opened sessions list. */
+    val waits: StateFlow<Map<Pair<String, String>, WorkerWait>> = combine(connections, lists) { ready, known ->
         ready.keys.flatMap { id ->
-            known[id]?.opened.orEmpty()
-                .map { (id to it.sessionId) to it.pendingPermissionRequestCount + it.pendingAskUserRequestCount }
-                .filter { it.second > 0 }
+            known[id]?.opened.orEmpty().mapNotNull { session ->
+                // The list has no request times, so an approval wins over a question since it blocks a tool run.
+                val wait = when {
+                    session.pendingPermissionRequestCount > 0 -> WorkerWait.Approval
+                    session.pendingAskUserRequestCount > 0 -> WorkerWait.Question
+                    else -> null
+                }
+                wait?.let { (id to session.sessionId) to it }
+            }
         }.toMap()
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 

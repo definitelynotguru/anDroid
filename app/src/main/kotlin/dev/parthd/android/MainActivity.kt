@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
                     // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
                     var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
                     val missions by app.missions.state.collectAsStateWithLifecycle()
-                    val missionApprovals by app.missions.pendingApprovals.collectAsStateWithLifecycle()
+                    val missionWaits by app.missions.waits.collectAsStateWithLifecycle()
                     val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
                     LaunchedEffect(creatingMission) {
                         (creatingMission as? NewMissionState.Created)?.let {
@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity() {
                                 controller = app.chats.open(mission.machineId, mission.sessionId),
                                 listed = listed,
                                 fallbackTitle = mission.title.ifEmpty { null },
-                                pendingApprovals = { worker -> missionApprovals[mission.machineId to worker] ?: 0 },
+                                waitOf = { worker -> missionWaits[mission.machineId to worker] },
                                 onBack = close,
                                 onOpenWorker = { openSession = OpenSession(mission.machineId, it.sessionId, it.name) },
                             )

@@ -29,6 +29,7 @@ class MissionScreensTest {
 
     private var mission by mutableStateOf(MissionSnapshot(MissionState.Running, workerSessionIds = listOf("w1", "w2")))
     private var tab by mutableStateOf(MissionTab.Features)
+    private var waits by mutableStateOf(mapOf("w2" to WorkerWait.Approval))
     private val actions = mutableListOf<String>()
 
     private fun showMission() = compose.setContent {
@@ -43,7 +44,7 @@ class MissionScreensTest {
                     nowMs = 0,
                     tab = tab,
                     onTab = { tab = it },
-                    pendingApprovals = { if (it == "w2") 1 else 0 },
+                    waitOf = { waits[it] },
                     onBack = {},
                     onRetry = {},
                     onPause = { actions += "pause" },
@@ -86,9 +87,18 @@ class MissionScreensTest {
     fun aWorkerWaitingOnApprovalIsBadgedAndOpensOnTap() {
         showMission()
         compose.onNodeWithText("Workers").performClick()
-        compose.onNodeWithText("Needs approval").assertIsDisplayed()
+        compose.onNodeWithText("Needs your approval").assertIsDisplayed()
         compose.onNodeWithText("Worker #2").performClick()
         assertEquals(listOf("open w2"), actions)
+    }
+
+    @Test
+    fun aWorkerWaitingOnAQuestionSaysSo() {
+        waits = mapOf("w1" to WorkerWait.Question, "w2" to WorkerWait.Approval)
+        showMission()
+        compose.onNodeWithText("Workers").performClick()
+        compose.onNodeWithText("Has questions for you").assertIsDisplayed()
+        compose.onNodeWithText("Needs your approval").assertIsDisplayed()
     }
 
     @Test

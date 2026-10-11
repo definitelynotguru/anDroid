@@ -11,6 +11,7 @@ import dev.parthd.android.missions.MissionRow
 import dev.parthd.android.missions.MissionTab
 import dev.parthd.android.missions.MissionsScreen
 import dev.parthd.android.missions.MissionsState
+import dev.parthd.android.missions.WorkerWait
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
@@ -73,7 +74,7 @@ class MissionsScreenshotTest {
                 nowMs = System.currentTimeMillis(),
                 tab = MissionTab.Features,
                 onTab = {},
-                pendingApprovals = { if (it == "w3") 1 else 0 },
+                waitOf = { if (it == "w3") WorkerWait.Approval else null },
                 onBack = {},
                 onRetry = {},
                 onPause = {},
