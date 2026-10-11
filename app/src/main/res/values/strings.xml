@@ -158,6 +158,11 @@
     <string name="api_key_continue">Continue</string>
 
     <string name="home_log_out">Log out</string>
+    <string name="home_log_out_title">Log out?</string>
+    <string name="home_log_out_body">You will need to sign in again to reach your machines and sessions.</string>
+    <string name="home_resume">Resume</string>
+    <string name="home_updated_now">Updated just now</string>
+    <string name="home_updated_ago">Updated %1$s ago</string>
     <string name="home_machines">Machines</string>
     <string name="home_machines_loading">Loading machines</string>
     <string name="home_machines_empty" tools:ignore="TypographyDashes">No machines yet. Run droid daemon --remote-access on a computer, or turn on Remote Access in the Factory App.</string>
@@ -171,6 +176,8 @@
     <string name="export_failed">Could not export logs. %1$s</string>
     <string name="export_no_handler">Saved to Download/anDroid/%1$s. Open it in your Files app.</string>
     <string name="export_dismiss">Dismiss</string>
+    <string name="share_diagnostics">Share diagnostics</string>
+    <string name="share_diagnostics_no_browser">No browser found. The issue link was copied.</string>
 
     <string name="machine_kind_byom">Local</string>
     <string name="machine_kind_managed">Droid Computer</string>

@@ -12,15 +12,17 @@ import dev.parthd.protocol.OpenedSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlin.time.Duration
@@ -48,6 +50,7 @@ class SessionsRepository(
     private val debug: DebugLog = DebugLog.None,
     private val openedInterval: Duration = OPENED_INTERVAL,
     private val availableInterval: Duration = AVAILABLE_INTERVAL,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private class Lists(val available: List<AvailableSession>?, val opened: List<OpenedSession>)
 
@@ -56,6 +59,21 @@ class SessionsRepository(
     private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
     private val watches = mutableMapOf<String, Watch>()
     private val names = machineNames.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    private val refreshRequests = MutableStateFlow(0)
+
+    /** Machines that have not finished a pass since the last [refresh]. */
+    private var owing: Set<String> = emptySet()
+    private val owingLock = Any()
+
+    private val _refreshing = MutableStateFlow(false)
+
+    /** True from [refresh] until every machine Ready at the time has finished a pass. */
+    val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
+
+    private val _updatedAt = MutableStateFlow<Long?>(null)
+
+    /** Epoch millis of the last opened-sessions answer from any machine. */
+    val updatedAt: StateFlow<Long?> = _updatedAt.asStateFlow()
 
     val state: StateFlow<SessionsState> = combine(connections, lists, names) { ready, known, names ->
         val answered = ready.keys.filter { it in known }
@@ -75,10 +93,13 @@ class SessionsRepository(
     init {
         scope.launch {
             connections.collect { ready ->
+                updateOwing { it intersect ready.keys }
                 for (id in watches.keys - ready.keys) {
                     watches.remove(id)?.job?.cancel()
                     lists.update { it - id }
                 }
+                // No machine is left (sign-out, or every link down), so no list backs the stamp.
+                if (ready.isEmpty()) _updatedAt.value = null
                 for ((id, connection) in ready) {
                     if (watches[id]?.connection === connection) continue
                     watches.remove(id)?.job?.cancel()
@@ -89,18 +110,45 @@ class SessionsRepository(
         }
     }
 
+    /** Asks every Ready machine for both lists now, instead of at its next tick. */
+    fun refresh() {
+        val ready = connections.value.keys
+        if (ready.isEmpty()) return
+        synchronized(owingLock) {
+            updateOwing { ready }
+            refreshRequests.update { it + 1 }
+        }
+    }
+
+    /** Called after each pass; [seenRequest] is the latest request the pass served. */
+    private fun passed(id: String, seenRequest: Int) = synchronized(owingLock) {
+        if (refreshRequests.value == seenRequest) updateOwing { it - id }
+    }
+
+    // refresh() runs on the caller's thread, so the set, the flag, and the request count change under one lock.
+    private fun updateOwing(transform: (Set<String>) -> Set<String>) = synchronized(owingLock) {
+        owing = transform(owing)
+        _refreshing.value = owing.isNotEmpty()
+    }
+
     /**
-     * Opened sessions every [openedInterval]. Stored sessions in full once, then the newest page
-     * every [availableInterval], so a session started elsewhere shows up and renames land.
+     * Opened sessions every [openedInterval], or at once after [refresh]. Stored sessions in full
+     * once, then the newest page every [availableInterval] or on [refresh], so a session started
+     * elsewhere shows up and renames land.
      */
     private suspend fun follow(id: String, connection: DaemonConnection) {
         var available: List<AvailableSession>? = null
         var opened: List<OpenedSession> = emptyList()
         val ticksPerRefresh = (availableInterval / openedInterval).toInt().coerceAtLeast(1)
         var tick = 0
+        var seenRequest = refreshRequests.value
+        var forced = false
         while (true) {
             val before = opened
-            attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let { opened = it }
+            attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let {
+                opened = it
+                _updatedAt.value = clock()
+            }
             val stored = available
             // A session known only from the opened list would blink out until the next refresh.
             val vanished = stored != null && before.any { gone ->
@@ -111,7 +159,7 @@ class SessionsRepository(
                     listAvailable(connection) { soFar -> lists.update { it + (id to Lists(soFar, opened)) } }
                 }
                 available?.let { debug.record(Category.Sessions, "available ok", machine = nameOf(id), data = buildJsonObject { put("count", it.size) }) }
-            } else if (vanished || tick % ticksPerRefresh == 0) {
+            } else if (forced || vanished || tick % ticksPerRefresh == 0) {
                 attempt(id, "available refresh") {
                     connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE)).sessions
                 }?.let { newest ->
@@ -121,8 +169,11 @@ class SessionsRepository(
             }
             val shown = available ?: lists.value[id]?.available
             lists.update { it + (id to Lists(shown, opened)) }
+            passed(id, seenRequest)
             tick++
-            delay(openedInterval)
+            val request = withTimeoutOrNull(openedInterval) { refreshRequests.first { it != seenRequest } }
+            forced = request != null
+            if (request != null) seenRequest = request
         }
     }
 

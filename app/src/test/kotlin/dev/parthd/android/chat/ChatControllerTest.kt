@@ -434,4 +434,26 @@ class ChatControllerTest {
         assertEquals(servers, chat.state.value.mcpServers)
         chat.close()
     }
+
+    @Test
+    fun aHiddenChangesTabOnlyEverFetchesStats() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}"""
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.showChanges(false)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 2) delay(10) }
+        fun statsOnly() = daemon.calls.filter { it.first == "daemon.get_git_diff" }.map { it.second["statsOnly"]?.jsonPrimitive?.content }
+        assertEquals(listOf("true", "true"), statsOnly())
+
+        chat.showChanges(true)
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 3) delay(10) }
+        assertEquals(null, statsOnly().last())
+        chat.close()
+    }
 }
