@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -315,7 +316,9 @@ private fun PendingToolRow(tool: ToolConfirmation) {
                 if (command != null) withStyle(SpanStyle(color = colors.textTertiary)) { append(" • ") }
             }
             if (command != null) {
-                withStyle(SpanStyle(fontFamily = mono.fontFamily, fontSize = mono.fontSize, color = colors.textSecondary)) { append(command) }
+                // A zero-width space after each space lets lines break before tokens like ":app:test", which
+                // Unicode line breaking otherwise glues to the word before.
+                withStyle(SpanStyle(fontFamily = mono.fontFamily, fontSize = mono.fontSize, color = colors.textSecondary)) { append(command.replace(" ", " \u200B")) }
             }
         }
         if (line.isNotEmpty()) {
@@ -338,7 +341,7 @@ private fun PendingToolRow(tool: ToolConfirmation) {
                     .padding(start = 18.dp)
                     .clickable(role = Role.Button) { shieldOpen = !shieldOpen }
                     .padding(vertical = 6.dp),
-                style = FactoryTheme.type.caption.copy(color = colors.accentText),
+                style = FactoryTheme.type.caption.copy(color = colors.textSecondary, textDecoration = TextDecoration.Underline),
             )
             if (shieldOpen) {
                 BasicText(shieldReason, Modifier.padding(start = 18.dp), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))

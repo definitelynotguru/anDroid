@@ -97,7 +97,7 @@ class ApprovalPromptsTest {
     fun theRowShowsTheSummaryRiskAndCommandAndExpandsToTheReason() {
         showPermission()
         compose.onNodeWithText("Run the tests").assertIsDisplayed()
-        compose.onNodeWithText("Medium Risk • ./gradlew test").assertIsDisplayed()
+        compose.onNodeWithText("Medium Risk • ./gradlew", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Runs project code").assertDoesNotExist()
         tap("Run the tests")
         compose.onNodeWithText("Runs project code").assertIsDisplayed()
