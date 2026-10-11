@@ -17,6 +17,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -38,6 +39,7 @@ import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -288,5 +290,74 @@ class SessionsRepositoryTest {
         withTimeout(5_000) { repository.refreshing.first { !it } }
         assertEquals(opened + 1, openedCalls.get())
         assertEquals(available + 1, availableCalls.get())
+    }
+
+    @Test
+    fun refreshingWaitsForTheSlowestMachine() = runBlocking {
+        val held = CountDownLatch(1)
+        val holdSlow = AtomicBoolean(false)
+        val fastAvailable = AtomicInteger()
+        fun daemon(onOpened: () -> Unit, onAvailable: () -> Unit = {}) = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> {
+                    onAvailable()
+                    """{"sessions":[],"hasMore":false,"nextCursor":null}"""
+                }
+                "daemon.list_opened_sessions" -> {
+                    onOpened()
+                    """{"sessions":[]}"""
+                }
+                else -> null
+            }
+        }
+        val fast = daemon(onOpened = {}, onAvailable = { fastAvailable.incrementAndGet() })
+        val slow = daemon(onOpened = { if (holdSlow.get()) held.await(10, TimeUnit.SECONDS) })
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            scope = repoScope,
+            connections = connections,
+            machineNames = MutableStateFlow(emptyMap()),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+        )
+        connections.value = mapOf("fast" to connect(fast), "slow" to connect(slow))
+        repository.awaitLoaded { true }
+        withTimeout(5_000) { while (fastAvailable.get() < 1 || slow.calls.none { it.first == "daemon.list_available_sessions" }) delay(10) }
+        delay(100)
+
+        holdSlow.set(true)
+        repository.refresh()
+        withTimeout(5_000) { while (fastAvailable.get() < 2) delay(10) }
+        delay(200)
+        assertTrue("the slow machine has not answered yet", repository.refreshing.value)
+
+        held.countDown()
+        withTimeout(5_000) { repository.refreshing.first { !it } }
+        Unit
+    }
+
+    @Test
+    fun aFailedRefreshStillEndsAndLeavesTheStampAlone() = runBlocking {
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            scope = repoScope,
+            connections = connections,
+            machineNames = MutableStateFlow(emptyMap()),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+        )
+        repository.refresh()
+        assertEquals(false, repository.refreshing.value)
+
+        val broken = FakeDaemon { method, _ ->
+            if (method == "daemon.list_available_sessions") """{"sessions":[],"hasMore":false,"nextCursor":null}""" else null
+        }
+        connections.value = mapOf("box" to connect(broken))
+        repository.awaitLoaded { true }
+        repository.refresh()
+        assertTrue(repository.refreshing.value)
+        withTimeout(5_000) { repository.refreshing.first { !it } }
+        assertEquals(null, repository.updatedAt.value)
+        assertTrue(broken.calls.count { it.first == "daemon.list_opened_sessions" } >= 2)
     }
 }

@@ -61,9 +61,13 @@ class SessionsRepository(
     private val names = machineNames.stateIn(scope, SharingStarted.Eagerly, emptyMap())
     private val refreshRequests = MutableStateFlow(0)
 
+    /** Machines that have not finished a pass since the last [refresh]. */
+    private var owing: Set<String> = emptySet()
+    private val owingLock = Any()
+
     private val _refreshing = MutableStateFlow(false)
 
-    /** True from [refresh] until a machine finishes a pass with no newer request waiting. */
+    /** True from [refresh] until every machine Ready at the time has finished a pass. */
     val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
 
     private val _updatedAt = MutableStateFlow<Long?>(null)
@@ -89,7 +93,7 @@ class SessionsRepository(
     init {
         scope.launch {
             connections.collect { ready ->
-                if (ready.isEmpty()) _refreshing.value = false
+                updateOwing { it intersect ready.keys }
                 for (id in watches.keys - ready.keys) {
                     watches.remove(id)?.job?.cancel()
                     lists.update { it - id }
@@ -106,9 +110,23 @@ class SessionsRepository(
 
     /** Asks every Ready machine for both lists now, instead of at its next tick. */
     fun refresh() {
-        if (connections.value.isEmpty()) return
-        _refreshing.value = true
-        refreshRequests.update { it + 1 }
+        val ready = connections.value.keys
+        if (ready.isEmpty()) return
+        synchronized(owingLock) {
+            updateOwing { ready }
+            refreshRequests.update { it + 1 }
+        }
+    }
+
+    /** Called after each pass; [seenRequest] is the latest request the pass served. */
+    private fun passed(id: String, seenRequest: Int) = synchronized(owingLock) {
+        if (refreshRequests.value == seenRequest) updateOwing { it - id }
+    }
+
+    // refresh() runs on the caller's thread, so the set, the flag, and the request count change under one lock.
+    private fun updateOwing(transform: (Set<String>) -> Set<String>) = synchronized(owingLock) {
+        owing = transform(owing)
+        _refreshing.value = owing.isNotEmpty()
     }
 
     /**
@@ -149,7 +167,7 @@ class SessionsRepository(
             }
             val shown = available ?: lists.value[id]?.available
             lists.update { it + (id to Lists(shown, opened)) }
-            if (refreshRequests.value == seenRequest) _refreshing.value = false
+            passed(id, seenRequest)
             tick++
             val request = withTimeoutOrNull(openedInterval) { refreshRequests.first { it != seenRequest } }
             forced = request != null
