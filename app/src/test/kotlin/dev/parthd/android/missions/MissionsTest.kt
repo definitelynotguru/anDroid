@@ -179,6 +179,7 @@ class MissionsTest {
         assertEquals(30 * 60_000L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = log), now))
         assertEquals(now - 1_748_772_000_000, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), now))
         assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Running), now))
+        assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = listOf(MissionProgressEntry.MissionAccepted("not a time", "x"))), now))
         assertEquals("2h 5m", formatElapsed(125 * 60_000L))
         assertEquals("45s", formatElapsed(45_000))
     }
@@ -192,6 +193,20 @@ class MissionsTest {
         assertEquals(60_000L, elapsedMs(60_000, MissionSnapshot(MissionState.Paused), now, listedAtMs = fetched))
         assertEquals(60_000L, elapsedMs(60_000, MissionSnapshot(MissionState.Completed), now, listedAtMs = fetched))
         assertEquals(60_000L, elapsedMs(60_000, MissionSnapshot(MissionState.Running), fetched - 1_000, listedAtMs = fetched))
+    }
+
+    @Test
+    fun elapsedClampsReversedTimesAndSkipsOnesItCannotRead() {
+        val log = listOf(
+            MissionProgressEntry.MissionAccepted("garbled", "x"),
+            MissionProgressEntry.MissionRunStarted("2025-06-01T10:30:00Z"),
+            MissionProgressEntry.MissionResumed("2025-06-01T10:00:00Z"),
+        )
+        assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = log), 0))
+        assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), 1_748_773_800_000 - 60_000))
+        assertEquals(60_000L, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), 1_748_773_800_000 + 60_000))
+        val unreadableEnd = listOf(MissionProgressEntry.MissionAccepted("2025-06-01T10:00:00Z", "x"), MissionProgressEntry.MissionResumed("garbled"))
+        assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = unreadableEnd), 1_748_772_000_000 + 60_000))
     }
 
     @Test

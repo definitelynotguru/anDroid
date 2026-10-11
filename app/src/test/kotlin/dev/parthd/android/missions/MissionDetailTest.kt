@@ -71,6 +71,14 @@ class MissionDetailTest {
     }
 
     @Test
+    fun aWorkerThatCompletesBeforeItWasSeenStartingIsAdded() {
+        val start = SessionState(mission = MissionSnapshot(MissionState.Running, workerSessionIds = listOf("w1")))
+        val done = reduce(start, SessionEvent.MissionWorkerCompleted(SESSION, "w9", exitCode = 1))
+        assertEquals(listOf("w1", "w9"), done.mission?.workerSessionIds)
+        assertEquals(WorkerState(startedAt = "", exitCode = 1), done.mission?.workerStates?.get("w9"))
+    }
+
+    @Test
     fun anEventBeforeAnySnapshotStartsOne() {
         val state = reduce(SessionState(), SessionEvent.MissionWorkerStarted(SESSION, "w9"))
         assertEquals(MissionSnapshot(MissionState.Unknown, workerSessionIds = listOf("w9")), state.mission)

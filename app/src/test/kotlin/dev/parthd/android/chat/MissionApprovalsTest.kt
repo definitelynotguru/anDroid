@@ -10,6 +10,8 @@ import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ToolConfirmation
 import dev.parthd.protocol.ToolUse
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -76,5 +78,17 @@ class MissionApprovalsTest {
         show(missionRequest("RecommendMission", ConfirmationDetails("recommend_mission", reason = "This spans six services and needs parallel workers.")))
         compose.onNodeWithText("Recommend Mission").assertIsDisplayed()
         compose.onNodeWithText("This spans six services and needs parallel workers.").assertIsDisplayed()
+    }
+
+    @Test
+    fun aBlankReasonFallsBackToTheToolInputAndOtherApprovalsHaveNone() {
+        val blank = ToolConfirmation(
+            ToolUse("t1", "RecommendMission", JsonObject(mapOf("reason" to JsonPrimitive("fallback")))),
+            "recommend_mission",
+            ConfirmationDetails("recommend_mission", reason = " "),
+        )
+        assertEquals("fallback", recommendReason(blank))
+        val start = missionRequest("StartMissionRun", ConfirmationDetails("start_mission_run", reason = "ignored")).toolUses.single()
+        assertEquals(null, recommendReason(start))
     }
 }

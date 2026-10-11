@@ -118,7 +118,7 @@ fun elapsedMs(listed: Long?, mission: MissionSnapshot, nowMs: Long, listedAtMs: 
         return if (listedAtMs != null && canPause(mission.state)) listed + (nowMs - listedAtMs).coerceAtLeast(0) else listed
     }
     val start = mission.progressLog.firstNotNullOfOrNull { epochMillis(it.timestamp) } ?: return null
-    val end = if (mission.state == MissionState.Completed) mission.progressLog.lastOrNull()?.let { epochMillis(it.timestamp) } ?: nowMs else nowMs
+    val end = if (mission.state == MissionState.Completed) mission.progressLog.asReversed().firstNotNullOfOrNull { epochMillis(it.timestamp) } ?: nowMs else nowMs
     return (end - start).coerceAtLeast(0)
 }
 

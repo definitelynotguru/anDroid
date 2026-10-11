@@ -119,6 +119,24 @@ class MissionDecodeTest {
     }
 
     @Test
+    fun aMalformedHandoffDropsOnlyTheHandoffAndABrokenWorkerCompletedOnlyItself() {
+        val event = notification(
+            """{"type":"mission_progress_entry","progressLog":[
+                {"timestamp":"t0","type":"mission_accepted","title":"A"},
+                {"timestamp":"t1","type":"worker_completed","workerSessionId":"w-1","featureId":"f","successState":"success","exitCode":0,"handoff":"not an object"},
+                {"timestamp":"t2","type":"worker_completed","workerSessionId":"w-2","featureId":"g","successState":"success","exitCode":"zero","handoff":{"salientSummary":7}},
+                {"timestamp":"t3","type":"mission_resumed"}
+            ]}""",
+        ) as SessionEvent.MissionProgressChanged
+        val log = event.progressLog
+
+        assertEquals(MissionProgressEntry.MissionAccepted("t0", "A"), log[0])
+        assertEquals(MissionProgressEntry.WorkerCompleted("t1", "w-1", "f", "success", exitCode = 0, handoff = null), log[1])
+        assertEquals("worker_completed", (log[2] as MissionProgressEntry.Unknown).type)
+        assertEquals(MissionProgressEntry.MissionResumed("t3"), log[3])
+    }
+
+    @Test
     fun heartbeatAndWorkerLifecycleEventsDecode() {
         assertEquals(
             SessionEvent.MissionHeartbeat("orch-1", "2026-10-07T00:00:00Z"),
