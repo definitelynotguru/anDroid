@@ -188,6 +188,8 @@ data class InitializeSessionParams(
     val sessionOriginHint: String? = null,
     val tags: List<SessionTag>? = null,
     val missionSettings: MissionSettings? = null,
+    /** `private` or `organization`. */
+    val privacyLevel: String? = null,
 )
 
 /** Messages are rendered later by the chat screen, so they stay untyped here. */
