@@ -45,4 +45,16 @@ class ExportIntentsTest {
         assertTrue(body, "Android: 15 (API 35)" in body)
         assertTrue(body, "Export logs" in body)
     }
+
+    @Test
+    fun awkwardFactsRoundTripExactly() {
+        val facts = HeaderFacts("dev.parthd.android", "1.0 β&x=1#/", 7, "A&B", "Pixel 6 Pro/€ #1", 35, "15 ?beta+1")
+        val url = Uri.parse(ExportIntents.diagnosticsIssueUrl(facts))
+        assertEquals(setOf("title", "body"), url.queryParameterNames)
+        assertEquals("Bug report: anDroid 1.0 β&x=1#/", url.getQueryParameter("title"))
+        val lines = checkNotNull(url.getQueryParameter("body")).lines()
+        assertTrue(lines.toString(), "App: dev.parthd.android 1.0 β&x=1#/ (7)" in lines)
+        assertTrue(lines.toString(), "Device: A&B Pixel 6 Pro/€ #1" in lines)
+        assertTrue(lines.toString(), "Android: 15 ?beta+1 (API 35)" in lines)
+    }
 }
