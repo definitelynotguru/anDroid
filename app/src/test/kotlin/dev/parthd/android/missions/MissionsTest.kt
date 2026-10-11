@@ -118,6 +118,22 @@ class MissionsTest {
     }
 
     @Test
+    fun aWorkerWithNoStateButACompletedLogEntryIsDone() {
+        val logged = MissionSnapshot(
+            state = MissionState.Running,
+            workerSessionIds = listOf("w1", "w2"),
+            progressLog = listOf(MissionProgressEntry.WorkerCompleted("2025-06-01T10:20:00Z", "w1", "checkout-form", successState = "failure", exitCode = 2)),
+        )
+        assertEquals(
+            listOf(
+                WorkerRow("w1", "Worker #1", running = false, exitCode = 2, feature = null),
+                WorkerRow("w2", "Worker #2", running = true, exitCode = null, feature = null),
+            ),
+            workerRows(logged),
+        )
+    }
+
+    @Test
     fun logLinesFollowDesktopsTemplates() {
         val t = "2025-06-01T10:00:00Z"
         val lines = listOf(
