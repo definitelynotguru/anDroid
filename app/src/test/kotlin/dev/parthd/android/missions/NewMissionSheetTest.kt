@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasSetTextAction
@@ -65,14 +66,14 @@ class NewMissionSheetTest {
     }
 
     @Test
-    fun aReopenedFormStartsFreshWithTheNewMachineAndFolder() {
+    fun aCancelledFormReopensFreshWithTheNewMachineAndFolder() {
         initialMachine = "a"
         initialFolder = "/from-a"
         show()
         field(NAME).performTextInput("First")
         field(GOAL).performTextInput("Goal one")
 
-        visible = false
+        compose.onNodeWithText("Cancel").performScrollTo().performClick()
         compose.waitForIdle()
         initialMachine = "b"
         initialFolder = "/from-b"
@@ -86,13 +87,14 @@ class NewMissionSheetTest {
     }
 
     @Test
-    fun aReopenedFormWithoutAnOriginPicksTheFirstMachineAndItsFolder() {
+    fun aCancelledFormWithoutAnOriginPicksTheFirstMachineAndItsFolder() {
         show()
         compose.onNodeWithText("Beta").performScrollTo().performClick()
         field(FOLDER).performTextClearance()
         field(FOLDER).performTextInput("/typed")
+        field(NAME).performTextInput("Old")
 
-        visible = false
+        compose.onNodeWithText("Cancel").performScrollTo().performClick()
         compose.waitForIdle()
         visible = true
         compose.waitForIdle()
@@ -101,6 +103,61 @@ class NewMissionSheetTest {
         field(GOAL).performTextInput("Goal")
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
         assertEquals(listOf(MissionDraft("a", "/alpha", "Fresh", "Goal")), started)
+    }
+
+    @Test
+    fun aFormClosedWithBackKeepsItsDraft() {
+        initialMachine = "a"
+        initialFolder = "/from-a"
+        show()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        field(NAME).performTextInput("Draft")
+        field(GOAL).performTextInput("Half written")
+
+        visible = false
+        compose.waitForIdle()
+        initialMachine = "a"
+        initialFolder = "/elsewhere"
+        visible = true
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("b", "/beta", "Draft", "Half written")), started)
+    }
+
+    @Test
+    fun aStartedMissionClearsTheForm() {
+        show()
+        field(NAME).performTextInput("Done")
+        field(GOAL).performTextInput("Goal")
+        state = NewMissionState.Created("a", "s1")
+        visible = false
+        compose.waitForIdle()
+        state = NewMissionState.Idle
+        visible = true
+        compose.waitForIdle()
+
+        assertEquals(0, compose.onAllNodesWithText("Done").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Start mission").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun theChosenFolderIsNotListedAgainBelowTheField() {
+        show()
+        assertEquals(1, compose.onAllNodesWithText("/alpha").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun temporaryAndHiddenFoldersAreNotSuggested() {
+        assertEquals(
+            listOf("/home/p/proj", "/Users/p/work/.config-tool"),
+            missionFolders(
+                listOf(
+                    "/tmp/x", "/private/tmp/q", "/var/folders/ab/T", "/home/p/.cache/y", "/Users/p/.factory/missions/z",
+                    "/home/p/proj", "/home/p/proj/", "/Users/p/work/.config-tool", "/srv/app/.factory",
+                ),
+            ),
+        )
     }
 
     @Test

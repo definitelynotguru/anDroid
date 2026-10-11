@@ -53,27 +53,35 @@ fun NewMissionSheet(
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf(initialMachineId) }
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()
-    val suggestions = machine?.let(folders).orEmpty()
+    val suggestions = machine?.let(folders).orEmpty().let(::missionFolders)
     val name = rememberTextFieldState()
     val goal = rememberTextFieldState()
     val folder = rememberTextFieldState(initialFolder.orEmpty())
     LaunchedEffect(machine?.machine?.id) {
         if (folder.text.isBlank()) suggestions.firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
     }
-    // The sheet stays composed while hidden, so closing clears the form and the next opening takes
-    // its origin's machine and folder. A form restored after rotation is not blank, so it is kept.
+    // The sheet stays composed while hidden. Back or the scrim keep a started draft for the next
+    // opening; Cancel, a started mission, or closing with nothing written clear it, and the next
+    // opening takes its origin's machine and folder.
+    var seeded by rememberSaveable { mutableStateOf(false) }
+    fun clear() {
+        picked = null
+        name.clearText()
+        goal.clearText()
+        folder.clearText()
+        seeded = false
+    }
     LaunchedEffect(visible) {
         if (!visible) {
-            picked = null
-            name.clearText()
-            goal.clearText()
-            folder.clearText()
-        } else if (picked == null && folder.text.isBlank()) {
+            if (name.text.isBlank() && goal.text.isBlank()) clear()
+        } else if (!seeded) {
             picked = initialMachineId
             val start = machines.firstOrNull { it.machine.id == initialMachineId } ?: machines.firstOrNull()
-            (initialFolder ?: start?.let(folders)?.firstOrNull())?.let(folder::setTextAndPlaceCursorAtEnd)
+            (initialFolder ?: start?.let(folders)?.let(::missionFolders)?.firstOrNull())?.let(folder::setTextAndPlaceCursorAtEnd)
+            seeded = true
         }
     }
+    LaunchedEffect(state) { if (state is NewMissionState.Created) clear() }
     val starting = state == NewMissionState.Starting
 
     BottomSheet(visible, onDismiss = onDismiss) {
@@ -108,14 +116,14 @@ fun NewMissionSheet(
                 PickRow(ui.machine.name, selected = ui == machine) {
                     if (ui != machine) {
                         picked = ui.machine.id
-                        folders(ui).firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
+                        missionFolders(folders(ui)).firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
                     }
                 }
             }
             SectionLabel(stringResource(R.string.mission_folder), Modifier.padding(top = 8.dp))
             FactoryTextField(folder, placeholder = stringResource(R.string.new_session_folder_hint), keyboardType = KeyboardType.Uri)
-            suggestions.forEach { path ->
-                PickRow(path, selected = folder.text.toString() == path) { folder.setTextAndPlaceCursorAtEnd(path) }
+            suggestions.filter { it != folder.text.toString().trimEnd('/') }.forEach { path ->
+                PickRow(path, selected = false) { folder.setTextAndPlaceCursorAtEnd(path) }
             }
             if (state is NewMissionState.Failed) {
                 BasicText(stringResource(R.string.mission_failed, state.message), style = FactoryTheme.type.caption.copy(color = colors.errorText))
@@ -131,7 +139,14 @@ fun NewMissionSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                FactoryButton(stringResource(R.string.cancel), onDismiss, style = ButtonStyle.Text)
+                FactoryButton(
+                    stringResource(R.string.cancel),
+                    {
+                        clear()
+                        onDismiss()
+                    },
+                    style = ButtonStyle.Text,
+                )
                 FactoryButton(
                     stringResource(R.string.mission_start),
                     {
@@ -145,3 +160,21 @@ fun NewMissionSheet(
         }
     }
 }
+
+private val scratchRoots = listOf("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
+private val homeRoots = setOf("home", "Users")
+
+/**
+ * Folder suggestions without scratch space, droid's own state, or hidden folders in a home
+ * directory, which recent sessions often ran in but are never where a mission belongs.
+ */
+internal fun missionFolders(paths: List<String>): List<String> = paths
+    .map { if (it.length > 1) it.trimEnd('/') else it }
+    .distinct()
+    .filterNot { path ->
+        val parts = path.split('/')
+        scratchRoots.any { path == it || path.startsWith("$it/") } ||
+            ".factory" in parts ||
+            (parts.getOrNull(1) in homeRoots && parts.getOrNull(3)?.startsWith(".") == true) ||
+            (parts.getOrNull(1) == "root" && parts.getOrNull(2)?.startsWith(".") == true)
+    }
