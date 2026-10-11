@@ -46,6 +46,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -101,7 +102,7 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
 
     Box(Modifier.fillMaxSize().background(colors.page)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            TopBar(state.title ?: fallbackTitle, state.workingState, onBack)
+            TopBar(headerTitle(state.title, fallbackTitle, state.items), state.workingState, onBack)
             StatusBanner(status, onRetry = controller::retry)
             Tabs(tab, changes, onSelect = { tab = it })
             if (tab == ChatTab.Changes) {
@@ -235,6 +236,8 @@ internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) 
     Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderInner))
 }
 
+internal const val TRANSCRIPT_TAG = "transcript"
+
 private const val SLOW_LOAD_MILLIS = 8_000L
 
 private val AUTONOMY_LEVELS = listOf("off", "low", "medium", "high")
@@ -275,6 +278,21 @@ private fun workingLabel(state: String): String? = when (state) {
     "compacting_conversation" -> stringResource(R.string.chat_state_compacting)
     SessionState.IDLE -> null
     else -> stringResource(R.string.session_status_working)
+}
+
+/** Placeholders the daemon and the session list use before a session has a real title. */
+private val PLACEHOLDER_TITLES = setOf("new session", "untitled")
+
+/**
+ * The session's own title once it is real, else the session list's, else the first line of the
+ * first user message, so a new session's header does not wait for a reload. Null shows the
+ * pending title.
+ */
+internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<TranscriptItem>): String? {
+    val firstMessage = items.firstNotNullOfOrNull { it as? TranscriptItem.UserMessage }?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }
+    return sequenceOf(sessionTitle, listTitle, firstMessage)
+        .mapNotNull { it?.trim() }
+        .firstOrNull { it.isNotEmpty() && it.lowercase() !in PLACEHOLDER_TITLES }
 }
 
 @Composable
@@ -353,7 +371,7 @@ private fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String) {
+internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String) {
     val list = rememberLazyListState()
     // Follows new output while the newest row is in view; scrolling up leaves the reader where they are.
     var follow by remember { mutableStateOf(true) }
@@ -365,12 +383,19 @@ private fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workin
     LaunchedEffect(items.size, newest?.key, showWorking) {
         if (follow && list.firstVisibleItemIndex != 0) list.scrollToItem(0)
     }
-    // Reversed so the list starts at the newest row, at the bottom.
+    // A message the user just sent brings them back down, even from scrollback.
+    LaunchedEffect(newest?.key) {
+        if (newest is TranscriptItem.UserMessage && newest.pending) {
+            follow = true
+            list.scrollToItem(0)
+        }
+    }
+    // Reversed so a long list opens at the newest row; Top keeps a short one at the top of the pane.
     LazyColumn(
         state = list,
-        modifier = Modifier.fillMaxSize().widthIn(max = ColumnWidth),
+        modifier = Modifier.fillMaxSize().widthIn(max = ColumnWidth).testTag(TRANSCRIPT_TAG),
         reverseLayout = true,
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Top),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     ) {
         if (showWorking) {

@@ -1,0 +1,129 @@
+package dev.parthd.android.chat
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.dp
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class ChatTranscriptTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @After
+    fun tearDown() = scope.cancel()
+
+    private fun messages(count: Int) = (0 until count).map { TranscriptItem.UserMessage("m$it", "Message $it") }
+
+    private fun showTranscript(items: () -> List<TranscriptItem>) = compose.setContent {
+        FactoryTheme { Box(Modifier.size(360.dp, 640.dp)) { Transcript(items(), showWorking = false, workingState = SessionState.IDLE) } }
+    }
+
+    @Test
+    fun onlyRunningAndFailedToolRowsCarryAStatusMarker() {
+        var status by mutableStateOf(ToolStatus.Running)
+        compose.setContent {
+            FactoryTheme { Box(Modifier.width(360.dp)) { TranscriptRow(TranscriptItem.ToolRun("t1", "Execute", "Execute", "ls", status, "ok")) } }
+        }
+        compose.onAllNodesWithTag(ROW_STATUS_TAG, useUnmergedTree = true).assertCountEquals(1)
+        status = ToolStatus.Done
+        compose.onAllNodesWithTag(ROW_STATUS_TAG, useUnmergedTree = true).assertCountEquals(0)
+        status = ToolStatus.Cancelled
+        compose.onAllNodesWithTag(ROW_STATUS_TAG, useUnmergedTree = true).assertCountEquals(0)
+        status = ToolStatus.Error
+        compose.onAllNodesWithTag(ROW_STATUS_TAG, useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun aShortTranscriptStartsAtTheTopOldestFirst() {
+        showTranscript { messages(2) }
+        val first = compose.onNodeWithText("Message 0").getBoundsInRoot()
+        val second = compose.onNodeWithText("Message 1").getBoundsInRoot()
+        assertTrue("first row at ${first.top}", first.top < 40.dp)
+        assertTrue(first.top < second.top)
+    }
+
+    @Test
+    fun aLongTranscriptOpensAtTheNewestMessage() {
+        showTranscript { messages(60) }
+        compose.onNodeWithText("Message 59").assertIsDisplayed()
+        compose.onNodeWithText("Message 0").assertDoesNotExist()
+    }
+
+    @Test
+    fun sendingFromScrollbackJumpsToTheNewMessageButOtherOutputDoesNot() {
+        var items by mutableStateOf<List<TranscriptItem>>(messages(60))
+        showTranscript { items }
+        repeat(3) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown() } }
+        compose.onNodeWithText("Message 59").assertIsNotDisplayed()
+
+        items = items + TranscriptItem.AssistantText("a1/0", "a1", "Streaming reply", streaming = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Message 59").assertIsNotDisplayed()
+
+        items = items + TranscriptItem.UserMessage("sent", "Just sent", pending = true)
+        compose.onNodeWithText("Just sent").assertIsDisplayed()
+    }
+
+    @Test
+    fun theHeaderSkipsPlaceholderTitles() {
+        val items = listOf(TranscriptItem.UserMessage("u1", "\n  Fix the login race\nand add a test"))
+        assertEquals("Live", headerTitle("Live", "Listed", items))
+        assertEquals("Listed", headerTitle("New Session", "Listed", items))
+        assertEquals("Fix the login race", headerTitle("New Session", "Untitled", items))
+        assertEquals("Fix the login race", headerTitle(null, null, items))
+        assertNull(headerTitle(" ", null, emptyList()))
+    }
+
+    @Test
+    fun aLongDraftSurvivesRecreation() {
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val controller = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+        val draft = (1..400).joinToString(" ") { "word$it" } + "\n" + "x".repeat(2_000)
+        compose.onNode(hasSetTextAction()).performTextInput(draft)
+        assertEquals(draft, editableText())
+
+        restoration.emulateSavedInstanceStateRestore()
+        assertEquals(draft, editableText())
+        controller.close()
+    }
+
+    private fun editableText(): String = compose.onNode(hasSetTextAction()).fetchSemanticsNode()
+        .config[SemanticsProperties.EditableText].text
+}
