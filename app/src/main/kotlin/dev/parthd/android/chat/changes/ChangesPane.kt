@@ -296,8 +296,9 @@ private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, o
         item(key = "summary") {
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
                 if (scope == DiffScope.Branch || scope == DiffScope.Committed) {
+                    val (branch, base) = comparedBranches(diff)
                     BasicText(
-                        stringResource(R.string.diff_comparing, shortBranch(diff.branch), shortBranch(diff.baseBranch)),
+                        stringResource(R.string.diff_comparing, branch, base),
                         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
