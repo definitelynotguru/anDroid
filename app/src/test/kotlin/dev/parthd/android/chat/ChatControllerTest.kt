@@ -405,6 +405,56 @@ class ChatControllerTest {
     }
 
     @Test
+    fun twoRefusedTapsEndAtTheOriginalSettings() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_settings"))
+        val chat = readyWithModels(daemon)
+        val before = chat.state.value.settings
+
+        chat.setAutonomy("medium")
+        chat.setAutonomy("high")
+        daemon.settingsCalls(2)
+        chat.state.await { state -> state.items.count { it is TranscriptItem.Error } == 2 }
+        assertEquals(before, chat.state.value.settings)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedTapKeepsTheNewerTapThatWasAccepted() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_settings"))
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.update_session_settings" && daemon.calls.count { it.first == method } == 2) daemon.failing = emptySet()
+        }
+        val chat = readyWithModels(daemon)
+
+        chat.setAutonomy("medium")
+        chat.setAutonomy("high")
+        daemon.settingsCalls(2)
+        chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
+        delay(200)
+        assertEquals("high", chat.state.value.settings?.autonomyLevel)
+        chat.close()
+    }
+
+    @Test
+    fun aDaemonSettingsChangeDuringARefusedTapSurvivesTheRollback() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_settings"))
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.update_session_settings") {
+                daemon.notify("""{"type":"settings_updated","settings":{"modelId":"m3"}}""")
+                // Lets the controller reduce the event before the refusal lands.
+                Thread.sleep(200)
+            }
+        }
+        val chat = readyWithModels(daemon)
+
+        chat.setAutonomy("medium")
+        val settled = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
+        assertEquals("m3", settled.settings?.modelId)
+        assertEquals("low", settled.settings?.autonomyLevel)
+        chat.close()
+    }
+
+    @Test
     fun aModelWithoutTheCurrentEffortTakesItsDefault() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyWithModels(daemon)

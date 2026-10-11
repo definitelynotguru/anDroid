@@ -228,29 +228,59 @@ class ChatController(
     fun close() = scope.cancel()
 
     /**
-     * Shown at once, so a second tap on a cycling chip steps from the new value; settings_updated
-     * confirms it, and a refusal puts the old settings back. Callers read [session], since [state]
-     * trails it by a dispatch and a quick second tap would repeat the first.
+     * Shown at once, so a second tap on a cycling chip steps from the new value. The settings shown
+     * are the daemon's plus every tap it has not answered yet, in tap order, so a refusal drops only
+     * its own tap. Callers read [session], since [state] trails it by a dispatch and a quick second
+     * tap would repeat the first.
      */
     private fun updateSettings(params: UpdateSessionSettingsParams) {
-        val before = session.value.settings ?: return
-        session.update { it.copy(settings = it.settings?.applying(params)) }
-        settingsUpdates.trySend(params to before)
+        synchronized(settingsLock) {
+            if (confirmedSettings == null) return
+            pendingSettings.addLast(params)
+            showSettings()
+        }
+        settingsUpdates.trySend(params)
+    }
+
+    private val settingsLock = Any()
+
+    // What the daemon has accepted: load_session, settings_updated, and answered taps.
+    private var confirmedSettings: SessionSettings? = null
+
+    // The single sender answers taps in order, so the head is always the one in flight.
+    private val pendingSettings = ArrayDeque<UpdateSessionSettingsParams>()
+
+    /** Call with [settingsLock] held. */
+    private fun showSettings() {
+        val shown = pendingSettings.fold(confirmedSettings) { settings, params -> settings?.applying(params) }
+        session.update { it.copy(settings = shown) }
+    }
+
+    private fun answered(accepted: Boolean) = synchronized(settingsLock) {
+        val params = pendingSettings.removeFirst()
+        if (accepted) confirmedSettings = confirmedSettings?.applying(params)
+        showSettings()
+    }
+
+    private fun confirmSettings(patch: SessionEvent.SettingsPatch) = synchronized(settingsLock) {
+        confirmedSettings = confirmedSettings?.let { merge(it, patch) }
+        showSettings()
     }
 
     // One sender, so quick taps reach the daemon in the order they were made and the last one wins.
-    private val settingsUpdates = Channel<Pair<UpdateSessionSettingsParams, SessionSettings>>(Channel.UNLIMITED).also { updates ->
+    private val settingsUpdates = Channel<UpdateSessionSettingsParams>(Channel.UNLIMITED).also { updates ->
         scope.launch {
-            for ((params, before) in updates) {
+            for (params in updates) {
                 failInto("settings/${UUID.randomUUID()}") {
                     try {
                         connection().call(DaemonMethods.UpdateSessionSettings, params)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        session.update { it.copy(settings = before) }
+                        answered(accepted = false)
                         throw e
                     }
+                    answered(accepted = true)
                 }
             }
         }
@@ -296,7 +326,11 @@ class ChatController(
             return@coroutineScope
         }
         val loaded = marked.result
-        session.value = initialState(loaded).let { it.copy(items = it.items + failedSends.value, mcpServers = session.value.mcpServers) }
+        synchronized(settingsLock) {
+            confirmedSettings = loaded.settings
+            session.value = initialState(loaded).let { it.copy(items = it.items + failedSends.value, mcpServers = session.value.mcpServers) }
+            showSettings()
+        }
         _status.value = ChatStatus.Ready
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)
@@ -311,7 +345,9 @@ class ChatController(
             launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } }
         }
         for (event in events) if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
-        for (event in events) session.update { reduce(it, event) }
+        for (event in events) {
+            if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
+        }
     }
 
     companion object {
