@@ -36,6 +36,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -207,6 +208,32 @@ class MissionsRepositoryTest {
 
         val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
         assertEquals(listOf("o2"), rows.map { it.sessionId })
+    }
+
+    @Test
+    fun anEmptyMachineDoesNotShowAnEmptyListWhileAnotherIsStillLoading() = runBlocking {
+        val empty = FakeDaemon { _, _ -> """{"sessions":[]}""" }
+        val release = CountDownLatch(1)
+        val slow = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> {
+                    release.await()
+                    missions
+                }
+                else -> """{"sessions":[]}"""
+            }
+        }
+        val connections = MutableStateFlow(mapOf("a" to connect(empty), "b" to connect(slow)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        withTimeout(5_000) { while (empty.calls.none { it.first == "daemon.list_opened_sessions" }) delay(10) }
+        delay(200)
+        assertEquals(MissionsState.Loading, repo.state.value)
+
+        release.countDown()
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1", "o2", "o3"), rows.map { it.sessionId })
     }
 
     @Test

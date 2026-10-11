@@ -64,14 +64,15 @@ class MissionsRepository(
 
     val state: StateFlow<MissionsState> = combine(connections, lists, names) { ready, known, names ->
         val answered = ready.keys.filter { known[it]?.missions != null }
+        val rows = answered
+            .flatMap { id -> known.getValue(id).let { missionRows(id, names[id] ?: id, it.missions.orEmpty(), it.missionsAtMs) } }
+            .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId })
         when {
             ready.isEmpty() -> MissionsState.NoMachine
             answered.isEmpty() -> MissionsState.Loading
-            else -> MissionsState.Loaded(
-                answered
-                    .flatMap { id -> known.getValue(id).let { missionRows(id, names[id] ?: id, it.missions.orEmpty(), it.missionsAtMs) } }
-                    .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId }),
-            )
+            // Rows from answered machines show at once, but "No missions yet" waits for every machine's first poll.
+            rows.isEmpty() && ready.keys.any { it !in known } -> MissionsState.Loading
+            else -> MissionsState.Loaded(rows)
         }
     }.stateIn(scope, SharingStarted.Eagerly, MissionsState.NoMachine)
 
