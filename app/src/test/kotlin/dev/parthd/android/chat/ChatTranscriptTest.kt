@@ -107,6 +107,9 @@ class ChatTranscriptTest {
         assertEquals("Fix the login race", headerTitle("New Session", "Untitled", items))
         assertEquals("Fix the login race", headerTitle(null, null, items))
         assertNull(headerTitle(" ", null, emptyList()))
+        assertEquals("Listed", headerTitle("  NEW SESSION  ", "Listed", items))
+        assertEquals("Fix the login race", headerTitle("Untitled ", " untitled", items))
+        assertEquals("Listed", headerTitle("   ", "Listed", items))
     }
 
     @Test
