@@ -31,8 +31,11 @@ sealed interface NewMissionState {
     /** `inspect_mission_readiness`, then initialize and the goal. */
     data object Starting : NewMissionState
 
-    /** The repository is not agent-ready; "Proceed anyway" continues with [draft]. */
-    data class NotReady(val draft: MissionDraft, val reason: String) : NewMissionState
+    /**
+     * The repository is not agent-ready; "Proceed anyway" continues with [draft]. [reportHint] is
+     * set when running a readiness report would answer the warning.
+     */
+    data class NotReady(val draft: MissionDraft, val reason: String, val reportHint: Boolean = false) : NewMissionState
 
     data class Created(val machineId: String, val sessionId: String) : NewMissionState
 
@@ -43,18 +46,24 @@ sealed interface NewMissionState {
 /** The orchestrator [draft] created as [sessionId], still waiting for its goal. */
 data class UnsentGoal(val draft: MissionDraft, val sessionId: String)
 
-/** Desktop's readiness warnings, cut to their first sentence. */
+private const val READINESS_RISK = " Missions can only run effectively when there are strong validation capabilities built into the project. " +
+    "By proceeding, you are claiming that these capabilities exist or taking the risk that the Mission will incorrectly infer how to QA your application."
+
+/** Desktop's readiness warnings, word for word. */
 fun readinessReason(warning: MissionReadiness.ReadinessWarning): String = when (warning.state) {
-    "no_git" -> "This folder is not a git repository, so its agent readiness cannot be checked."
-    "no_remote" -> "This repository has no remote, so its agent readiness cannot be checked."
-    "no_report" -> "This repository has no agent readiness report yet, so it may not be ready for a mission."
-    "low_score" -> "This repository scores ${warning.level ?: 0}/5 for agent readiness, which is low for a mission."
-    else -> "This repository may not be ready for a mission."
-} + " Missions work best when the project can validate its own changes."
+    "low_score" -> "You are about to run a Mission on a repository that is not yet agent-ready enough for this. Your current score is a ${warning.level ?: 0}/5."
+    "no_report" -> "You are about to run a Mission on a repository that has no agent readiness report yet, so we cannot confirm it is agent-ready enough for this."
+    "no_remote" -> "You are about to run a Mission on a git repository that has no remote configured, so we cannot evaluate its agent readiness."
+    "no_git" -> "You are about to run a Mission on a folder that is not a git repository, so we cannot evaluate its agent readiness."
+    else -> "You are about to run a Mission on a repository that may not be agent-ready enough for this."
+} + READINESS_RISK
+
+/** A report can be run, or run again, only where desktop can score the repository. */
+private fun canReport(warning: MissionReadiness.ReadinessWarning) = warning.state == "no_report" || warning.state == "low_score"
 
 /**
- * Desktop's New Mission: a readiness check, then `initialize_session` in mission mode with the
- * orchestrator tag, then the goal as the first message.
+ * Desktop's Missions v1 start: a readiness check, then `initialize_session` in mission mode as an
+ * orchestrator tagged with its own session id as the mission id, then the goal as the first message.
  */
 class MissionCreator(
     private val scope: CoroutineScope,
@@ -88,7 +97,7 @@ class MissionCreator(
                 debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                 null
             }
-            if (warning != null && warning.state != "ok") NewMissionState.NotReady(clean, readinessReason(warning)) else launch(connection, clean)
+            if (warning != null && warning.state != "ok") NewMissionState.NotReady(clean, readinessReason(warning), canReport(warning)) else launch(connection, clean)
         }
     }
 
@@ -146,10 +155,17 @@ class MissionCreator(
                 autonomyLevel = autonomy,
                 interactionMode = MODE_MISSION,
                 title = draft.name,
-                privacyLevel = "private",
-                tags = listOf(SessionTag(MISSION_TAG, mapOf("kind" to KIND_ORCHESTRATOR, "missionId" to sessionId))),
+                decompSessionType = ROLE_ORCHESTRATOR,
+                tags = listOf(SessionTag(MISSION_TAG, mapOf("role" to ROLE_ORCHESTRATOR, "missionId" to sessionId))),
             ),
         )
+        // A droid without missions answers with a plain session, which must not pass as a mission.
+        // Any droid that runs missions knows the mode setting, so a session that reports none is plain too.
+        val mode = result.settings.interactionMode
+        if (mode != MODE_MISSION) {
+            debug.record(Category.Sessions, "mission started out of mission mode", data = buildJsonObject { put("interactionMode", mode) })
+            return NewMissionState.Failed("The machine started a plain session instead of a mission. Its droid may not support missions yet.")
+        }
         return sendGoal(connection, draft, result.sessionId)
     }
 

@@ -78,7 +78,7 @@ class MissionsScreenshotTest {
                 onBack = {},
                 onRetry = {},
                 onPause = {},
-                onResume = {},
+                onResume = { true },
                 onOpenWorker = {},
                 chat = {},
             )

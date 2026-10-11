@@ -15,8 +15,10 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionFeature
+import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.WorkerState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +32,8 @@ class MissionScreensTest {
     private var mission by mutableStateOf(MissionSnapshot(MissionState.Running, workerSessionIds = listOf("w1", "w2")))
     private var tab by mutableStateOf(MissionTab.Features)
     private var waits by mutableStateOf(mapOf("w2" to WorkerWait.Approval))
+    private var listed by mutableStateOf<MissionRow?>(null)
+    private var refuse: (String) -> Unit = {}
     private val actions = mutableListOf<String>()
 
     private fun showMission() = compose.setContent {
@@ -39,7 +43,7 @@ class MissionScreensTest {
                     orchestratorId = "o1",
                     title = "Checkout",
                     mission = mission,
-                    listed = null,
+                    listed = listed,
                     status = ChatStatus.Ready,
                     nowMs = 0,
                     tab = tab,
@@ -48,7 +52,11 @@ class MissionScreensTest {
                     onBack = {},
                     onRetry = {},
                     onPause = { actions += "pause" },
-                    onResume = { actions += "resume" },
+                    onResume = { onRefused ->
+                        actions += "resume"
+                        refuse = onRefused
+                        true
+                    },
                     onOpenWorker = { actions += "open ${it.sessionId}" },
                     chat = {},
                 )
@@ -73,6 +81,74 @@ class MissionScreensTest {
     }
 
     @Test
+    fun resumeWaitsAsResumingUntilTheStateOrTheLastLogEntryChanges() {
+        mission = mission.copy(state = MissionState.Paused)
+        showMission()
+        compose.onNodeWithText("Resume").performClick()
+        // The disabled button and the header chip both read Resuming, as on desktop.
+        assertEquals(2, compose.onAllNodesWithText("Resuming").fetchSemanticsNodes().size)
+        compose.onAllNodesWithText("Resuming")[0].performClick()
+        assertEquals(listOf("resume"), actions)
+
+        mission = mission.copy(progressLog = listOf(MissionProgressEntry.MissionResumed("2025-06-01T10:00:00Z")))
+        compose.onNodeWithText("Resume").performClick()
+        assertEquals(listOf("resume", "resume"), actions)
+    }
+
+    @Test
+    fun aRefusedResumeSaysWhyAndOffersResumeAgain() {
+        mission = mission.copy(state = MissionState.Paused)
+        showMission()
+        compose.onNodeWithText("Resume").performClick()
+        compose.runOnIdle { refuse("The session is gone.") }
+        compose.onNodeWithText("Could not resume the mission. The session is gone.").assertIsDisplayed()
+        compose.onNodeWithText("Resume").performClick()
+        assertEquals(listOf("resume", "resume"), actions)
+    }
+
+    @Test
+    fun aRefusalClearsOnceTheMissionMovesOn() {
+        mission = mission.copy(state = MissionState.Paused)
+        showMission()
+        compose.onNodeWithText("Resume").performClick()
+        compose.runOnIdle { refuse("The session is gone.") }
+        compose.onNodeWithText("Could not resume the mission. The session is gone.").assertIsDisplayed()
+        mission = mission.copy(state = MissionState.Running)
+        compose.waitForIdle()
+        mission = mission.copy(state = MissionState.Paused)
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Could not resume the mission. The session is gone.").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aHoldEndsWhenTheMissionLeavesPausedEvenIfItReturnsToTheSameMark() {
+        mission = mission.copy(state = MissionState.Paused)
+        showMission()
+        compose.onNodeWithText("Resume").performClick()
+        mission = mission.copy(state = MissionState.Running)
+        compose.waitForIdle()
+        mission = mission.copy(state = MissionState.Paused)
+        compose.onNodeWithText("Resume").performClick()
+        assertEquals(listOf("resume", "resume"), actions)
+    }
+
+    @Test
+    fun theHeaderShowsTheActiveTimeOrADashWhenItIsUnknown() {
+        showMission()
+        compose.onNodeWithText("Active time: —").assertIsDisplayed()
+        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, elapsedMs = 35 * 60_000L)
+        compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+    }
+
+    @Test
+    fun theLiveStateWinsOverTheListedOne() {
+        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
+        showMission()
+        compose.onNodeWithText("Pause").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Paused").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun featuresShowTheirMilestonesAndAnEmptyPlanSaysSo() {
         showMission()
         compose.onNodeWithText("No features defined yet").assertIsDisplayed()
@@ -90,6 +166,29 @@ class MissionScreensTest {
         compose.onNodeWithText("Needs your approval").assertIsDisplayed()
         compose.onNodeWithText("Worker #2").performClick()
         assertEquals(listOf("open w2"), actions)
+    }
+
+    @Test
+    fun workersReadDoneOnlyWhenTheySucceededAndAFailureSaysWhy() {
+        val t = "2025-06-01T10:00:00Z"
+        waits = emptyMap()
+        mission = MissionSnapshot(
+            MissionState.Running,
+            workerSessionIds = listOf("w1", "w2", "w3"),
+            workerStates = mapOf("w1" to WorkerState(t, completedAt = t, exitCode = 0), "w2" to WorkerState(t, completedAt = t, exitCode = 0)),
+            progressLog = listOf(
+                MissionProgressEntry.WorkerCompleted(t, "w1", "a", successState = "success", exitCode = 0),
+                MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 0, reason = "Worker process exited unexpectedly"),
+                MissionProgressEntry.WorkerCompleted(t, "w3", "c", successState = "partial", exitCode = 3),
+            ),
+        )
+        showMission()
+        compose.onNodeWithText("Workers").performClick()
+        compose.onNodeWithText("Done").assertIsDisplayed()
+        compose.onNodeWithText("Failed").assertIsDisplayed()
+        compose.onNodeWithText("Worker process exited unexpectedly").assertIsDisplayed()
+        compose.onNodeWithText("Failed, exit 3").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Done, exit 0").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -117,14 +216,15 @@ class MissionScreensTest {
             }
         }
         compose.onNodeWithText("No missions yet").assertIsDisplayed()
+        compose.onNodeWithText("All (0)").assertIsDisplayed()
 
         state = MissionsState.Loaded(rows)
         compose.onNodeWithText("Search").assertIsDisplayed()
-        // The filter chip comes before the row's state chip.
-        compose.onAllNodesWithText("Running")[0].performClick()
+        listOf("All (2)", "Running (1)", "Paused (0)", "Completed (1)").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+        compose.onNodeWithText("Running (1)").performClick()
         assertEquals(0, compose.onAllNodesWithText("Search").fetchSemanticsNodes().size)
         compose.onNodeWithText("Checkout").performClick()
-        compose.onNodeWithText("Paused").performClick()
+        compose.onNodeWithText("Paused (0)").performClick()
         compose.onNodeWithText("No paused missions").assertIsDisplayed()
         assertEquals(listOf("o1"), opened)
     }

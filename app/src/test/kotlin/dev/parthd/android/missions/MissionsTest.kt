@@ -15,7 +15,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MissionsTest {
-    private fun tag(kind: String) = SessionTag(MISSION_TAG, mapOf("kind" to kind, "missionId" to "m"))
+    private fun tag(role: String) = SessionTag(MISSION_TAG, mapOf("role" to role, "missionId" to "m"))
 
     @Test
     fun rowsKeepOnlyOrchestratorsAndCarryTheListedMission() {
@@ -26,13 +26,13 @@ class MissionsTest {
                 updatedAt = 1_700_000_500,
                 title = "Session title",
                 cwd = "/elsewhere",
-                tags = listOf(tag(KIND_ORCHESTRATOR)),
+                tags = listOf(tag(ROLE_ORCHESTRATOR)),
                 mission = MissionSummary(MissionState.Running, title = "Checkout redesign", workingDirectory = "/work/shop/", completedFeatures = 3, totalFeatures = 8, elapsedMs = 60_000),
             ),
-            AvailableSession(sessionId = "w1", updatedAt = 1, tags = listOf(tag(KIND_AGENT))),
+            AvailableSession(sessionId = "w1", updatedAt = 1, tags = listOf(tag(ROLE_WORKER))),
             AvailableSession(sessionId = "gone", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", mission = MissionSummary(MissionState.Completed)),
             AvailableSession(sessionId = "plain", updatedAt = 1, title = "Not a mission"),
-            AvailableSession(sessionId = "o2", updatedAt = 1_700_000_100, cwd = "/work/api", tags = listOf(tag(KIND_ORCHESTRATOR))),
+            AvailableSession(sessionId = "o2", updatedAt = 1_700_000_100, cwd = "/work/api", tags = listOf(tag(ROLE_ORCHESTRATOR))),
         )
 
         val rows = missionRows("box", "Workstation", sessions)
@@ -48,16 +48,16 @@ class MissionsTest {
     @Test
     fun anyWorkerTagOrArchiveDropsARowAndBlankTitlesAndMissingTimesFallBack() {
         val sessions = listOf(
-            AvailableSession(sessionId = "both", updatedAt = 1, tags = listOf(tag(KIND_ORCHESTRATOR), tag(KIND_AGENT))),
-            AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(KIND_AGENT)), mission = MissionSummary(MissionState.Running, title = "Worker")),
-            AvailableSession(sessionId = "archived", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", tags = listOf(tag(KIND_ORCHESTRATOR))),
+            AvailableSession(sessionId = "both", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR), tag(ROLE_WORKER))),
+            AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(ROLE_WORKER)), mission = MissionSummary(MissionState.Running, title = "Worker")),
+            AvailableSession(sessionId = "archived", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", tags = listOf(tag(ROLE_ORCHESTRATOR))),
             AvailableSession(
                 sessionId = "blank",
                 updatedAt = 1_700_000_500,
                 title = "Session title",
                 mission = MissionSummary(MissionState.Running, title = "  ", createdAt = "2023-11-14T22:13:20Z"),
             ),
-            AvailableSession(sessionId = "untimed", updatedAt = 1_700_000_400, title = " ", tags = listOf(tag(KIND_ORCHESTRATOR))),
+            AvailableSession(sessionId = "untimed", updatedAt = 1_700_000_400, title = " ", tags = listOf(tag(ROLE_ORCHESTRATOR))),
         )
 
         val rows = missionRows("box", "Workstation", sessions)
@@ -65,6 +65,42 @@ class MissionsTest {
         assertEquals(listOf("blank", "untimed"), rows.map { it.sessionId })
         assertEquals(listOf("Mission", "Mission"), rows.map { it.title })
         assertEquals(listOf(1_700_000_000L, 1_700_000_400L), rows.map { it.createdAt })
+    }
+
+    @Test
+    fun anOrchestratorIsKnownByItsTypeItsTagOrALegacyTagAndOtherSessionsStayOut() {
+        val listed = MissionSummary(MissionState.Running, title = "Listed")
+        val sessions = listOf(
+            AvailableSession(sessionId = "by-type", updatedAt = 6, decompSessionType = "orchestrator"),
+            AvailableSession(sessionId = "by-tag", updatedAt = 5, tags = listOf(tag(ROLE_ORCHESTRATOR))),
+            AvailableSession(sessionId = "legacy", updatedAt = 4, tags = listOf(SessionTag("mission-orchestrator", mapOf("missionId" to "legacy")))),
+            AvailableSession(sessionId = "untagged", updatedAt = 3, mission = listed),
+            AvailableSession(sessionId = "worker-type", updatedAt = 2, decompSessionType = "worker", mission = listed),
+            AvailableSession(sessionId = "legacy-worker", updatedAt = 2, tags = listOf(SessionTag("mission-worker", mapOf("missionId" to "legacy"))), mission = listed),
+            AvailableSession(sessionId = "v2-worker", updatedAt = 2, tags = listOf(SessionTag("mission-v2", mapOf("kind" to "agent", "missionId" to "m"))), mission = listed),
+            // A chat that carries mission metadata but no orchestrator mark, as a raw title showed up in the list.
+            AvailableSession(
+                sessionId = "chat",
+                updatedAt = 1,
+                title = "user?chat.Responding to user greeting message.",
+                tags = listOf(SessionTag("btw-fork")),
+                mission = MissionSummary(MissionState.Running, title = "user?chat.Responding to user greeting message."),
+            ),
+        )
+        assertEquals(listOf("by-type", "by-tag", "legacy", "untagged"), missionRows("box", "Workstation", sessions).map { it.sessionId })
+    }
+
+    @Test
+    fun titlesDecodeHtmlEntities() {
+        val row = missionRows(
+            "box",
+            "Workstation",
+            listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)), mission = MissionSummary(MissionState.Running, title = "Lunex VM - 8-bit Virtual CPU &amp; Assembly Emulator"))),
+        ).single()
+        assertEquals("Lunex VM - 8-bit Virtual CPU & Assembly Emulator", row.title)
+        assertEquals("<a href=\"x\">Tom's</a> & co", decodeEntities("&lt;a href=&quot;x&quot;&gt;Tom&#39;s&lt;/a&gt; &amp; co"))
+        assertEquals("caf\u00e9 \u2014 \ud83d\ude80 it's", decodeEntities("caf&#233; &#x2014; &#X1F680; it&apos;s"))
+        assertEquals("&amp;lt; stays once, &bogus; &#0; &#xZZ; & alone", decodeEntities("&amp;amp;lt; stays once, &bogus; &#0; &#xZZ; & alone"))
     }
 
     @Test
@@ -131,9 +167,9 @@ class MissionsTest {
     fun workersAreNumberedApartFromValidatorsAndKnowTheirFeature() {
         assertEquals(
             listOf(
-                WorkerRow("w1", "Worker #1", running = false, exitCode = 0, feature = "Checkout form"),
-                WorkerRow("w2", "Worker #2", running = true, exitCode = null, feature = "Cart api"),
-                WorkerRow("v1", "Validator #1", running = true, exitCode = null, feature = "Scrutiny core"),
+                WorkerRow("w1", "Worker #1", WorkerStatus.Done, feature = "Checkout form"),
+                WorkerRow("w2", "Worker #2", WorkerStatus.Running, feature = "Cart api"),
+                WorkerRow("v1", "Validator #1", WorkerStatus.Running, feature = "Scrutiny core"),
             ),
             workerRows(mission),
         )
@@ -148,8 +184,8 @@ class MissionsTest {
         )
         assertEquals(
             listOf(
-                WorkerRow("w1", "Worker #1", running = false, exitCode = 2, feature = null),
-                WorkerRow("w2", "Worker #2", running = true, exitCode = null, feature = null),
+                WorkerRow("w1", "Worker #1", WorkerStatus.Failed(2), feature = null),
+                WorkerRow("w2", "Worker #2", WorkerStatus.Running, feature = null),
             ),
             workerRows(logged),
         )
@@ -166,10 +202,43 @@ class MissionsTest {
         )
         assertEquals(
             listOf(
-                WorkerRow("w1", "Worker #1", running = false, exitCode = 2, feature = null),
-                WorkerRow("w2", "Worker #2", running = false, exitCode = null, feature = null),
+                WorkerRow("w1", "Worker #1", WorkerStatus.Failed(2), feature = null),
+                WorkerRow("w2", "Worker #2", WorkerStatus.Done, feature = null),
             ),
             workerRows(mixed),
+        )
+    }
+
+    @Test
+    fun theLastCompletedOrFailedEntryDecidesHowAWorkerEnded() {
+        val t = "2025-06-01T10:00:00Z"
+        val ended = WorkerState(t, completedAt = t, exitCode = 0)
+        val mission = MissionSnapshot(
+            state = MissionState.Running,
+            workerSessionIds = listOf("ok", "crashed", "partial", "broke", "broke-later", "credits", "exit-only", "exit-zero"),
+            workerStates = mapOf("ok" to ended, "crashed" to ended, "broke-later" to ended, "exit-only" to WorkerState(t, exitCode = 137), "exit-zero" to ended),
+            progressLog = listOf(
+                MissionProgressEntry.WorkerCompleted(t, "ok", "a", successState = "success", exitCode = 0),
+                MissionProgressEntry.WorkerFailed(t, "crashed", "s", reason = "Worker process exited unexpectedly"),
+                MissionProgressEntry.WorkerCompleted(t, "partial", "a", successState = "partial", exitCode = 0),
+                MissionProgressEntry.WorkerCompleted(t, "broke", "a", successState = "failure", exitCode = 1),
+                MissionProgressEntry.WorkerCompleted(t, "broke-later", "a", successState = "success", exitCode = 0),
+                MissionProgressEntry.WorkerFailed(t, "broke-later", "s", exitCode = 2, reason = " ", failureReason = "worker_exited_without_handoff"),
+                MissionProgressEntry.WorkerFailed(t, "credits", "s", reason = "", failureReason = "unrecoverable_usage_402"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                WorkerStatus.Done,
+                WorkerStatus.Failed(0, "Worker process exited unexpectedly"),
+                WorkerStatus.Failed(0),
+                WorkerStatus.Failed(1),
+                WorkerStatus.Failed(2, failureReason = "worker_exited_without_handoff"),
+                WorkerStatus.Failed(null, failureReason = "unrecoverable_usage_402"),
+                WorkerStatus.Failed(137),
+                WorkerStatus.Done,
+            ),
+            workerRows(mission).map { it.status },
         )
     }
 
@@ -225,19 +294,47 @@ class MissionsTest {
     }
 
     @Test
-    fun elapsedPrefersTheListedTimeThenSpansTheLog() {
+    fun theLogsRunsWinOverTheListedTime() {
         val log = listOf(
             MissionProgressEntry.MissionAccepted("2025-06-01T10:00:00Z", "x"),
             MissionProgressEntry.MissionRunStarted("2025-06-01T10:30:00.000+00:00"),
         )
         val now = 1_748_775_600_000 + 3_600_000
-        assertEquals(42L, elapsedMs(42, MissionSnapshot(MissionState.Running, progressLog = log), now))
-        assertEquals(30 * 60_000L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = log), now))
-        assertEquals(now - 1_748_772_000_000, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), now))
+        assertEquals(90 * 60_000L, elapsedMs(42, MissionSnapshot(MissionState.Running, progressLog = log), now))
+        assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = log), now))
         assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Running), now))
-        assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = listOf(MissionProgressEntry.MissionAccepted("not a time", "x"))), now))
+        assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = listOf(MissionProgressEntry.MissionRunStarted("not a time"))), now))
         assertEquals("2h 5m", formatElapsed(125 * 60_000L))
         assertEquals("45s", formatElapsed(45_000))
+    }
+
+    @Test
+    fun activeTimeSumsTheRunsInTheLogAndLeavesOutPausesAndPlanning() {
+        // Planned and paused months ago, then resumed half an hour ago: once read as 3147h 36m.
+        val now = 1_781_185_000_000
+        val accepted = now - 3147 * 3_600_000L - 36 * 60_000L
+        fun iso(ms: Long) = java.time.Instant.ofEpochMilli(ms).toString()
+        val log = listOf(
+            MissionProgressEntry.MissionAccepted(iso(accepted), "Lunex VM"),
+            MissionProgressEntry.MissionRunStarted(iso(accepted + 60_000)),
+            MissionProgressEntry.MissionPaused(iso(accepted + 6 * 60_000)),
+            MissionProgressEntry.MissionResumed(iso(now - 30 * 60_000)),
+        )
+        assertEquals(35 * 60_000L, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), now))
+        assertEquals(35 * 60_000L, elapsedMs(9_999_999, MissionSnapshot(MissionState.Running, progressLog = log), now))
+        // Not running, a run left open ends at the last entry.
+        val unclosed = listOf(log[1], MissionProgressEntry.MissionAccepted(iso(accepted + 11 * 60_000), "x"))
+        assertEquals(10 * 60_000L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = unclosed), now))
+        // No run in the log yet: the daemon's time, else unknown.
+        val planned = MissionSnapshot(MissionState.Planning, progressLog = log.take(1))
+        assertEquals(null, elapsedMs(null, planned, now))
+        assertEquals(42L, elapsedMs(42, planned, now))
+        // A log that ends on its run start counts nothing, so the daemon's time stands.
+        val justStarted = MissionSnapshot(MissionState.Completed, progressLog = listOf(log[1]))
+        assertEquals(0L, elapsedMs(null, justStarted, now))
+        assertEquals(42L, elapsedMs(42, justStarted, now))
+        assertEquals("—", activeTime(null))
+        assertEquals("35m", activeTime(35 * 60_000L))
     }
 
     @Test
@@ -262,12 +359,12 @@ class MissionsTest {
         assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), 1_748_773_800_000 - 60_000))
         assertEquals(60_000L, elapsedMs(null, MissionSnapshot(MissionState.Running, progressLog = log), 1_748_773_800_000 + 60_000))
         val unreadableEnd = listOf(MissionProgressEntry.MissionAccepted("2025-06-01T10:00:00Z", "x"), MissionProgressEntry.MissionResumed("garbled"))
-        assertEquals(0L, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = unreadableEnd), 1_748_772_000_000 + 60_000))
+        assertEquals(null, elapsedMs(null, MissionSnapshot(MissionState.Completed, progressLog = unreadableEnd), 1_748_772_000_000 + 60_000))
     }
 
     @Test
     fun rowsRememberWhenTheyWereFetched() {
-        val rows = missionRows("box", "Workstation", listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(KIND_ORCHESTRATOR)))), fetchedAtMs = 123)
+        val rows = missionRows("box", "Workstation", listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR)))), fetchedAtMs = 123)
         assertEquals(123L, rows.single().fetchedAtMs)
     }
 

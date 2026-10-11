@@ -11,11 +11,14 @@ import java.time.OffsetDateTime
 /** Desktop's Resume sends this to the orchestrator. */
 const val MISSION_RESUME_TEXT = "[resume the mission]"
 
-/** Desktop's orchestrator tag name; its metadata carries the kind and mission id. */
-const val MISSION_TAG = "mission-v2"
+/** Desktop's Missions v1 tag; its metadata carries the role and the orchestrator's session id as the mission id. */
+const val MISSION_TAG = "mission-session"
 const val MODE_MISSION = "mission"
-const val KIND_ORCHESTRATOR = "orchestrator"
-const val KIND_AGENT = "agent"
+const val ROLE_ORCHESTRATOR = "orchestrator"
+const val ROLE_WORKER = "worker"
+private const val LEGACY_ORCHESTRATOR_TAG = "mission-orchestrator"
+private const val LEGACY_WORKER_TAG = "mission-worker"
+private const val V2_TAG = "mission-v2"
 
 /** Desktop's status labels. Null for a state this client does not know. */
 fun stateLabel(state: MissionState): String? = when (state) {
@@ -33,6 +36,16 @@ fun stateLabel(state: MissionState): String? = when (state) {
 fun canPause(state: MissionState) = state == MissionState.Running || state == MissionState.OrchestratorTurn
 
 fun canResume(state: MissionState) = state == MissionState.Paused
+
+/**
+ * Desktop's resume mark: set only while paused, and changed by a new state or a new last progress
+ * entry. A resume sent at one mark shows as Resuming until the mark moves on.
+ */
+fun resumeKey(mission: MissionSnapshot?): String? {
+    if (mission?.state != MissionState.Paused) return null
+    val last = mission.progressLog.lastOrNull()
+    return "${mission.state.wire}:${mission.progressLog.size}:${last?.timestamp}:${last?.javaClass?.simpleName}"
+}
 
 data class MissionRow(
     val sessionId: String,
@@ -71,16 +84,28 @@ enum class MissionFilter(val label: String, val empty: String) {
     }
 }
 
-private fun kindOf(session: AvailableSession): Set<String> = session.tags.mapNotNull { it.metadata?.get("kind") }.toSet()
+/** Desktop's mission role for a session, from its type, its mission tag, or a legacy or v2 tag. */
+internal fun missionRole(session: AvailableSession): String? {
+    session.decompSessionType?.takeIf { it == ROLE_ORCHESTRATOR || it == ROLE_WORKER }?.let { return it }
+    val tags = session.tags
+    // Any worker mark wins, so a session tagged both ways never lists as a mission of its own.
+    val roles = tags.filter { it.name == MISSION_TAG }.mapNotNull { it.metadata?.get("role") }
+    if (ROLE_WORKER in roles) return ROLE_WORKER
+    if (ROLE_ORCHESTRATOR in roles) return ROLE_ORCHESTRATOR
+    tags.firstOrNull { it.name == V2_TAG }?.metadata?.get("kind")?.let { return if (it == ROLE_ORCHESTRATOR) ROLE_ORCHESTRATOR else ROLE_WORKER }
+    if (tags.any { it.name == LEGACY_ORCHESTRATOR_TAG }) return ROLE_ORCHESTRATOR
+    if (tags.any { it.name == LEGACY_WORKER_TAG }) return ROLE_WORKER
+    return null
+}
 
 /**
- * Orchestrators only, as desktop lists them: a session with mission metadata or a mission tag,
- * and no tag that marks it a worker. Archived sessions are left out.
+ * Orchestrators only, as desktop lists them: a session marked as one, or an unmarked session with
+ * mission metadata and no tags at all. Workers, other tagged sessions, and archived ones are left out.
  */
 fun missionRows(machineId: String, machineName: String, sessions: List<AvailableSession>, fetchedAtMs: Long? = null): List<MissionRow> = sessions
     .filter { session ->
-        val kinds = kindOf(session)
-        session.archivedAt == null && KIND_AGENT !in kinds && (session.mission != null || KIND_ORCHESTRATOR in kinds)
+        val role = missionRole(session)
+        session.archivedAt == null && (role == ROLE_ORCHESTRATOR || (role == null && session.mission != null && session.tags.isEmpty()))
     }
     .map { session ->
         val mission = session.mission
@@ -89,7 +114,7 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
             sessionId = session.sessionId,
             machineId = machineId,
             machineName = machineName,
-            title = (mission?.title ?: session.title)?.takeIf { it.isNotBlank() } ?: "Mission",
+            title = (mission?.title ?: session.title)?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: "Mission",
             state = mission?.state ?: MissionState.Unknown,
             repository = cwd?.let(::lastSegment),
             completedFeatures = mission?.completedFeatures ?: 0,
@@ -101,6 +126,23 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
         )
     }
 
+private val ENTITY = Regex("&(#[0-9]+|#[xX][0-9a-fA-F]+|amp|lt|gt|quot|apos);")
+
+/** Titles can arrive HTML-escaped, so the common named entities and numeric ones are turned back into text. */
+fun decodeEntities(text: String): String = ENTITY.replace(text) { match ->
+    when (val name = match.groupValues[1]) {
+        "amp" -> "&"
+        "lt" -> "<"
+        "gt" -> ">"
+        "quot" -> "\""
+        "apos" -> "'"
+        else -> {
+            val code = if (name[1] == 'x' || name[1] == 'X') name.drop(2).toIntOrNull(16) else name.drop(1).toIntOrNull()
+            code?.takeIf { Character.isValidCodePoint(it) && it != 0 }?.let { String(Character.toChars(it)) } ?: match.value
+        }
+    }
+}
+
 fun lastSegment(path: String): String = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
 
 internal fun epochMillis(iso: String): Long? = runCatching { Instant.parse(iso) }.recoverCatching { OffsetDateTime.parse(iso).toInstant() }
@@ -108,19 +150,49 @@ internal fun epochMillis(iso: String): Long? = runCatching { Instant.parse(iso) 
 
 private fun epochSeconds(iso: String): Long? = epochMillis(iso)?.div(1000)
 
+private val RUN_STATES = setOf(MissionState.Initializing, MissionState.Running, MissionState.OrchestratorTurn)
+
 /**
- * The daemon's active time when the list reported it, counting on from [listedAtMs] while the
- * orchestrator drives the run. Else from the first log entry to the last one once completed, or to
- * [nowMs] while the run goes on.
+ * Desktop's active time: every run in the log, from a run start or resume to the next pause. A run
+ * still open counts to [nowMs] while the mission runs, else to the last entry. Null before any run.
+ */
+internal fun loggedActiveMs(mission: MissionSnapshot, nowMs: Long): Long? {
+    var total = 0L
+    var open: Long? = null
+    var last: Long? = null
+    var ran = false
+    for (entry in mission.progressLog) {
+        val at = epochMillis(entry.timestamp) ?: continue
+        last = at
+        when (entry) {
+            is MissionProgressEntry.MissionRunStarted, is MissionProgressEntry.MissionResumed -> {
+                ran = true
+                if (open == null) open = at
+            }
+            is MissionProgressEntry.MissionPaused -> {
+                open?.let { total += (at - it).coerceAtLeast(0) }
+                open = null
+            }
+            else -> {}
+        }
+    }
+    open?.let { started -> (if (mission.state in RUN_STATES) nowMs else last)?.let { total += (it - started).coerceAtLeast(0) } }
+    return if (ran) total.coerceAtLeast(0) else null
+}
+
+/**
+ * The log's active time, as desktop prefers it. Else the daemon's [listed] time, counting on from
+ * [listedAtMs] while the orchestrator drives the run. Null when neither is known. A log that ends
+ * on an unclosed run start counts zero, so it gives way to a listed time.
  */
 fun elapsedMs(listed: Long?, mission: MissionSnapshot, nowMs: Long, listedAtMs: Long? = null): Long? {
-    if (listed != null) {
-        return if (listedAtMs != null && canPause(mission.state)) listed + (nowMs - listedAtMs).coerceAtLeast(0) else listed
-    }
-    val start = mission.progressLog.firstNotNullOfOrNull { epochMillis(it.timestamp) } ?: return null
-    val end = if (mission.state == MissionState.Completed) mission.progressLog.asReversed().firstNotNullOfOrNull { epochMillis(it.timestamp) } ?: nowMs else nowMs
-    return (end - start).coerceAtLeast(0)
+    loggedActiveMs(mission, nowMs)?.takeIf { it > 0 || listed == null }?.let { return it }
+    if (listed == null) return null
+    return if (listedAtMs != null && canPause(mission.state)) listed + (nowMs - listedAtMs).coerceAtLeast(0) else listed
 }
+
+/** Desktop shows a dash while the active time is unknown. */
+fun activeTime(ms: Long?): String = ms?.let(::formatElapsed) ?: "—"
 
 fun formatElapsed(ms: Long): String {
     val minutes = ms / 60_000
@@ -183,18 +255,51 @@ fun groupFeatures(features: List<MissionFeature>): List<MilestoneGroup> {
         }
 }
 
+/** How a worker ended, or that it has not. */
+sealed interface WorkerStatus {
+    data object Running : WorkerStatus
+
+    data object Done : WorkerStatus
+
+    /** [reason] is the daemon's own text; [failureReason] its code when the text is blank. */
+    data class Failed(val exitCode: Int?, val reason: String? = null, val failureReason: String? = null) : WorkerStatus
+}
+
 data class WorkerRow(
     val sessionId: String,
     /** "Worker #2" or "Validator #1", numbered separately as desktop does. */
     val name: String,
-    val running: Boolean,
-    val exitCode: Int?,
+    val status: WorkerStatus,
     /** The feature it works on, as desktop labels it. */
     val feature: String?,
 )
 
 private fun featureOf(mission: MissionSnapshot, workerSessionId: String): MissionFeature? = mission.features.lastOrNull {
     workerSessionId in it.workerSessionIds || it.currentWorkerSessionId == workerSessionId || it.completedWorkerSessionId == workerSessionId
+}
+
+/**
+ * The worker's last completed or failed log entry decides, since its state can miss its end or
+ * record exit 0 for a crash. Completed counts as done only on success. Without either entry, a
+ * non-zero exit is a failure and any other end is done.
+ */
+internal fun workerStatus(mission: MissionSnapshot, workerSessionId: String): WorkerStatus {
+    val state = mission.workerStates[workerSessionId]
+    val last = mission.progressLog.lastOrNull {
+        (it is MissionProgressEntry.WorkerCompleted && it.workerSessionId == workerSessionId) ||
+            (it is MissionProgressEntry.WorkerFailed && it.workerSessionId == workerSessionId)
+    }
+    return when (last) {
+        is MissionProgressEntry.WorkerFailed ->
+            WorkerStatus.Failed(last.exitCode ?: state?.exitCode, last.reason.trim().ifEmpty { null }, last.failureReason)
+        is MissionProgressEntry.WorkerCompleted ->
+            if (last.successState == "success") WorkerStatus.Done else WorkerStatus.Failed(last.exitCode)
+        else -> when {
+            state?.exitCode != null && state.exitCode != 0 -> WorkerStatus.Failed(state.exitCode)
+            state?.exitCode != null || state?.completedAt != null -> WorkerStatus.Done
+            else -> WorkerStatus.Running
+        }
+    }
 }
 
 /** Every worker the mission knows of, in the order they were reported. */
@@ -204,17 +309,8 @@ fun workerRows(mission: MissionSnapshot): List<WorkerRow> {
     var validators = 0
     return ids.map { id ->
         val feature = featureOf(mission, id)
-        val state = mission.workerStates[id]
-        // A worker's state can miss its end, or be missing entirely, so the log is the fallback for it.
-        val completed = mission.progressLog.filterIsInstance<MissionProgressEntry.WorkerCompleted>().lastOrNull { it.workerSessionId == id }
         val name = if (isValidator(feature)) "Validator #${++validators}" else "Worker #${++workers}"
-        WorkerRow(
-            sessionId = id,
-            name = name,
-            running = completed == null && state?.exitCode == null && state?.completedAt == null,
-            exitCode = state?.exitCode ?: completed?.exitCode,
-            feature = feature?.id?.let(::featureLabel),
-        )
+        WorkerRow(sessionId = id, name = name, status = workerStatus(mission, id), feature = feature?.id?.let(::featureLabel))
     }
 }
 

@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -87,7 +88,9 @@ fun MissionScreen(
     }
     MissionContent(
         orchestratorId = controller.sessionId,
-        title = state.mission?.title ?: listed?.title ?: state.title ?: fallbackTitle,
+        // The listed row and the fallback are decoded already; decoding them again would turn "&amp;amp;" into "&".
+        title = state.mission?.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: listed?.title
+            ?: state.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: fallbackTitle,
         mission = state.mission,
         listed = listed,
         status = status,
@@ -98,7 +101,7 @@ fun MissionScreen(
         onBack = onBack,
         onRetry = controller::retry,
         onPause = controller::stop,
-        onResume = { controller.send(MISSION_RESUME_TEXT) },
+        onResume = { onRefused -> controller.send(MISSION_RESUME_TEXT) { _, reason -> onRefused(reason) } },
         onOpenWorker = onOpenWorker,
         chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true) },
     )
@@ -118,7 +121,8 @@ fun MissionContent(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onPause: () -> Unit,
-    onResume: () -> Unit,
+    /** Sends the resume, false when it could not go out; a refusal later arrives at its callback. */
+    onResume: (onRefused: (reason: String) -> Unit) -> Boolean,
     onOpenWorker: (WorkerRow) -> Unit,
     chat: @Composable () -> Unit,
 ) {
@@ -129,20 +133,49 @@ fun MissionContent(
     val workers = mission?.let(::workerRows).orEmpty()
     val waiting = workers.count { waitOf(it.sessionId) != null }
     val ready = status == ChatStatus.Ready
+    // The orchestrator can run for a while before it reports a new state, so a sent resume holds until it does.
+    var resumedAt by rememberSaveable { mutableStateOf<String?>(null) }
+    var resumeError by rememberSaveable { mutableStateOf<String?>(null) }
+    var failedAt by rememberSaveable { mutableStateOf<String?>(null) }
+    val key = resumeKey(mission?.takeIf { it.state != MissionState.Unknown } ?: listed?.let { MissionSnapshot(it.state) })
+    // A mark that moves on ends the hold and the failure shown for it, so a later pause that lands
+    // on a mark seen before starts clean.
+    LaunchedEffect(key) {
+        if (resumedAt != key) resumedAt = null
+        if (failedAt != key) resumeError = null
+    }
+    val resuming = key != null && key == resumedAt
     Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
         MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
             when {
                 canPause(missionState) -> FactoryButton(stringResource(R.string.mission_pause), onPause, style = ButtonStyle.Secondary, enabled = ready)
-                canResume(missionState) -> FactoryButton(stringResource(R.string.mission_resume), onResume, enabled = ready)
+                resuming -> FactoryButton(stringResource(R.string.mission_resuming), {}, enabled = false)
+                canResume(missionState) -> FactoryButton(
+                    stringResource(R.string.mission_resume),
+                    {
+                        resumeError = null
+                        val sentAt = key
+                        val sent = onResume { reason ->
+                            resumedAt = null
+                            failedAt = sentAt
+                            resumeError = reason
+                        }
+                        if (sent) resumedAt = key
+                    },
+                    enabled = ready,
+                )
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            resumeError?.takeIf { failedAt == key }?.let {
+                BasicText(stringResource(R.string.mission_resume_failed, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(stringResource(R.string.mission_label))
-                StateChip(missionState)
+                if (resuming) ResumingChip() else StateChip(missionState)
                 Spacer(Modifier.weight(1f))
                 val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
-                elapsed?.let { BasicText(formatElapsed(it), style = FactoryTheme.type.mono.copy(color = colors.textSecondary)) }
+                BasicText(stringResource(R.string.mission_active_time, activeTime(elapsed)), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FeatureProgress(completed, total, Modifier.weight(1f))
@@ -308,10 +341,16 @@ private fun WorkersPane(workers: List<WorkerRow>, waitOf: (String) -> WorkerWait
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val status = worker.status
                 Column(Modifier.weight(1f)) {
                     BasicText(worker.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
                     worker.feature?.let {
                         BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (status is WorkerStatus.Failed) {
+                        failureText(status)?.let {
+                            BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.errorText), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -324,16 +363,25 @@ private fun WorkersPane(workers: List<WorkerRow>, waitOf: (String) -> WorkerWait
                             style = FactoryTheme.type.caption.copy(color = colors.accentText),
                         )
                     }
-                    worker.running -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    status == WorkerStatus.Running -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spinner()
                         BasicText(stringResource(R.string.mission_worker_running), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
                     }
-                    else -> BasicText(
-                        worker.exitCode?.let { stringResource(R.string.mission_worker_exit, it) } ?: stringResource(R.string.mission_worker_done),
-                        style = FactoryTheme.type.caption.copy(color = if ((worker.exitCode ?: 0) != 0) colors.errorText else colors.textTertiary),
+                    status is WorkerStatus.Failed -> BasicText(
+                        status.exitCode?.takeIf { it != 0 }?.let { stringResource(R.string.mission_worker_failed_exit, it) } ?: stringResource(R.string.mission_worker_failed),
+                        style = FactoryTheme.type.caption.copy(color = colors.errorText),
                     )
+                    else -> BasicText(stringResource(R.string.mission_worker_done), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 }
             }
         }
     }
+}
+
+/** The daemon's reason, else plain copy for its failure code. */
+@Composable
+private fun failureText(status: WorkerStatus.Failed): String? = status.reason ?: when (status.failureReason) {
+    "unrecoverable_usage_402" -> stringResource(R.string.mission_worker_out_of_usage)
+    "worker_exited_without_handoff" -> stringResource(R.string.mission_worker_no_handoff)
+    else -> null
 }

@@ -75,8 +75,11 @@ internal class ScriptedDaemon(
         val result = answers[method] ?: when (method) {
             "daemon.load_session" -> """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}$loadExtra}"""
             "daemon.initialize_session" -> {
-                val sessionId = frame.getValue("params").jsonObject.getValue("sessionId").jsonPrimitive.content
-                """{"sessionId":"$sessionId","settings":{"modelId":"m1","reasoningEffort":"high"}}"""
+                val params = frame.getValue("params").jsonObject
+                val sessionId = params.getValue("sessionId").jsonPrimitive.content
+                // The session reports back the mode it was started in.
+                val mode = params["interactionMode"]?.jsonPrimitive?.content?.let { ""","interactionMode":"$it"""" }.orEmpty()
+                """{"sessionId":"$sessionId","settings":{"modelId":"m1","reasoningEffort":"high"$mode}}"""
             }
             "daemon.get_git_diff" -> gitDiff
             "daemon.git_commit" -> """{"success":true}"""

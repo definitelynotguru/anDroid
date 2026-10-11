@@ -7,6 +7,7 @@
     <string name="missions_loading">Loading missions</string>
     <string name="missions_empty_body">Create a new mission to start planning and dispatching workers.</string>
     <string name="missions_filters">Filter missions</string>
+    <string name="missions_filter_count">%1$s (%2$d)</string>
     <string name="mission_new">New Mission</string>
     <string name="mission_name">Mission name</string>
     <string name="mission_name_hint">Checkout redesign</string>
@@ -19,10 +20,16 @@
     <string name="mission_failed">Could not start the mission. %1$s</string>
     <string name="mission_not_ready">Repository not agent-ready</string>
     <string name="mission_proceed">Proceed anyway</string>
+    <string name="mission_readiness_hint">Send /readiness-report in a Git project</string>
+    <string name="mission_readiness_docs">Read about agent readiness</string>
+    <string name="mission_readiness_docs_url" translatable="false">https://docs.factory.ai/web/agent-readiness/overview</string>
     <string name="mission_back">Go back</string>
     <string name="mission_label">Mission</string>
     <string name="mission_pause">Pause</string>
     <string name="mission_resume">Resume</string>
+    <string name="mission_resuming">Resuming</string>
+    <string name="mission_active_time">Active time: %1$s</string>
+    <string name="mission_resume_failed">Could not resume the mission. %1$s</string>
     <plurals name="mission_features_count">
         <item quantity="one">%1$d/%2$d feature</item>
         <item quantity="other">%1$d/%2$d features</item>
@@ -38,7 +45,10 @@
     <string name="mission_has_questions">Has questions for you</string>
     <string name="mission_worker_running">Running</string>
     <string name="mission_worker_done">Done</string>
-    <string name="mission_worker_exit">Done, exit %1$d</string>
+    <string name="mission_worker_failed">Failed</string>
+    <string name="mission_worker_failed_exit">Failed, exit %1$d</string>
+    <string name="mission_worker_out_of_usage">Ran out of usage</string>
+    <string name="mission_worker_no_handoff">Exited without a handoff</string>
     <string name="feature_completed">Completed</string>
     <string name="feature_in_progress">In progress</string>
     <string name="feature_pending">Not started</string>

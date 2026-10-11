@@ -215,6 +215,19 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aRefusalWithItsOwnHandlerGetsTheReasonAndLeavesTheComposerAlone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+
+        val refused = kotlinx.coroutines.CompletableDeferred<Pair<String, String>>()
+        assertTrue(chat.send(" [resume the mission] ") { text, reason -> refused.complete(text to reason) })
+        assertEquals("[resume the mission]" to "daemon.add_user_message refused", withTimeout(5_000) { refused.await() })
+        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        chat.close()
+    }
+
+    @Test
     fun aRefusedSendReplacesThePendingMessageWithAnErrorThatSurvivesAReload() = runBlocking {
         val first = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         val connections = MutableStateFlow(mapOf("box" to connect(first)))

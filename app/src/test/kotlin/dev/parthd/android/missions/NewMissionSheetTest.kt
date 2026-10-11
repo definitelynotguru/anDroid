@@ -4,9 +4,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
@@ -30,11 +32,12 @@ import org.robolectric.annotation.Config
 class NewMissionSheetTest {
     @get:Rule val compose = createComposeRule()
 
-    private val machines = listOf(machine("a", "Alpha", "/alpha"), machine("b", "Beta", "/beta"))
+    private var machines = listOf(machine("a", "Alpha", "/alpha"), machine("b", "Beta", "/beta"))
     private var visible by mutableStateOf(true)
     private var initialMachine by mutableStateOf<String?>(null)
     private var initialFolder by mutableStateOf<String?>(null)
     private val started = mutableListOf<MissionDraft>()
+    private var state by mutableStateOf<NewMissionState>(NewMissionState.Idle)
 
     private val restoration = StateRestorationTester(compose)
 
@@ -44,7 +47,7 @@ class NewMissionSheetTest {
                 visible = visible,
                 machines = machines,
                 folders = { it.machine.repoDirs },
-                state = NewMissionState.Idle,
+                state = state,
                 onStart = { started += it },
                 onProceed = {},
                 onBackToForm = {},
@@ -63,14 +66,14 @@ class NewMissionSheetTest {
     }
 
     @Test
-    fun aReopenedFormStartsFreshWithTheNewMachineAndFolder() {
+    fun aCancelledFormReopensFreshWithTheNewMachineAndFolder() {
         initialMachine = "a"
         initialFolder = "/from-a"
         show()
         field(NAME).performTextInput("First")
         field(GOAL).performTextInput("Goal one")
 
-        visible = false
+        compose.onNodeWithText("Cancel").performScrollTo().performClick()
         compose.waitForIdle()
         initialMachine = "b"
         initialFolder = "/from-b"
@@ -84,13 +87,14 @@ class NewMissionSheetTest {
     }
 
     @Test
-    fun aReopenedFormWithoutAnOriginPicksTheFirstMachineAndItsFolder() {
+    fun aCancelledFormWithoutAnOriginPicksTheFirstMachineAndItsFolder() {
         show()
         compose.onNodeWithText("Beta").performScrollTo().performClick()
         field(FOLDER).performTextClearance()
         field(FOLDER).performTextInput("/typed")
+        field(NAME).performTextInput("Old")
 
-        visible = false
+        compose.onNodeWithText("Cancel").performScrollTo().performClick()
         compose.waitForIdle()
         visible = true
         compose.waitForIdle()
@@ -99,6 +103,87 @@ class NewMissionSheetTest {
         field(GOAL).performTextInput("Goal")
         compose.onNodeWithText("Start mission").performScrollTo().performClick()
         assertEquals(listOf(MissionDraft("a", "/alpha", "Fresh", "Goal")), started)
+    }
+
+    @Test
+    fun switchingToAMachineWithNoSuggestionDropsTheOldFolder() {
+        machines = listOf(machine("a", "Alpha", "/alpha"), machine("b", "Beta", "/tmp/scratch"))
+        show()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        field(NAME).performTextInput("Name")
+        field(GOAL).performTextInput("Goal")
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(emptyList<MissionDraft>(), started.filter { it.cwd == "/alpha" })
+    }
+
+    @Test
+    fun aFormClosedWithBackKeepsItsDraft() {
+        initialMachine = "a"
+        initialFolder = "/from-a"
+        show()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        field(NAME).performTextInput("Draft")
+        field(GOAL).performTextInput("Half written")
+
+        visible = false
+        compose.waitForIdle()
+        initialMachine = "a"
+        initialFolder = "/elsewhere"
+        visible = true
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("b", "/beta", "Draft", "Half written")), started)
+    }
+
+    @Test
+    fun aStartedMissionClearsTheForm() {
+        show()
+        field(NAME).performTextInput("Done")
+        field(GOAL).performTextInput("Goal")
+        state = NewMissionState.Created("a", "s1")
+        visible = false
+        compose.waitForIdle()
+        state = NewMissionState.Idle
+        visible = true
+        compose.waitForIdle()
+
+        assertEquals(0, compose.onAllNodesWithText("Done").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Start mission").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test
+    fun theChosenFolderIsNotListedAgainBelowTheField() {
+        show()
+        assertEquals(1, compose.onAllNodesWithText("/alpha").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun temporaryAndHiddenFoldersAreNotSuggested() {
+        assertEquals(
+            listOf("/home/p/proj", "/Users/p/work/.config-tool"),
+            missionFolders(
+                listOf(
+                    "/tmp/x", "/private/tmp/q", "/var/folders/ab/T", "/home/p/.cache/y", "/Users/p/.factory/missions/z",
+                    "/home/p/proj", "/home/p/proj/", "/Users/p/work/.config-tool", "/srv/app/.factory",
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun aMissingReportSaysWhereItComesFromAndLinksToTheDocs() {
+        val draft = MissionDraft("a", "/alpha", "Name", "Goal")
+        state = NewMissionState.NotReady(draft, "No report.", reportHint = true)
+        show()
+        compose.onNodeWithText("Repository not agent-ready").assertIsDisplayed()
+        compose.onNodeWithText("Send /readiness-report in a Git project").assertIsDisplayed()
+        compose.onNodeWithText("Read about agent readiness").assertIsDisplayed()
+
+        state = NewMissionState.NotReady(draft, "No git.")
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Send /readiness-report in a Git project").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Read about agent readiness").assertIsDisplayed()
     }
 
     @Test

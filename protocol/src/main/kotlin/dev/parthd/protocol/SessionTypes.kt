@@ -169,6 +169,8 @@ data class AvailableSession(
     val pendingAskUserRequestCount: Int = 0,
     val callingSessionId: String? = null,
     val organizationId: String? = null,
+    /** `orchestrator` or `worker` on a mission session. */
+    val decompSessionType: String? = null,
     val tags: List<SessionTag> = emptyList(),
     @Serializable(with = MissionSummaryOrNull::class)
     val mission: MissionSummary? = null,
@@ -188,6 +190,8 @@ data class InitializeSessionParams(
     val title: String? = null,
     val sessionOriginHint: String? = null,
     val tags: List<SessionTag>? = null,
+    /** `orchestrator` starts a mission orchestrator. */
+    val decompSessionType: String? = null,
     val missionSettings: MissionSettings? = null,
     /** `private` or `organization`. */
     val privacyLevel: String? = null,
