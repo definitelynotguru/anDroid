@@ -72,7 +72,7 @@ fun MissionScreen(
     controller: ChatController,
     listed: MissionRow?,
     fallbackTitle: String?,
-    pendingApprovals: (workerSessionId: String) -> Int,
+    waitOf: (workerSessionId: String) -> WorkerWait?,
     onBack: () -> Unit,
     onOpenWorker: (WorkerRow) -> Unit,
 ) {
@@ -94,7 +94,7 @@ fun MissionScreen(
         nowMs = now,
         tab = tab,
         onTab = { tab = it },
-        pendingApprovals = pendingApprovals,
+        waitOf = waitOf,
         onBack = onBack,
         onRetry = controller::retry,
         onPause = controller::stop,
@@ -114,7 +114,7 @@ fun MissionContent(
     nowMs: Long,
     tab: MissionTab,
     onTab: (MissionTab) -> Unit,
-    pendingApprovals: (workerSessionId: String) -> Int,
+    waitOf: (workerSessionId: String) -> WorkerWait?,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onPause: () -> Unit,
@@ -127,7 +127,7 @@ fun MissionContent(
     val total = mission?.features?.size ?: listed?.totalFeatures ?: 0
     val completed = mission?.features?.count { it.status == "completed" } ?: listed?.completedFeatures ?: 0
     val workers = mission?.let(::workerRows).orEmpty()
-    val waiting = workers.count { pendingApprovals(it.sessionId) > 0 }
+    val waiting = workers.count { waitOf(it.sessionId) != null }
     val ready = status == ChatStatus.Ready
     Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
         MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
@@ -160,7 +160,7 @@ fun MissionContent(
             when (tab) {
                 MissionTab.Features -> FeaturesPane(mission?.features.orEmpty())
                 MissionTab.Log -> LogPane(mission, orchestratorId)
-                MissionTab.Workers -> WorkersPane(workers, pendingApprovals, onOpenWorker)
+                MissionTab.Workers -> WorkersPane(workers, waitOf, onOpenWorker)
                 MissionTab.Chat -> {}
             }
         }
@@ -295,7 +295,7 @@ private fun LogPane(mission: MissionSnapshot?, orchestratorId: String) {
 }
 
 @Composable
-private fun WorkersPane(workers: List<WorkerRow>, pendingApprovals: (String) -> Int, onOpen: (WorkerRow) -> Unit) {
+private fun WorkersPane(workers: List<WorkerRow>, waitOf: (String) -> WorkerWait?, onOpen: (WorkerRow) -> Unit) {
     if (workers.isEmpty()) return EmptyPane(stringResource(R.string.mission_no_workers))
     val colors = FactoryTheme.colors
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -315,10 +315,14 @@ private fun WorkersPane(workers: List<WorkerRow>, pendingApprovals: (String) -> 
                     }
                 }
                 Spacer(Modifier.width(8.dp))
+                val wait = waitOf(worker.sessionId)
                 when {
-                    pendingApprovals(worker.sessionId) > 0 -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    wait != null -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         StatusDot(colors.accentFill)
-                        BasicText(stringResource(R.string.mission_needs_approval), style = FactoryTheme.type.caption.copy(color = colors.accentText))
+                        BasicText(
+                            stringResource(if (wait == WorkerWait.Approval) R.string.mission_needs_approval else R.string.mission_has_questions),
+                            style = FactoryTheme.type.caption.copy(color = colors.accentText),
+                        )
                     }
                     worker.running -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spinner()

@@ -34,7 +34,8 @@
     <string name="mission_no_features">No features defined yet</string>
     <string name="mission_no_log">No progress entries yet</string>
     <string name="mission_no_workers">No workers yet</string>
-    <string name="mission_needs_approval">Needs approval</string>
+    <string name="mission_needs_approval">Needs your approval</string>
+    <string name="mission_has_questions">Has questions for you</string>
     <string name="mission_worker_running">Running</string>
     <string name="mission_worker_done">Done</string>
     <string name="mission_worker_exit">Done, exit %1$d</string>
