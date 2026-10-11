@@ -72,7 +72,8 @@ class MainActivity : ComponentActivity() {
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
                     val sheetOpen = openMachine != null || newSession
-                    LaunchedEffect(sheetOpen) { if (sheetOpen) exporter.dismiss() }
+                    // Keyed on the export too, so one that finishes while a sheet is open is hidden as well.
+                    LaunchedEffect(sheetOpen, exportState) { if (sheetOpen) exporter.dismiss() }
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
