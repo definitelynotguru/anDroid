@@ -389,6 +389,18 @@ class ChatControllerTest {
     }
 
     @Test
+    fun pickingAutonomyOffSendsItAndShowsIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyWithModels(daemon)
+
+        chat.setAutonomy("off")
+        val sent = daemon.settingsCalls(1).single()
+        assertEquals(mapOf("sessionId" to SESSION, "autonomyLevel" to "off"), sent.mapValues { it.value.jsonPrimitive.content })
+        chat.state.await { it.settings?.autonomyLevel == "off" }
+        chat.close()
+    }
+
+    @Test
     fun specModeSendsTheInteractionModeAndARefusalRestoresIt() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyWithModels(daemon)

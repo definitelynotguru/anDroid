@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -79,6 +80,13 @@ class ComposerChipsTest {
         skills = listOf(SkillInfo("review"))
         compose.onNodeWithText("Skills (1)").performClick()
         assertEquals(2, opened)
+    }
+
+    @Test
+    fun theAutonomyChipKeepsDesktopsLabelAndNamesTheLevelOnItsBars() {
+        compose.setContent { FactoryTheme { Row { SettingsChips(settings.copy(autonomyLevel = "off"), models, {}, {}, {}) } } }
+        compose.onNodeWithText("Autonomy").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Autonomy: Off (All actions require approval)").assertIsDisplayed()
     }
 
     private fun skillSheet(skills: List<SkillInfo>) = compose.setContent {
