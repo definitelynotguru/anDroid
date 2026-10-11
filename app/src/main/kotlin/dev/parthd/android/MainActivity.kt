@@ -65,6 +65,11 @@ class MainActivity : ComponentActivity() {
                     val saved = rememberSaveableStateHolder()
                     var newSession by rememberSaveable { mutableStateOf(false) }
                     val creating by app.chats.creating.collectAsStateWithLifecycle()
+                    val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
+                    val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
+                    // The export banner would otherwise sit under the sheet's scrim, still readable.
+                    val sheetOpen = openMachine != null || newSession
+                    LaunchedEffect(sheetOpen) { if (sheetOpen) exporter.dismiss() }
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
@@ -128,12 +133,19 @@ class MainActivity : ComponentActivity() {
                                     exportOpenUnhandled = false
                                     exporter.dismiss()
                                 },
+                                onShareDiagnostics = { openInCustomTab(ExportIntents.diagnosticsIssueUrl(app.facts)) },
                                 onLogOut = app.auth::signOut,
                                 sessions = sessions,
                                 onSession = { openSession = OpenSession(it.machineId, it.id, it.title) },
                                 onNewSession = {
                                     if (creating is NewSessionState.Failed) app.chats.acknowledge()
                                     newSession = true
+                                },
+                                sessionsUpdatedAt = sessionsUpdatedAt,
+                                refreshing = refreshing,
+                                onRefresh = {
+                                    app.machines.refresh()
+                                    app.sessions.refresh()
                                 },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }

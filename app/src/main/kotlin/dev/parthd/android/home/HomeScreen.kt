@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -21,10 +23,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
@@ -44,8 +48,10 @@ import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.relativeAge
+import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.components.PullToRefresh
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.StatusDot
@@ -66,144 +72,213 @@ fun HomeScreen(
     onShareExport: (ExportState.Done) -> Unit,
     onOpenExport: (ExportState.Done) -> Unit,
     onDismissExport: () -> Unit,
+    onShareDiagnostics: () -> Unit,
     onLogOut: () -> Unit,
     sessions: SessionsState,
     onSession: (SessionSummary) -> Unit,
     onNewSession: () -> Unit,
+    sessionsUpdatedAt: Long? = null,
+    refreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.page)
-            .safeDrawingPadding()
-            .padding(horizontal = 12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+    var confirmLogOut by rememberSaveable { mutableStateOf(false) }
+    // The banner is transient, and a sheet over it should not leave it showing beneath the scrim.
+    LaunchedEffect(exportState, exportOpenUnhandled, confirmLogOut) {
+        if (exportState is ExportState.Done || exportState is ExportState.Failed) {
+            if (!confirmLogOut) delay(EXPORT_BANNER_MILLIS)
+            onDismissExport()
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.page)
+                .safeDrawingPadding()
+                .padding(horizontal = 12.dp),
         ) {
-            BasicText(
-                text = stringResource(R.string.app_name),
-                modifier = Modifier.weight(1f),
-                style = FactoryTheme.type.title.copy(color = colors.textPrimary),
-            )
-            if (exportState == ExportState.Running) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spinner()
-                    FactoryButton(stringResource(R.string.exporting), onExport, style = ButtonStyle.Text, enabled = false)
-                }
-            } else {
-                FactoryButton(stringResource(R.string.export_logs), onExport, style = ButtonStyle.Text)
-            }
-            FactoryButton(stringResource(R.string.home_log_out), onLogOut, style = ButtonStyle.Text)
-        }
-        when (val export = exportState) {
-            is ExportState.Done -> Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 4.dp, top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BasicText(
-                    text = stringResource(if (exportOpenUnhandled) R.string.export_no_handler else R.string.export_saved, export.displayName),
+                    text = stringResource(R.string.app_name),
                     modifier = Modifier.weight(1f),
-                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    style = FactoryTheme.type.title.copy(color = colors.textPrimary),
+                    maxLines = 1,
                 )
-                FactoryButton(stringResource(R.string.share), { onShareExport(export) }, style = ButtonStyle.Text)
-                FactoryButton(stringResource(R.string.open), { onOpenExport(export) }, style = ButtonStyle.Text)
-                FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
+                FactoryButton(stringResource(R.string.home_log_out), { confirmLogOut = true }, style = ButtonStyle.Text)
             }
-            is ExportState.Failed -> Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                BasicText(
-                    text = stringResource(R.string.export_failed, export.message),
-                    modifier = Modifier.weight(1f),
-                    style = FactoryTheme.type.caption.copy(color = colors.errorText),
-                )
-                FactoryButton(stringResource(R.string.retry), onExport, style = ButtonStyle.Text)
-                FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
-            }
-            else -> {}
-        }
-        val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
-        val now by produceState(System.currentTimeMillis() / 1000) {
-            while (true) {
-                delay(AGE_TICK_MILLIS)
-                value = System.currentTimeMillis() / 1000
-            }
-        }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
-            item(key = "machines label") {
-                SectionLabel(stringResource(R.string.home_machines), Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp))
-            }
-            if (notice != null) {
-                item(key = "notice") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BasicText(notice, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
-                        FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
-                    }
-                }
-            }
-            when {
-                machines.isNotEmpty() -> items(machines, key = { "machine ${it.machine.id}" }) {
-                    MachineRow(it, onClick = { onMachine(it.machine.id) }, onWake = { onWake(it.machine.id) })
-                }
-                !loaded && notice == null -> item(key = "machines loading") {
-                    LoadingRow(stringResource(R.string.home_machines_loading))
-                }
-                loaded -> item(key = "machines empty") {
-                    BasicText(
-                        text = stringResource(R.string.home_machines_empty),
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
-                    )
-                }
-            }
-            item(key = "projects label") {
-                SectionLabel(stringResource(R.string.home_projects), Modifier.padding(start = 4.dp, top = 20.dp, bottom = 6.dp))
-            }
-            when (sessions) {
-                SessionsState.NoMachine -> item(key = "sessions empty") {
-                    EmptySessions(title = null, body = stringResource(R.string.home_sessions_no_machine))
-                }
-                SessionsState.Loading -> item(key = "sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) }
-                is SessionsState.Loaded -> if (sessions.groups.isEmpty()) {
-                    item(key = "sessions empty") {
-                        EmptySessions(stringResource(R.string.home_empty_title), stringResource(R.string.home_empty_body))
+            // Pulled left by the text buttons' inner padding, so their labels line up with the title.
+            Row(Modifier.offset(x = (-12).dp), verticalAlignment = Alignment.CenterVertically) {
+                if (exportState == ExportState.Running) {
+                    Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spinner()
+                        FactoryButton(stringResource(R.string.exporting), onExport, style = ButtonStyle.Text, enabled = false)
                     }
                 } else {
-                    for (group in sessions.groups) {
-                        item(key = "project ${group.key}") { ProjectRow(group) }
-                        val open = group.key in expanded.value
-                        val shown = if (open) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
-                        items(shown, key = { "session ${group.machineId} ${it.id}" }) { session ->
-                            SessionRow(session, now, onClick = { onSession(session) })
+                    FactoryButton(stringResource(R.string.export_logs), onExport, style = ButtonStyle.Text)
+                }
+                FactoryButton(stringResource(R.string.share_diagnostics), onShareDiagnostics, style = ButtonStyle.Text)
+            }
+            when (val export = exportState) {
+                is ExportState.Done -> Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(
+                        text = stringResource(if (exportOpenUnhandled) R.string.export_no_handler else R.string.export_saved, export.displayName),
+                        modifier = Modifier.weight(1f),
+                        style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    )
+                    FactoryButton(stringResource(R.string.share), { onShareExport(export) }, style = ButtonStyle.Text)
+                    FactoryButton(stringResource(R.string.open), { onOpenExport(export) }, style = ButtonStyle.Text)
+                    FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
+                }
+                is ExportState.Failed -> Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(
+                        text = stringResource(R.string.export_failed, export.message),
+                        modifier = Modifier.weight(1f),
+                        style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                    )
+                    FactoryButton(stringResource(R.string.retry), onExport, style = ButtonStyle.Text)
+                    FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
+                }
+                else -> {}
+            }
+            val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
+            val now by produceState(System.currentTimeMillis() / 1000) {
+                while (true) {
+                    delay(AGE_TICK_MILLIS)
+                    value = System.currentTimeMillis() / 1000
+                }
+            }
+            val latest = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }?.maxByOrNull { it.updatedAt }
+            PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
+                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    if (latest != null) {
+                        item(key = "resume label") {
+                            SectionLabel(stringResource(R.string.home_resume), Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp))
                         }
-                        if (!open && group.sessions.size > SESSIONS_PER_PROJECT) {
-                            item(key = "more ${group.key}") {
-                                ShowMoreRow(onClick = { expanded.value = expanded.value + group.key })
+                        item(key = "resume ${latest.machineId} ${latest.id}") {
+                            SessionRow(latest, now, onClick = { onSession(latest) }, indent = false)
+                        }
+                    }
+                    item(key = "machines label") {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 16.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SectionLabel(stringResource(R.string.home_machines), Modifier.weight(1f))
+                            sessionsUpdatedAt?.let { updated ->
+                                val age = relativeAge(now, updated / 1000)
+                                BasicText(
+                                    if (age == "now") stringResource(R.string.home_updated_now) else stringResource(R.string.home_updated_ago, age),
+                                    style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                                )
+                            }
+                        }
+                    }
+                    if (notice != null) {
+                        item(key = "notice") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                BasicText(notice, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                                FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
+                            }
+                        }
+                    }
+                    when {
+                        machines.isNotEmpty() -> items(machines, key = { "machine ${it.machine.id}" }) {
+                            MachineRow(it, onClick = { onMachine(it.machine.id) }, onWake = { onWake(it.machine.id) })
+                        }
+                        !loaded && notice == null -> item(key = "machines loading") {
+                            LoadingRow(stringResource(R.string.home_machines_loading))
+                        }
+                        loaded -> item(key = "machines empty") {
+                            BasicText(
+                                text = stringResource(R.string.home_machines_empty),
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                            )
+                        }
+                    }
+                    item(key = "projects label") {
+                        SectionLabel(stringResource(R.string.home_projects), Modifier.padding(start = 4.dp, top = 20.dp, bottom = 6.dp))
+                    }
+                    when (sessions) {
+                        SessionsState.NoMachine -> item(key = "sessions empty") {
+                            EmptySessions(title = null, body = stringResource(R.string.home_sessions_no_machine))
+                        }
+                        SessionsState.Loading -> item(key = "sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) }
+                        is SessionsState.Loaded -> if (sessions.groups.isEmpty()) {
+                            item(key = "sessions empty") {
+                                EmptySessions(stringResource(R.string.home_empty_title), stringResource(R.string.home_empty_body))
+                            }
+                        } else {
+                            for (group in sessions.groups) {
+                                item(key = "project ${group.key}") { ProjectRow(group) }
+                                val open = group.key in expanded.value
+                                val shown = if (open) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
+                                items(shown, key = { "session ${group.machineId} ${it.id}" }) { session ->
+                                    SessionRow(session, now, onClick = { onSession(session) })
+                                }
+                                if (!open && group.sessions.size > SESSIONS_PER_PROJECT) {
+                                    item(key = "more ${group.key}") {
+                                        ShowMoreRow(onClick = { expanded.value = expanded.value + group.key })
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+            FactoryButton(
+                stringResource(R.string.new_session),
+                onNewSession,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                enabled = machines.any { it.status == MachineStatus.Online },
+            )
         }
-        FactoryButton(
-            stringResource(R.string.new_session),
-            onNewSession,
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            enabled = machines.any { it.status == MachineStatus.Online },
+        LogOutSheet(
+            visible = confirmLogOut,
+            onConfirm = {
+                confirmLogOut = false
+                onLogOut()
+            },
+            onDismiss = { confirmLogOut = false },
         )
+    }
+}
+
+@Composable
+private fun LogOutSheet(visible: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val colors = FactoryTheme.colors
+    BottomSheet(visible, onDismiss) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BasicText(stringResource(R.string.home_log_out_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+            BasicText(stringResource(R.string.home_log_out_body), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                FactoryButton(stringResource(R.string.cancel), onDismiss, style = ButtonStyle.Secondary)
+                FactoryButton(stringResource(R.string.home_log_out), onConfirm)
+            }
+        }
     }
 }
 
 /** Desktop's sidebar shows five sessions per project before "Show more". */
 private const val SESSIONS_PER_PROJECT = 5
 private const val AGE_TICK_MILLIS = 30_000L
+private const val EXPORT_BANNER_MILLIS = 5_000L
 
 @Composable
 private fun LoadingRow(text: String) {
@@ -261,14 +336,14 @@ private fun ProjectRow(group: ProjectGroup) {
 }
 
 @Composable
-private fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () -> Unit) {
+private fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () -> Unit, indent: Boolean = true) {
     val colors = FactoryTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 26.dp, end = 4.dp),
+            .padding(start = if (indent) 26.dp else 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText(
