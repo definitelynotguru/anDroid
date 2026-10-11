@@ -18,7 +18,7 @@ data class PermissionRequest(
 @Serializable
 data class ToolConfirmation(
     val toolUse: ToolUse,
-    /** `exec`, `edit`, `create`, `apply_patch`, `exit_spec_mode`, `mcp_tool`, ... */
+    /** `exec`, `edit`, `create`, `apply_patch`, `exit_spec_mode`, `propose_mission`, `start_mission_run`, `mcp_tool`, ... */
     val confirmationType: String,
     val details: ConfirmationDetails? = null,
 )
@@ -53,7 +53,13 @@ data class ConfirmationDetails(
     val title: String? = null,
     val toolName: String? = null,
     val serverName: String? = null,
+    /** Why to switch, for `recommend_mission`. */
     val reason: String? = null,
+    /** The mission plan as markdown, for `propose_mission`. */
+    val proposal: String? = null,
+    /** For `start_mission_run`: the missions already running. */
+    val runningMissionCount: Int? = null,
+    val runningMissionSessionIds: List<String> = emptyList(),
 )
 
 data class PermissionAnswer(
