@@ -90,8 +90,12 @@ private val RISK_LEVELS = setOf("low", "medium", "high")
 /** Tools whose row shows a path rather than a command, as on desktop. */
 private val FILE_TOOLS = setOf("Create", "Edit", "MultiEdit", "Read", "ApplyPatch")
 
+/** A blank label would leave its row empty, so it is named from its value instead, as in "Proceed always". */
 internal fun answerableOptions(request: PermissionRequest): List<PermissionOption> =
-    request.options.filter { it.value != PROCEED_EDIT }.ifEmpty { listOf(PermissionOption("Cancel", CANCEL)) }
+    request.options
+        .filter { it.value != PROCEED_EDIT }
+        .ifEmpty { listOf(PermissionOption("Cancel", CANCEL)) }
+        .map { if (it.label.isBlank()) it.copy(label = it.value.replace('_', ' ').replaceFirstChar(Char::uppercaseChar)) else it }
 
 private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 

@@ -95,6 +95,15 @@ class FrameDecodeTest {
     }
 
     @Test
+    fun anOptionWithoutALabelStillDecodes() {
+        val decoded = FrameCodec.json.decodeFromString(
+            PermissionRequest.serializer(),
+            """{"sessionId":"s1","requestId":"r1","options":[{"label":"Yes","value":"proceed_once"},{"value":"proceed_always"}],"toolUses":[]}""",
+        )
+        assertEquals(listOf("Yes", ""), decoded.options.map { it.label })
+    }
+
+    @Test
     fun scriptConfirmationDecodesItsCallsAndSkipsAMalformedOne() {
         val decoded = FrameCodec.json.decodeFromString(
             PermissionRequest.serializer(),
