@@ -402,4 +402,5 @@ data class SkillInfo(
     val filePath: String? = null,
     val enabled: Boolean? = null,
     val userInvocable: Boolean? = null,
+    val content: String? = null,
 )

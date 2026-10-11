@@ -163,7 +163,7 @@ fun ChatScreen(
                             LoadingChips()
                         }
                         state.mcpServers?.let { servers -> McpChip(servers) { picker = ComposerPicker.Mcp } }
-                        skills?.takeIf { it.isNotEmpty() }?.let { SkillsChip(it) { picker = ComposerPicker.Skills } }
+                        SkillsChip(skills) { picker = ComposerPicker.Skills }
                     },
                     answer = when {
                         permission != null -> {

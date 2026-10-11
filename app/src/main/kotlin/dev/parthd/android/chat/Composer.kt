@@ -11,12 +11,12 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -41,7 +40,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -71,6 +72,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
+import dev.parthd.android.chat.markdown.Markdown
 import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.SectionLabel
@@ -94,7 +96,7 @@ enum class ComposerPicker { Model, Autonomy, Mode, Skills, Mcp }
 
 /**
  * Desktop's composer: bordered segments for the status line, the input, and the controls, joined
- * without double borders. [controls] fill the scrolling part of the controls row. [answer], set
+ * without double borders. [controls] fill the controls row, wrapping onto a second line when they do not fit. [answer], set
  * while a permission or question waits on the user, takes the input's place and hides Send and
  * the mic.
  */
@@ -129,12 +131,13 @@ internal fun Composer(
         SegmentDivider()
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Bottom,
         ) {
-            Row(
-                Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+            // Wraps rather than scrolls, so no chip hides off the edge of a phone.
+            FlowRow(
+                Modifier.weight(1f).padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                itemVerticalAlignment = Alignment.CenterVertically,
                 content = controls,
             )
             if (answer == null) {
@@ -351,7 +354,14 @@ internal fun LoadingChips() {
 }
 
 @Composable
-private fun TextChip(text: String, description: String = text, filled: Boolean = false, leading: @Composable (() -> Unit)? = null, onClick: (() -> Unit)?) {
+private fun TextChip(
+    text: String,
+    description: String = text,
+    filled: Boolean = false,
+    muted: Boolean = false,
+    leading: @Composable (() -> Unit)? = null,
+    onClick: (() -> Unit)?,
+) {
     val colors = FactoryTheme.colors
     Row(
         Modifier
@@ -364,7 +374,14 @@ private fun TextChip(text: String, description: String = text, filled: Boolean =
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()
-        BasicText(text, style = chipText().let { if (filled) it.copy(color = colors.page) else it }, maxLines = 1)
+        val style = chipText().let {
+            when {
+                filled -> it.copy(color = colors.page)
+                muted -> it.copy(color = colors.textTertiary)
+                else -> it
+            }
+        }
+        BasicText(text, style = style, maxLines = 1)
     }
 }
 
@@ -390,6 +407,7 @@ internal fun SettingsChips(
         BasicText(
             name,
             Modifier
+                .weight(1f, fill = false)
                 .heightIn(min = 40.dp)
                 .clickable(role = Role.Button) { onOpen(ComposerPicker.Model) }
                 .semantics { contentDescription = title }
@@ -397,6 +415,7 @@ internal fun SettingsChips(
                 .wrapCenter(),
             style = chipText(),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
         if (meter != null) {
             val level = stringResource(R.string.reasoning_level, effortLabel(shownEffort(settings.reasoningEffort, supported)))
@@ -459,9 +478,14 @@ internal fun McpChip(servers: List<SessionEvent.McpServer>, onClick: () -> Unit)
     )
 }
 
+/** Desktop's Skills button: "Skills (N)" once known, else "Skills", muted and inert until `list_skills` answers. */
 @Composable
-internal fun SkillsChip(skills: List<SkillInfo>, onClick: () -> Unit) =
-    TextChip(stringResource(R.string.skills_count, skills.size), onClick = onClick)
+internal fun SkillsChip(skills: List<SkillInfo>?, onClick: () -> Unit) =
+    TextChip(
+        if (skills.isNullOrEmpty()) stringResource(R.string.skills) else stringResource(R.string.skills_count, skills.size),
+        muted = skills == null,
+        onClick = onClick.takeIf { skills != null },
+    )
 
 @Composable
 internal fun effortLabel(effort: String) = when (effort) {
@@ -666,8 +690,28 @@ private fun ColumnScope.SkillList(skills: List<SkillInfo>) {
         Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
     )
+    // Desktop has no tooltip on the badge; its meaning is that the slash command list leaves these skills out.
+    if (skills.any { it.userInvocable == false }) {
+        BasicText(
+            stringResource(R.string.skills_model_only_body),
+            Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+            style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+        )
+    }
+    if (skills.isEmpty()) Empty(stringResource(R.string.skills_empty))
+    // Desktop's browser shows one skill's details at a time; here they open under its row.
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
     skills.forEach { skill ->
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).alpha(if (skill.enabled == false) 0.5f else 1f)) {
+        val expanded = open == skill.name
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button) { open = if (expanded) null else skill.name }
+                .semantics { selected = expanded }
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .alpha(if (skill.enabled == false) 0.5f else 1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 BasicText(skill.name, style = FactoryTheme.type.mono.copy(color = colors.textPrimary))
                 if (skill.userInvocable == false) {
@@ -679,12 +723,44 @@ private fun ColumnScope.SkillList(skills: List<SkillInfo>) {
                 }
             }
             skill.description?.let {
-                BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                BasicText(
+                    it,
+                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
+            if (expanded) SkillDetails(skill)
         }
     }
     Spacer(Modifier.height(8.dp))
 }
+
+@Composable
+private fun SkillDetails(skill: SkillInfo) {
+    val colors = FactoryTheme.colors
+    val caption = FactoryTheme.type.caption
+    BasicText(skillLocation(skill.location), style = caption.copy(color = colors.textTertiary))
+    skill.filePath?.let { BasicText(it, style = FactoryTheme.type.mono.copy(fontSize = 12.sp, color = colors.textTertiary)) }
+    Spacer(Modifier.height(4.dp))
+    val content = skill.content?.takeIf { it.isNotBlank() }
+    if (content != null) {
+        Markdown(content, caption.copy(color = colors.textPrimary))
+    } else {
+        BasicText(stringResource(R.string.skills_no_details), style = caption.copy(color = colors.textTertiary))
+    }
+}
+
+@Composable
+private fun skillLocation(location: String?) = stringResource(
+    when (location) {
+        "project" -> R.string.skills_location_project
+        "personal" -> R.string.skills_location_personal
+        "builtin" -> R.string.skills_location_builtin
+        "automation" -> R.string.skills_location_automation
+        else -> R.string.skills_location_unknown
+    },
+)
 
 @Composable
 private fun ColumnScope.McpList(servers: List<SessionEvent.McpServer>) {

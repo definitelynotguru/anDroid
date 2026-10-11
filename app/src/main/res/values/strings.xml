@@ -73,6 +73,14 @@
     <string name="skills_count">Skills (%1$d)</string>
     <string name="skills_body">Browse and explore available skills</string>
     <string name="skills_model_only">Model only</string>
+    <string name="skills_model_only_body">Droid uses Model only skills on its own. You cannot run them as a command.</string>
+    <string name="skills_empty">No skills available</string>
+    <string name="skills_no_details">No detailed documentation available for this skill.</string>
+    <string name="skills_location_project">Project</string>
+    <string name="skills_location_personal">Personal</string>
+    <string name="skills_location_builtin">Built-in</string>
+    <string name="skills_location_automation">Automation</string>
+    <string name="skills_location_unknown">Unknown</string>
     <string name="mcp">MCP</string>
     <string name="mcp_count">MCP (%1$d)</string>
     <string name="mcp_connected">Connected</string>
