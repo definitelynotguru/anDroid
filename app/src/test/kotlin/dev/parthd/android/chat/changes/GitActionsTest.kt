@@ -185,6 +185,16 @@ class GitActionsTest {
     }
 
     @Test
+    fun theComparisonLabelKeepsTheRemoteOnTheBase() {
+        assertEquals("main" to "origin/main", comparedBranches(diff().copy(branch = "main", baseBranch = "origin/main")))
+        assertEquals("feature" to "origin/main", comparedBranches(diff().copy(branch = "refs/heads/feature", baseBranch = "refs/remotes/origin/main")))
+        assertEquals("feature" to "main", comparedBranches(diff().copy(baseBranch = "refs/heads/main")))
+        // The pull request base stays a bare branch name.
+        val prompt = gitActionPrompt(GitAction.CreatePullRequest, diff(unstaged = true).copy(baseBranch = "origin/main"), null)!!
+        assertTrue(prompt.contains("`gh pr create --base=main`"))
+    }
+
+    @Test
     fun aBranchThatIsItsOwnBaseAsksBeforeOpeningARequest() {
         val prompt = gitActionPrompt(GitAction.CreatePullRequest, diff(unstaged = true, defaultBranch = "trunk").copy(branch = "main"), null)!!
         assertTrue(prompt.contains("`main` is both the checked-out branch and the base of this comparison, so no pull request can be opened from it."))

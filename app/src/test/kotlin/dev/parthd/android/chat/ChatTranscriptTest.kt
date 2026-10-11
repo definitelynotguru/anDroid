@@ -15,6 +15,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -29,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -110,6 +112,28 @@ class ChatTranscriptTest {
         assertEquals("Listed", headerTitle("  NEW SESSION  ", "Listed", items))
         assertEquals("Fix the login race", headerTitle("Untitled ", " untitled", items))
         assertEquals("Listed", headerTitle("   ", "Listed", items))
+    }
+
+    @Test
+    fun theSettingsChipsHoldTheirPlaceUntilTheSessionLoads() {
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val controller = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+        compose.onAllNodesWithContentDescription("Loading session settings").assertCountEquals(2)
+        controller.close()
+    }
+
+    @Test
+    fun aFailedLoadDropsTheSettingsPlaceholders() {
+        val broker = ApprovalsBroker()
+        DaemonHarness(broker).use { daemons ->
+            val connection = runBlocking { daemons.connect(ScriptedDaemon("[]", failLoads = 1)) }
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+            runBlocking { controller.status.await { it is ChatStatus.Failed } }
+            compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+            compose.onAllNodesWithContentDescription("Loading session settings").assertCountEquals(0)
+            controller.close()
+        }
     }
 
     @Test

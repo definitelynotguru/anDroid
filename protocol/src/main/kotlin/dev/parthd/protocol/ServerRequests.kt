@@ -37,7 +37,7 @@ data class ToolUse(
 )
 
 @Serializable
-data class PermissionOption(val label: String, val value: String)
+data class PermissionOption(val label: String = "", val value: String)
 
 /** The union of every confirmation detail shape. Which fields are set depends on [type]. */
 @Serializable

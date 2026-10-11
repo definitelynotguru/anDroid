@@ -84,6 +84,7 @@ data class ModelInfo(
     val disabled: Boolean = false,
     val disabledReason: String? = null,
     val kind: String? = null,
+    val variantBadge: String? = null,
 )
 
 @Serializable
@@ -405,4 +406,5 @@ data class SkillInfo(
     val filePath: String? = null,
     val enabled: Boolean? = null,
     val userInvocable: Boolean? = null,
+    val content: String? = null,
 )

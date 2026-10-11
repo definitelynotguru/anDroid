@@ -28,6 +28,10 @@ internal fun code(text: String): String {
 internal fun shortBranch(ref: String): String =
     ref.removePrefix("refs/heads/").removePrefix("refs/remotes/origin/").removePrefix("origin/")
 
+/** The branch and base for the comparison label. The base keeps its remote, as on desktop, so a branch compared with its own upstream does not read as main to main. */
+internal fun comparedBranches(diff: GitDiff): Pair<String, String> =
+    shortBranch(diff.branch) to diff.baseBranch.removePrefix("refs/heads/").removePrefix("refs/remotes/")
+
 private fun shell(args: List<String>): String =
     args.joinToString(" ") { if (shellSafe.matches(it)) it else "'" + it.replace("'", "'\\''") + "'" }
 
