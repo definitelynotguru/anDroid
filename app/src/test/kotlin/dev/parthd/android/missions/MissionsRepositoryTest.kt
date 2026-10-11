@@ -120,7 +120,7 @@ class MissionsRepositoryTest {
             }
         }
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
-        val repo = MissionsRepository(repoScope, connections, flowOf(mapOf("box" to "Workstation")))
+        val repo = MissionsRepository(repoScope, connections, flowOf(mapOf("box" to "Workstation")), clock = { 42 })
         repo.show()
 
         val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
@@ -130,6 +130,7 @@ class MissionsRepositoryTest {
 
         assertEquals(listOf("o1", "o2", "o3"), rows.map { it.sessionId })
         assertEquals("Workstation", rows.first().machineName)
+        assertEquals(42L, rows.first().fetchedAtMs)
         assertEquals(listOf("o1"), rows.filter { MissionFilter.Running.matches(it.state) }.map { it.sessionId })
         assertEquals(listOf("o2"), rows.filter { MissionFilter.Paused.matches(it.state) }.map { it.sessionId })
         assertEquals(listOf("o3"), rows.filter { MissionFilter.Completed.matches(it.state) }.map { it.sessionId })

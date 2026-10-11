@@ -51,6 +51,8 @@ data class MissionRow(
     val updatedAt: Long,
     /** The daemon's active time for the run, when it reports one. */
     val elapsedMs: Long?,
+    /** When the list was fetched, so a running mission's listed time can keep counting. */
+    val fetchedAtMs: Long? = null,
 )
 
 /** Desktop's Mission Control filters. Running is every state but Paused and Completed. */
@@ -75,7 +77,7 @@ private fun kindOf(session: AvailableSession): Set<String> = session.tags.mapNot
  * Orchestrators only, as desktop lists them: a session with mission metadata or a mission tag,
  * and no tag that marks it a worker. Archived sessions are left out.
  */
-fun missionRows(machineId: String, machineName: String, sessions: List<AvailableSession>): List<MissionRow> = sessions
+fun missionRows(machineId: String, machineName: String, sessions: List<AvailableSession>, fetchedAtMs: Long? = null): List<MissionRow> = sessions
     .filter { session ->
         val kinds = kindOf(session)
         session.archivedAt == null && KIND_AGENT !in kinds && (session.mission != null || KIND_ORCHESTRATOR in kinds)
@@ -95,6 +97,7 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
             createdAt = session.createdAt ?: mission?.createdAt?.let(::epochSeconds) ?: session.updatedAt,
             updatedAt = session.updatedAt,
             elapsedMs = mission?.elapsedMs,
+            fetchedAtMs = fetchedAtMs,
         )
     }
 
@@ -106,11 +109,14 @@ internal fun epochMillis(iso: String): Long? = runCatching { Instant.parse(iso) 
 private fun epochSeconds(iso: String): Long? = epochMillis(iso)?.div(1000)
 
 /**
- * The daemon's active time when the list reported it, else from the first log entry to the last
- * one once completed, or to [nowMs] while the run goes on.
+ * The daemon's active time when the list reported it, counting on from [listedAtMs] while the
+ * orchestrator drives the run. Else from the first log entry to the last one once completed, or to
+ * [nowMs] while the run goes on.
  */
-fun elapsedMs(listed: Long?, mission: MissionSnapshot, nowMs: Long): Long? {
-    if (listed != null) return listed
+fun elapsedMs(listed: Long?, mission: MissionSnapshot, nowMs: Long, listedAtMs: Long? = null): Long? {
+    if (listed != null) {
+        return if (listedAtMs != null && canPause(mission.state)) listed + (nowMs - listedAtMs).coerceAtLeast(0) else listed
+    }
     val start = mission.progressLog.firstNotNullOfOrNull { epochMillis(it.timestamp) } ?: return null
     val end = if (mission.state == MissionState.Completed) mission.progressLog.lastOrNull()?.let { epochMillis(it.timestamp) } ?: nowMs else nowMs
     return (end - start).coerceAtLeast(0)

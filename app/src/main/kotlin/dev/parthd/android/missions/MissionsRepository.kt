@@ -50,8 +50,9 @@ class MissionsRepository(
     machineNames: Flow<Map<String, String>>,
     private val debug: DebugLog = DebugLog.None,
     private val interval: Duration = INTERVAL,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private class Lists(val missions: List<AvailableSession>?, val opened: List<OpenedSession>)
+    private class Lists(val missions: List<AvailableSession>?, val missionsAtMs: Long?, val opened: List<OpenedSession>)
 
     private class Watch(val connection: DaemonConnection, val job: Job)
 
@@ -68,7 +69,7 @@ class MissionsRepository(
             answered.isEmpty() -> MissionsState.Loading
             else -> MissionsState.Loaded(
                 answered
-                    .flatMap { id -> missionRows(id, names[id] ?: id, known.getValue(id).missions.orEmpty()) }
+                    .flatMap { id -> known.getValue(id).let { missionRows(id, names[id] ?: id, it.missions.orEmpty(), it.missionsAtMs) } }
                     .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId }),
             )
         }
@@ -116,10 +117,11 @@ class MissionsRepository(
             // A refresh from before this poll is answered by it, so it must not wake the wait below.
             val seenRequest = refreshRequests.value
             val missions = attempt(id, "missions") { listMissions(connection) }
+            val missionsAtMs = clock()
             val opened = attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }
             lists.update { known ->
                 val last = known[id]
-                known + (id to Lists(missions ?: last?.missions, opened ?: last?.opened.orEmpty()))
+                known + (id to Lists(missions ?: last?.missions, if (missions != null) missionsAtMs else last?.missionsAtMs, opened ?: last?.opened.orEmpty()))
             }
             withTimeoutOrNull(interval) { refreshRequests.first { it != seenRequest } }
         }

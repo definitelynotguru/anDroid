@@ -141,7 +141,7 @@ fun MissionContent(
                 SectionLabel(stringResource(R.string.mission_label))
                 StateChip(missionState)
                 Spacer(Modifier.weight(1f))
-                val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs) } ?: listed?.elapsedMs
+                val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
                 elapsed?.let { BasicText(formatElapsed(it), style = FactoryTheme.type.mono.copy(color = colors.textSecondary)) }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {

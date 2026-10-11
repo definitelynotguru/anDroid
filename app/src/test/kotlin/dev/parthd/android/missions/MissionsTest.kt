@@ -184,6 +184,23 @@ class MissionsTest {
     }
 
     @Test
+    fun theListedTimeKeepsCountingOnlyWhileTheOrchestratorDrivesTheRun() {
+        val fetched = 1_748_775_600_000
+        val now = fetched + 5_000
+        assertEquals(65_000L, elapsedMs(60_000, MissionSnapshot(MissionState.Running), now, listedAtMs = fetched))
+        assertEquals(65_000L, elapsedMs(60_000, MissionSnapshot(MissionState.OrchestratorTurn), now, listedAtMs = fetched))
+        assertEquals(60_000L, elapsedMs(60_000, MissionSnapshot(MissionState.Paused), now, listedAtMs = fetched))
+        assertEquals(60_000L, elapsedMs(60_000, MissionSnapshot(MissionState.Completed), now, listedAtMs = fetched))
+        assertEquals(60_000L, elapsedMs(60_000, MissionSnapshot(MissionState.Running), fetched - 1_000, listedAtMs = fetched))
+    }
+
+    @Test
+    fun rowsRememberWhenTheyWereFetched() {
+        val rows = missionRows("box", "Workstation", listOf(AvailableSession(sessionId = "o1", updatedAt = 1, tags = listOf(tag(KIND_ORCHESTRATOR)))), fetchedAtMs = 123)
+        assertEquals(123L, rows.single().fetchedAtMs)
+    }
+
+    @Test
     fun theStateLabelsAreDesktops() {
         assertEquals("Orchestrator turn", stateLabel(MissionState.OrchestratorTurn))
         assertEquals("Awaiting input", stateLabel(MissionState.AwaitingInput))
