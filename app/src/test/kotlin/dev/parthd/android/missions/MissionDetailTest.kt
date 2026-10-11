@@ -54,6 +54,9 @@ class MissionDetailTest {
         assertEquals(MissionState.Running, running.mission?.state)
         assertEquals("t1", running.mission?.updatedAt)
         assertEquals(MissionState.Running, reduce(running, SessionEvent.MissionStateChanged(SESSION, MissionState.Unknown)).mission?.state)
+        val unknownLater = reduce(running, SessionEvent.MissionStateChanged(SESSION, MissionState.Unknown, updatedAt = "t2")).mission
+        assertEquals(MissionState.Running, unknownLater?.state)
+        assertEquals("t2", unknownLater?.updatedAt)
 
         val featured = reduce(running, SessionEvent.MissionFeaturesChanged(SESSION, listOf(feature)))
         assertEquals(listOf(feature), featured.mission?.features)
