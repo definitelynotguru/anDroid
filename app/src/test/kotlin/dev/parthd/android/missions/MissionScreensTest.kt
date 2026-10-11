@@ -18,6 +18,7 @@ import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.WorkerState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -131,6 +132,29 @@ class MissionScreensTest {
         compose.onNodeWithText("Needs your approval").assertIsDisplayed()
         compose.onNodeWithText("Worker #2").performClick()
         assertEquals(listOf("open w2"), actions)
+    }
+
+    @Test
+    fun workersReadDoneOnlyWhenTheySucceededAndAFailureSaysWhy() {
+        val t = "2025-06-01T10:00:00Z"
+        waits = emptyMap()
+        mission = MissionSnapshot(
+            MissionState.Running,
+            workerSessionIds = listOf("w1", "w2", "w3"),
+            workerStates = mapOf("w1" to WorkerState(t, completedAt = t, exitCode = 0), "w2" to WorkerState(t, completedAt = t, exitCode = 0)),
+            progressLog = listOf(
+                MissionProgressEntry.WorkerCompleted(t, "w1", "a", successState = "success", exitCode = 0),
+                MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 0, reason = "Worker process exited unexpectedly"),
+                MissionProgressEntry.WorkerCompleted(t, "w3", "c", successState = "partial", exitCode = 3),
+            ),
+        )
+        showMission()
+        compose.onNodeWithText("Workers").performClick()
+        compose.onNodeWithText("Done").assertIsDisplayed()
+        compose.onNodeWithText("Failed").assertIsDisplayed()
+        compose.onNodeWithText("Worker process exited unexpectedly").assertIsDisplayed()
+        compose.onNodeWithText("Failed, exit 3").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Done, exit 0").fetchSemanticsNodes().size)
     }
 
     @Test

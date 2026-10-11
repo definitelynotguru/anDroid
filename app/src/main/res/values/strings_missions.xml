@@ -40,7 +40,10 @@
     <string name="mission_has_questions">Has questions for you</string>
     <string name="mission_worker_running">Running</string>
     <string name="mission_worker_done">Done</string>
-    <string name="mission_worker_exit">Done, exit %1$d</string>
+    <string name="mission_worker_failed">Failed</string>
+    <string name="mission_worker_failed_exit">Failed, exit %1$d</string>
+    <string name="mission_worker_out_of_usage">Ran out of usage</string>
+    <string name="mission_worker_no_handoff">Exited without a handoff</string>
     <string name="feature_completed">Completed</string>
     <string name="feature_in_progress">In progress</string>
     <string name="feature_pending">Not started</string>

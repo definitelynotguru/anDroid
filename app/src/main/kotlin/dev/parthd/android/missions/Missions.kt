@@ -208,18 +208,51 @@ fun groupFeatures(features: List<MissionFeature>): List<MilestoneGroup> {
         }
 }
 
+/** How a worker ended, or that it has not. */
+sealed interface WorkerStatus {
+    data object Running : WorkerStatus
+
+    data object Done : WorkerStatus
+
+    /** [reason] is the daemon's own text; [failureReason] its code when the text is blank. */
+    data class Failed(val exitCode: Int?, val reason: String? = null, val failureReason: String? = null) : WorkerStatus
+}
+
 data class WorkerRow(
     val sessionId: String,
     /** "Worker #2" or "Validator #1", numbered separately as desktop does. */
     val name: String,
-    val running: Boolean,
-    val exitCode: Int?,
+    val status: WorkerStatus,
     /** The feature it works on, as desktop labels it. */
     val feature: String?,
 )
 
 private fun featureOf(mission: MissionSnapshot, workerSessionId: String): MissionFeature? = mission.features.lastOrNull {
     workerSessionId in it.workerSessionIds || it.currentWorkerSessionId == workerSessionId || it.completedWorkerSessionId == workerSessionId
+}
+
+/**
+ * The worker's last completed or failed log entry decides, since its state can miss its end or
+ * record exit 0 for a crash. Completed counts as done only on success. Without either entry, a
+ * non-zero exit is a failure and any other end is done.
+ */
+internal fun workerStatus(mission: MissionSnapshot, workerSessionId: String): WorkerStatus {
+    val state = mission.workerStates[workerSessionId]
+    val last = mission.progressLog.lastOrNull {
+        (it is MissionProgressEntry.WorkerCompleted && it.workerSessionId == workerSessionId) ||
+            (it is MissionProgressEntry.WorkerFailed && it.workerSessionId == workerSessionId)
+    }
+    return when (last) {
+        is MissionProgressEntry.WorkerFailed ->
+            WorkerStatus.Failed(last.exitCode ?: state?.exitCode, last.reason.trim().ifEmpty { null }, last.failureReason)
+        is MissionProgressEntry.WorkerCompleted ->
+            if (last.successState == "success") WorkerStatus.Done else WorkerStatus.Failed(last.exitCode)
+        else -> when {
+            state?.exitCode != null && state.exitCode != 0 -> WorkerStatus.Failed(state.exitCode)
+            state?.exitCode != null || state?.completedAt != null -> WorkerStatus.Done
+            else -> WorkerStatus.Running
+        }
+    }
 }
 
 /** Every worker the mission knows of, in the order they were reported. */
@@ -229,17 +262,8 @@ fun workerRows(mission: MissionSnapshot): List<WorkerRow> {
     var validators = 0
     return ids.map { id ->
         val feature = featureOf(mission, id)
-        val state = mission.workerStates[id]
-        // A worker's state can miss its end, or be missing entirely, so the log is the fallback for it.
-        val completed = mission.progressLog.filterIsInstance<MissionProgressEntry.WorkerCompleted>().lastOrNull { it.workerSessionId == id }
         val name = if (isValidator(feature)) "Validator #${++validators}" else "Worker #${++workers}"
-        WorkerRow(
-            sessionId = id,
-            name = name,
-            running = completed == null && state?.exitCode == null && state?.completedAt == null,
-            exitCode = state?.exitCode ?: completed?.exitCode,
-            feature = feature?.id?.let(::featureLabel),
-        )
+        WorkerRow(sessionId = id, name = name, status = workerStatus(mission, id), feature = feature?.id?.let(::featureLabel))
     }
 }
 

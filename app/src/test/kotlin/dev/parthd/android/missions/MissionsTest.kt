@@ -154,9 +154,9 @@ class MissionsTest {
     fun workersAreNumberedApartFromValidatorsAndKnowTheirFeature() {
         assertEquals(
             listOf(
-                WorkerRow("w1", "Worker #1", running = false, exitCode = 0, feature = "Checkout form"),
-                WorkerRow("w2", "Worker #2", running = true, exitCode = null, feature = "Cart api"),
-                WorkerRow("v1", "Validator #1", running = true, exitCode = null, feature = "Scrutiny core"),
+                WorkerRow("w1", "Worker #1", WorkerStatus.Done, feature = "Checkout form"),
+                WorkerRow("w2", "Worker #2", WorkerStatus.Running, feature = "Cart api"),
+                WorkerRow("v1", "Validator #1", WorkerStatus.Running, feature = "Scrutiny core"),
             ),
             workerRows(mission),
         )
@@ -171,8 +171,8 @@ class MissionsTest {
         )
         assertEquals(
             listOf(
-                WorkerRow("w1", "Worker #1", running = false, exitCode = 2, feature = null),
-                WorkerRow("w2", "Worker #2", running = true, exitCode = null, feature = null),
+                WorkerRow("w1", "Worker #1", WorkerStatus.Failed(2), feature = null),
+                WorkerRow("w2", "Worker #2", WorkerStatus.Running, feature = null),
             ),
             workerRows(logged),
         )
@@ -189,10 +189,43 @@ class MissionsTest {
         )
         assertEquals(
             listOf(
-                WorkerRow("w1", "Worker #1", running = false, exitCode = 2, feature = null),
-                WorkerRow("w2", "Worker #2", running = false, exitCode = null, feature = null),
+                WorkerRow("w1", "Worker #1", WorkerStatus.Failed(2), feature = null),
+                WorkerRow("w2", "Worker #2", WorkerStatus.Done, feature = null),
             ),
             workerRows(mixed),
+        )
+    }
+
+    @Test
+    fun theLastCompletedOrFailedEntryDecidesHowAWorkerEnded() {
+        val t = "2025-06-01T10:00:00Z"
+        val ended = WorkerState(t, completedAt = t, exitCode = 0)
+        val mission = MissionSnapshot(
+            state = MissionState.Running,
+            workerSessionIds = listOf("ok", "crashed", "partial", "broke", "broke-later", "credits", "exit-only", "exit-zero"),
+            workerStates = mapOf("ok" to ended, "crashed" to ended, "broke-later" to ended, "exit-only" to WorkerState(t, exitCode = 137), "exit-zero" to ended),
+            progressLog = listOf(
+                MissionProgressEntry.WorkerCompleted(t, "ok", "a", successState = "success", exitCode = 0),
+                MissionProgressEntry.WorkerFailed(t, "crashed", "s", reason = "Worker process exited unexpectedly"),
+                MissionProgressEntry.WorkerCompleted(t, "partial", "a", successState = "partial", exitCode = 0),
+                MissionProgressEntry.WorkerCompleted(t, "broke", "a", successState = "failure", exitCode = 1),
+                MissionProgressEntry.WorkerCompleted(t, "broke-later", "a", successState = "success", exitCode = 0),
+                MissionProgressEntry.WorkerFailed(t, "broke-later", "s", exitCode = 2, reason = " ", failureReason = "worker_exited_without_handoff"),
+                MissionProgressEntry.WorkerFailed(t, "credits", "s", reason = "", failureReason = "unrecoverable_usage_402"),
+            ),
+        )
+        assertEquals(
+            listOf(
+                WorkerStatus.Done,
+                WorkerStatus.Failed(0, "Worker process exited unexpectedly"),
+                WorkerStatus.Failed(0),
+                WorkerStatus.Failed(1),
+                WorkerStatus.Failed(2, failureReason = "worker_exited_without_handoff"),
+                WorkerStatus.Failed(null, failureReason = "unrecoverable_usage_402"),
+                WorkerStatus.Failed(137),
+                WorkerStatus.Done,
+            ),
+            workerRows(mission).map { it.status },
         )
     }
 

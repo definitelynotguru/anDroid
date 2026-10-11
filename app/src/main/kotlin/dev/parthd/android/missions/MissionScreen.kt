@@ -329,10 +329,16 @@ private fun WorkersPane(workers: List<WorkerRow>, waitOf: (String) -> WorkerWait
                     .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val status = worker.status
                 Column(Modifier.weight(1f)) {
                     BasicText(worker.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
                     worker.feature?.let {
                         BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (status is WorkerStatus.Failed) {
+                        failureText(status)?.let {
+                            BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.errorText), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
                 Spacer(Modifier.width(8.dp))
@@ -345,16 +351,25 @@ private fun WorkersPane(workers: List<WorkerRow>, waitOf: (String) -> WorkerWait
                             style = FactoryTheme.type.caption.copy(color = colors.accentText),
                         )
                     }
-                    worker.running -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    status == WorkerStatus.Running -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spinner()
                         BasicText(stringResource(R.string.mission_worker_running), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
                     }
-                    else -> BasicText(
-                        worker.exitCode?.let { stringResource(R.string.mission_worker_exit, it) } ?: stringResource(R.string.mission_worker_done),
-                        style = FactoryTheme.type.caption.copy(color = if ((worker.exitCode ?: 0) != 0) colors.errorText else colors.textTertiary),
+                    status is WorkerStatus.Failed -> BasicText(
+                        status.exitCode?.takeIf { it != 0 }?.let { stringResource(R.string.mission_worker_failed_exit, it) } ?: stringResource(R.string.mission_worker_failed),
+                        style = FactoryTheme.type.caption.copy(color = colors.errorText),
                     )
+                    else -> BasicText(stringResource(R.string.mission_worker_done), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 }
             }
         }
     }
+}
+
+/** The daemon's reason, else plain copy for its failure code. */
+@Composable
+private fun failureText(status: WorkerStatus.Failed): String? = status.reason ?: when (status.failureReason) {
+    "unrecoverable_usage_402" -> stringResource(R.string.mission_worker_out_of_usage)
+    "worker_exited_without_handoff" -> stringResource(R.string.mission_worker_no_handoff)
+    else -> null
 }
