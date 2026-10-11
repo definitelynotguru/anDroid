@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
@@ -57,6 +58,20 @@ fun NewMissionSheet(
     val folder = rememberTextFieldState(initialFolder.orEmpty())
     LaunchedEffect(machine?.machine?.id) {
         if (folder.text.isBlank()) suggestions.firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
+    }
+    // The sheet stays composed while hidden, so closing clears the form and the next opening takes
+    // its origin's machine and folder. A form restored after rotation is not blank, so it is kept.
+    LaunchedEffect(visible) {
+        if (!visible) {
+            picked = null
+            name.clearText()
+            goal.clearText()
+            folder.clearText()
+        } else if (picked == null && folder.text.isBlank()) {
+            picked = initialMachineId
+            val start = machines.firstOrNull { it.machine.id == initialMachineId } ?: machines.firstOrNull()
+            (initialFolder ?: start?.let(folders)?.firstOrNull())?.let(folder::setTextAndPlaceCursorAtEnd)
+        }
     }
     val starting = state == NewMissionState.Starting
 

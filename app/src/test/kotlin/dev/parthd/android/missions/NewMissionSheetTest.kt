@@ -4,8 +4,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performScrollTo
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -13,6 +18,7 @@ import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.theme.FactoryTheme
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,9 +32,13 @@ class NewMissionSheetTest {
 
     private val machines = listOf(machine("a", "Alpha", "/alpha"), machine("b", "Beta", "/beta"))
     private var visible by mutableStateOf(true)
+    private var initialMachine by mutableStateOf<String?>(null)
+    private var initialFolder by mutableStateOf<String?>(null)
     private val started = mutableListOf<MissionDraft>()
 
-    private fun show() = compose.setContent {
+    private val restoration = StateRestorationTester(compose)
+
+    private fun show() = restoration.setContent {
         FactoryTheme {
             NewMissionSheet(
                 visible = visible,
@@ -39,6 +49,8 @@ class NewMissionSheetTest {
                 onProceed = {},
                 onBackToForm = {},
                 onDismiss = { visible = false },
+                initialMachineId = initialMachine,
+                initialFolder = initialFolder,
             )
         }
     }
@@ -50,6 +62,64 @@ class NewMissionSheetTest {
         compose.onNodeWithText("Start mission").performScrollTo().assertIsDisplayed()
     }
 
+    @Test
+    fun aReopenedFormStartsFreshWithTheNewMachineAndFolder() {
+        initialMachine = "a"
+        initialFolder = "/from-a"
+        show()
+        field(NAME).performTextInput("First")
+        field(GOAL).performTextInput("Goal one")
+
+        visible = false
+        compose.waitForIdle()
+        initialMachine = "b"
+        initialFolder = "/from-b"
+        visible = true
+        compose.waitForIdle()
+
+        field(NAME).performTextInput("Second")
+        field(GOAL).performTextInput("Goal two")
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("b", "/from-b", "Second", "Goal two")), started)
+    }
+
+    @Test
+    fun aReopenedFormWithoutAnOriginPicksTheFirstMachineAndItsFolder() {
+        show()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        field(FOLDER).performTextClearance()
+        field(FOLDER).performTextInput("/typed")
+
+        visible = false
+        compose.waitForIdle()
+        visible = true
+        compose.waitForIdle()
+
+        field(NAME).performTextInput("Fresh")
+        field(GOAL).performTextInput("Goal")
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("a", "/alpha", "Fresh", "Goal")), started)
+    }
+
+    @Test
+    fun anOpenFormSurvivesRotation() {
+        show()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        field(NAME).performTextInput("Kept")
+        field(GOAL).performTextInput("Goal")
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("b", "/beta", "Kept", "Goal")), started)
+    }
+
+    private fun field(index: Int) = compose.onAllNodes(hasSetTextAction())[index]
+
     private fun machine(id: String, name: String, dir: String) =
         MachineUi(Machine(id, name, Kind.BYOM, "", "", listOf(dir), null, ConnectionMode.RELAY), MachineStatus.Online)
+
+    private companion object {
+        const val NAME = 0
+        const val GOAL = 1
+        const val FOLDER = 2
+    }
 }
