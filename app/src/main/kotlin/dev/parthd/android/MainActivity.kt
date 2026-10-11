@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
                     val saved = rememberSaveableStateHolder()
                     var newSession by rememberSaveable { mutableStateOf(false) }
                     val creating by app.chats.creating.collectAsStateWithLifecycle()
+                    val newSessionDefaults by app.chats.defaults.collectAsStateWithLifecycle()
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
@@ -149,6 +150,8 @@ class MainActivity : ComponentActivity() {
                                 visible = newSession,
                                 machines = machines.filter { it.status == MachineStatus.Online },
                                 folders = { ui -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() },
+                                defaults = { machineId -> newSessionDefaults[machineId] },
+                                onLoadDefaults = app.chats::loadDefaults,
                                 state = creating,
                                 onStart = app.chats::create,
                                 onDismiss = { newSession = false },

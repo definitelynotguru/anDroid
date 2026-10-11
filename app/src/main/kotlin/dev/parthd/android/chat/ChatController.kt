@@ -16,9 +16,12 @@ import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.ListModelsParams
 import dev.parthd.protocol.LoadSessionParams
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
+import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.SkillInfo
 import dev.parthd.protocol.UpdateSessionSettingsParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -98,6 +101,11 @@ class ChatController(
 
     /** From `daemon.list_models`, for the model chip. Disabled models are left out. */
     val models: StateFlow<List<ModelInfo>> = _models.asStateFlow()
+
+    private val _skills = MutableStateFlow<List<SkillInfo>?>(null)
+
+    /** From `daemon.list_skills`; null until it answers. */
+    val skills: StateFlow<List<SkillInfo>?> = _skills.asStateFlow()
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
@@ -182,14 +190,28 @@ class ChatController(
         scope.launch { failInto("interrupt/${UUID.randomUUID()}") { connection().call(DaemonMethods.InterruptSession, SessionIdParams(sessionId)) } }
     }
 
-    /** Keeps the reasoning effort when the new model supports it, else takes the model's default. */
     fun setModel(model: ModelInfo) {
-        val effort = state.value.settings?.reasoningEffort
-        val keep = effort != null && (model.supportedReasoningEfforts.isEmpty() || effort in model.supportedReasoningEfforts)
-        updateSettings(UpdateSessionSettingsParams(sessionId, modelId = model.id, reasoningEffort = if (keep) null else model.defaultReasoningEffort))
+        val settings = state.value.settings ?: return
+        updateSettings(UpdateSessionSettingsParams(sessionId, modelId = model.id, reasoningEffort = modelChange(settings, model)))
+    }
+
+    /** The reasoning meter's tap: the current model's next effort. */
+    fun cycleReasoningEffort() {
+        val settings = state.value.settings ?: return
+        val model = _models.value.firstOrNull { it.id == settings.modelId } ?: return
+        val next = nextEffort(settings.reasoningEffort, model.supportedReasoningEfforts) ?: return
+        if (next != settings.reasoningEffort) updateSettings(UpdateSessionSettingsParams(sessionId, reasoningEffort = next))
     }
 
     fun setAutonomy(level: String) = updateSettings(UpdateSessionSettingsParams(sessionId, autonomyLevel = level))
+
+    fun cycleAutonomy() {
+        val settings = state.value.settings ?: return
+        setAutonomy(nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels))
+    }
+
+    /** [MODE_NORMAL] or [MODE_SPEC]. */
+    fun setInteractionMode(mode: String) = updateSettings(UpdateSessionSettingsParams(sessionId, interactionMode = mode))
 
     fun answer(requestId: String, answer: PermissionAnswer) = broker.answer(machineId, requestId, answer)
 
@@ -197,9 +219,28 @@ class ChatController(
 
     fun close() = scope.cancel()
 
+    /**
+     * Shown at once, so a second tap on a cycling chip steps from the new value; settings_updated
+     * confirms it, and a refusal puts the old settings back.
+     */
     private fun updateSettings(params: UpdateSessionSettingsParams) {
-        scope.launch { failInto("settings/${UUID.randomUUID()}") { connection().call(DaemonMethods.UpdateSessionSettings, params) } }
+        val before = session.value.settings ?: return
+        session.update { it.copy(settings = it.settings?.applying(params)) }
+        scope.launch {
+            failInto("settings/${UUID.randomUUID()}") {
+                try {
+                    connection().call(DaemonMethods.UpdateSessionSettings, params)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    session.update { it.copy(settings = before) }
+                    throw e
+                }
+            }
+        }
     }
+
+    private suspend fun <T> optional(what: String, block: suspend () -> T): T? = optionalCall(what, debug, block)
 
     private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
 
@@ -237,7 +278,7 @@ class ChatController(
             return@coroutineScope
         }
         val loaded = marked.result
-        session.value = initialState(loaded).let { it.copy(items = it.items + failedSends.value) }
+        session.value = initialState(loaded).let { it.copy(items = it.items + failedSends.value, mcpServers = session.value.mcpServers) }
         _status.value = ChatStatus.Ready
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)
@@ -246,15 +287,10 @@ class ChatController(
             put("pendingPermissions", loaded.pendingPermissions.size)
         })
         if (_models.value.isEmpty()) {
-            launch {
-                try {
-                    _models.value = connection.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    debug.record(Category.Sessions, "list_models failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                }
-            }
+            launch { _models.value = listModels(connection, debug) ?: return@launch }
+        }
+        if (_skills.value == null) {
+            launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } }
         }
         for (event in events) if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
         for (event in events) session.update { reduce(it, event) }
@@ -270,6 +306,18 @@ class ChatController(
         const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
     }
 }
+
+private suspend fun <T> optionalCall(what: String, debug: DebugLog, block: suspend () -> T): T? = try {
+    block()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+    null
+}
+
+private suspend fun listModels(connection: DaemonConnection, debug: DebugLog): List<ModelInfo>? =
+    optionalCall("list_models", debug) { connection.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled } }
 
 internal fun describe(e: Exception): String = when (e) {
     is DaemonError -> e.message ?: "The daemon returned error ${e.code}."
@@ -287,6 +335,9 @@ sealed interface NewSessionState {
     data class Failed(val message: String) : NewSessionState
 }
 
+/** What a new session on a machine starts with, and the models it can pick from. */
+data class SessionDefaults(val settings: SessionSettings, val models: List<ModelInfo>)
+
 /**
  * Every open [ChatController], by machine and session, plus New session. Owned by the app so an
  * Activity recreated by rotation finds its controller again.
@@ -303,14 +354,38 @@ class ChatSessions(
     private val _creating = MutableStateFlow<NewSessionState>(NewSessionState.Idle)
     val creating: StateFlow<NewSessionState> = _creating.asStateFlow()
 
+    private val _defaults = MutableStateFlow<Map<String, SessionDefaults>>(emptyMap())
+
+    /** By machine, from [loadDefaults]. */
+    val defaults: StateFlow<Map<String, SessionDefaults>> = _defaults.asStateFlow()
+
+    /** `daemon.get_default_settings` and `daemon.list_models`, once per machine. */
+    fun loadDefaults(machineId: String) {
+        if (machineId in _defaults.value) return
+        val connection = connections.value[machineId] ?: return
+        scope.launch {
+            val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return@launch
+            val modelId = settings.modelId ?: return@launch
+            val models = listModels(connection, debug).orEmpty()
+            val start = SessionSettings(
+                modelId = modelId,
+                reasoningEffort = settings.reasoningEffort ?: models.firstOrNull { it.id == modelId }?.defaultReasoningEffort.orEmpty(),
+                interactionMode = settings.interactionMode,
+                autonomyLevel = settings.autonomyLevel,
+                availableAutonomyLevels = settings.availableAutonomyLevels,
+            )
+            _defaults.update { it + (machineId to SessionDefaults(start, models)) }
+        }
+    }
+
     fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
         open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug) }
     }
 
     fun close(machineId: String, sessionId: String) = synchronized(open) { open.remove(machineId to sessionId) }?.close()
 
-    /** `daemon.initialize_session` in [cwd]; the result lands in [creating]. */
-    fun create(machineId: String, cwd: String) {
+    /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
+    fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {
         if (_creating.value == NewSessionState.Creating) return
         val folder = cwd.trim()
         if (folder.isEmpty()) {
@@ -320,7 +395,7 @@ class ChatSessions(
         _creating.value = NewSessionState.Creating
         scope.launch {
             _creating.value = try {
-                NewSessionState.Created(machineId, initialize(machineId, folder))
+                NewSessionState.Created(machineId, initialize(machineId, folder, settings))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -334,13 +409,21 @@ class ChatSessions(
         _creating.value = NewSessionState.Idle
     }
 
-    private suspend fun initialize(machineId: String, cwd: String): String {
+    private suspend fun initialize(machineId: String, cwd: String, settings: SessionSettings?): String {
         val connection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
         val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
         val started = System.nanoTime()
         val result = connection.call(
             DaemonMethods.InitializeSession,
-            InitializeSessionParams(cwd = cwd, token = credential.bearer, sessionId = UUID.randomUUID().toString()),
+            InitializeSessionParams(
+                cwd = cwd,
+                token = credential.bearer,
+                sessionId = UUID.randomUUID().toString(),
+                autonomyLevel = settings?.autonomyLevel,
+                interactionMode = settings?.interactionMode,
+                modelId = settings?.modelId,
+                reasoningEffort = settings?.reasoningEffort?.ifEmpty { null },
+            ),
         )
         debug.record(Category.Sessions, "initialize_session ok", data = buildJsonObject { put("ms", (System.nanoTime() - started) / 1_000_000) })
         return result.sessionId

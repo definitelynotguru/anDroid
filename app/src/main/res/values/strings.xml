@@ -14,21 +14,71 @@
 
     <string name="chat_empty">No messages yet</string>
     <string name="chat_placeholder_new">What would you like to work on?</string>
-    <string name="chat_placeholder">Message Droid</string>
+    <string name="chat_placeholder">Type your message…</string>
+    <string name="chat_placeholder_follow_up">Send follow-up</string>
+    <string name="chat_placeholder_waiting">Waiting for session…</string>
+    <string name="chat_placeholder_select_option">Select an option…</string>
+    <string name="chat_placeholder_questionnaire">Respond to the questionnaire above…</string>
     <string name="chat_send">Send</string>
+    <string name="chat_send_empty">Type a message first</string>
+    <string name="chat_send_pending_permission">Respond to the pending permission request first</string>
     <string name="chat_stop">Stop agent</string>
-    <string name="chat_queued">Queued</string>
+    <plurals name="chat_queued">
+        <item quantity="one">%1$d message queued</item>
+        <item quantity="other">%1$d messages queued</item>
+    </plurals>
+    <string name="chat_status_thinking">Droid is thinking…</string>
+    <string name="chat_status_streaming">Droid is streaming…</string>
+    <string name="chat_status_waiting">Waiting for your input…</string>
+    <string name="chat_status_compacting">Compressing history…</string>
     <string name="chat_model">Model</string>
     <string name="chat_models_empty">No models available</string>
+    <string name="model_search">Search Models</string>
+    <string name="model_no_match">No models match “%1$s”</string>
+    <string name="model_custom">Custom models</string>
+    <string name="model_title">Model: %1$s</string>
+    <string name="provider_anthropic">Anthropic</string>
+    <string name="provider_openai">OpenAI</string>
+    <string name="provider_google">Google</string>
+    <string name="provider_xai">xAI</string>
+    <string name="provider_factory">Droid Core</string>
+    <string name="provider_other">Other</string>
+    <string name="reasoning_level">Reasoning Level: %1$s</string>
+    <string name="effort_none">None</string>
+    <string name="effort_off">Off</string>
+    <string name="effort_dynamic">Dynamic</string>
+    <string name="effort_minimal">Minimal</string>
+    <string name="effort_low">Low</string>
+    <string name="effort_medium">Medium</string>
+    <string name="effort_high">High</string>
+    <string name="effort_xhigh">Extra High</string>
+    <string name="effort_max">Max</string>
     <string name="chat_autonomy">Autonomy</string>
     <string name="autonomy_off">Off</string>
     <string name="autonomy_low">Low</string>
     <string name="autonomy_medium">Medium</string>
     <string name="autonomy_high">High</string>
-    <string name="autonomy_off_body">Require approval for all actions</string>
-    <string name="autonomy_low_body">Allow file edits and read-only commands</string>
+    <string name="autonomy_off_body">All actions require approval</string>
+    <string name="autonomy_low_body">Edits and read-only commands</string>
     <string name="autonomy_medium_body">Allow reversible commands</string>
     <string name="autonomy_high_body">Allow all commands</string>
+    <string name="autonomy_tooltip">Autonomy: %1$s (%2$s)</string>
+    <string name="mode_title">Mode</string>
+    <string name="mode_normal">Normal Mode</string>
+    <string name="mode_normal_body">The default way of working with Droid.</string>
+    <string name="mode_spec">Spec Mode</string>
+    <string name="mode_spec_body">Research and create a plan before making changes.</string>
+    <string name="skills">Skills</string>
+    <string name="skills_count">Skills (%1$d)</string>
+    <string name="skills_body">Browse and explore available skills</string>
+    <string name="skills_model_only">Model only</string>
+    <string name="mcp">MCP</string>
+    <string name="mcp_count">MCP (%1$d)</string>
+    <string name="mcp_connected">Connected</string>
+    <string name="mcp_connecting">Connecting</string>
+    <string name="mcp_failed">Failed</string>
+    <string name="mcp_disabled">Disabled</string>
+    <string name="voice_start">Start voice dictation</string>
     <string name="chat_state_thinking">Thinking</string>
     <string name="chat_state_streaming">Responding</string>
     <string name="chat_state_executing">Running a tool</string>
@@ -216,4 +266,190 @@
     <string name="diff_renamed_only">Renamed without content changes.</string>
     <string name="diff_no_content">No content changes.</string>
     <string name="diff_loading">Loading…</string>
+    <!-- Desktop's rotating status phrases, in its order. -->
+    <string-array name="status_ponders">
+        <item>Following a thread here…</item>
+        <item>There\'s something interesting about this…</item>
+        <item>Let me trace this through…</item>
+        <item>Something caught my attention…</item>
+        <item>Let me look a bit closer…</item>
+        <item>I wonder if this connects…</item>
+        <item>This reminds me of something…</item>
+        <item>Let me pull on this thread…</item>
+        <item>Something here is worth exploring…</item>
+        <item>Let me dig into this a bit…</item>
+        <item>Curious about this part…</item>
+        <item>I want to understand this better…</item>
+        <item>There\'s more here than I expected…</item>
+        <item>Following my intuition here…</item>
+        <item>Something\'s taking shape…</item>
+        <item>The pieces are starting to fit…</item>
+        <item>This is beginning to click…</item>
+        <item>A picture is forming…</item>
+        <item>Things are coming into focus…</item>
+        <item>The fog is starting to lift…</item>
+        <item>I can see the outline now…</item>
+        <item>It\'s starting to make sense…</item>
+        <item>Connections are forming…</item>
+        <item>A path is appearing…</item>
+        <item>I think I\'m onto something…</item>
+        <item>Something\'s crystallizing here…</item>
+        <item>The shape is revealing itself…</item>
+        <item>Pieces falling into place…</item>
+        <item>Let me think through this…</item>
+        <item>Considering a few angles here…</item>
+        <item>Turning this over in my mind…</item>
+        <item>Weighing the options…</item>
+        <item>Let me sit with this a moment…</item>
+        <item>Thinking through the implications…</item>
+        <item>Let me reason through this…</item>
+        <item>Taking a moment to consider…</item>
+        <item>Giving this some thought…</item>
+        <item>Let me work through this…</item>
+        <item>Thinking about the best approach…</item>
+        <item>Considering how to tackle this…</item>
+        <item>Mulling this over…</item>
+        <item>Tracing the logic here…</item>
+        <item>Exploring the possibilities…</item>
+        <item>Mapping out the terrain…</item>
+        <item>Navigating through this…</item>
+        <item>Scanning the landscape…</item>
+        <item>Probing a bit deeper…</item>
+        <item>Working through the layers…</item>
+        <item>Diving into the details…</item>
+        <item>Making my way through this…</item>
+        <item>Feeling out the edges…</item>
+        <item>Charting a course here…</item>
+        <item>I think I see a pattern…</item>
+        <item>Something looks familiar here…</item>
+        <item>I\'ve seen something like this…</item>
+        <item>There\'s a rhythm to this…</item>
+        <item>The structure is showing itself…</item>
+        <item>I\'m spotting connections…</item>
+        <item>There\'s a theme emerging…</item>
+        <item>Noticing the underlying shape…</item>
+        <item>Finding the hidden order…</item>
+        <item>What\'s the best angle here…</item>
+        <item>There might be a simpler way…</item>
+        <item>What am I missing…</item>
+        <item>Let me try another approach…</item>
+        <item>What\'s the heart of this…</item>
+        <item>Let me break this down…</item>
+        <item>Finding the key insight…</item>
+        <item>Zeroing in on the core…</item>
+        <item>Getting to the essence…</item>
+        <item>What if I approach it this way…</item>
+        <item>Or maybe it\'s simpler than that…</item>
+        <item>Hmm, that\'s interesting…</item>
+        <item>Wait, what about this…</item>
+        <item>Let me reconsider…</item>
+        <item>Although, there\'s also…</item>
+        <item>Could it be that…</item>
+        <item>What if instead…</item>
+        <item>Then again…</item>
+        <item>Something\'s percolating…</item>
+        <item>The gears are turning…</item>
+        <item>Mental wheels spinning…</item>
+        <item>Something\'s brewing here…</item>
+        <item>Thoughts simmering…</item>
+        <item>Ideas taking form…</item>
+        <item>Reticulating the splines…</item>
+        <item>Threads beginning to converge…</item>
+        <item>The mist is clearing…</item>
+        <item>Form emerging from the noise…</item>
+        <item>Signal getting stronger…</item>
+        <item>Edges becoming clearer…</item>
+        <item>Layers slowly unfolding…</item>
+    </string-array>
+    <string-array name="status_responds">
+        <item>Gathering my thoughts…</item>
+        <item>Finding the right words…</item>
+        <item>Let me walk you through this…</item>
+        <item>Here\'s what I\'m thinking…</item>
+        <item>Putting this together…</item>
+        <item>Articulating the approach…</item>
+        <item>Let me explain my thinking…</item>
+        <item>Forming the response…</item>
+        <item>Translating thoughts to words…</item>
+        <item>Shaping the explanation…</item>
+    </string-array>
+    <string-array name="status_waits">
+        <item>Waiting on your thoughts…</item>
+        <item>Standing by for your input…</item>
+        <item>Ready when you are…</item>
+        <item>Take your time…</item>
+        <item>No rush, I\'ll be here…</item>
+        <item>Whenever you\'re ready…</item>
+        <item>Paused and listening…</item>
+        <item>Patient as always…</item>
+        <item>In no hurry…</item>
+        <item>Standing by…</item>
+        <item>Holding steady…</item>
+        <item>Here whenever…</item>
+        <item>At your pace…</item>
+        <item>Waiting patiently…</item>
+        <item>Taking a breather…</item>
+        <item>On pause for now…</item>
+        <item>Curious what you\'ll decide…</item>
+        <item>Wondering which way you\'ll go…</item>
+        <item>Interested to see your choice…</item>
+        <item>Awaiting your direction…</item>
+        <item>Eager to hear your take…</item>
+        <item>Curious about your thinking…</item>
+        <item>Interested in your perspective…</item>
+        <item>Wondering what you\'re thinking…</item>
+        <item>Intrigued to see your call…</item>
+        <item>Looking forward to your input…</item>
+        <item>Anticipating your decision…</item>
+        <item>Curious which path you\'ll take…</item>
+        <item>This one\'s your call…</item>
+        <item>Over to you on this…</item>
+        <item>Your move…</item>
+        <item>Ball\'s in your court…</item>
+        <item>Need your input here…</item>
+        <item>Your decision to make…</item>
+        <item>Deferring to your judgment…</item>
+        <item>This requires your touch…</item>
+        <item>You\'re the expert here…</item>
+        <item>Trusting your instincts…</item>
+        <item>Leaving this in your hands…</item>
+        <item>Your expertise needed…</item>
+        <item>Could use your guidance…</item>
+        <item>Handing the reins to you…</item>
+        <item>This one\'s all yours…</item>
+        <item>Happy to wait…</item>
+        <item>Here if you need more context…</item>
+        <item>Let me know if I can clarify…</item>
+        <item>Just say the word…</item>
+        <item>Happy to elaborate if needed…</item>
+        <item>Ask me anything…</item>
+        <item>Here to help if you\'re stuck…</item>
+        <item>Feel free to think it over…</item>
+        <item>No pressure at all…</item>
+        <item>Take all the time you need…</item>
+        <item>I can explain more if helpful…</item>
+        <item>Here for questions…</item>
+        <item>Listening…</item>
+        <item>All ears…</item>
+        <item>Attentively waiting…</item>
+        <item>Focused on you…</item>
+        <item>Tuned in…</item>
+        <item>Fully present…</item>
+        <item>Giving you space to think…</item>
+        <item>Quietly standing by…</item>
+        <item>Twiddling my virtual thumbs…</item>
+        <item>Patiently humming to myself…</item>
+        <item>Enjoying the pause…</item>
+        <item>A moment of zen…</item>
+        <item>Brief intermission…</item>
+        <item>Comfortable silence…</item>
+        <item>The ball is airborne…</item>
+        <item>Awaiting transmission…</item>
+        <item>Respecting your process…</item>
+        <item>Your thought process at work…</item>
+        <item>Giving you room to decide…</item>
+        <item>Space for consideration…</item>
+        <item>Room to deliberate…</item>
+        <item>Time to weigh options…</item>
+    </string-array>
 </resources>

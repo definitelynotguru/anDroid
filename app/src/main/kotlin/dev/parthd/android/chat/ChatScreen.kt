@@ -72,15 +72,14 @@ import kotlinx.coroutines.delay
 /** The chat column caps at desktop's width. */
 private val ColumnWidth = 768.dp
 
-private enum class Picker { Model, Autonomy }
-
 @Composable
 fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () -> Unit) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
     val status by controller.status.collectAsStateWithLifecycle()
     val models by controller.models.collectAsStateWithLifecycle()
-    var picker by rememberSaveable { mutableStateOf<Picker?>(null) }
+    val skills by controller.skills.collectAsStateWithLifecycle()
+    var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     val draft = rememberTextFieldState()
 
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
@@ -142,50 +141,59 @@ fun ChatScreen(controller: ChatController, fallbackTitle: String?, onBack: () ->
                     }
                 }
                 if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
+                val ready = status == ChatStatus.Ready
+                val pendingPermission = state.pendingPermissions.isNotEmpty()
+                val pendingQuestion = state.pendingQuestions.isNotEmpty()
                 Composer(
                     draft = draft,
-                    ready = status == ChatStatus.Ready,
+                    prompt = composerPrompt(ready, state.items.isEmpty(), state.working, pendingPermission, pendingQuestion),
+                    status = statusMode(state.workingState, pendingPermission || pendingQuestion),
+                    queued = state.queued.size,
                     working = state.working,
-                    placeholder = stringResource(if (state.items.isEmpty()) R.string.chat_placeholder_new else R.string.chat_placeholder),
+                    block = sendBlock(ready, draft.text.isNotBlank(), pendingPermission, pendingQuestion),
                     onSend = { if (controller.send(draft.text.toString())) draft.clearText() },
                     onStop = controller::stop,
+                    controls = {
+                        state.settings?.let { settings ->
+                            SettingsChips(
+                                settings,
+                                models,
+                                onOpen = { picker = it },
+                                onCycleEffort = controller::cycleReasoningEffort,
+                                onCycleAutonomy = controller::cycleAutonomy,
+                            )
+                        }
+                        state.mcpServers?.let { servers -> McpChip(servers) { picker = ComposerPicker.Mcp } }
+                        skills?.takeIf { it.isNotEmpty() }?.let { SkillsChip(it) { picker = ComposerPicker.Skills } }
+                    },
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val settings = state.settings
-                    if (settings != null) {
-                        val model = models.firstOrNull { it.id == settings.modelId }
-                        Chip(model?.shortDisplayName ?: model?.displayName ?: settings.modelId) { picker = Picker.Model }
-                        settings.autonomyLevel?.let { level -> Chip(autonomyLabel(level)) { picker = Picker.Autonomy } }
-                    }
-                }
+                Spacer(Modifier.height(4.dp))
             }
         }
-        val settings = state.settings
-        ChoiceSheet(
-            visible = picker != null && settings != null,
-            title = stringResource(if (picker == Picker.Autonomy) R.string.chat_autonomy else R.string.chat_model),
-            options = when (picker) {
-                Picker.Model -> models.map { Choice(it.id, it.displayName, null) }
-                Picker.Autonomy -> settings?.availableAutonomyLevels.orEmpty().ifEmpty { AUTONOMY_LEVELS }
-                    .map { Choice(it, autonomyLabel(it), autonomyDescription(it)) }
-                null -> emptyList()
-            },
-            selected = if (picker == Picker.Autonomy) settings?.autonomyLevel else settings?.modelId,
-            empty = stringResource(R.string.chat_models_empty),
-            onPick = { id ->
-                when (picker) {
-                    Picker.Model -> models.firstOrNull { it.id == id }?.let(controller::setModel)
-                    Picker.Autonomy -> controller.setAutonomy(id)
-                    null -> {}
-                }
-                picker = null
-            },
-            onDismiss = { picker = null },
-        )
+        val shown = picker
+        BottomSheet(shown != null && state.settings != null, onDismiss = { picker = null }) {
+            if (shown != null) {
+                PickerContent(
+                    picker = shown,
+                    settings = state.settings,
+                    models = models,
+                    skills = skills.orEmpty(),
+                    mcpServers = state.mcpServers.orEmpty(),
+                    onModel = {
+                        controller.setModel(it)
+                        picker = null
+                    },
+                    onAutonomy = {
+                        controller.setAutonomy(it)
+                        picker = null
+                    },
+                    onMode = {
+                        controller.setInteractionMode(it)
+                        picker = null
+                    },
+                )
+            }
+        }
         GitActionSheet(
             visible = gitMenu && tab == ChatTab.Changes,
             state = changes,
@@ -237,8 +245,6 @@ internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) 
 
 private const val SLOW_LOAD_MILLIS = 8_000L
 
-private val AUTONOMY_LEVELS = listOf("off", "low", "medium", "high")
-
 /** True when nothing on screen shows the turn is alive, so a working row is needed. */
 private fun TranscriptItem?.isQuiet(): Boolean = when (this) {
     is TranscriptItem.AssistantText -> !streaming
@@ -246,24 +252,6 @@ private fun TranscriptItem?.isQuiet(): Boolean = when (this) {
     is TranscriptItem.ToolRun -> status != ToolStatus.Running && status != ToolStatus.Pending
     is TranscriptItem.ExploredGroup -> !running
     else -> true
-}
-
-@Composable
-private fun autonomyLabel(level: String) = when (level) {
-    "off" -> stringResource(R.string.autonomy_off)
-    "low" -> stringResource(R.string.autonomy_low)
-    "medium" -> stringResource(R.string.autonomy_medium)
-    "high" -> stringResource(R.string.autonomy_high)
-    else -> level
-}
-
-@Composable
-private fun autonomyDescription(level: String) = when (level) {
-    "off" -> stringResource(R.string.autonomy_off_body)
-    "low" -> stringResource(R.string.autonomy_low_body)
-    "medium" -> stringResource(R.string.autonomy_medium_body)
-    "high" -> stringResource(R.string.autonomy_high_body)
-    else -> null
 }
 
 @Composable
@@ -408,7 +396,6 @@ private fun QueuedStrip(queued: List<QueuedMessage>) {
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        SectionLabel(stringResource(R.string.chat_queued))
         queued.forEach {
             BasicText(
                 it.text,
@@ -416,135 +403,6 @@ private fun QueuedStrip(queued: List<QueuedMessage>) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-    }
-}
-
-@Composable
-private fun Composer(draft: TextFieldState, ready: Boolean, working: Boolean, placeholder: String, onSend: () -> Unit, onStop: () -> Unit) {
-    val colors = FactoryTheme.colors
-    val shape = FactoryTheme.shapes.surface
-    val hasText = draft.text.isNotBlank()
-    val canSend = ready && hasText
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surface, shape)
-            .border(1.dp, colors.borderInner, shape)
-            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        val style = FactoryTheme.type.body.copy(color = colors.textPrimary)
-        BasicTextField(
-            state = draft,
-            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-            textStyle = style,
-            lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-            cursorBrush = SolidColor(colors.accentFill),
-            decorator = { inner ->
-                Box {
-                    if (draft.text.isEmpty()) BasicText(placeholder, style = style.copy(color = colors.textTertiary))
-                    inner()
-                }
-            },
-        )
-        if (working) {
-            val stop = stringResource(R.string.chat_stop)
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics { contentDescription = stop }
-                    .clickable(role = Role.Button, onClick = onStop),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(Modifier.size(32.dp).background(colors.borderStrong, FactoryTheme.shapes.control), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(10.dp).background(colors.textPrimary, RoundedCornerShape(1.dp)))
-                }
-            }
-        }
-        if (!working || hasText) {
-            val send = stringResource(R.string.chat_send)
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics { contentDescription = send }
-                    .clickable(enabled = canSend, role = Role.Button, onClick = onSend),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
-                    Modifier.size(32.dp).alpha(if (canSend) 1f else 0.4f).background(colors.accentFill, FactoryTheme.shapes.control),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.ic_chevron_up),
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        colorFilter = ColorFilter.tint(colors.onAccent),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Chip(text: String, onClick: () -> Unit) {
-    val colors = FactoryTheme.colors
-    Box(Modifier.heightIn(min = 40.dp).clickable(role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        BasicText(
-            text = text,
-            modifier = Modifier
-                .border(1.dp, colors.borderInner, FactoryTheme.shapes.control)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-            maxLines = 1,
-        )
-    }
-}
-
-private data class Choice(val id: String, val label: String, val description: String?)
-
-@Composable
-private fun ChoiceSheet(
-    visible: Boolean,
-    title: String,
-    options: List<Choice>,
-    selected: String?,
-    empty: String,
-    onPick: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = FactoryTheme.colors
-    BottomSheet(visible, onDismiss) {
-        Column(Modifier.padding(vertical = 12.dp)) {
-            SectionLabel(title, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-            if (options.isEmpty()) {
-                BasicText(empty, Modifier.padding(16.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
-            }
-            options.forEach { option ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button) { onPick(option.id) }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        BasicText(option.label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
-                        option.description?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary)) }
-                    }
-                    if (option.id == selected) {
-                        Spacer(Modifier.width(8.dp))
-                        Image(
-                            painter = painterResource(R.drawable.ic_check),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            colorFilter = ColorFilter.tint(colors.accentFill),
-                        )
-                    }
-                }
-            }
         }
     }
 }

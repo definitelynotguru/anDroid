@@ -1,0 +1,130 @@
+package dev.parthd.android.chat
+
+import dev.parthd.protocol.ModelInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.random.Random
+
+class ComposerModelTest {
+    private val anthropic = listOf("low", "medium", "high", "xhigh", "max")
+    private val openAi = listOf("off", "low", "medium", "high")
+    private val optional = listOf("none", "low", "high")
+
+    @Test
+    fun theMeterCyclesThroughTheModelsEffortsAndWraps() {
+        assertEquals("medium", nextEffort("low", anthropic))
+        assertEquals("low", nextEffort("max", anthropic))
+        assertEquals("low", nextEffort("unknown", anthropic))
+        assertEquals(listOf("none", "low", "high"), effortCycle(optional))
+        assertEquals("none", nextEffort("high", optional))
+        assertNull(nextEffort("none", listOf("none")))
+        assertNull(nextEffort("high", emptyList()))
+    }
+
+    @Test
+    fun theMeterMapsEffortsToDesktopsBars() {
+        assertEquals(Meter(3, 5), reasoningMeter("high", anthropic))
+        assertEquals(Meter(1, 5), reasoningMeter("low", anthropic))
+        // A leading off is zero bars, so it takes no bar of its own.
+        assertEquals(Meter(0, 3), reasoningMeter("off", openAi))
+        assertEquals(Meter(3, 3), reasoningMeter("high", openAi))
+        // None is not a bar either, but it does not hide a bar the way off does.
+        assertEquals(Meter(0, 2), reasoningMeter("none", optional))
+        assertEquals(Meter(2, 2), reasoningMeter("high", optional))
+        assertEquals(Meter(0, 1), reasoningMeter("none", listOf("none")))
+        assertEquals(Meter(0, 1), reasoningMeter("off", listOf("off")))
+        assertNull(reasoningMeter("high", emptyList()))
+        assertEquals("none", shownEffort("high", listOf("none")))
+        assertEquals("high", shownEffort("high", anthropic))
+    }
+
+    @Test
+    fun autonomyCyclesTheAvailableLevelsAndShowsZeroToThreeBars() {
+        assertEquals("medium", nextAutonomy("low", emptyList()))
+        assertEquals("off", nextAutonomy("high", emptyList()))
+        assertEquals("high", nextAutonomy("medium", listOf("medium", "high")))
+        assertEquals("medium", nextAutonomy("high", listOf("medium", "high")))
+        assertEquals("medium", nextAutonomy(null, listOf("medium", "high")))
+        assertEquals(listOf(0, 1, 2, 3), AUTONOMY_LEVELS.map(::autonomyBars))
+    }
+
+    private fun model(id: String, provider: String?, kind: String? = null, custom: Boolean = false, short: String? = null) =
+        ModelInfo(id, id.uppercase(), shortDisplayName = short, modelProvider = provider, kind = kind, isCustom = custom)
+
+    @Test
+    fun modelsGroupAsOnDesktop() {
+        val models = listOf(
+            model("claude-sonnet-5", "anthropic"),
+            model("gpt-6.1-sol", "openai"),
+            model("droid-auto", "factory", kind = "router"),
+            model("grok-5", "xai"),
+            model("glm-5.3", "factory"),
+            model("my-llama", "generic-chat-completion-api", custom = true),
+            model("mystery", null),
+            model("claude-opus-5-5", "anthropic"),
+        )
+        val groups = groupModels(models)
+        assertEquals(listOf("droid-auto", "claude-opus-5-5", "gpt-6.1-sol", "glm-5.3"), groups.top.map { it.id })
+        assertEquals(
+            listOf(ProviderGroup.Anthropic to listOf("claude-sonnet-5"), ProviderGroup.XAI to listOf("grok-5"), ProviderGroup.Other to listOf("mystery")),
+            groups.providers.map { (group, inGroup) -> group to inGroup.map { it.id } },
+        )
+        assertEquals(listOf("my-llama"), groups.custom.map { it.id })
+        assertEquals(models.size, groups.all.size)
+    }
+
+    @Test
+    fun searchMatchesEveryWordAgainstNamesAndIdIgnoringPunctuation() {
+        val opus = model("claude-opus-5-5", "anthropic", short = "Opus 5.5")
+        assertTrue(matchesModel("", opus))
+        assertTrue(matchesModel("opus 55", opus))
+        assertTrue(matchesModel("  CLAUDE   5.5 ", opus))
+        assertTrue(matchesModel("claude-opus", opus))
+        assertFalse(matchesModel("opus sonnet", opus))
+    }
+
+    @Test
+    fun theStatusLineFollowsTheWorkingState() {
+        assertEquals(StatusMode.Idle, statusMode(SessionState.IDLE, waitingOnUser = false))
+        assertEquals(StatusMode.Pondering, statusMode("thinking", false))
+        assertEquals(StatusMode.Pondering, statusMode("executing_tool", false))
+        assertEquals(StatusMode.Responding, statusMode("streaming_assistant_message", false))
+        assertEquals(StatusMode.Compacting, statusMode("compacting_conversation", false))
+        assertEquals(StatusMode.Waiting, statusMode("waiting_for_tool_confirmation", false))
+        assertEquals(StatusMode.Waiting, statusMode("thinking", waitingOnUser = true))
+    }
+
+    @Test
+    fun thePhraseRotationNeverRepeatsThePhraseOnScreen() {
+        val random = Random(7)
+        var current = 0
+        repeat(200) {
+            val next = nextPhrase(3, current, random)
+            assertTrue(next != current && next in 0..2)
+            current = next
+        }
+        assertEquals(0, nextPhrase(1, 0, random))
+    }
+
+    @Test
+    fun thePlaceholderFollowsWhatTheSessionNeeds() {
+        assertEquals(ComposerPrompt.WaitingForSession, composerPrompt(ready = false, empty = true, working = false, pendingPermission = true, pendingQuestion = false))
+        assertEquals(ComposerPrompt.SelectOption, composerPrompt(ready = true, empty = false, working = true, pendingPermission = true, pendingQuestion = true))
+        assertEquals(ComposerPrompt.Questionnaire, composerPrompt(ready = true, empty = false, working = true, pendingPermission = false, pendingQuestion = true))
+        assertEquals(ComposerPrompt.FollowUp, composerPrompt(ready = true, empty = false, working = true, pendingPermission = false, pendingQuestion = false))
+        assertEquals(ComposerPrompt.NewSession, composerPrompt(ready = true, empty = true, working = false, pendingPermission = false, pendingQuestion = false))
+        assertEquals(ComposerPrompt.Message, composerPrompt(ready = true, empty = false, working = false, pendingPermission = false, pendingQuestion = false))
+    }
+
+    @Test
+    fun sendSaysWhyItCannotSend() {
+        assertEquals(SendBlock.NotReady, sendBlock(ready = false, hasText = true, pendingPermission = false, pendingQuestion = false))
+        assertEquals(SendBlock.PendingPermission, sendBlock(ready = true, hasText = true, pendingPermission = true, pendingQuestion = false))
+        assertEquals(SendBlock.PendingQuestion, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = true))
+        assertEquals(SendBlock.Empty, sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false))
+        assertNull(sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false))
+    }
+}

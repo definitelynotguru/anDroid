@@ -46,7 +46,7 @@ class ChatControllerTest {
         assertEquals(listOf(TranscriptItem.UserMessage("u1", "Hi")), loaded.items)
         assertEquals("Fix the build", loaded.title)
         assertEquals("synthetic-key", first.calls.first { it.first == "daemon.load_session" }.second.getValue("token").jsonPrimitive.content)
-        assertEquals(listOf("m1"), chat.models.await { it.isNotEmpty() }.map { it.id })
+        assertEquals(listOf("m1", "m3"), chat.models.await { it.isNotEmpty() }.map { it.id })
 
         first.notify("""{"type":"droid_working_state_changed","newState":"streaming_assistant_message"}""")
         first.notify("""{"type":"assistant_text_delta","messageId":"a1","blockIndex":0,"textDelta":"Hel"}""")
@@ -344,6 +344,92 @@ class ChatControllerTest {
         val changes = chat.changes.state.await { it.unavailable }
         assertEquals("not_git_repository", changes.unavailableReason)
         assertFalse(chat.runGitAction(GitAction.Commit))
+        chat.close()
+    }
+
+    private suspend fun ScriptedDaemon.settingsCalls(count: Int) = withTimeout(5_000) {
+        while (calls.count { it.first == "daemon.update_session_settings" } < count) delay(10)
+        calls.filter { it.first == "daemon.update_session_settings" }.map { it.second }
+    }
+
+    private suspend fun readyWithModels(daemon: ScriptedDaemon): ChatController {
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.state.await { it.settings != null }
+        chat.models.await { it.isNotEmpty() }
+        return chat
+    }
+
+    @Test
+    fun tappingTheMeterCyclesTheModelsEffortsAndShowsEachAtOnce() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyWithModels(daemon)
+
+        chat.cycleReasoningEffort()
+        assertEquals("low", chat.state.value.settings?.reasoningEffort)
+        chat.cycleReasoningEffort()
+        val sent = daemon.settingsCalls(2)
+        assertEquals(listOf("low", "medium"), sent.map { it.getValue("reasoningEffort").jsonPrimitive.content })
+        assertEquals(setOf("sessionId", "reasoningEffort"), sent.first().keys)
+        chat.close()
+    }
+
+    @Test
+    fun tappingTheAutonomyBarsStepsThroughTheLevels() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyWithModels(daemon)
+
+        chat.cycleAutonomy()
+        chat.cycleAutonomy()
+        val sent = daemon.settingsCalls(2)
+        assertEquals(listOf("medium", "high"), sent.map { it.getValue("autonomyLevel").jsonPrimitive.content })
+        chat.close()
+    }
+
+    @Test
+    fun specModeSendsTheInteractionModeAndARefusalRestoresIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyWithModels(daemon)
+
+        chat.setInteractionMode(MODE_SPEC)
+        val sent = daemon.settingsCalls(1).single()
+        assertEquals("spec", sent.getValue("interactionMode").jsonPrimitive.content)
+        assertEquals(setOf("sessionId", "interactionMode"), sent.keys)
+        chat.state.await { it.settings?.interactionMode == MODE_SPEC }
+
+        daemon.failing = setOf("daemon.update_session_settings")
+        chat.setInteractionMode(MODE_NORMAL)
+        chat.state.await { state -> state.settings?.interactionMode == MODE_SPEC && state.items.any { it is TranscriptItem.Error } }
+        chat.close()
+    }
+
+    @Test
+    fun aModelWithoutTheCurrentEffortTakesItsDefault() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyWithModels(daemon)
+
+        chat.setModel(chat.models.value.single { it.id == "m3" })
+        val sent = daemon.settingsCalls(1).single()
+        assertEquals("m3", sent.getValue("modelId").jsonPrimitive.content)
+        assertEquals("none", sent.getValue("reasoningEffort").jsonPrimitive.content)
+        chat.close()
+    }
+
+    @Test
+    fun mcpStatusShowsAndSurvivesAReload() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.state.await { it.settings != null }
+
+        daemon.notify("""{"type":"mcp_status_changed","servers":[{"name":"linear","status":"connected"},{"name":"db","status":"failed"}]}""")
+        val servers = chat.state.await { it.mcpServers != null }.mcpServers.orEmpty()
+        assertEquals(listOf("linear", "db"), servers.map { it.name })
+
+        val second = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to connect(second))
+        withTimeout(5_000) { while (second.calls.none { it.first == "daemon.load_session" }) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
+        assertEquals(servers, chat.state.value.mcpServers)
         chat.close()
     }
 }

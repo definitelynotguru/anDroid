@@ -9,6 +9,13 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
+    <!-- The composer's mic hands dictation to the system recognizer, which API 30+ hides without this. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <!-- Cleartext is on because Direct mode dials user-entered ws:// daemon addresses. -->
     <application
         android:name=".AnDroidApp"

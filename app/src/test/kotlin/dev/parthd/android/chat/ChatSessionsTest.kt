@@ -84,4 +84,26 @@ class ChatSessionsTest {
         sessions.creating.await { it is NewSessionState.Created }
         assertEquals(2, daemon.initializeCalls().size)
     }
+
+    @Test
+    fun defaultsLoadOnceAndThePickedSettingsGoToInitializeSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.loadDefaults("box")
+        val defaults = sessions.defaults.await { "box" in it }.getValue("box")
+        assertEquals("m1", defaults.settings.modelId)
+        assertEquals(listOf("m1", "m3"), defaults.models.map { it.id })
+        sessions.loadDefaults("box")
+        delay(200)
+        assertEquals(1, daemon.calls.count { it.first == "daemon.get_default_settings" })
+
+        sessions.create("box", "/a", defaults.settings.copy(modelId = "m3", reasoningEffort = "low", interactionMode = MODE_SPEC, autonomyLevel = "off"))
+        sessions.creating.await { it is NewSessionState.Created }
+        val params = daemon.initializeCalls().single()
+        assertEquals(
+            mapOf("modelId" to "m3", "reasoningEffort" to "low", "interactionMode" to "spec", "autonomyLevel" to "off"),
+            listOf("modelId", "reasoningEffort", "interactionMode", "autonomyLevel").associateWith { params.getValue(it).jsonPrimitive.content },
+        )
+    }
 }

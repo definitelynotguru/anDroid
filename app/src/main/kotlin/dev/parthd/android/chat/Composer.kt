@@ -1,0 +1,673 @@
+package dev.parthd.android.chat
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.parthd.android.R
+import dev.parthd.android.ui.components.FactoryTextField
+import dev.parthd.android.ui.components.SectionLabel
+import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionEvent
+import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.SkillInfo
+import kotlinx.coroutines.delay
+import kotlin.random.Random
+
+/** Desktop rotates the status phrase every 10 s with a 400 ms fade. */
+private const val PHRASE_MILLIS = 10_000L
+private const val PHRASE_FADE_MILLIS = 400
+
+private val StopFill = Color(0xFF342F2D)
+private val StopPressed = Color(0xFF403A37)
+
+enum class ComposerPicker { Model, Autonomy, Mode, Skills, Mcp }
+
+/**
+ * Desktop's composer: bordered segments for the status line, the input, and the controls, joined
+ * without double borders. [controls] fill the scrolling part of the controls row.
+ */
+@Composable
+internal fun Composer(
+    draft: TextFieldState,
+    prompt: ComposerPrompt,
+    status: StatusMode,
+    queued: Int,
+    working: Boolean,
+    block: SendBlock?,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    controls: @Composable RowScope.() -> Unit,
+    rotatePhrases: Boolean = true,
+) {
+    val colors = FactoryTheme.colors
+    val shape = FactoryTheme.shapes.surface
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.surface)
+            .border(1.dp, colors.borderInner, shape),
+    ) {
+        if (status != StatusMode.Idle || queued > 0) {
+            StatusLine(status, queued, rotatePhrases)
+            SegmentDivider()
+        }
+        InputSegment(draft, placeholder(prompt))
+        SegmentDivider()
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                content = controls,
+            )
+            VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
+            if (working) StopButton(onStop)
+            if (!working || draft.text.isNotBlank()) SendButton(block, onSend)
+        }
+    }
+}
+
+@Composable
+private fun SegmentDivider() = Box(Modifier.fillMaxWidth().height(1.dp).background(FactoryTheme.colors.borderInner))
+
+@Composable
+private fun placeholder(prompt: ComposerPrompt) = stringResource(
+    when (prompt) {
+        ComposerPrompt.NewSession -> R.string.chat_placeholder_new
+        ComposerPrompt.Message -> R.string.chat_placeholder
+        ComposerPrompt.FollowUp -> R.string.chat_placeholder_follow_up
+        ComposerPrompt.WaitingForSession -> R.string.chat_placeholder_waiting
+        ComposerPrompt.SelectOption -> R.string.chat_placeholder_select_option
+        ComposerPrompt.Questionnaire -> R.string.chat_placeholder_questionnaire
+    },
+)
+
+/** Grows with the text up to desktop's 250, then scrolls inside. */
+@Composable
+private fun InputSegment(draft: TextFieldState, placeholder: String) {
+    val colors = FactoryTheme.colors
+    val style = FactoryTheme.type.body.copy(color = colors.textPrimary)
+    BasicTextField(
+        state = draft,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 43.dp, max = 250.dp),
+        textStyle = style,
+        lineLimits = TextFieldLineLimits.MultiLine(),
+        cursorBrush = SolidColor(colors.accentFill),
+        decorator = { inner ->
+            Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                if (draft.text.isEmpty()) BasicText(placeholder, style = style.copy(color = colors.textTertiary), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                inner()
+            }
+        },
+    )
+}
+
+/** The static phrase first, then desktop's whimsical ones for the same mode. */
+@Composable
+private fun StatusLine(mode: StatusMode, queued: Int, rotate: Boolean) {
+    val colors = FactoryTheme.colors
+    val caption = FactoryTheme.type.caption.copy(color = colors.textTertiary)
+    val first = when (mode) {
+        StatusMode.Pondering -> stringResource(R.string.chat_status_thinking)
+        StatusMode.Responding -> stringResource(R.string.chat_status_streaming)
+        StatusMode.Waiting -> stringResource(R.string.chat_status_waiting)
+        StatusMode.Compacting -> stringResource(R.string.chat_status_compacting)
+        StatusMode.Idle -> null
+    }
+    val phrases = when (mode) {
+        StatusMode.Pondering -> stringArrayResource(R.array.status_ponders)
+        StatusMode.Responding -> stringArrayResource(R.array.status_responds)
+        StatusMode.Waiting -> stringArrayResource(R.array.status_waits)
+        else -> emptyArray()
+    }
+    var index by remember(mode) { mutableIntStateOf(-1) }
+    LaunchedEffect(mode, rotate) {
+        if (!rotate || phrases.isEmpty()) return@LaunchedEffect
+        while (true) {
+            delay(PHRASE_MILLIS)
+            index = nextPhrase(phrases.size, index, Random)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (first != null) {
+            Spinner()
+            Crossfade(phrases.getOrNull(index) ?: first, Modifier.weight(1f), animationSpec = tween(PHRASE_FADE_MILLIS), label = "status phrase") {
+                BasicText(it, style = caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (queued > 0) BasicText(pluralStringResource(R.plurals.chat_queued, queued, queued), style = caption, maxLines = 1)
+    }
+}
+
+/** 24dp accent square with chevron-up; dimmed to half with the reason read out when it cannot send. */
+@Composable
+private fun SendButton(block: SendBlock?, onSend: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val label = stringResource(R.string.chat_send)
+    val reason = when (block) {
+        SendBlock.NotReady -> stringResource(R.string.chat_placeholder_waiting)
+        SendBlock.PendingPermission -> stringResource(R.string.chat_send_pending_permission)
+        SendBlock.PendingQuestion -> stringResource(R.string.chat_placeholder_questionnaire)
+        SendBlock.Empty -> stringResource(R.string.chat_send_empty)
+        null -> null
+    }
+    Box(
+        Modifier
+            .size(40.dp)
+            .clickable(enabled = block == null, role = Role.Button, onClickLabel = label, onClick = onSend)
+            .semantics {
+                contentDescription = label
+                if (reason != null) stateDescription = reason
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.size(24.dp).alpha(if (block == null) 1f else 0.5f).background(colors.accentFill, FactoryTheme.shapes.surface),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(painterResource(R.drawable.ic_chevron_up), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.onAccent))
+        }
+    }
+}
+
+@Composable
+private fun StopButton(onStop: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val label = stringResource(R.string.chat_stop)
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Box(
+        Modifier
+            .size(40.dp)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onStop)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(24.dp).background(if (pressed) StopPressed else StopFill, FactoryTheme.shapes.control), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(8.dp).background(if (colors.isDark) Color(0xFFD8D4D2) else Color(0xFFF2F0F0), RoundedCornerShape(1.dp)))
+        }
+    }
+}
+
+/** Hands dictation to the system recognizer; hidden when the phone has none. */
+@Composable
+private fun VoiceButton(onText: (String) -> Unit) {
+    val context = LocalContext.current
+    val intent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    }
+    val available = remember { intent.resolveActivity(context.packageManager) != null }
+    if (!available) return
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()?.takeIf { it.isNotBlank() }?.let(onText)
+    }
+    val label = stringResource(R.string.voice_start)
+    Box(
+        Modifier
+            .size(40.dp)
+            .clickable(role = Role.Button, onClickLabel = label) {
+                try {
+                    launcher.launch(intent)
+                } catch (_: ActivityNotFoundException) {
+                }
+            }
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(painterResource(R.drawable.ic_mic), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(FactoryTheme.colors.textSecondary))
+    }
+}
+
+/** Desktop's chip outline, drawn [height] tall inside a taller touch target. */
+private fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawBehind {
+    val h = height.toPx()
+    val top = (size.height - h) / 2
+    val radius = CornerRadius(4.dp.toPx())
+    if (fill != null) drawRoundRect(fill, Offset(0f, top), Size(size.width, h), radius)
+    val stroke = 1.dp.toPx()
+    drawRoundRect(border, Offset(stroke / 2, top + stroke / 2), Size(size.width - stroke, h - stroke), radius, style = Stroke(stroke))
+}
+
+@Composable
+private fun chipText() = FactoryTheme.type.caption.copy(fontSize = 12.sp, color = FactoryTheme.colors.textPrimary)
+
+@Composable
+private fun Bars(active: Int, total: Int) {
+    val colors = FactoryTheme.colors
+    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        repeat(total) { Box(Modifier.size(6.dp, 11.dp).background(if (it < active) colors.accentFill else colors.borderInner, RoundedCornerShape(1.dp))) }
+    }
+}
+
+@Composable
+private fun TextChip(text: String, description: String = text, filled: Boolean = false, leading: @Composable (() -> Unit)? = null, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(
+        Modifier
+            .heightIn(min = 40.dp)
+            .chipFrame(if (filled) colors.textPrimary else colors.borderInner, if (filled) colors.textPrimary else null, 26.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading?.invoke()
+        BasicText(text, style = chipText().let { if (filled) it.copy(color = colors.page) else it }, maxLines = 1)
+    }
+}
+
+/**
+ * The model, autonomy, and mode chips. The model's name and the Autonomy label open their sheets;
+ * the bars beside them cycle the value in place, as a click on desktop's meter does.
+ */
+@Composable
+internal fun SettingsChips(
+    settings: SessionSettings,
+    models: List<ModelInfo>,
+    onOpen: (ComposerPicker) -> Unit,
+    onCycleEffort: () -> Unit,
+    onCycleAutonomy: () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    val model = models.firstOrNull { it.id == settings.modelId }
+    val name = model?.shortDisplayName ?: model?.displayName ?: settings.modelId
+    val supported = model?.supportedReasoningEfforts.orEmpty()
+    val meter = reasoningMeter(settings.reasoningEffort, supported)
+    Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 28.dp), verticalAlignment = Alignment.CenterVertically) {
+        val title = stringResource(R.string.model_title, name)
+        BasicText(
+            name,
+            Modifier
+                .heightIn(min = 40.dp)
+                .clickable(role = Role.Button) { onOpen(ComposerPicker.Model) }
+                .semantics { contentDescription = title }
+                .padding(start = 8.dp, end = if (meter == null) 8.dp else 4.dp)
+                .wrapCenter(),
+            style = chipText(),
+            maxLines = 1,
+        )
+        if (meter != null) {
+            val level = stringResource(R.string.reasoning_level, effortLabel(shownEffort(settings.reasoningEffort, supported)))
+            Box(
+                Modifier
+                    .heightIn(min = 40.dp)
+                    .clickable(enabled = effortCycle(supported).size > 1, role = Role.Button, onClick = onCycleEffort)
+                    .semantics { contentDescription = level }
+                    .padding(start = 4.dp, end = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) { Bars(meter.active, meter.total) }
+        }
+    }
+    settings.autonomyLevel?.let { level ->
+        val tooltip = stringResource(R.string.autonomy_tooltip, autonomyLabel(level), autonomyDescription(level).orEmpty())
+        Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 26.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(
+                stringResource(R.string.chat_autonomy),
+                Modifier
+                    .heightIn(min = 40.dp)
+                    .clickable(role = Role.Button) { onOpen(ComposerPicker.Autonomy) }
+                    .padding(start = 8.dp, end = 4.dp)
+                    .wrapCenter(),
+                style = chipText(),
+                maxLines = 1,
+            )
+            Box(
+                Modifier
+                    .heightIn(min = 40.dp)
+                    .clickable(role = Role.Button, onClick = onCycleAutonomy)
+                    .semantics { contentDescription = tooltip }
+                    .padding(start = 4.dp, end = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) { Bars(autonomyBars(level), 3) }
+        }
+    }
+    val spec = isSpec(settings)
+    TextChip(stringResource(if (spec) R.string.mode_spec else R.string.mode_normal), filled = spec) { onOpen(ComposerPicker.Mode) }
+}
+
+/** Vertically centers a text inside its 40dp touch height. */
+private fun Modifier.wrapCenter() = this.then(Modifier.padding(vertical = 11.dp))
+
+@Composable
+internal fun McpChip(servers: List<SessionEvent.McpServer>, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val dot = when {
+        mcpFailed(servers) -> colors.errorText
+        mcpConnected(servers) > 0 -> colors.accentFill
+        else -> colors.textTertiary
+    }
+    TextChip(
+        if (servers.isEmpty()) stringResource(R.string.mcp) else stringResource(R.string.mcp_count, servers.size),
+        leading = { Box(Modifier.size(6.dp).background(dot, CircleShape)) },
+        onClick = onClick,
+    )
+}
+
+@Composable
+internal fun SkillsChip(skills: List<SkillInfo>, onClick: () -> Unit) =
+    TextChip(stringResource(R.string.skills_count, skills.size), onClick = onClick)
+
+@Composable
+internal fun effortLabel(effort: String) = when (effort) {
+    "none" -> stringResource(R.string.effort_none)
+    "off" -> stringResource(R.string.effort_off)
+    "dynamic" -> stringResource(R.string.effort_dynamic)
+    "minimal" -> stringResource(R.string.effort_minimal)
+    "low" -> stringResource(R.string.effort_low)
+    "medium" -> stringResource(R.string.effort_medium)
+    "high" -> stringResource(R.string.effort_high)
+    "xhigh" -> stringResource(R.string.effort_xhigh)
+    "max" -> stringResource(R.string.effort_max)
+    else -> effort
+}
+
+@Composable
+internal fun autonomyLabel(level: String) = when (level) {
+    "off" -> stringResource(R.string.autonomy_off)
+    "low" -> stringResource(R.string.autonomy_low)
+    "medium" -> stringResource(R.string.autonomy_medium)
+    "high" -> stringResource(R.string.autonomy_high)
+    else -> level
+}
+
+@Composable
+internal fun autonomyDescription(level: String) = when (level) {
+    "off" -> stringResource(R.string.autonomy_off_body)
+    "low" -> stringResource(R.string.autonomy_low_body)
+    "medium" -> stringResource(R.string.autonomy_medium_body)
+    "high" -> stringResource(R.string.autonomy_high_body)
+    else -> null
+}
+
+@Composable
+private fun providerLabel(group: ProviderGroup) = stringResource(
+    when (group) {
+        ProviderGroup.Anthropic -> R.string.provider_anthropic
+        ProviderGroup.OpenAI -> R.string.provider_openai
+        ProviderGroup.Google -> R.string.provider_google
+        ProviderGroup.XAI -> R.string.provider_xai
+        ProviderGroup.DroidCore -> R.string.provider_factory
+        ProviderGroup.Other -> R.string.provider_other
+    },
+)
+
+/** The body of a picker sheet, shared by the chat and the new-session sheet. */
+@Composable
+internal fun ColumnScope.PickerContent(
+    picker: ComposerPicker,
+    settings: SessionSettings?,
+    models: List<ModelInfo>,
+    skills: List<SkillInfo>,
+    mcpServers: List<SessionEvent.McpServer>,
+    onModel: (ModelInfo) -> Unit,
+    onAutonomy: (String) -> Unit,
+    onMode: (String) -> Unit,
+) {
+    when (picker) {
+        ComposerPicker.Model -> ModelPicker(models, settings?.modelId, onModel)
+        ComposerPicker.Autonomy -> ChoiceList(
+            stringResource(R.string.chat_autonomy),
+            autonomyLevels(settings?.availableAutonomyLevels.orEmpty()).map { Choice(it, autonomyLabel(it), autonomyDescription(it)) },
+            settings?.autonomyLevel,
+            onAutonomy,
+        )
+        ComposerPicker.Mode -> ChoiceList(
+            stringResource(R.string.mode_title),
+            listOf(
+                Choice(MODE_NORMAL, stringResource(R.string.mode_normal), stringResource(R.string.mode_normal_body)),
+                Choice(MODE_SPEC, stringResource(R.string.mode_spec), stringResource(R.string.mode_spec_body)),
+            ),
+            if (isSpec(settings)) MODE_SPEC else MODE_NORMAL,
+            onMode,
+        )
+        ComposerPicker.Skills -> SkillList(skills)
+        ComposerPicker.Mcp -> McpList(mcpServers)
+    }
+}
+
+/**
+ * Desktop's model menu: search, then the top models, provider groups, and custom models. The
+ * current model is marked, cannot be picked again, and is scrolled into view on open.
+ */
+@Composable
+private fun ColumnScope.ModelPicker(models: List<ModelInfo>, selected: String?, onPick: (ModelInfo) -> Unit) {
+    val query = rememberTextFieldState()
+    val groups = remember(models) { groupModels(models) }
+    val selectedRow = remember { BringIntoViewRequester() }
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        selectedRow.bringIntoView()
+    }
+    SectionLabel(stringResource(R.string.chat_model), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp))
+    FactoryTextField(query, stringResource(R.string.model_search), Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+    if (models.isEmpty()) Empty(stringResource(R.string.chat_models_empty))
+    @Composable
+    fun row(model: ModelInfo) = ModelRow(model, model.id == selected, if (model.id == selected) Modifier.bringIntoViewRequester(selectedRow) else Modifier) { onPick(model) }
+    val text = query.text.toString()
+    if (text.isNotBlank()) {
+        val matches = groups.all.filter { matchesModel(text, it) }
+        if (matches.isEmpty()) Empty(stringResource(R.string.model_no_match, text.trim()))
+        matches.forEach { row(it) }
+        return
+    }
+    groups.top.forEach { row(it) }
+    if (groups.top.isNotEmpty() && groups.providers.isNotEmpty()) Spacer(Modifier.height(8.dp))
+    groups.providers.forEach { (group, inGroup) ->
+        GroupHeader(providerLabel(group))
+        inGroup.forEach { row(it) }
+    }
+    if (groups.custom.isNotEmpty()) {
+        GroupHeader(stringResource(R.string.model_custom))
+        groups.custom.forEach { row(it) }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun GroupHeader(text: String) = BasicText(
+    text,
+    Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 2.dp),
+    style = FactoryTheme.type.caption.copy(fontSize = 12.sp, color = FactoryTheme.colors.textTertiary),
+)
+
+@Composable
+private fun Empty(text: String) =
+    BasicText(text, Modifier.padding(16.dp), style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
+
+@Composable
+private fun ModelRow(model: ModelInfo, selected: Boolean, modifier: Modifier, onPick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .background(if (selected) colors.selected else Color.Transparent)
+            .clickable(enabled = !selected, role = Role.Button, onClick = onPick)
+            .semantics { this.selected = selected }
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            model.displayName,
+            Modifier.weight(1f),
+            style = FactoryTheme.type.caption.copy(color = colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (isRouter(model)) BasicText(stringResource(R.string.effort_dynamic), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+        Box(Modifier.width(16.dp)) {
+            if (selected) Check()
+        }
+    }
+}
+
+@Composable
+private fun Check() = Image(
+    painter = painterResource(R.drawable.ic_check),
+    contentDescription = null,
+    modifier = Modifier.size(16.dp),
+    colorFilter = ColorFilter.tint(FactoryTheme.colors.accentFill),
+)
+
+internal data class Choice(val id: String, val label: String, val description: String?)
+
+@Composable
+private fun ColumnScope.ChoiceList(title: String, options: List<Choice>, selected: String?, onPick: (String) -> Unit) {
+    val colors = FactoryTheme.colors
+    SectionLabel(title, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp))
+    options.forEach { option ->
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button) { onPick(option.id) }
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                BasicText(option.label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+                option.description?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary)) }
+            }
+            Box(Modifier.width(16.dp)) {
+                if (option.id == selected) Check()
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun ColumnScope.SkillList(skills: List<SkillInfo>) {
+    val colors = FactoryTheme.colors
+    SectionLabel(stringResource(R.string.skills), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp))
+    BasicText(
+        stringResource(R.string.skills_body),
+        Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+    )
+    skills.forEach { skill ->
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).alpha(if (skill.enabled == false) 0.5f else 1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(skill.name, style = FactoryTheme.type.mono.copy(color = colors.textPrimary))
+                if (skill.userInvocable == false) {
+                    BasicText(
+                        stringResource(R.string.skills_model_only),
+                        Modifier.border(1.dp, colors.borderInner, FactoryTheme.shapes.control).padding(horizontal = 6.dp),
+                        style = FactoryTheme.type.label.copy(color = colors.textTertiary),
+                    )
+                }
+            }
+            skill.description?.let {
+                BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun ColumnScope.McpList(servers: List<SessionEvent.McpServer>) {
+    val colors = FactoryTheme.colors
+    SectionLabel(stringResource(R.string.mcp), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp))
+    servers.forEach { server ->
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val (label, dot) = when (server.status) {
+                "connected" -> stringResource(R.string.mcp_connected) to colors.accentFill
+                "connecting" -> stringResource(R.string.mcp_connecting) to colors.textTertiary
+                "failed" -> stringResource(R.string.mcp_failed) to colors.errorText
+                "disabled" -> stringResource(R.string.mcp_disabled) to colors.textTertiary
+                else -> server.status to colors.textTertiary
+            }
+            Box(Modifier.size(6.dp).background(dot, CircleShape))
+            BasicText(server.name, Modifier.weight(1f), style = FactoryTheme.type.mono.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(label, style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+}
