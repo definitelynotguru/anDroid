@@ -125,7 +125,8 @@ class MissionsRepository(
 
     /**
      * Every page, since workers share the mission filter and can push orchestrators past the first.
-     * The filter keeps the set small, so there is no cap beyond a cursor that stops moving.
+     * The filter keeps the set small, so there is no cap beyond a cursor that stops moving older.
+     * An empty page can still have more behind it, so only the cursor ends the list.
      */
     private suspend fun listMissions(connection: DaemonConnection): List<AvailableSession> {
         val all = mutableListOf<AvailableSession>()
@@ -142,7 +143,7 @@ class MissionsRepository(
             )
             all += page.sessions
             val next = page.nextCursor
-            if (!page.hasMore || next == null || next == cursor || page.sessions.isEmpty()) return all
+            if (!page.hasMore || next == null || (cursor != null && next >= cursor)) return all
             cursor = next
         }
     }

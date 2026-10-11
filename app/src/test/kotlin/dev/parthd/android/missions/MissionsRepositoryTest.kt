@@ -33,6 +33,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -160,6 +161,51 @@ class MissionsRepositoryTest {
         val pages = daemon.calls.filter { it.first == "daemon.list_available_sessions" }.take(2).map { it.second }
         assertEquals(listOf(null, "1700000900"), pages.map { it["endBefore"]?.jsonPrimitive?.content })
         assertEquals(true, pages[1].getValue("filter").jsonObject.getValue("missionSessions").jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun aCursorThatDoesNotMoveOlderEndsTheListWithTheRowsSoFar() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}}],"hasMore":true,"nextCursor":1700000900}"""
+                    else -> """{"sessions":[],"hasMore":true,"nextCursor":1700000900}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1"), rows.map { it.sessionId })
+        delay(200)
+        val pages = daemon.calls.filter { it.first == "daemon.list_available_sessions" }
+        val polls = pages.count { it.second["endBefore"] == null }
+        assertTrue("${pages.size} pages for $polls polls", pages.size <= 2 * polls)
+    }
+
+    @Test
+    fun anEmptyPageWithMoreBehindItIsSkipped() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[],"hasMore":true,"nextCursor":1700000900}"""
+                    "1700000900" -> """{"sessions":[{"sessionId":"o2","updatedAt":1700000100,"mission":{"state":"paused","title":"Search"}}],"hasMore":false}"""
+                    else -> null
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> "{}"
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o2"), rows.map { it.sessionId })
     }
 
     @Test
