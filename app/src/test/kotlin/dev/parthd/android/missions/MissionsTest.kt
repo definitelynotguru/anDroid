@@ -46,6 +46,28 @@ class MissionsTest {
     }
 
     @Test
+    fun anyWorkerTagOrArchiveDropsARowAndBlankTitlesAndMissingTimesFallBack() {
+        val sessions = listOf(
+            AvailableSession(sessionId = "both", updatedAt = 1, tags = listOf(tag(KIND_ORCHESTRATOR), tag(KIND_AGENT))),
+            AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(KIND_AGENT)), mission = MissionSummary(MissionState.Running, title = "Worker")),
+            AvailableSession(sessionId = "archived", updatedAt = 1, archivedAt = "2025-01-01T00:00:00Z", tags = listOf(tag(KIND_ORCHESTRATOR))),
+            AvailableSession(
+                sessionId = "blank",
+                updatedAt = 1_700_000_500,
+                title = "Session title",
+                mission = MissionSummary(MissionState.Running, title = "  ", createdAt = "2023-11-14T22:13:20Z"),
+            ),
+            AvailableSession(sessionId = "untimed", updatedAt = 1_700_000_400, title = " ", tags = listOf(tag(KIND_ORCHESTRATOR))),
+        )
+
+        val rows = missionRows("box", "Workstation", sessions)
+
+        assertEquals(listOf("blank", "untimed"), rows.map { it.sessionId })
+        assertEquals(listOf("Mission", "Mission"), rows.map { it.title })
+        assertEquals(listOf(1_700_000_000L, 1_700_000_400L), rows.map { it.createdAt })
+    }
+
+    @Test
     fun runningIsEveryStateButPausedAndCompleted() {
         val running = MissionState.entries.filter(MissionFilter.Running::matches)
         assertEquals(MissionState.entries - MissionState.Paused - MissionState.Completed, running)
