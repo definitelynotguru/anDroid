@@ -290,7 +290,7 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
+internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
     val colors = FactoryTheme.colors
     when (status) {
         ChatStatus.Ready -> {}
@@ -299,8 +299,9 @@ private fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            var slow by remember(status) { mutableStateOf(false) }
-            LaunchedEffect(status) {
+            // Unkeyed so a reconnect mid-load keeps the timer; it resets when the banner leaves this branch.
+            var slow by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
                 delay(SLOW_LOAD_MILLIS)
                 slow = true
             }
