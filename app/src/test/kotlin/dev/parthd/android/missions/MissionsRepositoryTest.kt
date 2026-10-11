@@ -190,6 +190,47 @@ class MissionsRepositoryTest {
     }
 
     @Test
+    fun moreWithNoCursorEndsTheListAfterOnePage() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}}],"hasMore":true}"""
+                else -> """{"sessions":[]}"""
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1"), rows.map { it.sessionId })
+        delay(200)
+        assertEquals(listOf(null), daemon.calls.filter { it.first == "daemon.list_available_sessions" }.map { it.second["endBefore"] })
+    }
+
+    @Test
+    fun aCursorThatMovesNewerEndsTheList() = runBlocking {
+        val daemon = FakeDaemon { method, params ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (params["endBefore"]?.jsonPrimitive?.content) {
+                    null -> """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}}],"hasMore":true,"nextCursor":1700000900}"""
+                    "1700000900" -> """{"sessions":[{"sessionId":"o2","updatedAt":1700000800,"mission":{"state":"paused","title":"Search"}}],"hasMore":true,"nextCursor":1700000950}"""
+                    else -> """{"sessions":[{"sessionId":"o3","updatedAt":1700000700,"mission":{"state":"paused","title":"Billing"}}],"hasMore":false}"""
+                }
+                else -> """{"sessions":[]}"""
+            }
+        }
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val repo = MissionsRepository(repoScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+        assertEquals(listOf("o1", "o2"), rows.map { it.sessionId })
+        delay(200)
+        val pages = daemon.calls.filter { it.first == "daemon.list_available_sessions" }.map { it.second["endBefore"]?.jsonPrimitive?.content }
+        assertEquals(listOf(null, "1700000900"), pages)
+    }
+
+    @Test
     fun anEmptyPageWithMoreBehindItIsSkipped() = runBlocking {
         val daemon = FakeDaemon { method, params ->
             when (method) {
