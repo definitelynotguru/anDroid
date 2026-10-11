@@ -111,8 +111,10 @@ internal fun modelLabel(modelId: String, models: List<ModelInfo>): String {
 private const val CUSTOM_PREFIX = "custom:"
 
 /** Desktop puts a router's variant badge in parentheses after its name. */
-internal fun modelRowLabel(model: ModelInfo): String =
-    if (isRouter(model) && !model.variantBadge.isNullOrEmpty()) "${model.displayName} (${model.variantBadge})" else model.displayName
+internal fun modelRowLabel(model: ModelInfo): String {
+    val name = model.displayName.ifBlank { model.id }
+    return if (isRouter(model) && !model.variantBadge.isNullOrBlank()) "$name (${model.variantBadge})" else name
+}
 
 private fun searchKey(text: String) = text.lowercase().replace(Regex("[^a-z0-9]+"), "")
 

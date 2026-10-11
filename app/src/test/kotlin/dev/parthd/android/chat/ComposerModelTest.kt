@@ -103,6 +103,8 @@ class ComposerModelTest {
         assertEquals("claude-opus-5-5", modelLabel("claude-opus-5-5", emptyList()))
         assertEquals("GLM Auto (Flash)", modelRowLabel(ModelInfo("glm-auto", "GLM Auto", modelProvider = "factory", kind = "router", variantBadge = "Flash")))
         assertEquals("GLM-5.3", modelRowLabel(ModelInfo("glm-5.3", "GLM-5.3", modelProvider = "factory", variantBadge = "Flash")))
+        assertEquals("GLM Auto", modelRowLabel(ModelInfo("glm-auto", "GLM Auto", modelProvider = "factory", kind = "router", variantBadge = " ")))
+        assertEquals("x", modelRowLabel(ModelInfo("x", " ")))
     }
 
     @Test
