@@ -98,6 +98,8 @@ class ComposerModelTest {
         assertEquals("MiMo-V2.5-Pro---OpenGateWay-Go-12", modelLabel(custom.id, emptyList()))
         assertEquals("My Llama", modelLabel("custom:My Llama", emptyList()))
         assertEquals("custom:", modelLabel("custom:", emptyList()))
+        assertEquals("Real", modelLabel("x", listOf(ModelInfo("x", "Real", shortDisplayName = ""))))
+        assertEquals("x", modelLabel("x", listOf(ModelInfo("x", " ", shortDisplayName = ""))))
         assertEquals("claude-opus-5-5", modelLabel("claude-opus-5-5", emptyList()))
         assertEquals("GLM Auto (Flash)", modelRowLabel(ModelInfo("glm-auto", "GLM Auto", modelProvider = "factory", kind = "router", variantBadge = "Flash")))
         assertEquals("GLM-5.3", modelRowLabel(ModelInfo("glm-5.3", "GLM-5.3", modelProvider = "factory", variantBadge = "Flash")))

@@ -104,7 +104,8 @@ internal fun isRouter(model: ModelInfo) = model.modelProvider == "factory" && mo
 /** The model chip's name. A model missing from the list falls back as desktop's does: a custom id loses its `custom:` prefix. */
 internal fun modelLabel(modelId: String, models: List<ModelInfo>): String {
     val model = models.firstOrNull { it.id == modelId }
-    return model?.shortDisplayName ?: model?.displayName ?: modelId.removePrefix(CUSTOM_PREFIX).ifEmpty { modelId }
+    return listOfNotNull(model?.shortDisplayName, model?.displayName, modelId.removePrefix(CUSTOM_PREFIX))
+        .firstOrNull { it.isNotBlank() } ?: modelId
 }
 
 private const val CUSTOM_PREFIX = "custom:"
