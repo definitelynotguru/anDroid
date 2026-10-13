@@ -102,7 +102,7 @@ fun MissionScreen(
         onBack = onBack,
         onRetry = controller::retry,
         onPause = controller::stop,
-        onResume = { onRefused -> controller.send(MISSION_RESUME_TEXT) { _, reason -> onRefused(reason) } },
+        onResume = { onRefused -> controller.resume(MISSION_RESUME_TEXT, onRefused) },
         onOpenWorker = onOpenWorker,
         chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true) },
         missingFolder = missingFolder,
@@ -165,7 +165,7 @@ fun MissionContent(
                         }
                         if (sent) resumedAt = key
                     },
-                    enabled = ready && missingFolder == null,
+                    enabled = ready,
                 )
             }
         }

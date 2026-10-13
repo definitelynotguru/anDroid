@@ -133,7 +133,7 @@ class MissionCreator(
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                NewMissionState.Failed(describe(e), keep)
+                NewMissionState.Failed(if (isMissingFolder(e)) missingFolderMessage(draft.cwd) else describe(e), keep)
             }
         }
     }

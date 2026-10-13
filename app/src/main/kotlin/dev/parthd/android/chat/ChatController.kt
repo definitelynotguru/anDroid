@@ -128,7 +128,7 @@ class ChatController(
     val missingFolder: StateFlow<String?> = _missingFolder.asStateFlow()
 
     @Volatile
-    private var folderChecked = false
+    private var missionFolder: String? = null
 
     @Volatile
     private var changesVisible = false
@@ -219,6 +219,30 @@ class ChatController(
             if (!delivered) onRefused(message, reason.orEmpty())
         }
         return true
+    }
+
+    /**
+     * Sends a mission's [text] once its folder is checked, since an orchestrator in a folder its
+     * machine reports gone dies on its first tool call. A check that cannot run does not hold it.
+     */
+    fun resume(text: String, onRefused: (reason: String) -> Unit): Boolean {
+        val folder = missionFolder
+        if (folder == null || _status.value != ChatStatus.Ready) return send(text) { _, reason -> onRefused(reason) }
+        scope.launch {
+            val connection = connections.value[machineId]
+            if (connection != null && checkFolder(connection, folder) == false) {
+                onRefused("")
+                return@launch
+            }
+            if (!send(text) { _, reason -> onRefused(reason) }) onRefused("The machine is not connected.")
+        }
+        return true
+    }
+
+    private suspend fun checkFolder(connection: DaemonConnection, folder: String): Boolean? {
+        val exists = folderExists(connection, folder, debug) ?: return null
+        _missingFolder.value = if (exists) null else folder
+        return exists
     }
 
     fun stop() {
@@ -373,14 +397,8 @@ class ChatController(
         // Skills can change while disconnected, and no event reports them, so every connection asks again.
         launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
         val folder = loaded.mission?.let { it.workingDirectory ?: loaded.cwd }
-        if (folder != null && !folderChecked) {
-            launch {
-                val exists = folderExists(connection, folder, debug) ?: return@launch
-                // A missing folder is asked again on the next connection, as it can come back.
-                folderChecked = exists
-                _missingFolder.value = if (exists) null else folder
-            }
-        }
+        missionFolder = folder
+        if (folder != null) launch { checkFolder(connection, folder) }
         // load_session carries no MCP status, so the newest report before its mark still applies.
         var mcp: SessionEvent.McpStatusChanged? = null
         for (event in events) {

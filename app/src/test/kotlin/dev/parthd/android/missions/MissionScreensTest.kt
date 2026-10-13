@@ -85,19 +85,17 @@ class MissionScreensTest {
     }
 
     @Test
-    fun aMissionWhoseFolderIsGoneSaysSoAndCannotResume() {
+    fun aMissionWhoseFolderIsGoneSaysSoAndResumeStillAsksAgain() {
         mission = mission.copy(state = MissionState.Paused)
         missingFolder = "/home/p/F1StuffTwo/f1-ai-advisor"
         showMission()
         compose.onNodeWithText("This mission's folder is gone, so it cannot resume: /home/p/F1StuffTwo/f1-ai-advisor").assertIsDisplayed()
-        compose.onNodeWithText("Resume").assertIsNotEnabled().performClick()
-        assertEquals(emptyList<String>(), actions)
+        compose.onNodeWithText("Resume").assertIsEnabled().performClick()
+        assertEquals(listOf("resume"), actions)
 
         missingFolder = null
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("This mission's folder is gone, so it cannot resume: /home/p/F1StuffTwo/f1-ai-advisor").fetchSemanticsNodes().size)
-        compose.onNodeWithText("Resume").assertIsEnabled().performClick()
-        assertEquals(listOf("resume"), actions)
     }
 
     @Test

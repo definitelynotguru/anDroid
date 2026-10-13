@@ -118,28 +118,34 @@ class MissionDetailTest {
     }
 
     @Test
-    fun anOrchestratorReportsItsMissionFolderGoneUntilAReconnectFindsItBack() = runBlocking {
+    fun eachResumeChecksTheMissionFolderAndOnlyGoesOutWhileItIsThere() = runBlocking {
+        val gone = mapOf(VALIDATE to """{"isValid":false,"error":"Directory not found"}""")
         val daemon = ScriptedDaemon(
             "[]",
             loadExtra = ""","cwd":"/home/p","mission":{"state":"paused","workingDirectory":"/home/p/f1"}""",
-            answers = mapOf(VALIDATE to """{"isValid":false,"error":"Directory not found"}"""),
+            answers = gone,
         )
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
-        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
-
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         assertEquals("/home/p/f1", chat.missingFolder.await { it != null })
-        assertEquals(listOf("/home/p/f1"), daemon.validated())
+        chat.status.await { it == ChatStatus.Ready }
+        val refusals = java.util.concurrent.LinkedBlockingQueue<String>()
+
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) { refusals += it })
+        assertEquals("", withTimeout(5_000) { while (refusals.isEmpty()) delay(10); refusals.poll() })
+        assertEquals(listOf("/home/p/f1", "/home/p/f1"), daemon.validated())
 
         daemon.answers = mapOf(VALIDATE to """{"isValid":true}""")
-        connections.value = mapOf("box" to daemons.connect(daemon))
-        assertEquals(null, chat.missingFolder.await { it == null })
-        assertEquals(listOf("/home/p/f1", "/home/p/f1"), daemon.validated())
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) { refusals += it })
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        assertEquals(null, chat.missingFolder.value)
+        assertEquals("[resume the mission]", daemon.calls.first { it.first == "daemon.add_user_message" }.second.string("text"))
 
-        connections.value = mapOf("box" to daemons.connect(daemon))
-        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 3) delay(10) }
-        chat.status.await { it == ChatStatus.Ready }
-        delay(200)
-        assertEquals(listOf("/home/p/f1", "/home/p/f1"), daemon.validated())
+        daemon.answers = gone
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) { refusals += it })
+        assertEquals("", withTimeout(5_000) { while (refusals.isEmpty()) delay(10); refusals.poll() })
+        assertEquals("/home/p/f1", chat.missingFolder.value)
+        assertEquals(1, daemon.calls.count { it.first == "daemon.add_user_message" })
+        assertEquals(4, daemon.validated().size)
         chat.close()
     }
 
@@ -155,6 +161,8 @@ class MissionDetailTest {
         withTimeout(5_000) { while (daemon.validated().isEmpty()) delay(10) }
         delay(300)
         assertEquals(null, chat.missingFolder.value)
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) {})
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
         chat.close()
     }
 

@@ -33,7 +33,7 @@ class FolderChecksTest {
     private fun ScriptedDaemon.checked() = calls.filter { it.first == VALIDATE }.map { it.second.getValue("workingDirectory").jsonPrimitive.content }
 
     @Test
-    fun aPresentPathIsAskedOnceAndAMissingOneEachTimeUntilItComesBack() = runBlocking {
+    fun everyOpeningAsksAgainAndTheLastAnswerStands() = runBlocking {
         var gone = true
         val daemon = ScriptedDaemon(
             "[]",
@@ -51,25 +51,31 @@ class FolderChecksTest {
         gone = false
         checks.check("box", listOf("/here", "/gone", "/new"))
         checks.known.await { it.size == 3 && it["box" to "/gone"] == true }
-        assertEquals(listOf("/gone", "/here", "/gone", "/new"), daemon.checked())
+        assertEquals(listOf("/gone", "/here", "/here", "/gone", "/new"), daemon.checked())
         assertEquals(true, checks.known.value["box" to "/new"])
-
-        checks.check("box", listOf("/here", "/gone", "/new"))
-        delay(300)
-        assertEquals(listOf("/gone", "/here", "/gone", "/new"), daemon.checked())
     }
 
     @Test
-    fun aFolderTheMachineCannotReadIsNotMissing() = runBlocking {
-        val daemon = ScriptedDaemon("[]", answers = mapOf(VALIDATE to """{"isValid":false,"error":"Permission denied"}"""))
+    fun onlyAFolderTheMachineCannotFindIsMissing() = runBlocking {
+        val answers = mapOf(
+            "/gone" to """{"isValid":false,"error":"Directory not found"}""",
+            "/locked" to """{"isValid":false,"error":"Permission denied"}""",
+            "/file" to """{"isValid":false,"error":"Path is not a directory"}""",
+            "/silent" to """{"isValid":false}""",
+            "/odd" to """{"isValid":true,"error":"Directory not found"}""",
+        )
+        val daemon = ScriptedDaemon("[]", answerFor = { method, params -> if (method == VALIDATE) answers[params.getValue("workingDirectory").jsonPrimitive.content] else null })
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        checks.check("box", listOf("/locked"))
-        assertEquals(mapOf(("box" to "/locked") to true), checks.known.await { it.isNotEmpty() })
+        checks.check("box", answers.keys.toList())
+        assertEquals(
+            mapOf("/gone" to false, "/locked" to true, "/file" to true, "/silent" to true, "/odd" to true).mapKeys { "box" to it.key },
+            checks.known.await { it.size == answers.size },
+        )
     }
 
     @Test
-    fun aCheckThatFailsMidwayKeepsTheAnswersBeforeItAndAsksTheRestAgain() = runBlocking {
+    fun aCheckThatFailsMidwayStopsThereKeepsTheAnswersBeforeItAndTheNextOpeningAsksAgain() = runBlocking {
         // Anything but "/here" gets the scripted `{}`, which does not decode, so its check fails.
         val daemon = ScriptedDaemon(
             "[]",
@@ -79,15 +85,16 @@ class FolderChecksTest {
         )
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        checks.check("box", listOf("/here", "/gone"))
+        checks.check("box", listOf("/here", "/gone", "/after"))
         assertEquals(mapOf(("box" to "/here") to true), checks.known.await { it.isNotEmpty() })
         withTimeout(5_000) { while (daemon.checked().size < 2) delay(10) }
         delay(300)
+        assertEquals(listOf("/here", "/gone"), daemon.checked())
 
-        checks.check("box", listOf("/here", "/gone"))
-        withTimeout(5_000) { while (daemon.checked().size < 3) delay(10) }
+        checks.check("box", listOf("/here", "/gone", "/after"))
+        withTimeout(5_000) { while (daemon.checked().size < 4) delay(10) }
         delay(300)
-        assertEquals(listOf("/here", "/gone", "/gone"), daemon.checked())
+        assertEquals(listOf("/here", "/gone", "/here", "/gone"), daemon.checked())
     }
 
     @Test

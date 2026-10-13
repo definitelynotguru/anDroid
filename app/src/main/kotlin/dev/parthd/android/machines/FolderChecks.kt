@@ -31,23 +31,25 @@ class FolderChecks(
     /** By machine id and path: true when it is there, false when the machine reports it missing. */
     val known: StateFlow<Map<Pair<String, String>, Boolean>> = _known.asStateFlow()
 
-    private val asked = mutableSetOf<Pair<String, String>>()
+    private val inFlight = mutableSetOf<Pair<String, String>>()
 
-    /** Asks about each of [paths] not known present or in flight already. A missing one is asked again, as it can come back. */
+    /**
+     * Asks about each of [paths] not in flight already. Every opening asks again, as folders come
+     * and go, and the last answer stands until the new one arrives.
+     */
     fun check(machineId: String, paths: List<String>) {
         val connection = connections.value[machineId] ?: return
-        val fresh = synchronized(asked) { paths.map { machineId to it }.filter(asked::add) }
+        val fresh = synchronized(inFlight) { paths.map { machineId to it }.filter(inFlight::add) }
         if (fresh.isEmpty()) return
         scope.launch {
-            for ((index, key) in fresh.withIndex()) {
-                val exists = folderExists(connection, key.second, debug)
-                if (exists == null) {
+            try {
+                for (key in fresh) {
                     // A daemon without the call fails every path the same way, so the rest wait for the next opening.
-                    synchronized(asked) { asked.removeAll(fresh.drop(index).toSet()) }
-                    return@launch
+                    val exists = folderExists(connection, key.second, debug) ?: break
+                    _known.update { it + (key to exists) }
                 }
-                if (!exists) synchronized(asked) { asked.remove(key) }
-                _known.update { it + (key to exists) }
+            } finally {
+                synchronized(inFlight) { inFlight.removeAll(fresh.toSet()) }
             }
         }
     }
