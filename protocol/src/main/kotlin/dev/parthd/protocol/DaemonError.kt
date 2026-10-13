@@ -13,6 +13,9 @@ class DaemonError(
         /** Also returned when `daemon.authenticate` is sent without `metadata`. */
         const val PARSE_ERROR = -32700
         const val METHOD_NOT_FOUND = -32601
+
+        /** Also what a working directory missing on the daemon's machine fails with. */
+        const val INVALID_PARAMS = -32602
         const val INTERNAL_ERROR = -32603
         const val AUTHENTICATION_ERROR = -32001
 

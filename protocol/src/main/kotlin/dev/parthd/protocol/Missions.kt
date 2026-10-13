@@ -261,6 +261,13 @@ data class MissionSettings(
 data class CwdParams(val cwd: String)
 
 @Serializable
+data class WorkingDirectoryParams(val workingDirectory: String)
+
+/** Checked on the daemon's machine. [error] is e.g. `Directory not found`, `Permission denied` or `Path is not a directory`. */
+@Serializable
+data class WorkingDirectoryCheck(val isValid: Boolean, val error: String? = null, val resolvedPath: String? = null)
+
+@Serializable
 data class MissionReadiness(
     val isGitRepo: Boolean,
     val hasRemote: Boolean,

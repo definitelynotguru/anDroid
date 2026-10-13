@@ -308,6 +308,23 @@ class MissionDecodeTest {
     }
 
     @Test
+    fun validateWorkingDirectorySendsThePathAndDecodesBothAnswers() {
+        assertEquals(DaemonMethods.ValidateWorkingDirectory, DaemonMethods.all["daemon.validate_working_directory"])
+        assertEquals(
+            """{"workingDirectory":"/home/p/f1"}""",
+            json.encodeToString(DaemonMethods.ValidateWorkingDirectory.params, WorkingDirectoryParams("/home/p/f1")),
+        )
+        assertEquals(
+            WorkingDirectoryCheck(isValid = false, error = "Directory not found"),
+            decode(DaemonMethods.ValidateWorkingDirectory.result, """{"isValid":false,"error":"Directory not found"}"""),
+        )
+        assertEquals(
+            WorkingDirectoryCheck(isValid = true, resolvedPath = "/home/p/f1"),
+            decode(DaemonMethods.ValidateWorkingDirectory.result, """{"isValid":true,"resolvedPath":"/home/p/f1"}"""),
+        )
+    }
+
+    @Test
     fun progressEntriesEncodeWithTheirTypeAndRoundTrip() {
         val log = json.decodeFromString(ListSerializer, EVERY_ENTRY) + MissionProgressEntry.Unknown(
             "t11",
