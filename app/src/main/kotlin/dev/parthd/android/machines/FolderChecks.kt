@@ -33,7 +33,7 @@ class FolderChecks(
 
     private val asked = mutableSetOf<Pair<String, String>>()
 
-    /** Asks about each of [paths] not known or in flight already. */
+    /** Asks about each of [paths] not known present or in flight already. A missing one is asked again, as it can come back. */
     fun check(machineId: String, paths: List<String>) {
         val connection = connections.value[machineId] ?: return
         val fresh = synchronized(asked) { paths.map { machineId to it }.filter(asked::add) }
@@ -46,15 +46,22 @@ class FolderChecks(
                     synchronized(asked) { asked.removeAll(fresh.drop(index).toSet()) }
                     return@launch
                 }
+                if (!exists) synchronized(asked) { asked.remove(key) }
                 _known.update { it + (key to exists) }
             }
         }
     }
 }
 
-/** What the machine reports, or null when the check could not run, as on a daemon without the call. */
+private const val DIRECTORY_NOT_FOUND = "Directory not found"
+
+/**
+ * False only when the machine reports the folder missing; a folder it cannot read is still there.
+ * Null when the check could not run, as on a daemon without the call.
+ */
 internal suspend fun folderExists(connection: DaemonConnection, path: String, debug: DebugLog): Boolean? = try {
-    connection.call(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path)).isValid
+    val check = connection.call(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path))
+    check.isValid || check.error != DIRECTORY_NOT_FOUND
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
@@ -64,6 +71,6 @@ internal suspend fun folderExists(connection: DaemonConnection, path: String, de
 
 /** The daemon's answer to a call made in a folder that is not on its machine. */
 internal fun isMissingFolder(e: Exception): Boolean =
-    e is DaemonError && e.code == DaemonError.INVALID_PARAMS && e.message == "Directory not found"
+    e is DaemonError && e.code == DaemonError.INVALID_PARAMS && e.message == DIRECTORY_NOT_FOUND
 
 internal fun missingFolderMessage(cwd: String) = "$cwd is not on this machine. Choose another folder."

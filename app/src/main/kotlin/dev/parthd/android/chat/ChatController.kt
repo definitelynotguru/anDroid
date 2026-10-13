@@ -376,8 +376,9 @@ class ChatController(
         if (folder != null && !folderChecked) {
             launch {
                 val exists = folderExists(connection, folder, debug) ?: return@launch
-                folderChecked = true
-                if (!exists) _missingFolder.value = folder
+                // A missing folder is asked again on the next connection, as it can come back.
+                folderChecked = exists
+                _missingFolder.value = if (exists) null else folder
             }
         }
         // load_session carries no MCP status, so the newest report before its mark still applies.

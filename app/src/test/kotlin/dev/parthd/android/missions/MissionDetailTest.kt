@@ -118,7 +118,7 @@ class MissionDetailTest {
     }
 
     @Test
-    fun anOrchestratorChecksItsMissionFolderOnceAndReportsItGone() = runBlocking {
+    fun anOrchestratorReportsItsMissionFolderGoneUntilAReconnectFindsItBack() = runBlocking {
         val daemon = ScriptedDaemon(
             "[]",
             loadExtra = ""","cwd":"/home/p","mission":{"state":"paused","workingDirectory":"/home/p/f1"}""",
@@ -130,12 +130,31 @@ class MissionDetailTest {
         assertEquals("/home/p/f1", chat.missingFolder.await { it != null })
         assertEquals(listOf("/home/p/f1"), daemon.validated())
 
+        daemon.answers = mapOf(VALIDATE to """{"isValid":true}""")
         connections.value = mapOf("box" to daemons.connect(daemon))
-        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 2) delay(10) }
+        assertEquals(null, chat.missingFolder.await { it == null })
+        assertEquals(listOf("/home/p/f1", "/home/p/f1"), daemon.validated())
+
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 3) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
         delay(200)
-        assertEquals(listOf("/home/p/f1"), daemon.validated())
-        assertEquals("/home/p/f1", chat.missingFolder.value)
+        assertEquals(listOf("/home/p/f1", "/home/p/f1"), daemon.validated())
+        chat.close()
+    }
+
+    @Test
+    fun aMissionFolderTheMachineCannotReadDoesNotBlockResume() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            loadExtra = ""","cwd":"/home/p/f1"""" + snapshot("paused"),
+            answers = mapOf(VALIDATE to """{"isValid":false,"error":"Permission denied"}"""),
+        )
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        chat.status.await { it == ChatStatus.Ready }
+        withTimeout(5_000) { while (daemon.validated().isEmpty()) delay(10) }
+        delay(300)
+        assertEquals(null, chat.missingFolder.value)
         chat.close()
     }
 
