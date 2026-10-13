@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -34,6 +36,7 @@ class MissionScreensTest {
     private var waits by mutableStateOf(mapOf("w2" to WorkerWait.Approval))
     private var listed by mutableStateOf<MissionRow?>(null)
     private var refuse: (String) -> Unit = {}
+    private var missingFolder by mutableStateOf<String?>(null)
     private val actions = mutableListOf<String>()
 
     private fun showMission() = compose.setContent {
@@ -59,6 +62,7 @@ class MissionScreensTest {
                     },
                     onOpenWorker = { actions += "open ${it.sessionId}" },
                     chat = {},
+                    missingFolder = missingFolder,
                 )
             }
         }
@@ -78,6 +82,22 @@ class MissionScreensTest {
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("Resume").fetchSemanticsNodes().size)
         assertEquals(listOf("pause", "resume"), actions)
+    }
+
+    @Test
+    fun aMissionWhoseFolderIsGoneSaysSoAndCannotResume() {
+        mission = mission.copy(state = MissionState.Paused)
+        missingFolder = "/home/p/F1StuffTwo/f1-ai-advisor"
+        showMission()
+        compose.onNodeWithText("This mission's folder is gone, so it cannot resume: /home/p/F1StuffTwo/f1-ai-advisor").assertIsDisplayed()
+        compose.onNodeWithText("Resume").assertIsNotEnabled().performClick()
+        assertEquals(emptyList<String>(), actions)
+
+        missingFolder = null
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("This mission's folder is gone, so it cannot resume: /home/p/F1StuffTwo/f1-ai-advisor").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Resume").assertIsEnabled().performClick()
+        assertEquals(listOf("resume"), actions)
     }
 
     @Test

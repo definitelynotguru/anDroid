@@ -55,6 +55,7 @@ fun NewSessionSheet(
     state: NewSessionState,
     onStart: (machineId: String, cwd: String, settings: SessionSettings?) -> Unit,
     onDismiss: () -> Unit,
+    onCheckFolders: (MachineUi) -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }

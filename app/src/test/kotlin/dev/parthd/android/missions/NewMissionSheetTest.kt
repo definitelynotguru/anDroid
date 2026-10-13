@@ -38,6 +38,8 @@ class NewMissionSheetTest {
     private var initialFolder by mutableStateOf<String?>(null)
     private val started = mutableListOf<MissionDraft>()
     private var state by mutableStateOf<NewMissionState>(NewMissionState.Idle)
+    private var missing by mutableStateOf(emptySet<String>())
+    private val checked = mutableListOf<String>()
 
     private val restoration = StateRestorationTester(compose)
 
@@ -46,7 +48,7 @@ class NewMissionSheetTest {
             NewMissionSheet(
                 visible = visible,
                 machines = machines,
-                folders = { it.machine.repoDirs },
+                folders = { ui -> ui.machine.repoDirs.filter { it !in missing } },
                 state = state,
                 onStart = { started += it },
                 onProceed = {},
@@ -54,8 +56,54 @@ class NewMissionSheetTest {
                 onDismiss = { visible = false },
                 initialMachineId = initialMachine,
                 initialFolder = initialFolder,
+                onCheckFolders = { checked += it.machine.id },
             )
         }
+    }
+
+    @Test
+    fun aSuggestionFoundMissingIsDroppedAndTheFolderItFilledMovesToTheNext() {
+        machines = listOf(machine("a", "Alpha", "/gone", "/alpha"), machine("b", "Beta", "/beta"))
+        show()
+        compose.onNodeWithText("/gone").assertIsDisplayed()
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        compose.onNodeWithText("Alpha").performScrollTo().performClick()
+        assertEquals(listOf("a", "b", "a"), checked)
+
+        missing = setOf("/gone")
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("/gone").fetchSemanticsNodes().size)
+        field(NAME).performTextInput("Name")
+        field(GOAL).performTextInput("Goal")
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("a", "/alpha", "Name", "Goal")), started)
+    }
+
+    @Test
+    fun aFolderTheUserTypedStaysEvenWhenItsSuggestionIsFoundMissing() {
+        machines = listOf(machine("a", "Alpha", "/gone", "/alpha"))
+        show()
+        field(FOLDER).performTextClearance()
+        field(FOLDER).performTextInput("/gone")
+
+        missing = setOf("/gone")
+        compose.waitForIdle()
+        field(NAME).performTextInput("Name")
+        field(GOAL).performTextInput("Goal")
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("a", "/gone", "Name", "Goal")), started)
+    }
+
+    @Test
+    fun aMissingFolderAfterTheLastSuggestionLeavesTheFieldEmpty() {
+        machines = listOf(machine("a", "Alpha", "/gone"))
+        show()
+        missing = setOf("/gone")
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("/gone").fetchSemanticsNodes().size)
+        field(NAME).performTextInput("Name")
+        field(GOAL).performTextInput("Goal")
+        compose.onNodeWithText("Start mission").performScrollTo().assertIsNotEnabled()
     }
 
     @Test
@@ -199,8 +247,8 @@ class NewMissionSheetTest {
 
     private fun field(index: Int) = compose.onAllNodes(hasSetTextAction())[index]
 
-    private fun machine(id: String, name: String, dir: String) =
-        MachineUi(Machine(id, name, Kind.BYOM, "", "", listOf(dir), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private fun machine(id: String, name: String, vararg dirs: String) =
+        MachineUi(Machine(id, name, Kind.BYOM, "", "", dirs.toList(), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private companion object {
         const val NAME = 0

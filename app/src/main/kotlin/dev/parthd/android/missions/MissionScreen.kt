@@ -125,6 +125,7 @@ fun MissionContent(
     onResume: (onRefused: (reason: String) -> Unit) -> Boolean,
     onOpenWorker: (WorkerRow) -> Unit,
     chat: @Composable () -> Unit,
+    missingFolder: String? = null,
 ) {
     val colors = FactoryTheme.colors
     val missionState = mission?.state?.takeIf { it != MissionState.Unknown } ?: listed?.state ?: MissionState.Unknown

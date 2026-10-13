@@ -49,6 +49,7 @@ fun NewMissionSheet(
     onDismiss: () -> Unit,
     initialMachineId: String? = null,
     initialFolder: String? = null,
+    onCheckFolders: (MachineUi) -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf(initialMachineId) }

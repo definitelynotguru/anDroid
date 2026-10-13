@@ -108,6 +108,20 @@ class MissionCreatorTest {
     }
 
     @Test
+    fun aFolderThatIsNotOnTheMachineFailsBeforeInitializing() = runBlocking {
+        val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.inspect_mission_readiness" to """{"code":-32602,"message":"Directory not found"}"""))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        assertEquals(
+            NewMissionState.Failed("/work/shop is not on this machine. Choose another folder."),
+            creator.state.await { it is NewMissionState.Failed },
+        )
+        delay(200)
+        assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
+    }
+
+    @Test
     fun aRefusedInitializeIsShownPlainlyAndSendsNoGoal() = runBlocking {
         val daemon = ScriptedDaemon(
             "[]",

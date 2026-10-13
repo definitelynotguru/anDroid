@@ -116,6 +116,9 @@ class ChatController(
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
+    private val _missingFolder = MutableStateFlow<String?>(null)
+    val missingFolder: StateFlow<String?> = _missingFolder.asStateFlow()
+
     @Volatile
     private var changesVisible = false
 
