@@ -1,19 +1,69 @@
 package dev.parthd.android.machines
 
+import dev.parthd.android.chat.describe
+import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonError
+import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.WorkingDirectoryParams
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
+/**
+ * Whether suggested folders exist on their machine, from `daemon.validate_working_directory`.
+ * A path not checked yet, or whose check failed, is unknown and absent from [known].
+ */
 class FolderChecks(
     private val scope: CoroutineScope,
     private val connections: StateFlow<Map<String, DaemonConnection>>,
     private val debug: DebugLog = DebugLog.None,
 ) {
     private val _known = MutableStateFlow<Map<Pair<String, String>, Boolean>>(emptyMap())
+
+    /** By machine id and path: true when it is there, false when the machine reports it missing. */
     val known: StateFlow<Map<Pair<String, String>, Boolean>> = _known.asStateFlow()
 
-    fun check(machineId: String, paths: List<String>) = Unit
+    private val asked = mutableSetOf<Pair<String, String>>()
+
+    /** Asks about each of [paths] not known or in flight already. */
+    fun check(machineId: String, paths: List<String>) {
+        val connection = connections.value[machineId] ?: return
+        val fresh = synchronized(asked) { paths.map { machineId to it }.filter(asked::add) }
+        if (fresh.isEmpty()) return
+        scope.launch {
+            for ((index, key) in fresh.withIndex()) {
+                val exists = folderExists(connection, key.second, debug)
+                if (exists == null) {
+                    // A daemon without the call fails every path the same way, so the rest wait for the next opening.
+                    synchronized(asked) { asked.removeAll(fresh.drop(index).toSet()) }
+                    return@launch
+                }
+                _known.update { it + (key to exists) }
+            }
+        }
+    }
 }
+
+/** What the machine reports, or null when the check could not run, as on a daemon without the call. */
+internal suspend fun folderExists(connection: DaemonConnection, path: String, debug: DebugLog): Boolean? = try {
+    connection.call(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path)).isValid
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    debug.record(Category.Sessions, "validate_working_directory failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+    null
+}
+
+/** The daemon's answer to a call made in a folder that is not on its machine. */
+internal fun isMissingFolder(e: Exception): Boolean =
+    e is DaemonError && e.code == DaemonError.INVALID_PARAMS && e.message == "Directory not found"
+
+internal fun missingFolderMessage(cwd: String) = "$cwd is not on this machine. Choose another folder."

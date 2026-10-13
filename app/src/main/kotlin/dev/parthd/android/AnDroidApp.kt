@@ -24,6 +24,7 @@ import dev.parthd.android.debug.export.HeaderFacts
 import dev.parthd.android.debug.export.LogExporter
 import dev.parthd.android.debug.export.MediaStoreDownloadSink
 import dev.parthd.android.debug.export.Snapshots
+import dev.parthd.android.machines.FolderChecks
 import dev.parthd.android.machines.MachinePrefsStore
 import dev.parthd.android.machines.MachinesRepository
 import dev.parthd.android.missions.MissionCreator
@@ -55,6 +56,8 @@ class AnDroidApp : Application() {
     lateinit var missions: MissionsRepository
         private set
     lateinit var newMission: MissionCreator
+        private set
+    lateinit var folders: FolderChecks
         private set
 
     /** Lives here, not in the Activity, so an export survives rotation and Log out. */
@@ -113,6 +116,11 @@ class AnDroidApp : Application() {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             connections = machines.readyConnections,
             credentials = auth,
+            debug = debug,
+        )
+        folders = FolderChecks(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            connections = machines.readyConnections,
             debug = debug,
         )
         chats = ChatSessions(

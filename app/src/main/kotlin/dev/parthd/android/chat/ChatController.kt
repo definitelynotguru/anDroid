@@ -7,6 +7,9 @@ import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
+import dev.parthd.android.machines.folderExists
+import dev.parthd.android.machines.isMissingFolder
+import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.DaemonConnection
@@ -117,7 +120,15 @@ class ChatController(
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
     private val _missingFolder = MutableStateFlow<String?>(null)
+
+    /**
+     * A mission's folder its machine reports gone. Its orchestrator then dies on its first tool
+     * call, so a resume cannot work. Null while unknown or present.
+     */
     val missingFolder: StateFlow<String?> = _missingFolder.asStateFlow()
+
+    @Volatile
+    private var folderChecked = false
 
     @Volatile
     private var changesVisible = false
@@ -361,6 +372,14 @@ class ChatController(
         })
         // Skills can change while disconnected, and no event reports them, so every connection asks again.
         launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
+        val folder = loaded.mission?.let { it.workingDirectory ?: loaded.cwd }
+        if (folder != null && !folderChecked) {
+            launch {
+                val exists = folderExists(connection, folder, debug) ?: return@launch
+                folderChecked = true
+                if (!exists) _missingFolder.value = folder
+            }
+        }
         // load_session carries no MCP status, so the newest report before its mark still applies.
         var mcp: SessionEvent.McpStatusChanged? = null
         for (event in events) {
@@ -484,7 +503,7 @@ class ChatSessions(
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                NewSessionState.Failed(describe(e))
+                NewSessionState.Failed(if (isMissingFolder(e)) missingFolderMessage(folder) else describe(e))
             }
         }
     }

@@ -68,6 +68,7 @@ class NewMissionSheetTest {
         compose.onNodeWithText("/gone").assertIsDisplayed()
         compose.onNodeWithText("Beta").performScrollTo().performClick()
         compose.onNodeWithText("Alpha").performScrollTo().performClick()
+        compose.waitForIdle()
         assertEquals(listOf("a", "b", "a"), checked)
 
         missing = setOf("/gone")

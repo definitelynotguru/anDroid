@@ -23,6 +23,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
 import dev.parthd.android.chat.PickRow
+import dev.parthd.android.chat.rememberFolderFill
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
@@ -58,9 +59,11 @@ fun NewMissionSheet(
     val name = rememberTextFieldState()
     val goal = rememberTextFieldState()
     val folder = rememberTextFieldState(initialFolder.orEmpty())
+    val fill = rememberFolderFill(folder, suggestions)
     LaunchedEffect(machine?.machine?.id) {
-        if (folder.text.isBlank()) suggestions.firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
+        if (folder.text.isBlank()) suggestions.firstOrNull()?.let(fill)
     }
+    LaunchedEffect(visible, machine?.machine?.id) { if (visible) machine?.let(onCheckFolders) }
     // The sheet stays composed while hidden. Back or the scrim keep a started draft for the next
     // opening; Cancel, a started mission, or closing with nothing written clear it, and the next
     // opening takes its origin's machine and folder.
@@ -78,7 +81,11 @@ fun NewMissionSheet(
         } else if (!seeded) {
             picked = initialMachineId
             val start = machines.firstOrNull { it.machine.id == initialMachineId } ?: machines.firstOrNull()
-            (initialFolder ?: start?.let(folders)?.let(::missionFolders)?.firstOrNull())?.let(folder::setTextAndPlaceCursorAtEnd)
+            if (initialFolder != null) {
+                folder.setTextAndPlaceCursorAtEnd(initialFolder)
+            } else {
+                start?.let(folders)?.let(::missionFolders)?.firstOrNull()?.let(fill)
+            }
             seeded = true
         }
     }
@@ -118,7 +125,7 @@ fun NewMissionSheet(
                     if (ui != machine) {
                         picked = ui.machine.id
                         // The last machine's folder means nothing here, so it goes even when there is no suggestion.
-                        missionFolders(folders(ui)).firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd) ?: folder.clearText()
+                        fill(missionFolders(folders(ui)).firstOrNull())
                     }
                 }
             }

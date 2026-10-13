@@ -30,6 +30,7 @@
     <string name="mission_resuming">Resuming</string>
     <string name="mission_active_time">Active time: %1$s</string>
     <string name="mission_resume_failed">Could not resume the mission. %1$s</string>
+    <string name="mission_folder_gone">This mission\'s folder is gone, so it cannot resume: %1$s</string>
     <plurals name="mission_features_count">
         <item quantity="one">%1$d/%2$d feature</item>
         <item quantity="other">%1$d/%2$d features</item>
