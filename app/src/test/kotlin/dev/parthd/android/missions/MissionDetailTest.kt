@@ -194,6 +194,10 @@ class MissionDetailTest {
 
         assertEquals(listOf(null, null, null), chats.map { it.missingFolder.value })
         assertEquals(emptyList<String>(), plain.validated())
+
+        assertEquals(true, chats[1].resume(MISSION_RESUME_TEXT) {})
+        withTimeout(5_000) { while (broken.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        assertEquals(2, broken.validated().size)
         chats.forEach { it.close() }
     }
 
