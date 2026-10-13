@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
@@ -22,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -55,18 +58,25 @@ fun NewSessionSheet(
     state: NewSessionState,
     onStart: (machineId: String, cwd: String, settings: SessionSettings?) -> Unit,
     onDismiss: () -> Unit,
+    onCheckFolders: (MachineUi) -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()
     val suggestions = machine?.let(folders).orEmpty()
     val folder = rememberTextFieldState()
+    val fill = rememberFolderFill(folder, suggestions)
     LaunchedEffect(machine?.machine?.id) {
-        if (folder.text.isBlank()) suggestions.firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
+        if (folder.text.isBlank()) suggestions.firstOrNull()?.let(fill)
     }
     val creating = state == NewSessionState.Creating
     val machineId = machine?.machine?.id
-    LaunchedEffect(visible, machineId) { if (visible && machineId != null) onLoadDefaults(machineId) }
+    LaunchedEffect(visible, machineId) {
+        if (visible && machine != null) {
+            onLoadDefaults(machine.machine.id)
+            onCheckFolders(machine)
+        }
+    }
     val loaded = machineId?.let(defaults)
     // The user's picks over the machine's defaults. They survive rotation and are dropped when the sheet closes.
     var picks by rememberSaveable(machineId, stateSaver = settingsSaver) { mutableStateOf<SessionSettings?>(null) }
@@ -115,7 +125,7 @@ fun NewSessionSheet(
                 PickRow(ui.machine.name, selected = ui == machine) {
                     if (ui != machine) {
                         picked = ui.machine.id
-                        folders(ui).firstOrNull()?.let(folder::setTextAndPlaceCursorAtEnd)
+                        folders(ui).firstOrNull()?.let(fill)
                     }
                 }
             }
@@ -172,6 +182,26 @@ private val settingsSaver = Saver<SessionSettings?, String>(
     save = { settings -> settings?.let { FrameCodec.json.encodeToString(SessionSettings.serializer(), it) } },
     restore = { FrameCodec.json.decodeFromString(SessionSettings.serializer(), it) },
 )
+
+/**
+ * Returns what fills [folder] with a suggestion, or clears it for null. A fill the user has not
+ * edited since moves to the first of [suggestions] once it drops out of them, as a folder its
+ * machine reports missing does. A folder the user typed or picked stays.
+ */
+@Composable
+internal fun rememberFolderFill(folder: TextFieldState, suggestions: List<String>): (String?) -> Unit {
+    var filled by rememberSaveable { mutableStateOf<String?>(null) }
+    fun fill(path: String?) {
+        if (path == null) folder.clearText() else folder.setTextAndPlaceCursorAtEnd(path)
+        filled = path
+    }
+    LaunchedEffect(folder) { snapshotFlow { folder.text.toString() }.collect { if (it != filled) filled = null } }
+    LaunchedEffect(suggestions) {
+        val path = filled ?: return@LaunchedEffect
+        if (path !in suggestions && folder.text.toString() == path) fill(suggestions.firstOrNull())
+    }
+    return ::fill
+}
 
 @Composable
 internal fun PickRow(text: String, selected: Boolean, onClick: () -> Unit) {

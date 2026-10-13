@@ -4,6 +4,8 @@ import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
+import dev.parthd.android.machines.isMissingFolder
+import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.CwdParams
 import dev.parthd.protocol.DaemonConnection
@@ -88,13 +90,14 @@ class MissionCreator(
             return
         }
         run(clean) { connection ->
-            // Desktop treats a readiness check that fails as ok, so it never blocks a mission.
+            // Desktop treats a readiness check that fails as ok, so it never blocks a mission, unless the folder is missing.
             val warning = try {
                 connection.call(DaemonMethods.InspectMissionReadiness, CwdParams(clean.cwd)).warning
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                if (isMissingFolder(e)) return@run NewMissionState.Failed(missingFolderMessage(clean.cwd))
                 null
             }
             if (warning != null && warning.state != "ok") NewMissionState.NotReady(clean, readinessReason(warning), canReport(warning)) else launch(connection, clean)
@@ -130,7 +133,7 @@ class MissionCreator(
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                NewMissionState.Failed(describe(e), keep)
+                NewMissionState.Failed(if (isMissingFolder(e)) missingFolderMessage(draft.cwd) else describe(e), keep)
             }
         }
     }

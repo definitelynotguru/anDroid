@@ -89,6 +89,18 @@ class ChatSessionsTest {
     }
 
     @Test
+    fun aFolderThatIsNotOnTheMachineSaysSo() = runBlocking {
+        val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.initialize_session" to """{"code":-32602,"message":"Directory not found"}"""))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", " /home/me/gone ")
+        assertEquals(
+            NewSessionState.Failed("/home/me/gone is not on this machine. Choose another folder."),
+            sessions.creating.await { it is NewSessionState.Failed },
+        )
+    }
+
+    @Test
     fun thePickedSettingsGoToInitializeSession() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(daemon))

@@ -44,6 +44,8 @@ object DaemonMethods {
 
     val InspectMissionReadiness =
         method("daemon.inspect_mission_readiness", CwdParams.serializer(), MissionReadiness.serializer())
+    val ValidateWorkingDirectory =
+        method("daemon.validate_working_directory", WorkingDirectoryParams.serializer(), WorkingDirectoryCheck.serializer())
     val AcknowledgeMissionReadinessWarning =
         method("daemon.acknowledge_mission_readiness_warning", CwdParams.serializer(), EmptyResult.serializer())
     val KillWorkerSession = method("daemon.kill_worker_session", KillWorkerSessionParams.serializer(), EmptyResult.serializer())

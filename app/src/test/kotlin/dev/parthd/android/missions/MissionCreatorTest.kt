@@ -108,6 +108,41 @@ class MissionCreatorTest {
     }
 
     @Test
+    fun aFolderThatIsNotOnTheMachineFailsBeforeInitializing() = runBlocking {
+        val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.inspect_mission_readiness" to """{"code":-32602,"message":"Directory not found"}"""))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        assertEquals(
+            NewMissionState.Failed("/work/shop is not on this machine. Choose another folder."),
+            creator.state.await { it is NewMissionState.Failed },
+        )
+        delay(200)
+        assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
+    }
+
+    @Test
+    fun aFolderGoneByTheTimeTheWarningIsAcceptedSaysSo() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.inspect_mission_readiness" to """{"isGitRepo":false,"hasRemote":false,"isEmpty":false,"warning":{"state":"no_git"}}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.NotReady }
+
+        daemon.errors = mapOf(
+            "daemon.acknowledge_mission_readiness_warning" to """{"code":-32602,"message":"Directory not found"}""",
+            "daemon.initialize_session" to """{"code":-32602,"message":"Directory not found"}""",
+        )
+        creator.proceed()
+        assertEquals(
+            NewMissionState.Failed("/work/shop is not on this machine. Choose another folder."),
+            creator.state.await { it is NewMissionState.Failed },
+        )
+    }
+
+    @Test
     fun aRefusedInitializeIsShownPlainlyAndSendsNoGoal() = runBlocking {
         val daemon = ScriptedDaemon(
             "[]",

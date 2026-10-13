@@ -7,6 +7,9 @@ import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
+import dev.parthd.android.machines.folderExists
+import dev.parthd.android.machines.isMissingFolder
+import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.DaemonConnection
@@ -116,6 +119,17 @@ class ChatController(
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
+    private val _missingFolder = MutableStateFlow<String?>(null)
+
+    /**
+     * A mission's folder its machine reports gone. Its orchestrator then dies on its first tool
+     * call, so a resume cannot work. Null while unknown or present.
+     */
+    val missingFolder: StateFlow<String?> = _missingFolder.asStateFlow()
+
+    @Volatile
+    private var missionFolder: String? = null
+
     @Volatile
     private var changesVisible = false
 
@@ -205,6 +219,30 @@ class ChatController(
             if (!delivered) onRefused(message, reason.orEmpty())
         }
         return true
+    }
+
+    /**
+     * Sends a mission's [text] once its folder is checked, since an orchestrator in a folder its
+     * machine reports gone dies on its first tool call. A check that cannot run does not hold it.
+     */
+    fun resume(text: String, onRefused: (reason: String) -> Unit): Boolean {
+        val folder = missionFolder
+        if (folder == null || _status.value != ChatStatus.Ready) return send(text) { _, reason -> onRefused(reason) }
+        scope.launch {
+            val connection = connections.value[machineId]
+            if (connection != null && checkFolder(connection, folder) == false) {
+                onRefused("")
+                return@launch
+            }
+            if (!send(text) { _, reason -> onRefused(reason) }) onRefused("The machine is not connected.")
+        }
+        return true
+    }
+
+    private suspend fun checkFolder(connection: DaemonConnection, folder: String): Boolean? {
+        val exists = folderExists(connection, folder, debug) ?: return null
+        _missingFolder.value = if (exists) null else folder
+        return exists
     }
 
     fun stop() {
@@ -358,6 +396,9 @@ class ChatController(
         })
         // Skills can change while disconnected, and no event reports them, so every connection asks again.
         launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
+        val folder = loaded.mission?.let { it.workingDirectory ?: loaded.cwd }
+        missionFolder = folder
+        if (folder != null) launch { checkFolder(connection, folder) }
         // load_session carries no MCP status, so the newest report before its mark still applies.
         var mcp: SessionEvent.McpStatusChanged? = null
         for (event in events) {
@@ -481,7 +522,7 @@ class ChatSessions(
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                NewSessionState.Failed(describe(e))
+                NewSessionState.Failed(if (isMissingFolder(e)) missingFolderMessage(folder) else describe(e))
             }
         }
     }

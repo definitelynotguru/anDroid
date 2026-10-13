@@ -79,6 +79,7 @@ fun MissionScreen(
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val status by controller.status.collectAsStateWithLifecycle()
+    val missingFolder by controller.missingFolder.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(MissionTab.Chat) }
     val now by produceState(System.currentTimeMillis()) {
         while (true) {
@@ -101,9 +102,10 @@ fun MissionScreen(
         onBack = onBack,
         onRetry = controller::retry,
         onPause = controller::stop,
-        onResume = { onRefused -> controller.send(MISSION_RESUME_TEXT) { _, reason -> onRefused(reason) } },
+        onResume = { onRefused -> controller.resume(MISSION_RESUME_TEXT, onRefused) },
         onOpenWorker = onOpenWorker,
         chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true) },
+        missingFolder = missingFolder,
     )
 }
 
@@ -125,6 +127,7 @@ fun MissionContent(
     onResume: (onRefused: (reason: String) -> Unit) -> Boolean,
     onOpenWorker: (WorkerRow) -> Unit,
     chat: @Composable () -> Unit,
+    missingFolder: String? = null,
 ) {
     val colors = FactoryTheme.colors
     val missionState = mission?.state?.takeIf { it != MissionState.Unknown } ?: listed?.state ?: MissionState.Unknown
@@ -167,6 +170,9 @@ fun MissionContent(
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            missingFolder?.let {
+                BasicText(stringResource(R.string.mission_folder_gone, it), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            }
             resumeError?.takeIf { failedAt == key }?.let {
                 BasicText(stringResource(R.string.mission_resume_failed, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             }

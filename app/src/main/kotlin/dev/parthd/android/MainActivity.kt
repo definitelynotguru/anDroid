@@ -36,6 +36,7 @@ import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.HomeScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.machines.MachineSheet
 import dev.parthd.android.missions.MissionScreen
 import dev.parthd.android.missions.MissionsScreen
@@ -87,6 +88,12 @@ class MainActivity : ComponentActivity() {
                     val missions by app.missions.state.collectAsStateWithLifecycle()
                     val missionWaits by app.missions.waits.collectAsStateWithLifecycle()
                     val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
+                    val folderChecks by app.folders.known.collectAsStateWithLifecycle()
+                    val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
+                    val suggested = { ui: MachineUi -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() }
+                    // A folder not checked yet stays suggested; only one its machine reports missing goes.
+                    val folders = { ui: MachineUi -> suggested(ui).filter { folderChecks[ui.machine.id to it] != false } }
+                    val checkFolders = { ui: MachineUi -> app.folders.check(ui.machine.id, suggested(ui)) }
                     LaunchedEffect(creatingMission) {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
@@ -120,11 +127,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     val newMissionSheet: @Composable (String?, String?) -> Unit = { machineId, folder ->
-                        val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                         NewMissionSheet(
                             visible = newMission,
                             machines = machines.filter { it.status == MachineStatus.Online },
-                            folders = { ui -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() },
+                            folders = folders,
                             state = creatingMission,
                             onStart = app.newMission::start,
                             onProceed = app.newMission::proceed,
@@ -135,6 +141,7 @@ class MainActivity : ComponentActivity() {
                             },
                             initialMachineId = machineId,
                             initialFolder = folder,
+                            onCheckFolders = checkFolders,
                         )
                     }
                     val mission = openMission
@@ -272,16 +279,16 @@ class MainActivity : ComponentActivity() {
                                 onSave = { prefs -> openMachine?.let { app.machines.savePrefs(it, prefs) } },
                                 onDismiss = { openMachine = null },
                             )
-                            val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                             NewSessionSheet(
                                 visible = newSession,
                                 machines = machines.filter { it.status == MachineStatus.Online },
-                                folders = { ui -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() },
+                                folders = folders,
                                 defaults = { machineId -> newSessionDefaults[machineId] },
                                 onLoadDefaults = app.chats::loadDefaults,
                                 state = creating,
                                 onStart = app.chats::create,
                                 onDismiss = { newSession = false },
+                                onCheckFolders = checkFolders,
                             )
                         }
                     }

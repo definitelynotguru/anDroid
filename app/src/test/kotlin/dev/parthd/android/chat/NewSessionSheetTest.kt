@@ -8,9 +8,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -58,6 +62,44 @@ class NewSessionSheetTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun aSuggestionFoundMissingIsDroppedAndOnlyTheFolderItFilledMoves() {
+        var missing by mutableStateOf(emptySet<String>())
+        val checked = mutableListOf<String>()
+        val folders = mutableListOf<String>()
+        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        compose.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = true,
+                    machines = listOf(machine),
+                    folders = { ui -> ui.machine.repoDirs.filter { it !in missing } },
+                    defaults = { null },
+                    onLoadDefaults = {},
+                    state = NewSessionState.Idle,
+                    onStart = { _, cwd, _ -> folders += cwd },
+                    onDismiss = {},
+                    onCheckFolders = { checked += it.machine.id },
+                )
+            }
+        }
+        assertEquals(listOf("box"), checked)
+
+        missing = setOf("/gone")
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("/gone").fetchSemanticsNodes().size)
+        compose.onNodeWithText(START).performClick()
+
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("/gone")
+        missing = emptySet()
+        compose.waitForIdle()
+        missing = setOf("/gone")
+        compose.waitForIdle()
+        compose.onNodeWithText(START).performClick()
+        assertEquals(listOf("/repo", "/gone"), folders)
     }
 
     private fun pickSpecMode() {

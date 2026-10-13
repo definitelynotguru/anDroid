@@ -30,7 +30,8 @@ internal const val SESSION = "s1"
 /**
  * Answers load_session with [transcript] plus [loadExtra] result fields, get_git_diff with [gitDiff], get_default_settings with
  * [defaultSettings], list_skills with [skills], [failing] methods and the first [failLoads] loads with an error, any method in
- * [answers] with its result, everything else with `{}`, and lets the test push frames.
+ * [errors] with that error object, any method in [answers] with its result, everything else with `{}`, and lets the test push frames.
+ * [answerFor] goes first, for answers that depend on the params.
  */
 internal class ScriptedDaemon(
     private val transcript: String,
@@ -42,6 +43,8 @@ internal class ScriptedDaemon(
         """{"modelId":"m1","reasoningEffort":"high","interactionMode":"auto","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]}""",
     @Volatile var skills: String = "[]",
     @Volatile var answers: Map<String, String> = emptyMap(),
+    @Volatile var errors: Map<String, String> = emptyMap(),
+    @Volatile var answerFor: (method: String, params: JsonObject) -> String? = { _, _ -> null },
 ) : WebSocketListener() {
     val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
     val responses = LinkedBlockingQueue<JsonObject>()
@@ -66,13 +69,18 @@ internal class ScriptedDaemon(
             webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":{"userId":"user_1","orgId":"org_1"}}""")
             return
         }
-        calls += method to (frame["params"]?.jsonObject ?: JsonObject(emptyMap()))
+        val params = frame["params"]?.jsonObject ?: JsonObject(emptyMap())
+        calls += method to params
         beforeAnswer(method)
         if (method in failing || (method == "daemon.load_session" && failLoads-- > 0)) {
             webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","error":{"code":-32000,"message":"$method refused"}}""")
             return
         }
-        val result = answers[method] ?: when (method) {
+        errors[method]?.let {
+            webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","error":$it}""")
+            return
+        }
+        val result = answerFor(method, params) ?: answers[method] ?: when (method) {
             "daemon.load_session" -> """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}$loadExtra}"""
             "daemon.initialize_session" -> {
                 val params = frame.getValue("params").jsonObject

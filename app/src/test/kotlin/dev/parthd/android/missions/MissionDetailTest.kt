@@ -118,6 +118,92 @@ class MissionDetailTest {
     }
 
     @Test
+    fun eachResumeChecksTheMissionFolderAndOnlyGoesOutWhileItIsThere() = runBlocking {
+        val gone = mapOf(VALIDATE to """{"isValid":false,"error":"Directory not found"}""")
+        val daemon = ScriptedDaemon(
+            "[]",
+            loadExtra = ""","cwd":"/home/p","mission":{"state":"paused","workingDirectory":"/home/p/f1"}""",
+            answers = gone,
+        )
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        assertEquals("/home/p/f1", chat.missingFolder.await { it != null })
+        chat.status.await { it == ChatStatus.Ready }
+        val refusals = java.util.concurrent.LinkedBlockingQueue<String>()
+
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) { refusals += it })
+        assertEquals("", withTimeout(5_000) { while (refusals.isEmpty()) delay(10); refusals.poll() })
+        assertEquals(listOf("/home/p/f1", "/home/p/f1"), daemon.validated())
+
+        daemon.answers = mapOf(VALIDATE to """{"isValid":true}""")
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) { refusals += it })
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        assertEquals(null, chat.missingFolder.value)
+        assertEquals("[resume the mission]", daemon.calls.first { it.first == "daemon.add_user_message" }.second.string("text"))
+
+        daemon.answers = gone
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) { refusals += it })
+        assertEquals("", withTimeout(5_000) { while (refusals.isEmpty()) delay(10); refusals.poll() })
+        assertEquals("/home/p/f1", chat.missingFolder.value)
+        assertEquals(1, daemon.calls.count { it.first == "daemon.add_user_message" })
+        assertEquals(4, daemon.validated().size)
+        chat.close()
+    }
+
+    @Test
+    fun aMissionFolderTheMachineCannotReadDoesNotBlockResume() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            loadExtra = ""","cwd":"/home/p/f1"""" + snapshot("paused"),
+            answers = mapOf(VALIDATE to """{"isValid":false,"error":"Permission denied"}"""),
+        )
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        chat.status.await { it == ChatStatus.Ready }
+        withTimeout(5_000) { while (daemon.validated().isEmpty()) delay(10) }
+        delay(300)
+        assertEquals(null, chat.missingFolder.value)
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) {})
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        chat.close()
+    }
+
+    @Test
+    fun withoutAMissionFolderTheSessionFolderIsChecked() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            loadExtra = ""","cwd":"/home/p/f1","mission":{"state":"paused"}""",
+            answers = mapOf(VALIDATE to """{"isValid":false,"error":"Directory not found"}"""),
+        )
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+
+        assertEquals("/home/p/f1", chat.missingFolder.await { it != null })
+        chat.close()
+    }
+
+    @Test
+    fun aFolderThatExistsOrCannotBeCheckedReportsNothingAndAPlainSessionIsNotChecked() = runBlocking {
+        val mission = ""","cwd":"/home/p/f1"""" + snapshot("paused")
+        val present = ScriptedDaemon("[]", loadExtra = mission, answers = mapOf(VALIDATE to """{"isValid":true}"""))
+        val broken = ScriptedDaemon("[]", loadExtra = mission, errors = mapOf(VALIDATE to """{"code":-32601,"message":"Method not found"}"""))
+        val plain = ScriptedDaemon("[]", loadExtra = ""","cwd":"/home/p/f1"""")
+        val chats = listOf(present, broken, plain).map { daemon ->
+            ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        }
+        chats.forEach { it.status.await { status -> status == ChatStatus.Ready } }
+        withTimeout(5_000) { while (present.validated().isEmpty() || broken.validated().isEmpty()) delay(10) }
+        delay(300)
+
+        assertEquals(listOf(null, null, null), chats.map { it.missingFolder.value })
+        assertEquals(emptyList<String>(), plain.validated())
+
+        assertEquals(true, chats[1].resume(MISSION_RESUME_TEXT) {})
+        withTimeout(5_000) { while (broken.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        assertEquals(2, broken.validated().size)
+        chats.forEach { it.close() }
+    }
+
+    private fun ScriptedDaemon.validated() = calls.filter { it.first == VALIDATE }.map { it.second.string("workingDirectory") }
+
+    @Test
     fun pauseInterruptsTheOrchestratorAndResumeSendsDesktopsText() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = snapshot("running"))
         val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
@@ -138,4 +224,8 @@ class MissionDetailTest {
     }
 
     private fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
+
+    private companion object {
+        const val VALIDATE = "daemon.validate_working_directory"
+    }
 }
