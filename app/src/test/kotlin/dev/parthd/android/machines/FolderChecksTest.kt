@@ -11,6 +11,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonPrimitive
@@ -95,6 +97,25 @@ class FolderChecksTest {
         withTimeout(5_000) { while (daemon.checked().size < 4) delay(10) }
         delay(300)
         assertEquals(listOf("/here", "/gone", "/here", "/gone"), daemon.checked())
+    }
+
+    @Test
+    fun anOpeningTheMomentAnAnswerLandsAsksAboutThatFolderAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answerFor = { method, _ -> if (method == VALIDATE) """{"isValid":true}""" else null })
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        // Unconfined resumes this collector inside the update that publishes the answer, so the
+        // second opening runs before the first check's coroutine takes another step.
+        val reopened = launch(Dispatchers.Unconfined) {
+            checks.known.first { it.isNotEmpty() }
+            checks.check("box", listOf("/here", "/next"))
+        }
+        checks.check("box", listOf("/here", "/next"))
+        reopened.join()
+        withTimeout(5_000) { while (daemon.checked().size < 3) delay(10) }
+        delay(300)
+        // "/next" was still in flight when the sheet reopened, so only "/here" is asked twice.
+        assertEquals(mapOf("/here" to 2, "/next" to 1), daemon.checked().groupingBy { it }.eachCount())
     }
 
     @Test

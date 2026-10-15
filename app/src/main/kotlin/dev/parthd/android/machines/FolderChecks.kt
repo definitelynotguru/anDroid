@@ -46,6 +46,8 @@ class FolderChecks(
                 for (key in fresh) {
                     // A daemon without the call fails every path the same way, so the rest wait for the next opening.
                     val exists = folderExists(connection, key.second, debug) ?: break
+                    // Released before the answer is published, so an opening that reacts to it can ask again.
+                    synchronized(inFlight) { inFlight.remove(key) }
                     _known.update { it + (key to exists) }
                 }
             } finally {
