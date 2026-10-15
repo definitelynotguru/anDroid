@@ -20,6 +20,7 @@ import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.ListModelsParams
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
@@ -27,6 +28,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -57,6 +60,7 @@ class LiveHarnessTest {
     fun connects() {
         val live = live()
         val models = runBlocking { live.connection.call(DaemonMethods.ListModels, ListModelsParams()).models }
+        assertTrue("The daemon listed no models", models.isNotEmpty())
         println("LIVE models=${models.size} first=${models.first().id}")
         live.screenshot(compose, "harness-connect") {
             Lines(listOf("Ready on ${live.url}", "${models.size} models") + models.take(24).map { it.displayName })
@@ -79,7 +83,7 @@ class LiveHarnessTest {
     fun createsASessionInTheThrowawayFolder() {
         val live = live()
         val session = live.newSession()
-        val cwd = live.raw("daemon.load_session", """{"sessionId":"${session.sessionId}","token":"${apiKey()}"}""")["cwd"]?.jsonPrimitive?.content
+        val cwd = live.rawLoadSession(session.sessionId)["cwd"]?.jsonPrimitive?.content
         println("LIVE session=${session.sessionId} cwd=$cwd")
         assertTrue(session.sessionId.isNotBlank())
         assertTrue(live.folder.path, live.folder.path.startsWith("/tmp/anDroid-live/"))
@@ -104,8 +108,7 @@ class LiveHarnessTest {
         val id = live.newSession().sessionId
         val text = "Recorded without a turn by the live harness"
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, text, skipAgentLoop = true)) }
-        val messages = live.raw("daemon.load_session", """{"sessionId":"$id","token":"${apiKey()}"}""")
-            .getValue("session").jsonObject.getValue("messages").jsonArray
+        val messages = live.rawLoadSession(id).getValue("session").jsonObject.getValue("messages").jsonArray
         assertTrue(messages.toString(), messages.toString().contains(text))
         val chat = live.chat(id)
         live.screenshot(compose, "harness-send", prepare = { waitForText(text) }) {
@@ -138,8 +141,34 @@ class LiveHarnessTest {
     }
 
     @Test
+    fun aRawCallSurfacesTheDaemonError() {
+        val live = live()
+        val failure = runCatching { live.raw("daemon.no_such_method") }.exceptionOrNull()
+        println("LIVE unknown method failed with: ${failure?.message}")
+        assertTrue("$failure", failure is IllegalStateException && failure.message.orEmpty().startsWith("daemon.no_such_method failed: "))
+    }
+
+    @Test
+    fun closeArchivesItsSessionsAndDeletesItsFolder() {
+        val first = LiveDaemon()
+        val id = first.newSession("anDroid live harness close").sessionId
+        // The daemon leaves a session with no messages out of list_available_sessions.
+        runBlocking { first.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, "Archived on close", skipAgentLoop = true)) }
+        val folder = first.folder
+        first.close()
+        assertFalse(folder.path, folder.exists())
+        val live = live()
+        val sessions = runBlocking {
+            live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 50, includeArchived = true)).sessions
+        }
+        val archivedAt = sessions.single { it.sessionId == id }.archivedAt
+        println("LIVE closed session $id archivedAt=$archivedAt")
+        assertNotNull("$id was not archived", archivedAt)
+    }
+
+    @Test
     fun aClosedPortFailsFast() {
-        assumeTrue(System.getenv("LIVE_DAEMON") != null)
+        assumeTrue(liveConfigured)
         val port = ServerSocket(0).use { it.localPort }
         val started = System.nanoTime()
         val failure = runCatching { LiveDaemon(url = "ws://127.0.0.1:$port").close() }.exceptionOrNull()
@@ -148,8 +177,6 @@ class LiveHarnessTest {
         assertTrue("$failure", failure is AssertionError && failure.message.orEmpty().startsWith("Could not connect"))
         assertTrue("took $seconds s", seconds < 15)
     }
-
-    private fun apiKey() = System.getenv("FACTORY_API_KEY")
 
     private fun ComposeContentTestRule.waitForText(text: String) = waitUntil(LOAD_MS) {
         onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()

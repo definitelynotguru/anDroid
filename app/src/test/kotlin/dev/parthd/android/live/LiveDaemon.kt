@@ -29,9 +29,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -40,21 +44,26 @@ import okhttp3.WebSocketListener
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import java.io.File
-import java.net.URI
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 
 const val LIVE_MACHINE = "live"
 const val LIVE_MODEL = "claude-haiku-5-5"
 
+/** True when a live daemon and an API key are both configured, the condition every live lane needs. */
+val liveConfigured: Boolean
+    get() = !System.getenv("LIVE_DAEMON").isNullOrBlank() && !System.getenv("FACTORY_API_KEY").isNullOrBlank()
+
 /**
  * A real `droid daemon` at `LIVE_DAEMON`, reached with the `FACTORY_API_KEY` API key over a real
- * WebSocket. The test is skipped when either is missing, so the gate never needs a daemon. Sessions
- * it creates live in a throwaway folder under `/tmp/anDroid-live/<port>` and are archived on [close].
+ * WebSocket. The test is skipped when either is missing, so the gate never needs a daemon. Files go
+ * under `LANE_DIR`, which `scripts/live-lanes.sh` sets per lane: sessions in a `work-<uuid>` folder
+ * that [close] archives and deletes, and screenshots in `shots`.
  */
 class LiveDaemon(
     val url: String? = System.getenv("LIVE_DAEMON"),
     private val key: String? = System.getenv("FACTORY_API_KEY"),
+    laneDir: File = File(System.getenv("LANE_DIR") ?: "/tmp/anDroid-live/manual"),
 ) : AutoCloseable {
     init {
         assumeTrue("LIVE_DAEMON and FACTORY_API_KEY are not both set", !url.isNullOrBlank() && !key.isNullOrBlank())
@@ -66,9 +75,7 @@ class LiveDaemon(
     val broker = ApprovalsBroker()
     val credentials = CredentialSource { Credential.ApiKey(apiKey) }
     private val created = mutableListOf<String>()
-
-    /** This lane's own folder, so lanes on other ports never share files or sessions. */
-    val folder: File = File("/tmp/anDroid-live/${URI(url!!).port}/work-${UUID.randomUUID()}").apply { mkdirs() }
+    val shots = File(laneDir, "shots")
 
     val connection: DaemonConnection = DaemonConnection(
         Endpoint.Direct(url!!),
@@ -98,6 +105,9 @@ class LiveDaemon(
         }
     }
 
+    /** Made only once the connection is ready, so a failed connect leaves nothing behind. */
+    val folder: File = File(laneDir, "work-${UUID.randomUUID()}").apply { mkdirs() }
+
     val connections: StateFlow<Map<String, DaemonConnection>> = MutableStateFlow(mapOf(LIVE_MACHINE to connection))
 
     /** A new session in [folder] on [LIVE_MODEL] with reasoning and autonomy off, to keep real turns cheap. */
@@ -122,7 +132,7 @@ class LiveDaemon(
      * One JSON-RPC call on a fresh socket, encoded by hand instead of through the app's codec, so
      * a lane can check what the app shows against what the daemon says.
      */
-    fun raw(method: String, params: String = "{}"): JsonObject = runBlocking {
+    fun raw(method: String, params: JsonObject = JsonObject(emptyMap())): JsonObject = runBlocking {
         val frames = Channel<JsonObject>(Channel.UNLIMITED)
         val opened = CompletableDeferred<WebSocket>()
         val socket = client.newWebSocket(
@@ -145,23 +155,43 @@ class LiveDaemon(
         try {
             withTimeout(CALL_TIMEOUT) {
                 opened.await()
-                suspend fun send(method: String, params: String): JsonObject {
+                suspend fun send(method: String, params: JsonObject): JsonObject {
                     val id = UUID.randomUUID().toString()
-                    socket.send(
-                        """{"jsonrpc":"2.0","factoryApiVersion":"${FrameCodec.FACTORY_API_VERSION}",""" +
-                            """"factoryProtocolVersion":"${FrameCodec.FACTORY_PROTOCOL_VERSION}","type":"request","id":"$id","method":"$method","params":$params}""",
-                    )
+                    val request = buildJsonObject {
+                        put("jsonrpc", "2.0")
+                        put("factoryApiVersion", FrameCodec.FACTORY_API_VERSION)
+                        put("factoryProtocolVersion", FrameCodec.FACTORY_PROTOCOL_VERSION)
+                        put("type", "request")
+                        put("id", id)
+                        put("method", method)
+                        put("params", params)
+                    }
+                    socket.send(request.toString())
                     while (true) {
                         val frame = frames.receive()
                         if (frame["id"]?.jsonPrimitive?.content != id) continue
-                        frame["error"]?.let { error("$method failed: $it") }
-                        return frame.getValue("result").jsonObject
+                        frame["error"]?.takeUnless { it is JsonNull }?.let { error("$method failed: $it") }
+                        return frame["result"] as? JsonObject ?: error("$method replied without a result: $frame")
                     }
                 }
                 send(
                     "daemon.authenticate",
-                    """{"apiKey":${Json.encodeToString(apiKey)},"connectionId":"${UUID.randomUUID()}","caller":"sdk",""" +
-                        """"metadata":{"tracing":{"app":"sdk","machineType":"local","daemonTransport":"ws_localhost"},"sdk":{"language":"typescript","version":"0.9.1"}}}""",
+                    buildJsonObject {
+                        put("apiKey", apiKey)
+                        put("connectionId", UUID.randomUUID().toString())
+                        put("caller", "sdk")
+                        putJsonObject("metadata") {
+                            putJsonObject("tracing") {
+                                put("app", "sdk")
+                                put("machineType", "local")
+                                put("daemonTransport", "ws_localhost")
+                            }
+                            putJsonObject("sdk") {
+                                put("language", "typescript")
+                                put("version", "0.9.1")
+                            }
+                        }
+                    },
                 )
                 send(method, params)
             }
@@ -170,34 +200,41 @@ class LiveDaemon(
         }
     }
 
-    /**
-     * Captures [content] through `screens/Screenshots.kt` and moves the PNG to `$LANE_OUT/<name>.png`,
-     * or `build/screenshots/live/<name>.png` without `LANE_OUT`. Returns the file.
-     */
+    /** `daemon.load_session` through [raw], with this lane's key as the token the daemon requires. */
+    fun rawLoadSession(sessionId: String): JsonObject = raw(
+        "daemon.load_session",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("token", apiKey)
+        },
+    )
+
+    /** Captures [content] through `screens/Screenshots.kt` straight into [shots] and returns the PNG. */
     fun screenshot(
         compose: ComposeContentTestRule,
         name: String,
         prepare: ComposeContentTestRule.() -> Unit = {},
         content: @Composable () -> Unit,
     ): File {
-        compose.screenshot(name, prepare = prepare, content = content)
-        val dir = File(System.getenv("LANE_OUT") ?: "build/screenshots/live").apply { mkdirs() }
-        val source = File("build/screenshots/$name.png")
-        val target = source.copyTo(File(dir, "$name.png"), overwrite = true)
-        source.delete()
-        println("LIVE screenshot ${target.absolutePath}")
-        return target
+        compose.screenshot(name, dir = shots, prepare = prepare, content = content)
+        return File(shots, "$name.png").also { println("LIVE screenshot ${it.absolutePath}") }
     }
 
+    /** Archives every session this lane made and deletes [folder], then fails if any archive failed. */
     override fun close() {
-        runBlocking {
-            for (id in synchronized(created) { created.toList() }) {
-                runCatching { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true), CALL_TIMEOUT) }
-                    .onFailure { println("LIVE could not archive $id: ${it.message}") }
+        val failures = try {
+            runBlocking {
+                synchronized(created) { created.toList() }.mapNotNull { id ->
+                    runCatching { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true), CALL_TIMEOUT) }
+                        .exceptionOrNull()?.let { "$id: ${it.message}" }
+                }
             }
+        } finally {
+            connection.close()
+            scope.cancel()
+            folder.deleteRecursively()
         }
-        connection.close()
-        scope.cancel()
+        if (failures.isNotEmpty()) fail("Could not archive ${failures.joinToString()}")
     }
 
     companion object {

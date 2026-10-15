@@ -16,6 +16,28 @@ usage() {
 
 lane_dir() { echo "/tmp/anDroid-live/$1"; }
 
+# Stops the process group led by the pid in <dir>/daemon.pid, waiting up to 5 s. Removes the pid
+# file only once the group is gone, so a daemon that survives still blocks the next start.
+stop_group() {
+    local dir="$1" pid
+    pid="$(cat "$dir/daemon.pid" 2>/dev/null || true)"
+    if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+        echo "$dir/daemon.pid does not hold a pid: '$pid'" >&2
+        return 1
+    fi
+    kill -- "-$pid" 2>/dev/null || true
+    for _ in $(seq 1 50); do
+        if ! kill -0 -- "-$pid" 2>/dev/null; then
+            rm -f "$dir/daemon.pid"
+            echo "$pid"
+            return
+        fi
+        sleep 0.1
+    done
+    echo "The daemon group $pid is still running after 5 s." >&2
+    return 1
+}
+
 start() {
     local port="$1" dir
     dir="$(lane_dir "$port")"
@@ -43,6 +65,7 @@ start() {
         sleep 0.5
     done
     echo "The daemon on $port did not print its endpoint within 30 s. Log is $dir/daemon.log" >&2
+    stop_group "$dir" >/dev/null || true
     exit 1
 }
 
@@ -54,7 +77,7 @@ run() {
     fi
     cd "$repo"
     LIVE_DAEMON="${LIVE_DAEMON:-ws://127.0.0.1:$port}" \
-        LANE_OUT="${LANE_OUT:-$(lane_dir "$port")/shots}" \
+        LANE_DIR="$(lane_dir "$port")" \
         JAVA_HOME="${JAVA_HOME:-$HOME/.local/jdk}" \
         ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}" \
         ./gradlew :app:testDebugUnitTest --tests "$filter" -i
@@ -67,10 +90,8 @@ stop() {
         echo "No daemon was started on $port." >&2
         exit 1
     fi
-    pid="$(cat "$dir/daemon.pid")"
     # The daemon leads its own process group, so this also stops anything it spawned.
-    kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
-    rm -f "$dir/daemon.pid"
+    pid="$(stop_group "$dir")"
     echo "Stopped the daemon on $port (pid $pid)."
 }
 
