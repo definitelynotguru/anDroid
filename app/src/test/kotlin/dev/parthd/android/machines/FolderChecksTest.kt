@@ -108,12 +108,14 @@ class FolderChecksTest {
         // second opening runs before the first check's coroutine takes another step.
         val reopened = launch(Dispatchers.Unconfined) {
             checks.known.first { it.isNotEmpty() }
-            checks.check("box", listOf("/here"))
+            checks.check("box", listOf("/here", "/next"))
         }
-        checks.check("box", listOf("/here"))
+        checks.check("box", listOf("/here", "/next"))
         reopened.join()
-        withTimeout(5_000) { while (daemon.checked().size < 2) delay(10) }
-        assertEquals(listOf("/here", "/here"), daemon.checked())
+        withTimeout(5_000) { while (daemon.checked().size < 3) delay(10) }
+        delay(300)
+        // "/next" was still in flight when the sheet reopened, so only "/here" is asked twice.
+        assertEquals(mapOf("/here" to 2, "/next" to 1), daemon.checked().groupingBy { it }.eachCount())
     }
 
     @Test
