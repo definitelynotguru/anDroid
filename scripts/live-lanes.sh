@@ -42,9 +42,13 @@ start() {
     local port="$1" dir
     dir="$(lane_dir "$port")"
     mkdir -p "$dir"
-    if [[ -f "$dir/daemon.pid" ]] && kill -0 "$(cat "$dir/daemon.pid")" 2>/dev/null; then
-        echo "A daemon already runs on $port (pid $(cat "$dir/daemon.pid"))." >&2
-        exit 1
+    if [[ -f "$dir/daemon.pid" ]]; then
+        local old
+        old="$(cat "$dir/daemon.pid")"
+        if [[ ! "$old" =~ ^[0-9]+$ ]] || kill -0 -- "-$old" 2>/dev/null; then
+            echo "A daemon group may still run on $port (pid file holds '$old'). Run stop first." >&2
+            exit 1
+        fi
     fi
     # setsid detaches the daemon from the caller, so it outlives the shell that started it. It may
     # fork, so the daemon writes its own pid before exec keeps that pid for droid.

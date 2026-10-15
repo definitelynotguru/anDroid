@@ -150,12 +150,12 @@ class LiveHarnessTest {
 
     @Test
     fun closeArchivesItsSessionsAndDeletesItsFolder() {
-        val first = LiveDaemon()
-        val id = first.newSession("anDroid live harness close").sessionId
-        // The daemon leaves a session with no messages out of list_available_sessions.
-        runBlocking { first.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, "Archived on close", skipAgentLoop = true)) }
-        val folder = first.folder
-        first.close()
+        val (id, folder) = LiveDaemon().use { first ->
+            val id = first.newSession("anDroid live harness close").sessionId
+            // The daemon leaves a session with no messages out of list_available_sessions.
+            runBlocking { first.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, "Archived on close", skipAgentLoop = true)) }
+            id to first.folder
+        }
         assertFalse(folder.path, folder.exists())
         val live = live()
         val sessions = runBlocking {

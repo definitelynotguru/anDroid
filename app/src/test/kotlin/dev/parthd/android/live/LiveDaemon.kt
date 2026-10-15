@@ -16,6 +16,7 @@ import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.InitializeSessionResult
+import dev.parthd.protocol.OfflineReason
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -77,13 +78,10 @@ class LiveDaemon(
     private val created = mutableListOf<String>()
     val shots = File(laneDir, "shots")
 
-    val connection: DaemonConnection = DaemonConnection(
-        Endpoint.Direct(url!!),
-        DaemonCredential.ApiKey(apiKey),
-        client,
-        broker.handlersFor(LIVE_MACHINE),
-        scope,
-    ).also { connection ->
+    val connection: DaemonConnection = connect(retryAuth = true)
+
+    private fun connect(retryAuth: Boolean): DaemonConnection {
+        val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope)
         connection.connect()
         // A closed port only backs off and retries, so its first failure ends the wait at once. The
         // longer timeout is for the daemon's authenticate, which has stalled past 10 s on its API call.
@@ -92,17 +90,20 @@ class LiveDaemon(
                 connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Backoff || it is ConnectionState.Offline }
             }
         }
-        if (settled !is ConnectionState.Ready) {
-            connection.close()
-            scope.cancel()
-            fail(
-                when (settled) {
-                    is ConnectionState.Backoff -> "Could not connect to the daemon at $url: ${settled.cause}"
-                    null -> "The daemon at $url did not get ready within $CONNECT_TIMEOUT"
-                    else -> "The daemon at $url refused the connection: $settled"
-                },
-            )
-        }
+        if (settled is ConnectionState.Ready) return connection
+        connection.close()
+        // The first authenticate on a daemon that sat idle can time out on its own API call after
+        // 10 s, and the daemon reports that as a rejected key. The next attempt succeeds at once.
+        if (retryAuth && settled == ConnectionState.Offline(OfflineReason.AuthRejected)) return connect(retryAuth = false)
+        scope.cancel()
+        fail(
+            when (settled) {
+                is ConnectionState.Backoff -> "Could not connect to the daemon at $url: ${settled.cause}"
+                null -> "The daemon at $url did not get ready within $CONNECT_TIMEOUT"
+                else -> "The daemon at $url refused the connection: $settled"
+            },
+        )
+        error("unreachable")
     }
 
     /** Made only once the connection is ready, so a failed connect leaves nothing behind. */
