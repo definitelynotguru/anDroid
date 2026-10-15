@@ -32,9 +32,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
@@ -99,7 +99,7 @@ class LiveDaemon(
             Thread.sleep(1_000)
             return connect(attempts - 1)
         }
-        scope.cancel()
+        release()
         fail(
             when (settled) {
                 is ConnectionState.Backoff -> "Could not connect to the daemon at $url: ${settled.cause}"
@@ -171,10 +171,10 @@ class LiveDaemon(
                         put("method", method)
                         put("params", params)
                     }
-                    socket.send(request.toString())
+                    check(socket.send(request.toString())) { "$method could not be sent, the socket is closed" }
                     while (true) {
                         val frame = frames.receive()
-                        if (frame["id"]?.jsonPrimitive?.content != id) continue
+                        if ((frame["id"] as? JsonPrimitive)?.content != id) continue
                         frame["error"]?.takeUnless { it is JsonNull }?.let { error("$method failed: $it") }
                         return frame["result"] as? JsonObject ?: error("$method replied without a result: $frame")
                     }
@@ -225,21 +225,28 @@ class LiveDaemon(
         return File(shots, "$name.png").also { println("LIVE screenshot ${it.absolutePath}") }
     }
 
-    /** Archives every session this lane made and deletes [folder], then fails if any archive failed. */
+    /** Archives every session this lane made and deletes [folder], then fails if any archive or the delete failed. */
     override fun close() {
         val failures = try {
             runBlocking {
                 synchronized(created) { created.toList() }.mapNotNull { id ->
                     runCatching { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true), CALL_TIMEOUT) }
-                        .exceptionOrNull()?.let { "$id: ${it.message}" }
+                        .exceptionOrNull()?.let { "archive $id: ${it.message}" }
                 }
             }
         } finally {
             connection.close()
-            scope.cancel()
-            folder.deleteRecursively()
+            release()
         }
-        if (failures.isNotEmpty()) fail("Could not archive ${failures.joinToString()}")
+        val deleted = folder.deleteRecursively()
+        val problems = failures + listOfNotNull("delete ${folder.path}".takeUnless { deleted })
+        if (problems.isNotEmpty()) fail("Lane cleanup failed: ${problems.joinToString()}")
+    }
+
+    private fun release() {
+        scope.cancel()
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
     }
 
     companion object {

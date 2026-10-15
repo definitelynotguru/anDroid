@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
@@ -73,6 +74,7 @@ class LiveHarnessTest {
         val models = runBlocking { live.connection.call(DaemonMethods.ListModels, ListModelsParams()).models }
         val raw = live.raw("daemon.list_models").getValue("models").jsonArray
         println("LIVE models=${models.size} raw=${raw.size}")
+        assertTrue("The daemon listed no models", raw.isNotEmpty())
         assertEquals(raw.size, models.size)
         live.screenshot(compose, "harness-models") {
             Lines(listOf("App ${models.size}, raw daemon.list_models ${raw.size}") + models.map { "${it.displayName}  ${it.id}" })
@@ -100,6 +102,7 @@ class LiveHarnessTest {
         live.screenshot(compose, "harness-chat", prepare = { waitForText(PLACEHOLDER) }) {
             ChatScreen(chat, "Live harness", onBack = {})
         }
+        compose.onNodeWithText(PLACEHOLDER, useUnmergedTree = true).assertExists()
     }
 
     @Test

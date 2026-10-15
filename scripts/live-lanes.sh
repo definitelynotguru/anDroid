@@ -22,8 +22,10 @@ stop_group() {
     local dir="$1" pid
     pid="$(cat "$dir/daemon.pid" 2>/dev/null || true)"
     if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
-        echo "$dir/daemon.pid does not hold a pid: '$pid'" >&2
-        return 1
+        echo "$dir/daemon.pid held no pid ('$pid'), so there is nothing to stop. Removed it." >&2
+        rm -f "$dir/daemon.pid"
+        echo "none"
+        return
     fi
     kill -- "-$pid" 2>/dev/null || true
     for _ in $(seq 1 50); do
@@ -80,6 +82,8 @@ run() {
         exit 2
     fi
     cd "$repo"
+    # The video step stitches every PNG in shots, so a run starts from an empty folder.
+    rm -rf "$(lane_dir "$port")/shots"
     LIVE_DAEMON="${LIVE_DAEMON:-ws://127.0.0.1:$port}" \
         LANE_DIR="$(lane_dir "$port")" \
         JAVA_HOME="${JAVA_HOME:-$HOME/.local/jdk}" \
