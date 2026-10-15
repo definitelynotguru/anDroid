@@ -78,9 +78,9 @@ class LiveDaemon(
     private val created = mutableListOf<String>()
     val shots = File(laneDir, "shots")
 
-    val connection: DaemonConnection = connect(retryAuth = true)
+    val connection: DaemonConnection = connect(AUTH_ATTEMPTS)
 
-    private fun connect(retryAuth: Boolean): DaemonConnection {
+    private fun connect(attempts: Int): DaemonConnection {
         val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope)
         connection.connect()
         // A closed port only backs off and retries, so its first failure ends the wait at once. The
@@ -92,9 +92,13 @@ class LiveDaemon(
         }
         if (settled is ConnectionState.Ready) return connection
         connection.close()
-        // The first authenticate on a daemon that sat idle can time out on its own API call after
-        // 10 s, and the daemon reports that as a rejected key. The next attempt succeeds at once.
-        if (retryAuth && settled == ConnectionState.Offline(OfflineReason.AuthRejected)) return connect(retryAuth = false)
+        // After the daemon sits idle, its authenticate can time out on its own API call after 10 s
+        // and report that as a rejected key. An attempt right after also timed out; one a second
+        // later succeeded. A wrong key still fails every attempt.
+        if (attempts > 1 && settled == ConnectionState.Offline(OfflineReason.AuthRejected)) {
+            Thread.sleep(1_000)
+            return connect(attempts - 1)
+        }
         scope.cancel()
         fail(
             when (settled) {
@@ -240,6 +244,7 @@ class LiveDaemon(
 
     companion object {
         val CONNECT_TIMEOUT = 30.seconds
+        const val AUTH_ATTEMPTS = 3
         val CALL_TIMEOUT = 30.seconds
     }
 }
