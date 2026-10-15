@@ -17,12 +17,13 @@ import ru.noties.jlatexmath.JLatexMathAndroid
 import androidx.test.core.app.ApplicationProvider
 
 /**
- * Renders [content] at a phone's width and writes it to `build/screenshots/[name].png` for review.
+ * Renders [content] at a phone's width and writes it to `[dir]/[name].png` for review.
  * [prepare] runs after the first composition, for taps that put the content in the state to capture.
  */
 fun ComposeContentTestRule.screenshot(
     name: String,
     dark: Boolean = true,
+    dir: File = File("build/screenshots"),
     prepare: ComposeContentTestRule.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
@@ -37,6 +38,6 @@ fun ComposeContentTestRule.screenshot(
     prepare()
     waitForIdle()
     val bitmap = onRoot().captureToImage().asAndroidBitmap()
-    val dir = File("build/screenshots").apply { mkdirs() }
+    dir.mkdirs()
     File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
 }

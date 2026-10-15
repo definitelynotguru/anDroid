@@ -1,0 +1,257 @@
+package dev.parthd.android.live
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatController
+import dev.parthd.android.screens.screenshot
+import dev.parthd.protocol.ArchiveSessionParams
+import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonCredential
+import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.Endpoint
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.InitializeSessionParams
+import dev.parthd.protocol.InitializeSessionResult
+import dev.parthd.protocol.OfflineReason
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
+import java.io.File
+import java.util.UUID
+import kotlin.time.Duration.Companion.seconds
+
+const val LIVE_MACHINE = "live"
+const val LIVE_MODEL = "claude-haiku-5-5"
+
+/** True when a live daemon and an API key are both configured, the condition every live lane needs. */
+val liveConfigured: Boolean
+    get() = !System.getenv("LIVE_DAEMON").isNullOrBlank() && !System.getenv("FACTORY_API_KEY").isNullOrBlank()
+
+/**
+ * A real `droid daemon` at `LIVE_DAEMON`, reached with the `FACTORY_API_KEY` API key over a real
+ * WebSocket. The test is skipped when either is missing, so the gate never needs a daemon. Files go
+ * under `LANE_DIR`, which `scripts/live-lanes.sh` sets per lane: sessions in a `work-<uuid>` folder
+ * that [close] archives and deletes, and screenshots in `shots`.
+ */
+class LiveDaemon(
+    val url: String? = System.getenv("LIVE_DAEMON"),
+    private val key: String? = System.getenv("FACTORY_API_KEY"),
+    laneDir: File = File(System.getenv("LANE_DIR") ?: "/tmp/anDroid-live/manual"),
+) : AutoCloseable {
+    init {
+        assumeTrue("LIVE_DAEMON and FACTORY_API_KEY are not both set", !url.isNullOrBlank() && !key.isNullOrBlank())
+    }
+
+    private val apiKey = key!!
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val client = OkHttpClient()
+    val broker = ApprovalsBroker()
+    val credentials = CredentialSource { Credential.ApiKey(apiKey) }
+    private val created = mutableListOf<String>()
+    val shots = File(laneDir, "shots")
+
+    val connection: DaemonConnection = connect(AUTH_ATTEMPTS)
+
+    private fun connect(attempts: Int): DaemonConnection {
+        val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope)
+        connection.connect()
+        // A closed port only backs off and retries, so its first failure ends the wait at once. The
+        // longer timeout is for the daemon's authenticate, which has stalled past 10 s on its API call.
+        val settled = runBlocking {
+            withTimeoutOrNull(CONNECT_TIMEOUT) {
+                connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Backoff || it is ConnectionState.Offline }
+            }
+        }
+        if (settled is ConnectionState.Ready) return connection
+        connection.close()
+        // After the daemon sits idle, its authenticate can time out on its own API call after 10 s
+        // and report that as a rejected key. An attempt right after also timed out; one a second
+        // later succeeded. A wrong key still fails every attempt.
+        if (attempts > 1 && settled == ConnectionState.Offline(OfflineReason.AuthRejected)) {
+            Thread.sleep(1_000)
+            return connect(attempts - 1)
+        }
+        release()
+        fail(
+            when (settled) {
+                is ConnectionState.Backoff -> "Could not connect to the daemon at $url: ${settled.cause}"
+                null -> "The daemon at $url did not get ready within $CONNECT_TIMEOUT"
+                else -> "The daemon at $url refused the connection: $settled"
+            },
+        )
+        error("unreachable")
+    }
+
+    /** Made only once the connection is ready, so a failed connect leaves nothing behind. */
+    val folder: File = File(laneDir, "work-${UUID.randomUUID()}").apply { mkdirs() }
+
+    val connections: StateFlow<Map<String, DaemonConnection>> = MutableStateFlow(mapOf(LIVE_MACHINE to connection))
+
+    /** A new session in [folder] on [LIVE_MODEL] with reasoning and autonomy off, to keep real turns cheap. */
+    fun newSession(title: String = "anDroid live harness"): InitializeSessionResult = runBlocking {
+        connection.call(
+            DaemonMethods.InitializeSession,
+            InitializeSessionParams(
+                cwd = folder.path,
+                token = apiKey,
+                autonomyLevel = "off",
+                modelId = LIVE_MODEL,
+                reasoningEffort = "off",
+                title = title,
+            ),
+        )
+    }.also { synchronized(created) { created += it.sessionId } }
+
+    /** The app's own controller for [sessionId], as the chat route builds it. Closed with the scope on [close]. */
+    fun chat(sessionId: String) = ChatController(LIVE_MACHINE, sessionId, connections, credentials, broker, scope)
+
+    /**
+     * One JSON-RPC call on a fresh socket, encoded by hand instead of through the app's codec, so
+     * a lane can check what the app shows against what the daemon says.
+     */
+    fun raw(method: String, params: JsonObject = JsonObject(emptyMap())): JsonObject = runBlocking {
+        val frames = Channel<JsonObject>(Channel.UNLIMITED)
+        val opened = CompletableDeferred<WebSocket>()
+        val socket = client.newWebSocket(
+            Request.Builder().url(url!!).build(),
+            object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    opened.complete(webSocket)
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    frames.trySend(Json.parseToJsonElement(text).jsonObject)
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    opened.completeExceptionally(t)
+                    frames.close(t)
+                }
+            },
+        )
+        try {
+            withTimeout(CALL_TIMEOUT) {
+                opened.await()
+                suspend fun send(method: String, params: JsonObject): JsonObject {
+                    val id = UUID.randomUUID().toString()
+                    val request = buildJsonObject {
+                        put("jsonrpc", "2.0")
+                        put("factoryApiVersion", FrameCodec.FACTORY_API_VERSION)
+                        put("factoryProtocolVersion", FrameCodec.FACTORY_PROTOCOL_VERSION)
+                        put("type", "request")
+                        put("id", id)
+                        put("method", method)
+                        put("params", params)
+                    }
+                    check(socket.send(request.toString())) { "$method could not be sent, the socket is closed" }
+                    while (true) {
+                        val frame = frames.receive()
+                        if ((frame["id"] as? JsonPrimitive)?.content != id) continue
+                        frame["error"]?.takeUnless { it is JsonNull }?.let { error("$method failed: $it") }
+                        return frame["result"] as? JsonObject ?: error("$method replied without a result: $frame")
+                    }
+                }
+                send(
+                    "daemon.authenticate",
+                    buildJsonObject {
+                        put("apiKey", apiKey)
+                        put("connectionId", UUID.randomUUID().toString())
+                        put("caller", "sdk")
+                        putJsonObject("metadata") {
+                            putJsonObject("tracing") {
+                                put("app", "sdk")
+                                put("machineType", "local")
+                                put("daemonTransport", "ws_localhost")
+                            }
+                            putJsonObject("sdk") {
+                                put("language", "typescript")
+                                put("version", "0.9.1")
+                            }
+                        }
+                    },
+                )
+                send(method, params)
+            }
+        } finally {
+            socket.close(1000, null)
+        }
+    }
+
+    /** `daemon.load_session` through [raw], with this lane's key as the token the daemon requires. */
+    fun rawLoadSession(sessionId: String): JsonObject = raw(
+        "daemon.load_session",
+        buildJsonObject {
+            put("sessionId", sessionId)
+            put("token", apiKey)
+        },
+    )
+
+    /** Captures [content] through `screens/Screenshots.kt` straight into [shots] and returns the PNG. */
+    fun screenshot(
+        compose: ComposeContentTestRule,
+        name: String,
+        prepare: ComposeContentTestRule.() -> Unit = {},
+        content: @Composable () -> Unit,
+    ): File {
+        compose.screenshot(name, dir = shots, prepare = prepare, content = content)
+        return File(shots, "$name.png").also { println("LIVE screenshot ${it.absolutePath}") }
+    }
+
+    /** Archives every session this lane made and deletes [folder], then fails if any archive or the delete failed. */
+    override fun close() {
+        val failures = try {
+            runBlocking {
+                synchronized(created) { created.toList() }.mapNotNull { id ->
+                    runCatching { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true), CALL_TIMEOUT) }
+                        .exceptionOrNull()?.let { "archive $id: ${it.message}" }
+                }
+            }
+        } finally {
+            connection.close()
+            release()
+        }
+        val deleted = folder.deleteRecursively()
+        val problems = failures + listOfNotNull("delete ${folder.path}".takeUnless { deleted })
+        if (problems.isNotEmpty()) fail("Lane cleanup failed: ${problems.joinToString()}")
+    }
+
+    private fun release() {
+        scope.cancel()
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+    }
+
+    companion object {
+        val CONNECT_TIMEOUT = 30.seconds
+        const val AUTH_ATTEMPTS = 3
+        val CALL_TIMEOUT = 30.seconds
+    }
+}
