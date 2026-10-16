@@ -258,7 +258,7 @@ class MissionDetailTest {
 
         connections.value = emptyMap()
         controls.stopWorker("w1")
-        assertEquals("The machine is not connected.", controls.stopFailures.await { it["w1"] != "Kill worker session request failed" }["w1"])
+        assertEquals("The machine is not connected.", controls.stopFailures.await { it["w1"] == "The machine is not connected." }["w1"])
         assertEquals(1, daemon.calls.count { it.first == KILL })
     }
 

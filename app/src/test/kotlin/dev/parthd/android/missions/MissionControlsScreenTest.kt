@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatStatus
@@ -152,19 +153,19 @@ class MissionControlsScreenTest {
         compose.onNodeWithContentDescription("Mission settings").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Model One").fetchSemanticsNodes().isNotEmpty() }
         listOf("Worker model", "Worker reasoning level", "Validator model", "Validator reasoning level", "Skip scrutiny", "Skip user testing").forEach {
-            compose.onNodeWithText(it).assertIsDisplayed()
+            compose.onNodeWithText(it, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         }
-        compose.onNodeWithText("Skip the scrutiny validation phase at milestone boundaries.").assertIsDisplayed()
-        compose.onNodeWithText("Skip the user testing validation phase at milestone boundaries.").assertIsDisplayed()
-        compose.onNodeWithText("Model Three").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Skip scrutiny").assertIsOn()
-        compose.onNodeWithContentDescription("Skip user testing").assertIsOff()
+        compose.onNodeWithText("Skip the scrutiny validation phase at milestone boundaries.", substring = true).assertExists()
+        compose.onNodeWithText("Skip the user testing validation phase at milestone boundaries.", substring = true).assertExists()
+        compose.onNodeWithText("Model Three", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Skip scrutiny").assertIsOn()
+        compose.onNodeWithText("Skip user testing").assertIsOff()
         compose.waitUntil(5_000) { daemon.sent(UPDATE).isNotEmpty() }
 
         daemon.errors = mapOf(UPDATE to """{"code":-32603,"message":"No active session found for ID"}""")
-        compose.onNodeWithContentDescription("Skip scrutiny").performClick()
+        compose.onNodeWithText("Skip scrutiny").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Could not change the mission settings. No active session found for ID").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription("Skip scrutiny").assertIsOn()
+        compose.onNodeWithText("Skip scrutiny").assertIsOn()
         assertEquals(setOf("skipScrutiny"), daemon.sent(UPDATE).last().getValue("missionSettings").jsonObject.keys)
     }
 

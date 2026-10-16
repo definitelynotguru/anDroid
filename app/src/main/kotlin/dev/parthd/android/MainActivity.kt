@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -192,6 +193,7 @@ class MainActivity : ComponentActivity() {
                                 waitOf = { worker -> missionWaits[mission.machineId to worker] },
                                 onBack = close,
                                 onOpenWorker = { openSession = OpenSession(mission.machineId, it.sessionId, it.name) },
+                                controls = remember { app.missions.controls(mission.machineId, mission.sessionId) },
                             )
                         }
                     } else if (missionsOpen) saved.SaveableStateProvider("missions") {

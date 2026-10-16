@@ -114,6 +114,9 @@ class MissionsRepository(
     /** Asks every Ready machine now, instead of at its next tick. */
     fun refresh() = refreshRequests.update { it + 1 }
 
+    /** Stop worker and Mission settings for the orchestrator [sessionId] on [machineId]. */
+    fun controls(machineId: String, sessionId: String) = MissionControls(machineId, sessionId, connections, scope, debug)
+
     /** Polls only while some caller is shown, asking at once. Call the result when it is hidden again. */
     fun show(): () -> Unit {
         shown.update { it + 1 }

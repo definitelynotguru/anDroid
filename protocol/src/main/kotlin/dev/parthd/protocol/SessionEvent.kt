@@ -133,6 +133,8 @@ sealed interface SessionEvent {
         val availableAutonomyLevels: List<String>? = null,
         val specModeModelId: String? = null,
         val specModeReasoningEffort: String? = null,
+        /** A mission orchestrator's full mission settings, sent after each change to them. */
+        val missionSettings: MissionSettings? = null,
     )
 
     @Serializable
