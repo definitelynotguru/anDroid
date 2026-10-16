@@ -75,8 +75,9 @@ class HiddenTagsLiveTest {
 
     @After
     fun tearDown() {
-        cleanups.asReversed().forEach { runCatching(it).exceptionOrNull()?.let { e -> println("LIVE cleanup failed: ${e.message}") } }
+        val failures = cleanups.asReversed().mapNotNull { runCatching(it).exceptionOrNull()?.message }
         opened?.close()
+        if (failures.isNotEmpty()) throw AssertionError("lane cleanup failed: $failures")
     }
 
     @Test
@@ -241,13 +242,12 @@ class HiddenTagsLiveTest {
             "exec", "-m", LIVE_MODEL, "-r", "off", "--cwd", live.folder.path, "-o", "json",
             "Reply with only the word ok. Do not use tools.",
         ).redirectErrorStream(true).start()
+        cleanups += { process.destroyForcibly() }
+        cleanups += { sessionsIn(live).forEach { archive(live, it.sessionId) } }
         process.outputStream.close()
         assertTrue("droid exec did not finish", process.waitFor(TURN_MS, TimeUnit.MILLISECONDS))
         val output = process.inputStream.bufferedReader().readText()
-        val listed = runBlocking {
-            live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 50)).sessions
-        }.single { it.cwd == live.folder.path }
-        cleanups += { archive(live, listed.sessionId) }
+        val listed = sessionsIn(live).single()
         println("LIVE cli session=${listed.sessionId} tags=${listed.tags.map { it.name }} exec reported it=${output.contains(listed.sessionId)}")
         report(live, listed.sessionId)
         val chat = live.chat(listed.sessionId)
@@ -411,6 +411,10 @@ class HiddenTagsLiveTest {
         }
         error("Session $id did not settle within $TURN_MS ms")
     }
+
+    private fun sessionsIn(live: LiveDaemon) = runBlocking {
+        live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 50)).sessions
+    }.filter { it.cwd == live.folder.path }
 
     private fun archive(live: LiveDaemon, id: String) {
         runBlocking { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true)) }
