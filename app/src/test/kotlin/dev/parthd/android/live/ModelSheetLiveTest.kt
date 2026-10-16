@@ -15,6 +15,8 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyChild
+import androidx.compose.ui.test.hasParent
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -27,6 +29,8 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.chat.ChatController
@@ -161,7 +165,7 @@ class ModelSheetLiveTest {
         shot(live, "models-legacy-collapsed")
         compose.onNode(hasText("Show legacy models (${legacy.size})")).performClick()
         compose.waitForIdle()
-        val header = compose.onNode(hasText("Legacy") and inSheet).fetchSemanticsNode().boundsInRoot.top
+        val header = compose.onNode(hasText("Legacy") and inSheet, useUnmergedTree = true).fetchSemanticsNode().positionInRoot.y
         legacy.forEach { name -> assertTrue("$name sits below the Legacy header", top(row(name)) > header) }
         val current = (groups.top + groups.providers.flatMap { it.second }).map(::modelRowLabel)
         current.forEach { name -> assertTrue("$name sits above the Legacy header", top(row(name)) < header) }
@@ -217,6 +221,13 @@ class ModelSheetLiveTest {
         val before = overrides(live)
         println("LIVE keep overrides before=$before")
         assertTrue("$LEGACY_ID is already kept, so the lane would prove nothing", LEGACY_ID !in before)
+        val refused = runCatching {
+            raw(live, "daemon.update_session_defaults", buildJsonObject { put("acknowledgeLegacyModelId", REPLACEMENT_ID) })
+        }.exceptionOrNull()
+        println("LIVE keep refusal for $REPLACEMENT_ID: ${refused?.message}")
+        // The daemon throws "Model is not legacy" before it writes, and answers with its generic save error.
+        assertTrue("the daemon kept $REPLACEMENT_ID, which is not legacy", refused?.message?.contains("Session defaults could not be saved") == true)
+        assertEquals(before, overrides(live))
         val id = live.newSession("anDroid live models keep").sessionId
         val chat = live.chat(id)
         show { ChatScreen(chat, "Live models", onBack = {}) }
@@ -256,7 +267,7 @@ class ModelSheetLiveTest {
         compose.waitForIdle()
         expected.forEach { compose.onNode(row(it)).assertExists() }
         compose.onNode(row(short(models, REPLACEMENT_ID))).assertExists()
-        assertEquals(0, compose.onAllNodes(hasText("Legacy") and inSheet).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodes(hasText("Legacy") and inSheet, useUnmergedTree = true).fetchSemanticsNodes().size)
         shot(live, "models-search")
     }
 
@@ -294,7 +305,7 @@ class ModelSheetLiveTest {
         println("LIVE new session NEW badges=$badges isNew=${fresh.map { it.id }} legacy=${groups.legacy.size}")
         assertEquals(fresh.size, badges)
         fresh.forEach { compose.onNode(row(it.displayName) and hasText("NEW")).assertExists() }
-        compose.onNode(hasText("Legacy") and inSheet).assertExists()
+        compose.onNode(hasText("Legacy") and inSheet, useUnmergedTree = true).assertExists()
         sheet().performScrollToNode(hasText("Show legacy models (${groups.legacy.size})"))
         shot(live, "models-new-session")
     }
@@ -324,14 +335,17 @@ class ModelSheetLiveTest {
         show(dark = false) { ChatScreen(chat, "Live models", onBack = {}) }
         openSheet(chat)
         sheet().performScrollToNode(row(name))
+        // The scroll leaves the row on the window's bottom edge, so this brings it fully into view.
+        sheet().performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 400f) }
         shot(live, "models-light")
-        val badge = contrast(compose.onNode(hasText("NEW") and hasAnyAncestor(row(name)), useUnmergedTree = true))
-        val price = contrast(compose.onNode(hasText(multiplier(argon)) and hasAnyAncestor(row(name)), useUnmergedTree = true))
-        val label = contrast(compose.onNode(hasText(name) and hasAnyAncestor(row(name)), useUnmergedTree = true))
+        // In the unmerged tree a row's texts are its children, not its own.
+        val inRow = hasParent(hasClickAction() and hasAnyChild(hasText(name)))
+        val badge = contrast(compose.onNode(hasText("NEW") and inRow, useUnmergedTree = true))
+        val price = contrast(compose.onNode(hasText(multiplier(argon)) and inRow, useUnmergedTree = true))
+        val label = contrast(compose.onNode(hasText(name) and inRow, useUnmergedTree = true))
         println("LIVE light contrast badge=%.2f multiplier=%.2f name=%.2f".format(badge, price, label))
         assertTrue("NEW reads at $badge:1", badge >= 4.5)
-        // The multiplier takes the tertiary text the sheet already uses for Dynamic and its group headers.
-        assertTrue("the multiplier reads at $price:1", price >= 3.0)
+        assertTrue("the multiplier reads at $price:1", price >= 4.5)
     }
 
     private val apiKey: String get() = System.getenv("FACTORY_API_KEY")
@@ -363,16 +377,23 @@ class ModelSheetLiveTest {
         }
         compose.waitForIdle()
         compose.onNode(hasContentDescription("Model: ", substring = true)).performClick()
-        compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText("MODEL") and inSheet).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText("MODEL") and inSheet, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private val inSheet: SemanticsMatcher get() = hasAnyAncestor(hasScrollAction() and hasAnyDescendant(hasText("MODEL")))
+    /**
+     * The sheet is clickable, so the merged tree folds its own texts such as "MODEL" and the group
+     * headers into it, while the unmerged tree keeps them below it. This matches it in either tree.
+     */
+    private val sheetNode: SemanticsMatcher get() = hasScrollAction() and (hasText("MODEL") or hasAnyDescendant(hasText("MODEL")))
 
-    private fun sheet(): SemanticsNodeInteraction = compose.onNode(hasScrollAction() and hasAnyDescendant(hasText("MODEL")))
+    private val inSheet: SemanticsMatcher get() = hasAnyAncestor(sheetNode)
+
+    private fun sheet(): SemanticsNodeInteraction = compose.onNode(sheetNode)
 
     private fun row(name: String) = hasClickAction() and hasText(name) and inSheet
 
-    private fun top(matcher: SemanticsMatcher) = compose.onNode(matcher).fetchSemanticsNode().boundsInRoot.top
+    /** Unclipped, since the sheet clips a row scrolled out of view to its own edge. */
+    private fun top(matcher: SemanticsMatcher) = compose.onNode(matcher).fetchSemanticsNode().positionInRoot.y
 
     private fun expandLegacy() {
         val toggle = hasText("Show legacy models", substring = true)
