@@ -94,20 +94,28 @@ private val hiddenTags: List<Pair<String, String>> = listOf(
 
 /** Cuts each [hiddenTags] pair and what it wraps from [text], as desktop does. An unclosed tag stays. */
 private fun stripHiddenTags(text: String): String {
-    if (hiddenTags.none { (open) -> text.contains(open) }) return text
-    return hiddenTags.fold(text) { rest, (open, close) -> strip(rest, open, close) }.trim()
+    val stripped = hiddenTags.fold(text) { rest, (open, close) -> strip(rest, open, close) }
+    return if (stripped === text) text else stripped.trim()
 }
 
+/** Returns [text] itself when it holds no [open], so a message without tags costs no copy. */
 private fun strip(text: String, open: String, close: String): String {
-    val out = StringBuilder()
+    var start = text.indexOf(open)
+    if (start < 0) return text
+    val out = StringBuilder(text.length)
     var from = 0
-    while (from < text.length) {
-        val start = text.indexOf(open, from)
-        val end = if (start < 0) -1 else text.indexOf(close, start + open.length)
+    while (start >= 0) {
+        val end = text.indexOf(close, start + open.length)
         if (end < 0) break
         // Desktop cuts from the opener nearest the closer, so an earlier unmatched opener stays visible.
-        out.append(text, from, text.lastIndexOf(open, end))
+        var next = text.indexOf(open, start + open.length)
+        while (next in 0 until end) {
+            start = next
+            next = text.indexOf(open, start + open.length)
+        }
+        out.append(text, from, start)
         from = end + close.length
+        start = next
     }
     return out.append(text, from, text.length).toString()
 }
