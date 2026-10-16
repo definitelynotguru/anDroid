@@ -1,0 +1,194 @@
+package dev.parthd.android.missions
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.MissionProgressEntry
+import dev.parthd.protocol.MissionSnapshot
+import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.WorkerState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** The Workers tab's stop and the Mission settings sheet, on a real socket to a scripted daemon. */
+@RunWith(RobolectricTestRunner::class)
+class MissionControlsScreenTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val daemons = DaemonHarness(ApprovalsBroker())
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        daemons.close()
+    }
+
+    private val t = "2025-06-01T10:00:00Z"
+    private val mission = MissionSnapshot(
+        MissionState.Running,
+        workerSessionIds = listOf("w1", "w2", "w3"),
+        workerStates = mapOf("w1" to WorkerState(t, completedAt = t, exitCode = 0), "w2" to WorkerState(t, completedAt = t, exitCode = 1), "w3" to WorkerState(t)),
+        progressLog = listOf(
+            MissionProgressEntry.WorkerCompleted(t, "w1", "a", successState = "success", exitCode = 0),
+            MissionProgressEntry.WorkerFailed(t, "w2", "s2", exitCode = 1, reason = "Killed by user"),
+        ),
+    )
+    private val models = listOf(
+        ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
+        ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("none", "low"), defaultReasoningEffort = "none"),
+    )
+
+    private fun show(daemon: ScriptedDaemon, tab: MissionTab = MissionTab.Workers): MissionControls {
+        val controls = MissionControls("box", "o1", MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionContent(
+                        orchestratorId = "o1",
+                        title = "Checkout",
+                        mission = mission,
+                        listed = null,
+                        status = ChatStatus.Ready,
+                        nowMs = 0,
+                        tab = tab,
+                        onTab = {},
+                        waitOf = { null },
+                        onBack = {},
+                        onRetry = {},
+                        onPause = {},
+                        onResume = { true },
+                        onOpenWorker = {},
+                        chat = {},
+                        controls = controls,
+                        models = models,
+                    )
+                }
+            }
+        }
+        return controls
+    }
+
+    private fun ScriptedDaemon.sent(method: String) = calls.filter { it.first == method }.map { it.second }
+
+    @Test
+    fun onlyTheRunningWorkerOffersStopAndCancelSendsNothing() {
+        val daemon = ScriptedDaemon("[]")
+        show(daemon)
+        assertEquals(1, compose.onAllNodesWithText("Stop worker").fetchSemanticsNodes().size)
+
+        compose.onNodeWithText("Stop worker").performClick()
+        compose.onNodeWithText("Stop this worker?").assertIsDisplayed()
+        compose.onNodeWithText(STOP_BODY).assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Stop this worker?").fetchSemanticsNodes().size)
+        Thread.sleep(200)
+        assertEquals(emptyList<Any>(), daemon.sent(KILL))
+    }
+
+    @Test
+    fun confirmingTheStopSendsItForThatWorkerAndTheRowReadsStopping() {
+        val daemon = ScriptedDaemon("[]")
+        show(daemon)
+        compose.onNodeWithText("Stop worker").performClick()
+        compose.onAllNodesWithText("Stop worker").onLast().performClick()
+
+        compose.waitUntil(5_000) { daemon.sent(KILL).isNotEmpty() }
+        val kill = daemon.sent(KILL).single()
+        assertEquals("o1", kill.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("w3", kill.getValue("workerSessionId").jsonPrimitive.content)
+        compose.onNodeWithText("Stopping").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Stop worker").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aRefusedStopSaysWhyAndTheRowStaysRunning() {
+        val daemon = ScriptedDaemon("[]", errors = mapOf(KILL to """{"code":-32603,"message":"Kill worker session request failed"}"""))
+        show(daemon)
+        compose.onNodeWithText("Stop worker").performClick()
+        compose.onAllNodesWithText("Stop worker").onLast().performClick()
+
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Could not stop the worker. Kill worker session request failed").fetchSemanticsNodes().isNotEmpty() }
+        // The header chip and the row both read Running.
+        assertEquals(2, compose.onAllNodesWithText("Running").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Stopping").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Stop worker").assertIsDisplayed()
+    }
+
+    @Test
+    fun theSheetShowsTheSessionsValuesAndARefusedChangeComesBack() {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        show(daemon, MissionTab.Chat)
+        compose.onNodeWithContentDescription("Mission settings").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Model One").fetchSemanticsNodes().isNotEmpty() }
+        listOf("Worker model", "Worker reasoning level", "Validator model", "Validator reasoning level", "Skip scrutiny", "Skip user testing").forEach {
+            compose.onNodeWithText(it).assertIsDisplayed()
+        }
+        compose.onNodeWithText("Skip the scrutiny validation phase at milestone boundaries.").assertIsDisplayed()
+        compose.onNodeWithText("Skip the user testing validation phase at milestone boundaries.").assertIsDisplayed()
+        compose.onNodeWithText("Model Three").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Skip scrutiny").assertIsOn()
+        compose.onNodeWithContentDescription("Skip user testing").assertIsOff()
+        compose.waitUntil(5_000) { daemon.sent(UPDATE).isNotEmpty() }
+
+        daemon.errors = mapOf(UPDATE to """{"code":-32603,"message":"No active session found for ID"}""")
+        compose.onNodeWithContentDescription("Skip scrutiny").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Could not change the mission settings. No active session found for ID").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Skip scrutiny").assertIsOn()
+        assertEquals(setOf("skipScrutiny"), daemon.sent(UPDATE).last().getValue("missionSettings").jsonObject.keys)
+    }
+
+    @Test
+    fun pickingAModelSendsItWithItsDefaultLevelWhenTheOldOneIsMissing() {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        show(daemon, MissionTab.Chat)
+        compose.onNodeWithContentDescription("Mission settings").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Model One").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { daemon.sent(UPDATE).isNotEmpty() }
+
+        compose.onNodeWithText("Model One").performClick()
+        compose.onAllNodesWithText("Model Three").onFirst().performClick()
+        compose.waitUntil(5_000) { daemon.sent(UPDATE).size >= 2 }
+        val sent = daemon.sent(UPDATE).last().getValue("missionSettings").jsonObject
+        assertEquals("m3", sent.getValue("workerModel").jsonPrimitive.content)
+        assertEquals("none", sent.getValue("workerReasoningEffort").jsonPrimitive.content)
+    }
+
+    private companion object {
+        const val KILL = "daemon.kill_worker_session"
+        const val UPDATE = "daemon.update_session_settings"
+        const val STOP_BODY = "It shows as failed and the mission pauses. Resume the mission to let the orchestrator decide what to do next."
+        const val DEFAULTS = """{"workerModel":"m1","workerReasoningEffort":"high","validationWorkerModel":"m3","validationWorkerReasoningEffort":"none",""" +
+            """"skipScrutiny":true,"skipUserTesting":false}"""
+    }
+}

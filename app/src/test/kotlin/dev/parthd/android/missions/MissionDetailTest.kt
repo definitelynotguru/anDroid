@@ -12,19 +12,24 @@ import dev.parthd.android.chat.reduce
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
+import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.WorkerState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -223,9 +228,118 @@ class MissionDetailTest {
         chat.close()
     }
 
+    @Test
+    fun stopSendsKillWorkerSessionForTheOrchestratorAndTheRowsWorker() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope)
+
+        controls.stopWorker("w1")
+        controls.stopWorker("w1")
+        withTimeout(5_000) { while (daemon.calls.none { it.first == KILL }) delay(10) }
+        delay(200)
+
+        val kills = daemon.calls.filter { it.first == KILL }.map { it.second }
+        assertEquals(1, kills.size)
+        assertEquals(SESSION, kills.single().string("sessionId"))
+        assertEquals("w1", kills.single().string("workerSessionId"))
+        assertEquals(setOf("w1"), controls.stopping.value)
+        assertEquals(emptyMap<String, String>(), controls.stopFailures.value)
+    }
+
+    @Test
+    fun aRefusedOrUnsentStopSaysWhyAndCanBeTriedAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]", errors = mapOf(KILL to """{"code":-32603,"message":"Kill worker session request failed"}"""))
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+
+        controls.stopWorker("w1")
+        assertEquals(mapOf("w1" to "Kill worker session request failed"), controls.stopFailures.await { it.isNotEmpty() })
+        assertEquals(emptySet<String>(), controls.stopping.value)
+
+        connections.value = emptyMap()
+        controls.stopWorker("w1")
+        assertEquals("The machine is not connected.", controls.stopFailures.await { it["w1"] != "Kill worker session request failed" }["w1"])
+        assertEquals(1, daemon.calls.count { it.first == KILL })
+    }
+
+    @Test
+    fun settingsShowTheDefaultsUntilTheSessionsEchoArrives() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        val echoed = CompletableDeferred<Unit>()
+        daemon.beforeAnswer = { method -> if (method == UPDATE) scope.launch { echoed.await(); daemon.notify(echo(SESSION_VALUES)) } }
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope)
+        val following = scope.launch { controls.followSettings() }
+
+        assertEquals(MissionSettings(workerModel = "m1", workerReasoningEffort = "high", skipScrutiny = true), controls.settings.await { it.settings != null }.settings)
+        echoed.complete(Unit)
+        val session = controls.settings.await { it.settings?.workerModel == "m3" }.settings
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = false), session)
+        val read = daemon.calls.first { it.first == UPDATE }.second
+        assertEquals(setOf("sessionId", "missionSettings"), read.keys)
+        assertEquals(JsonObject(emptyMap()), read.getValue("missionSettings"))
+        following.cancel()
+    }
+
+    @Test
+    fun aChangeShowsAtOnceSendsOnlyItsFieldAndARefusalRestoresTheOldValue() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.settings != null }
+        withTimeout(5_000) { while (daemon.calls.none { it.first == UPDATE }) delay(10) }
+
+        controls.change(MissionSettings(workerReasoningEffort = "low"))
+        assertEquals("low", controls.settings.value.settings?.workerReasoningEffort)
+        withTimeout(5_000) { while (daemon.calls.count { it.first == UPDATE } < 2) delay(10) }
+        delay(200)
+        assertEquals("low", controls.settings.value.settings?.workerReasoningEffort)
+
+        daemon.errors = mapOf(UPDATE to """{"code":-32603,"message":"No active session found for ID"}""")
+        controls.change(MissionSettings(skipScrutiny = false))
+        assertEquals(false, controls.settings.value.settings?.skipScrutiny)
+        val refused = controls.settings.await { it.refused != null }
+        assertEquals("No active session found for ID", refused.refused)
+        assertEquals(MissionSettings(workerModel = "m1", workerReasoningEffort = "low", skipScrutiny = true), refused.settings)
+
+        val sent = daemon.calls.filter { it.first == UPDATE }.map { it.second.getValue("missionSettings").jsonObject }
+        assertEquals(listOf(emptySet(), setOf("workerReasoningEffort"), setOf("skipScrutiny")), sent.map { it.keys })
+        following.cancel()
+    }
+
+    @Test
+    fun aModelWithoutTheCurrentLevelAlsoSendsItsDefault() {
+        val models = listOf(
+            ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
+            ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("none", "low"), defaultReasoningEffort = "none"),
+        )
+        val current = MissionSettings(workerModel = "m1", workerReasoningEffort = "high", validationWorkerModel = "m1", validationWorkerReasoningEffort = "low")
+
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none"), modelPick(MissionRole.Worker, current, models[1]))
+        assertEquals(MissionSettings(validationWorkerModel = "m3"), modelPick(MissionRole.Validator, current, models[1]))
+        assertEquals(listOf("none", "low"), effortsFor("m3", models))
+        assertEquals(emptyList<String>(), effortsFor("custom:unknown", models))
+        assertEquals(
+            MissionSettings(workerModel = "m3", workerReasoningEffort = "high", validationWorkerModel = "m1", validationWorkerReasoningEffort = "low", skipScrutiny = true),
+            current.overlaid(MissionSettings(workerModel = "m3", skipScrutiny = true)),
+        )
+    }
+
+    @Test
+    fun onlyARunningWorkerCanBeStopped() {
+        assertEquals(true, canStop(WorkerRow("w1", "Worker #1", WorkerStatus.Running, null)))
+        assertEquals(false, canStop(WorkerRow("w1", "Worker #1", WorkerStatus.Done, null)))
+        assertEquals(false, canStop(WorkerRow("w1", "Worker #1", WorkerStatus.Failed(1), null)))
+    }
+
+    private fun echo(values: String) = """{"type":"settings_updated","settings":{"missionSettings":$values}}"""
+
     private fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
 
     private companion object {
         const val VALIDATE = "daemon.validate_working_directory"
+        const val KILL = "daemon.kill_worker_session"
+        const val UPDATE = "daemon.update_session_settings"
+        const val DEFAULTS = """{"workerModel":"m1","workerReasoningEffort":"high","skipScrutiny":true}"""
+        const val SESSION_VALUES = """{"workerModel":"m3","workerReasoningEffort":"none","skipScrutiny":false}"""
     }
 }
