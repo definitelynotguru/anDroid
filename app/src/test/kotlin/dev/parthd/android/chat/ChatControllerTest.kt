@@ -11,6 +11,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonObject
@@ -563,6 +564,30 @@ class ChatControllerTest {
         legacy.loaded("box", listOf("m3"))
         assertEquals(listOf("m3"), legacy.byMachine.value["box"])
         chat.close()
+    }
+
+    @Test
+    fun aLoadAnsweredAfterAKeepIsAcknowledgedDoesNotDropIt() = runBlocking {
+        val held = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val reading = ScriptedDaemon("[]")
+        reading.beforeAnswer = { method ->
+            if (method == "daemon.get_default_settings") {
+                asked.countDown()
+                held.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val writing = ScriptedDaemon("[]")
+        val legacy = LegacyOverrides(chatScope)
+
+        val load = chatScope.launch { legacy.load("box", connect(reading)) }
+        assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        legacy.keep("box", connect(writing), "m3")
+        withTimeout(5_000) { while (writing.calls.none { it.first == "daemon.update_session_defaults" }) delay(10) }
+        delay(300)
+        held.countDown()
+        load.join()
+        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
     }
 
     @Test
