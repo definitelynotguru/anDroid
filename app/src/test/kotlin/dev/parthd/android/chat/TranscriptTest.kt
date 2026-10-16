@@ -137,6 +137,91 @@ class TranscriptTest {
         },
     ) as JsonObject
 
+    private fun userBlocks(vararg texts: String, visibility: String? = null, id: String = "u1") = FrameCodec.json.parseToJsonElement(
+        buildString {
+            append("""{"id":"$id","role":"user",""")
+            if (visibility != null) append(""""visibility":"$visibility",""")
+            append(""""content":[""")
+            append(texts.joinToString(",") { """{"type":"text","text":${FrameCodec.json.encodeToString(String.serializer(), it)}}""" })
+            append("]}")
+        },
+    ) as JsonObject
+
+    private fun shown(vararg texts: String) = transcriptOf(listOf(userBlocks(*texts)))
+
+    @Test
+    fun aReminderAtTheStartIsHidden() {
+        assertEquals(
+            listOf(UserMessage("u1", "Fix the parser")),
+            shown("<system-reminder>Current date: 2026-10-16.</system-reminder>\nFix the parser"),
+        )
+    }
+
+    @Test
+    fun aReminderInTheMiddleIsHidden() {
+        assertEquals(listOf(UserMessage("u1", "Fix the parser")), shown("Fix <system-reminder>\nnote\n</system-reminder>the parser"))
+    }
+
+    @Test
+    fun twoTagsInOneBlockAreBothHidden() {
+        assertEquals(
+            listOf(UserMessage("u1", "Hi there")),
+            shown("<system-reminder>a</system-reminder>Hi<system-notification>b</system-notification> there<system-reminder>c</system-reminder>"),
+        )
+    }
+
+    @Test
+    fun anUnclosedTagStaysVisible() {
+        assertEquals(listOf(UserMessage("u1", "<system-reminder> stays visible")), shown("<system-reminder> stays visible"))
+        assertEquals(listOf(UserMessage("u1", "Hi </system-reminder> there")), shown("Hi </system-reminder> there"))
+    }
+
+    @Test
+    fun aNestedOpenerIsCutFromTheInnermostOneAsOnDesktop() {
+        assertEquals(listOf(UserMessage("u1", "<system-reminder>a c")), shown("<system-reminder>a<system-reminder>b</system-reminder> c"))
+    }
+
+    @Test
+    fun aGreetCommandShowsOnlyItsRunningRow() {
+        // As droid 0.243 stores `/greet Bob`: the expanded prompt, then the user-only status.
+        val messages = listOf(
+            userBlocks("<system-notification>\nSay hi to Bob in one word.\n\n</system-notification>", id = "n1"),
+            userBlocks("/greet is running", visibility = "user_only", id = "r1"),
+        )
+        assertEquals(listOf(UserMessage("r1", "/greet is running")), transcriptOf(messages))
+    }
+
+    @Test
+    fun anImagePathReminderBlockIsDroppedAndTheTypedTextStays() {
+        val message = FrameCodec.json.parseToJsonElement(
+            """{"id":"u1","role":"user","content":[
+              {"type":"image","source":{"type":"base64","mediaType":"image/png","data":"iVBO"}},
+              {"type":"text","text":"<system-reminder>Attached image local file paths:\n- Image 1: /home/me/.factory/temp/images/a.png\n</system-reminder>"},
+              {"type":"text","text":"What is in this picture?"}]}""",
+        ) as JsonObject
+        assertEquals(listOf(UserMessage("u1", "What is in this picture?")), transcriptOf(listOf(message)))
+    }
+
+    @Test
+    fun everyTagInDesktopsTableIsHidden() {
+        listOf(
+            "system-reminder", "system-notification", "remote-delegation-instructions",
+            "user-delegation-instructions", "slack-thread", "slack-image-manifest",
+        ).forEach { tag ->
+            assertEquals(tag, listOf(UserMessage("u1", "Hi")), shown("<$tag>\nhidden\n</$tag>Hi"))
+        }
+        assertEquals(listOf(UserMessage("u1", "<factory-other>kept</factory-other> Hi")), shown("<factory-other>kept</factory-other> Hi"))
+    }
+
+    @Test
+    fun aQueuedMessageHidesItsTagsToo() {
+        val result = load(
+            """{"session":{"messages":[]},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"streaming_assistant_message",
+               "queuedMessages":[{"id":"q1","content":[{"type":"text","text":"<system-reminder>x</system-reminder>"},{"type":"text","text":"Then lint"}]}]}""",
+        )
+        assertEquals(listOf(QueuedMessage("q1", "Then lint")), initialState(result).queued)
+    }
+
     @Test
     fun onlyAUserOnlyMarkerBecomesAGitActionRow() {
         val marker = "<factory-git-action>\ncommit\n</factory-git-action>"

@@ -82,6 +82,50 @@ fun toolRun(id: String, name: String, input: JsonObject, status: ToolStatus, mes
 
 private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
 
+/** Desktop's tags that wrap text the droid adds to a user message for the model alone. */
+private val hiddenTags: List<Pair<String, String>> = listOf(
+    "system-reminder",
+    "system-notification",
+    "remote-delegation-instructions",
+    "user-delegation-instructions",
+    "slack-thread",
+    "slack-image-manifest",
+).map { "<$it>" to "</$it>" }
+
+/** Cuts each [hiddenTags] pair and what it wraps from [text], as desktop does. An unclosed tag stays. */
+private fun stripHiddenTags(text: String): String {
+    var rest = text
+    for (i in hiddenTags.indices) {
+        // Most text has no tag, or none left after the first cut, so the other pairs are skipped.
+        if (rest.indexOf('<') < 0) break
+        val (open, close) = hiddenTags[i]
+        rest = strip(rest, open, close)
+    }
+    return if (rest === text) text else rest.trim()
+}
+
+/** Returns [text] itself when it holds no [open], so a message without tags costs no copy. */
+private fun strip(text: String, open: String, close: String): String {
+    var start = text.indexOf(open)
+    if (start < 0) return text
+    val out = StringBuilder(text.length)
+    var from = 0
+    while (start >= 0) {
+        val end = text.indexOf(close, start + open.length)
+        if (end < 0) break
+        // Desktop cuts from the opener nearest the closer, so an earlier unmatched opener stays visible.
+        var next = text.indexOf(open, start + open.length)
+        while (next in 0 until end) {
+            start = next
+            next = text.indexOf(open, start + open.length)
+        }
+        out.append(text, from, start)
+        from = end + close.length
+        start = next
+    }
+    return out.append(text, from, text.length).toString()
+}
+
 /**
  * The rows one message contributes, before tool results are matched to their runs. A [streaming]
  * message keeps its text untrimmed so later deltas continue it exactly.
@@ -92,7 +136,7 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
     return when (message.string("role")) {
         "user" -> {
             if (message.string("visibility") == "llm_only") return emptyList()
-            val text = blocks.filter { it.string("type") == "text" }.mapNotNull { it.string("text") }.filter { it.isNotBlank() }
+            val text = blocks.filter { it.string("type") == "text" }.mapNotNull { it.string("text")?.let(::stripHiddenTags) }.filter { it.isNotBlank() }
             val joined = text.joinToString("\n\n").trim()
             // Only the app records user_only messages, so typed or pasted marker text stays a plain message.
             val action = if (message.string("visibility") == "user_only" && text.size == 1) parseGitActionMarker(joined) else null
