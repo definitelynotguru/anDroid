@@ -1,11 +1,16 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonCredential
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ServerRequestHandlers
@@ -20,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
@@ -39,9 +45,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+
+private const val UPDATE = "daemon.update_session_settings"
 
 /** Answers each request by method name and params, or with an error for null. */
 private class FakeDaemon(private val methods: (String, JsonObject) -> String?) : WebSocketListener() {
@@ -120,6 +129,40 @@ class MissionsRepositoryTest {
         assertSame(first, repo.controls("box", "o1"))
         assertNotSame(first, repo.controls("box", "o2"))
         assertNotSame(first, repo.controls("laptop", "o1"))
+
+        repeat(8) { repo.controls("box", "x$it") }
+        assertNotSame(first, repo.controls("box", "o1"))
+    }
+
+    @Test
+    fun controlsWithAChangeStillSendingOutlastTheCap() = runBlocking {
+        val release = CountDownLatch(1)
+        val harness = DaemonHarness(ApprovalsBroker())
+        try {
+            val daemon = ScriptedDaemon("[]", defaultSettings = """{"missionSettings":{"skipScrutiny":false}}""")
+            daemon.beforeAnswer = { method ->
+                if (method == UPDATE) {
+                    when (daemon.calls.count { it.first == UPDATE }) {
+                        1 -> daemon.notify("""{"type":"settings_updated","settings":{"missionSettings":{"skipScrutiny":false}}}""")
+                        2 -> release.await(10, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("box" to harness.connect(daemon))), flowOf(emptyMap()))
+            val first = repo.controls("box", SESSION)
+            val follower = repoScope.launch { first.followSettings() }
+            first.settings.await { it.fromSession }
+            assertTrue(first.change(MissionSettings(skipScrutiny = true)))
+            withTimeout(5_000) { while (daemon.calls.count { it.first == UPDATE } < 2) delay(10) }
+
+            repeat(8) { repo.controls("box", "x$it") }
+            assertSame(first, repo.controls("box", SESSION))
+            assertEquals(true, first.settings.value.settings?.skipScrutiny)
+            follower.cancel()
+        } finally {
+            release.countDown()
+            harness.close()
+        }
     }
 
     @Test

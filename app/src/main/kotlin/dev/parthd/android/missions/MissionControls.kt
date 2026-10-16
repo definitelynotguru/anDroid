@@ -74,6 +74,9 @@ class MissionControls(
     private val pending = ArrayDeque<MissionSettings>()
     private val sender = Mutex()
 
+    /** True while a settings change has not been answered yet. */
+    val sending: Boolean get() = synchronized(lock) { pending.isNotEmpty() }
+
     private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
 
     fun stopWorker(workerSessionId: String) {
