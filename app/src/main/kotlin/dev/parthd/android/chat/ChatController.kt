@@ -57,6 +57,7 @@ import java.io.IOException
 import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 sealed interface ChatStatus {
     /** The machine has no Ready connection. The last transcript, if any, stays on screen. */
@@ -472,38 +473,50 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
     private val _byMachine = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val byMachine: StateFlow<Map<String, List<String>>> = _byMachine.asStateFlow()
 
-    // Keeps whose acknowledgement is in flight, which a defaults answer read before the write lacks.
-    private val acknowledging = MutableStateFlow<Set<Pair<String, String>>>(emptySet())
+    private val clock = AtomicLong()
 
-    fun loaded(machineId: String, ids: List<String>) {
-        val pending = acknowledging.value.filter { it.first == machineId }.map { it.second }
-        _byMachine.update { it + (machineId to (ids + pending).distinct()) }
+    private data class Keep(val machineId: String, val modelId: String, val acknowledgedAt: Long? = null)
+
+    // A defaults answer can be read before a keep's write lands, so loaded() adds the keeps it may lack.
+    private val keeps = MutableStateFlow<List<Keep>>(emptyList())
+
+    /** The point to pass to [loaded] for a defaults request sent now. */
+    fun mark(): Long = clock.incrementAndGet()
+
+    /** [ids] as read by a request sent at [since], plus the keeps not acknowledged before then. */
+    fun loaded(machineId: String, ids: List<String>, since: Long = mark()) {
+        val unseen = keeps.value.filter { it.machineId == machineId && (it.acknowledgedAt ?: Long.MAX_VALUE) > since }.map { it.modelId }
+        _byMachine.update { it + (machineId to (ids + unseen).distinct()) }
     }
 
     suspend fun load(machineId: String, connection: DaemonConnection) {
+        val since = mark()
         val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return
-        loaded(machineId, settings.legacyModelOverrides)
+        loaded(machineId, settings.legacyModelOverrides, since)
     }
 
     /** Kept at once; a refusal drops it again, so the next pick only asks again. */
     fun keep(machineId: String, connection: DaemonConnection, modelId: String) {
         if (modelId in _byMachine.value[machineId].orEmpty()) return
-        val key = machineId to modelId
-        acknowledging.update { it + key }
+        val keep = Keep(machineId, modelId)
+        keeps.update { it + keep }
         _byMachine.update { it + (machineId to it[machineId].orEmpty() + modelId) }
         scope.launch {
-            val acknowledged = try {
-                optionalCall("update_session_defaults", debug) {
-                    connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
-                }
-            } finally {
-                acknowledging.update { it - key }
+            val acknowledged = optionalCall("update_session_defaults", debug) {
+                connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
             }
-            if (acknowledged == null) _byMachine.update { it + (machineId to it[machineId].orEmpty() - modelId) }
+            if (acknowledged == null) {
+                keeps.update { it - keep }
+                _byMachine.update { it + (machineId to it[machineId].orEmpty() - modelId) }
+            } else {
+                val at = mark()
+                keeps.update { all -> all.map { if (it === keep) it.copy(acknowledgedAt = at) else it } }
+            }
         }
     }
 
     fun clear() {
+        keeps.value = emptyList()
         _byMachine.value = emptyMap()
     }
 }
@@ -558,8 +571,9 @@ class ChatSessions(
     fun loadDefaults(machineId: String) {
         val connection = connections.value[machineId] ?: return
         scope.launch {
+            val since = legacy.mark()
             val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return@launch
-            legacy.loaded(machineId, settings.legacyModelOverrides)
+            legacy.loaded(machineId, settings.legacyModelOverrides, since)
             val modelId = settings.modelId ?: return@launch
             val models = listModels(connection, debug) ?: return@launch
             val start = SessionSettings(
