@@ -6,10 +6,6 @@ import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -29,13 +25,14 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.concurrent.thread
 
 /**
  * A JSON-lines journal in [directory]: two rotating files, [FIRST] and [SECOND], capped at
  * [maxFileBytes] each, so the worst case on disk is about twice that.
  *
  * [record] only formats, redacts, and offers to a bounded queue, so it never blocks and never
- * throws; a single writer coroutine drains the queue, batches appends, and flushes about every
+ * throws; a single writer thread drains the queue, batches appends, and flushes about every
  * 500 ms. A full queue drops the oldest entries and the writer says so with one line.
  */
 class DebugJournal(
@@ -69,7 +66,10 @@ class DebugJournal(
     private var currentBytes = 0L
     private var lastFlushNanos = 0L
 
-    private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { writeLoop() }
+    // The loop never returns, so it gets its own thread. On Dispatchers.IO every journal would hold
+    // one of its 64 threads for good, and a JVM that builds many journals (Robolectric builds one
+    // per test) starves everything else on IO.
+    private val writer = thread(name = "debug-journal", isDaemon = true) { writeLoop() }
 
     init {
         directory.mkdirs()
@@ -113,7 +113,7 @@ class DebugJournal(
 
     /**
      * Appends a crash entry to the current file right now, skipping the queue: when a process is
-     * dying there is no writer coroutine left to rely on.
+     * dying there is no writer thread left to rely on.
      */
     fun recordCrash(thread: Thread, error: Throwable) {
         try {
