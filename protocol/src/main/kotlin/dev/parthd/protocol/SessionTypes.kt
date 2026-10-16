@@ -64,7 +64,12 @@ data class DefaultSettings(
     val availableAutonomyLevels: List<String> = emptyList(),
     val specModeModelId: String? = null,
     val specModeReasoningEffort: String? = null,
+    /** Legacy models the user chose to keep, so picking one asks no more. */
+    val legacyModelOverrides: List<String> = emptyList(),
 )
+
+@Serializable
+data class UpdateSessionDefaultsParams(val acknowledgeLegacyModelId: String? = null)
 
 @Serializable
 data class ListModelsParams(val includeDisabled: Boolean? = null)
@@ -85,6 +90,11 @@ data class ModelInfo(
     val disabledReason: String? = null,
     val kind: String? = null,
     val variantBadge: String? = null,
+    val isNew: Boolean = false,
+    /** The cost against the base rate, after any promotion. Custom models have none. */
+    val tokenMultiplier: Double? = null,
+    val promoLabel: String? = null,
+    val noImageSupport: Boolean = false,
 )
 
 @Serializable

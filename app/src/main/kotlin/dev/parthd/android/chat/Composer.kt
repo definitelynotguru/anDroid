@@ -543,6 +543,8 @@ internal fun ColumnScope.PickerContent(
     onAutonomy: (String) -> Unit,
     onMode: (String) -> Unit,
     onStartMission: (() -> Unit)? = null,
+    legacyOverrides: List<String> = emptyList(),
+    onKeepLegacy: (ModelInfo) -> Unit = onModel,
 ) {
     when (picker) {
         ComposerPicker.Model -> ModelPicker(models, settings?.modelId, onModel)

@@ -79,14 +79,14 @@ data class ModelGroups(
     val top: List<ModelInfo>,
     val providers: List<Pair<ProviderGroup, List<ModelInfo>>>,
     val custom: List<ModelInfo>,
+    val legacy: List<ModelInfo> = emptyList(),
+    /** Each legacy model's id, mapped to the model that replaces it. */
+    val replacements: Map<String, ModelInfo> = emptyMap(),
 ) {
-    val all: List<ModelInfo> get() = top + providers.flatMap { it.second } + custom
+    val all: List<ModelInfo> get() = top + providers.flatMap { it.second } + custom + legacy
 }
 
-/**
- * Desktop's grouping. Its Legacy section needs a client-side table of replaced models that the
- * daemon's ModelInfo does not carry, so legacy models stay in their provider group here.
- */
+/** Desktop's grouping. */
 internal fun groupModels(models: List<ModelInfo>): ModelGroups {
     val builtIn = models.filterNot { it.isCustom }
     val top = builtIn.filter(::isRouter).toMutableList()
@@ -100,6 +100,8 @@ internal fun groupModels(models: List<ModelInfo>): ModelGroups {
 }
 
 internal fun isRouter(model: ModelInfo) = model.modelProvider == "factory" && model.kind == "router"
+
+internal fun multiplierText(model: ModelInfo): String? = null
 
 /** The model chip's name. A model missing from the list falls back as desktop's does: a custom id loses its `custom:` prefix. */
 internal fun modelLabel(modelId: String, models: List<ModelInfo>): String {

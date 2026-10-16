@@ -37,6 +37,14 @@
     <string name="model_no_match">No models match “%1$s”</string>
     <string name="model_custom">Custom models</string>
     <string name="model_title">Model: %1$s</string>
+    <string name="model_new">NEW</string>
+    <string name="model_legacy">Legacy</string>
+    <string name="model_legacy_show">Show legacy models (%1$d)</string>
+    <string name="model_legacy_hide">Hide legacy models</string>
+    <string name="model_legacy_title">This model is no longer the latest version</string>
+    <string name="model_legacy_body">%1$s has been superseded by a newer version. You can keep using it, or switch now to get the latest improvements.</string>
+    <string name="model_legacy_keep">Keep using legacy</string>
+    <string name="model_legacy_switch">Switch to latest (%1$s)</string>
     <string name="provider_anthropic">Anthropic</string>
     <string name="provider_openai">OpenAI</string>
     <string name="provider_google">Google</string>

@@ -107,6 +107,92 @@ class ComposerChipsTest {
         assertEquals(0, compose.onAllNodesWithText("Project").fetchSemanticsNodes().size)
     }
 
+    private val sonnet55 = ModelInfo("claude-sonnet-5-5", "Sonnet 5.5", "Sonnet 5.5", "anthropic", tokenMultiplier = 0.8)
+    private val opus55 = ModelInfo("claude-opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", tokenMultiplier = 1.6)
+    private val opus5 = ModelInfo("claude-opus-5", "Opus 5", "Opus 5", "anthropic", tokenMultiplier = 2.0)
+    private val argon = ModelInfo("gemini-4-argon", "Gemini 4 Argon", "Gemini 4 Argon", "google", isNew = true, tokenMultiplier = 0.8, promoLabel = "50% off")
+
+    private fun modelSheet(current: String, kept: List<String> = emptyList(), picks: MutableList<String>) = compose.setContent {
+        FactoryTheme {
+            Column {
+                PickerContent(
+                    picker = ComposerPicker.Model,
+                    settings = SessionSettings(current, "high"),
+                    models = listOf(sonnet55, opus55, opus5, argon),
+                    skills = emptyList(),
+                    mcpServers = emptyList(),
+                    onModel = { picks += "pick ${it.id}" },
+                    onAutonomy = {},
+                    onMode = {},
+                    legacyOverrides = kept,
+                    onKeepLegacy = { picks += "keep ${it.id}" },
+                )
+            }
+        }
+    }
+
+    @Test
+    fun aRowShowsTheNewBadgeAndItsMultiplier() {
+        modelSheet(sonnet55.id, picks = mutableListOf())
+        compose.onNodeWithText("NEW").assertIsDisplayed()
+        compose.onNodeWithText("0.8x 50% off").assertIsDisplayed()
+        compose.onNodeWithText("1.6x").assertIsDisplayed()
+        assertEquals(1, compose.onAllNodesWithText("NEW").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun legacyModelsWaitInACollapsedGroupAtTheEnd() {
+        modelSheet(sonnet55.id, picks = mutableListOf())
+        compose.onNodeWithText("Legacy").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Opus 5").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Show legacy models (1)").performClick()
+        compose.onNodeWithText("Opus 5").assertIsDisplayed()
+        compose.onNodeWithText("Hide legacy models").performClick()
+        assertEquals(0, compose.onAllNodesWithText("Opus 5").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun theLegacyGroupStartsOpenWhenTheCurrentModelIsInIt() {
+        modelSheet(opus5.id, picks = mutableListOf())
+        compose.onNodeWithText("Opus 5").assertIsDisplayed()
+        compose.onNodeWithText("Hide legacy models").assertIsDisplayed()
+    }
+
+    private fun openLegacyConfirmation(picks: MutableList<String>, kept: List<String> = emptyList()) {
+        modelSheet(sonnet55.id, kept, picks)
+        compose.onNodeWithText("Show legacy models (1)").performClick()
+        compose.onNodeWithText("Opus 5").performClick()
+    }
+
+    @Test
+    fun switchingToTheLatestPicksTheReplacement() {
+        val picks = mutableListOf<String>()
+        openLegacyConfirmation(picks)
+        compose.onNodeWithText("This model is no longer the latest version").assertIsDisplayed()
+        compose.onNodeWithText(
+            "Opus 5 has been superseded by a newer version. You can keep using it, or switch now to get the latest improvements.",
+        ).assertIsDisplayed()
+        assertEquals(emptyList<String>(), picks)
+        compose.onNodeWithText("Switch to latest (Opus 5.5)").performClick()
+        assertEquals(listOf("pick claude-opus-5-5"), picks)
+    }
+
+    @Test
+    fun keepingTheLegacyModelPicksIt() {
+        val picks = mutableListOf<String>()
+        openLegacyConfirmation(picks)
+        compose.onNodeWithText("Keep using legacy").performClick()
+        assertEquals(listOf("keep claude-opus-5"), picks)
+    }
+
+    @Test
+    fun aKeptLegacyModelIsPickedWithoutAsking() {
+        val picks = mutableListOf<String>()
+        openLegacyConfirmation(picks, kept = listOf(opus5.id))
+        assertEquals(0, compose.onAllNodesWithText("This model is no longer the latest version").fetchSemanticsNodes().size)
+        assertEquals(listOf("pick claude-opus-5"), picks)
+    }
+
     @Test
     fun aModelOnlySkillIsExplained() {
         skillSheet(listOf(SkillInfo("review", userInvocable = false)))
