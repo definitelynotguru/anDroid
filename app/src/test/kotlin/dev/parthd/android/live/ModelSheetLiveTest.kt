@@ -241,6 +241,8 @@ class ModelSheetLiveTest {
         println("LIVE keep overrides after=$kept")
 
         openSheet(chat)
+        // The sheet opens scrolled to the current legacy model, which leaves this row out of view.
+        sheet().performScrollToNode(row(short(models, OTHER_ID)))
         compose.onNode(row(short(models, OTHER_ID))).performClick()
         compose.waitUntil(LOAD_MS) { chat.state.value.settings?.modelId == OTHER_ID }
         openSheet(chat)
