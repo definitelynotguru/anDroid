@@ -42,6 +42,7 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
 
 /**
@@ -59,6 +60,8 @@ fun NewSessionSheet(
     onStart: (machineId: String, cwd: String, settings: SessionSettings?) -> Unit,
     onDismiss: () -> Unit,
     onCheckFolders: (MachineUi) -> Unit = {},
+    legacyOverrides: (machineId: String) -> List<String> = { emptyList() },
+    onKeepLegacy: (machineId: String, ModelInfo) -> Unit = { _, _ -> },
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -94,16 +97,17 @@ fun NewSessionSheet(
         val settings = chosen
         if (open != null && loaded != null && settings != null) {
             BackHandler { picker = null }
+            val pickModel = { model: ModelInfo ->
+                picks = settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort)
+                picker = null
+            }
             PickerContent(
                 picker = open,
                 settings = settings,
                 models = loaded.models,
                 skills = emptyList(),
                 mcpServers = emptyList(),
-                onModel = { model ->
-                    picks = settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort)
-                    picker = null
-                },
+                onModel = pickModel,
                 onAutonomy = {
                     picks = settings.copy(autonomyLevel = it)
                     picker = null
@@ -111,6 +115,11 @@ fun NewSessionSheet(
                 onMode = {
                     picks = settings.copy(interactionMode = it)
                     picker = null
+                },
+                legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
+                onKeepLegacy = { model ->
+                    machineId?.let { onKeepLegacy(it, model) }
+                    pickModel(model)
                 },
             )
             return@BottomSheet

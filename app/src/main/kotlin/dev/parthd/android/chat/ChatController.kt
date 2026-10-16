@@ -25,6 +25,7 @@ import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
+import dev.parthd.protocol.UpdateSessionDefaultsParams
 import dev.parthd.protocol.UpdateSessionSettingsParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -83,6 +84,7 @@ class ChatController(
     parent: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
     private val messageLimit: Int = MESSAGE_LIMIT,
+    private val legacy: LegacyOverrides = LegacyOverrides(parent, debug),
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -111,6 +113,10 @@ class ChatController(
 
     /** From `daemon.list_skills`; null until it answers. */
     val skills: StateFlow<List<SkillInfo>?> = _skills.asStateFlow()
+
+    /** The legacy models kept on this machine, which the model sheet picks without asking. */
+    val legacyOverrides: StateFlow<List<String>> =
+        legacy.byMachine.map { it[machineId].orEmpty() }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val _unsentTexts = Channel<String>(Channel.UNLIMITED)
 
@@ -254,6 +260,12 @@ class ChatController(
         updateSettings(UpdateSessionSettingsParams(sessionId, modelId = model.id, reasoningEffort = modelChange(settings, model)))
     }
 
+    /** Desktop's Keep using legacy: picks [model] and keeps it on the machine, so it is not asked about again. */
+    fun keepLegacy(model: ModelInfo) {
+        connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
+        setModel(model)
+    }
+
     /** The reasoning meter's tap: the current model's next effort. */
     fun cycleReasoningEffort() {
         val settings = session.value.settings ?: return
@@ -363,6 +375,8 @@ class ChatController(
         if (_models.value.isEmpty()) {
             launch { _models.value = listModels(connection, debug) ?: return@launch }
         }
+        // Desktop may have kept a legacy model while this phone was away.
+        launch { legacy.load(machineId, connection) }
         // Subscribed before load_session goes out, so no event after its answer is lost. Events that
         // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
         val events = Channel<SessionEvent>(Channel.UNLIMITED)
@@ -450,6 +464,37 @@ sealed interface NewSessionState {
     data class Failed(val message: String) : NewSessionState
 }
 
+/**
+ * Each machine's `legacyModelOverrides` from `daemon.get_default_settings`: the legacy models the
+ * user chose to keep. The daemon holds one list per machine, so its chats and New session share it.
+ */
+class LegacyOverrides(private val scope: CoroutineScope, private val debug: DebugLog = DebugLog.None) {
+    private val _byMachine = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val byMachine: StateFlow<Map<String, List<String>>> = _byMachine.asStateFlow()
+
+    fun loaded(machineId: String, ids: List<String>) = _byMachine.update { it + (machineId to ids) }
+
+    suspend fun load(machineId: String, connection: DaemonConnection) {
+        val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return
+        loaded(machineId, settings.legacyModelOverrides)
+    }
+
+    /** Kept at once; a refusal drops it again, so the next pick only asks again. */
+    fun keep(machineId: String, connection: DaemonConnection, modelId: String) {
+        if (modelId in _byMachine.value[machineId].orEmpty()) return
+        _byMachine.update { it + (machineId to it[machineId].orEmpty() + modelId) }
+        scope.launch {
+            optionalCall("update_session_defaults", debug) {
+                connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
+            } ?: _byMachine.update { it + (machineId to it[machineId].orEmpty() - modelId) }
+        }
+    }
+
+    fun clear() {
+        _byMachine.value = emptyMap()
+    }
+}
+
 /** What a new session on a machine starts with, and the models it can pick from. */
 data class SessionDefaults(val settings: SessionSettings, val models: List<ModelInfo>)
 
@@ -474,9 +519,23 @@ class ChatSessions(
     /** By machine, from [loadDefaults]. */
     val defaults: StateFlow<Map<String, SessionDefaults>> = _defaults.asStateFlow()
 
+    val legacy = LegacyOverrides(scope, debug)
+
     init {
         // Signing out drops every connection, and the next user's machines may have other defaults.
-        scope.launch { connections.collect { if (it.isEmpty()) _defaults.value = emptyMap() } }
+        scope.launch {
+            connections.collect {
+                if (it.isEmpty()) {
+                    _defaults.value = emptyMap()
+                    legacy.clear()
+                }
+            }
+        }
+    }
+
+    /** Desktop's Keep using legacy from New session. */
+    fun keepLegacy(machineId: String, model: ModelInfo) {
+        connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
     }
 
     /**
@@ -487,6 +546,7 @@ class ChatSessions(
         val connection = connections.value[machineId] ?: return
         scope.launch {
             val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return@launch
+            legacy.loaded(machineId, settings.legacyModelOverrides)
             val modelId = settings.modelId ?: return@launch
             val models = listModels(connection, debug) ?: return@launch
             val start = SessionSettings(
@@ -501,7 +561,7 @@ class ChatSessions(
     }
 
     fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
-        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug) }
+        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy) }
     }
 
     fun close(machineId: String, sessionId: String) = synchronized(open) { open.remove(machineId to sessionId) }?.close()

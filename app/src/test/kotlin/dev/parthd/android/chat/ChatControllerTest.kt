@@ -514,6 +514,43 @@ class ChatControllerTest {
     }
 
     @Test
+    fun theKeptLegacyModelsLoadWithTheSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.defaultSettings = """{"modelId":"m1","legacyModelOverrides":["m3"]}"""
+        val chat = readyWithModels(daemon)
+        assertEquals(listOf("m3"), chat.legacyOverrides.await { it.isNotEmpty() })
+        chat.close()
+    }
+
+    @Test
+    fun keepingALegacyModelAcknowledgesItAndPicksIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyWithModels(daemon)
+
+        chat.keepLegacy(chat.models.value.single { it.id == "m3" })
+        assertEquals(listOf("m3"), chat.legacyOverrides.await { it.isNotEmpty() })
+        assertEquals("m3", daemon.settingsCalls(1).single().getValue("modelId").jsonPrimitive.content)
+        val ack = withTimeout(5_000) {
+            while (daemon.calls.none { it.first == "daemon.update_session_defaults" }) delay(10)
+            daemon.calls.single { it.first == "daemon.update_session_defaults" }.second
+        }
+        assertEquals(mapOf("acknowledgeLegacyModelId" to "m3"), ack.mapValues { it.value.jsonPrimitive.content })
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
+        val chat = readyWithModels(daemon)
+
+        chat.keepLegacy(chat.models.value.single { it.id == "m3" })
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.update_session_defaults" }) delay(10) }
+        chat.legacyOverrides.await { it.isEmpty() }
+        assertEquals("m3", daemon.settingsCalls(1).single().getValue("modelId").jsonPrimitive.content)
+        chat.close()
+    }
+
+    @Test
     fun mcpStatusShowsAndSurvivesAReload() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))

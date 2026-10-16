@@ -3,6 +3,7 @@ package dev.parthd.android.chat
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.speech.RecognizerIntent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
@@ -74,6 +76,8 @@ import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
 import dev.parthd.android.chat.markdown.Markdown
 import dev.parthd.android.missions.MODE_MISSION
+import dev.parthd.android.ui.components.ButtonStyle
+import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
@@ -547,7 +551,7 @@ internal fun ColumnScope.PickerContent(
     onKeepLegacy: (ModelInfo) -> Unit = onModel,
 ) {
     when (picker) {
-        ComposerPicker.Model -> ModelPicker(models, settings?.modelId, onModel)
+        ComposerPicker.Model -> ModelPicker(models, settings?.modelId, legacyOverrides, onModel, onKeepLegacy)
         ComposerPicker.Autonomy -> ChoiceList(
             stringResource(R.string.chat_autonomy),
             autonomyLevels(settings?.availableAutonomyLevels.orEmpty()).map { Choice(it, autonomyLabel(it), autonomyDescription(it)) },
@@ -571,23 +575,44 @@ internal fun ColumnScope.PickerContent(
 }
 
 /**
- * Desktop's model menu: search, then the top models, provider groups, and custom models. The
- * current model is marked, cannot be picked again, and is scrolled into view on open.
+ * Desktop's model menu: search, then the top models, provider groups, custom models, and the
+ * collapsed Legacy group. The current model is marked, cannot be picked again, and is scrolled into
+ * view on open. Picking a legacy model the user has not kept asks first, in place of the list.
  */
 @Composable
-private fun ColumnScope.ModelPicker(models: List<ModelInfo>, selected: String?, onPick: (ModelInfo) -> Unit) {
+private fun ColumnScope.ModelPicker(
+    models: List<ModelInfo>,
+    selected: String?,
+    legacyOverrides: List<String>,
+    onPick: (ModelInfo) -> Unit,
+    onKeepLegacy: (ModelInfo) -> Unit,
+) {
     val query = rememberTextFieldState()
     val groups = remember(models) { groupModels(models) }
     val selectedRow = remember { BringIntoViewRequester() }
+    var legacyToggled by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    val legacyOpen = legacyToggled ?: groups.legacy.any { it.id == selected }
+    var confirming by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         withFrameNanos {}
         selectedRow.bringIntoView()
     }
+    val legacy = confirming?.let { id -> groups.legacy.firstOrNull { it.id == id } }
+    val replacement = confirming?.let { groups.replacements[it] }
+    if (legacy != null && replacement != null) {
+        BackHandler { confirming = null }
+        LegacyConfirmation(modelLabel(legacy.id, models), modelLabel(replacement.id, models), { onKeepLegacy(legacy) }, { onPick(replacement) })
+        return
+    }
     SectionLabel(stringResource(R.string.chat_model), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp))
     FactoryTextField(query, stringResource(R.string.model_search), Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
     if (models.isEmpty()) Empty(stringResource(R.string.chat_models_empty))
+    fun pick(model: ModelInfo) {
+        if (model.id in groups.replacements && model.id !in legacyOverrides) confirming = model.id else onPick(model)
+    }
+
     @Composable
-    fun row(model: ModelInfo) = ModelRow(model, model.id == selected, if (model.id == selected) Modifier.bringIntoViewRequester(selectedRow) else Modifier) { onPick(model) }
+    fun row(model: ModelInfo) = ModelRow(model, model.id == selected, if (model.id == selected) Modifier.bringIntoViewRequester(selectedRow) else Modifier) { pick(model) }
     val text = query.text.toString()
     if (text.isNotBlank()) {
         val matches = groups.all.filter { matchesModel(text, it) }
@@ -605,7 +630,38 @@ private fun ColumnScope.ModelPicker(models: List<ModelInfo>, selected: String?, 
         GroupHeader(stringResource(R.string.model_custom))
         groups.custom.forEach { row(it) }
     }
+    if (groups.legacy.isNotEmpty()) {
+        GroupHeader(stringResource(R.string.model_legacy))
+        LegacyToggle(legacyOpen, groups.legacy.size) { legacyToggled = !legacyOpen }
+        if (legacyOpen) groups.legacy.forEach { row(it) }
+    }
     Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun LegacyToggle(open: Boolean, count: Int, onToggle: () -> Unit) = BasicText(
+    if (open) stringResource(R.string.model_legacy_hide) else stringResource(R.string.model_legacy_show, count),
+    Modifier
+        .fillMaxWidth()
+        .heightIn(min = 44.dp)
+        .clickable(role = Role.Button, onClick = onToggle)
+        .padding(horizontal = 16.dp)
+        .wrapContentHeight(Alignment.CenterVertically),
+    style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textSecondary),
+)
+
+/** Desktop's legacy dialog, shown in the sheet. Its buttons wrap when a phone is too narrow for both. */
+@Composable
+private fun LegacyConfirmation(name: String, replacement: String, onKeep: () -> Unit, onSwitch: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BasicText(stringResource(R.string.model_legacy_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+        BasicText(stringResource(R.string.model_legacy_body, name), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            FactoryButton(stringResource(R.string.model_legacy_keep), onKeep, style = ButtonStyle.Secondary)
+            FactoryButton(stringResource(R.string.model_legacy_switch, replacement), onSwitch)
+        }
+    }
 }
 
 @Composable
@@ -633,18 +689,38 @@ private fun ModelRow(model: ModelInfo, selected: Boolean, modifier: Modifier, on
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BasicText(
-            modelRowLabel(model),
-            Modifier.weight(1f),
-            style = FactoryTheme.type.caption.copy(color = colors.textPrimary),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (isRouter(model)) BasicText(stringResource(R.string.effort_dynamic), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(
+                modelRowLabel(model),
+                Modifier.weight(1f, fill = false),
+                style = FactoryTheme.type.caption.copy(color = colors.textPrimary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (model.isNew) NewBadge()
+        }
+        val trailing = if (isRouter(model)) stringResource(R.string.effort_dynamic) else multiplierText(model)
+        trailing?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1) }
         Box(Modifier.width(16.dp)) {
             if (selected) Check()
         }
     }
+}
+
+/** Desktop's badge: accent text on a 12% accent fill inside a 30% accent border. */
+@Composable
+private fun NewBadge() {
+    val accent = FactoryTheme.colors.accentFill
+    val shape = FactoryTheme.shapes.control
+    BasicText(
+        stringResource(R.string.model_new),
+        Modifier
+            .background(accent.copy(alpha = 0.12f), shape)
+            .border(1.dp, accent.copy(alpha = 0.3f), shape)
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+        style = FactoryTheme.type.caption.copy(fontSize = 10.sp, color = FactoryTheme.colors.accentText),
+        maxLines = 1,
+    )
 }
 
 @Composable

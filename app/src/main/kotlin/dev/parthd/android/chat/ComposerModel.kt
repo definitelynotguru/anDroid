@@ -86,22 +86,58 @@ data class ModelGroups(
     val all: List<ModelInfo> get() = top + providers.flatMap { it.second } + custom + legacy
 }
 
-/** Desktop's grouping. */
+/**
+ * Desktop's grouping: a legacy model that is not a top model leaves its provider group for Legacy.
+ * Models are matched by id, since comparing whole models costs more than the legacy lookups.
+ */
 internal fun groupModels(models: List<ModelInfo>): ModelGroups {
-    val builtIn = models.filterNot { it.isCustom }
-    val top = builtIn.filter(::isRouter).toMutableList()
-    FAVORITE_MODELS.forEach { id -> builtIn.firstOrNull { it.id == id }?.let { if (it !in top) top += it } }
-    val rest = builtIn.filterNot { it in top }.groupBy { providerGroup(it.modelProvider) }
+    val available = HashMap<String, ModelInfo>(models.size * 2)
+    val top = ArrayList<ModelInfo>()
+    val topIds = HashSet<String>()
+    for (model in models) {
+        if (model.isCustom) continue
+        available.putIfAbsent(model.id, model)
+        if (isRouter(model) && topIds.add(model.id)) top += model
+    }
+    FAVORITE_MODELS.forEach { id -> available[id]?.let { if (topIds.add(id)) top += it } }
+    val custom = ArrayList<ModelInfo>()
+    val legacy = ArrayList<ModelInfo>()
+    val replacements = HashMap<String, ModelInfo>(models.size)
+    val rest = java.util.EnumMap<ProviderGroup, MutableList<ModelInfo>>(ProviderGroup::class.java)
+    for (model in models) {
+        when {
+            model.isCustom -> custom += model
+            model.id in topIds -> Unit
+            else -> {
+                val replacement = replacementFor(model.id, available)
+                if (replacement == null) {
+                    rest.getOrPut(providerGroup(model.modelProvider)) { ArrayList() } += model
+                } else {
+                    legacy += model
+                    replacements[model.id] = replacement
+                }
+            }
+        }
+    }
     return ModelGroups(
         top = top,
         providers = ProviderGroup.entries.mapNotNull { group -> rest[group]?.let { group to it } },
-        custom = models.filter { it.isCustom },
+        custom = custom,
+        legacy = legacy,
+        replacements = replacements,
     )
 }
 
 internal fun isRouter(model: ModelInfo) = model.modelProvider == "factory" && model.kind == "router"
 
-internal fun multiplierText(model: ModelInfo): String? = null
+/** Desktop's right-hand text on a row, "2x" or "0.8x 50% off". None for a router, which shows Dynamic, or a model without a price. */
+internal fun multiplierText(model: ModelInfo): String? {
+    if (isRouter(model)) return null
+    val multiplier = model.tokenMultiplier ?: return null
+    // Desktop prints the JavaScript number, so 2.0 reads "2".
+    val number = if (multiplier % 1.0 == 0.0) multiplier.toLong().toString() else multiplier.toString()
+    return listOfNotNull("${number}x", model.promoLabel?.takeIf { it.isNotBlank() }).joinToString(" ")
+}
 
 /** The model chip's name. A model missing from the list falls back as desktop's does: a custom id loses its `custom:` prefix. */
 internal fun modelLabel(modelId: String, models: List<ModelInfo>): String {

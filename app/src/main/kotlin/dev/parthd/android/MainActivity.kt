@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
                     var newSession by rememberSaveable { mutableStateOf(false) }
                     val creating by app.chats.creating.collectAsStateWithLifecycle()
                     val newSessionDefaults by app.chats.defaults.collectAsStateWithLifecycle()
+                    val legacyOverrides by app.chats.legacy.byMachine.collectAsStateWithLifecycle()
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
                     var missionsOpen by rememberSaveable { mutableStateOf(false) }
@@ -289,6 +290,8 @@ class MainActivity : ComponentActivity() {
                                 onStart = app.chats::create,
                                 onDismiss = { newSession = false },
                                 onCheckFolders = checkFolders,
+                                legacyOverrides = { machineId -> legacyOverrides[machineId].orEmpty() },
+                                onKeepLegacy = app.chats::keepLegacy,
                             )
                         }
                     }
