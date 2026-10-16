@@ -94,8 +94,14 @@ private val hiddenTags: List<Pair<String, String>> = listOf(
 
 /** Cuts each [hiddenTags] pair and what it wraps from [text], as desktop does. An unclosed tag stays. */
 private fun stripHiddenTags(text: String): String {
-    val stripped = hiddenTags.fold(text) { rest, (open, close) -> strip(rest, open, close) }
-    return if (stripped === text) text else stripped.trim()
+    var rest = text
+    for (i in hiddenTags.indices) {
+        // Most text has no tag, or none left after the first cut, so the other pairs are skipped.
+        if (rest.indexOf('<') < 0) break
+        val (open, close) = hiddenTags[i]
+        rest = strip(rest, open, close)
+    }
+    return if (rest === text) text else rest.trim()
 }
 
 /** Returns [text] itself when it holds no [open], so a message without tags costs no copy. */
