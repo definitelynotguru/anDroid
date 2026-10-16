@@ -134,6 +134,13 @@ class NewSessionSheetTest {
     }
 
     @Test
+    fun theModelChipShowsItsNameAndOpensTheModelSheet() {
+        show()
+        compose.onNodeWithText("Model One").assertIsDisplayed().performClick()
+        compose.onNodeWithText("MODEL").assertIsDisplayed()
+    }
+
+    @Test
     fun theBackdropOverAPickerReturnsToTheForm() {
         show()
         compose.onNodeWithText(NORMAL).performClick()
