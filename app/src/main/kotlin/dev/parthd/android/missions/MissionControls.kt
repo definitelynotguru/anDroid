@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,12 +28,18 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import kotlin.time.Duration.Companion.seconds
 
 data class MissionSettingsState(
     /** The session's values plus every change not answered yet, in tap order. Null until known. */
     val settings: MissionSettings? = null,
     /** The daemon's reason for the last refused change, cleared by the next change. */
     val refused: String? = null,
+    /**
+     * False while [settings] are the user's defaults. A change waits for the session's own values,
+     * since a model pick keeps or replaces the level it is shown.
+     */
+    val fromSession: Boolean = false,
 )
 
 /**
@@ -102,17 +109,22 @@ class MissionControls(
                     optional("get_default_settings") { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
                         ?.missionSettings?.let { confirm(it, session = false) }
                 }
-                optional("mission settings read") {
-                    connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
+                // Refused while load_session has not opened the session yet, so a failed read is retried.
+                while (
+                    optional("mission settings read") {
+                        connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
+                    } == null
+                ) {
+                    delay(READ_RETRY)
                 }
             }
         }
     }
 
-    /** Shown at once and sent in tap order; a refusal drops only its own change. False until the settings are known. */
+    /** Shown at once and sent in tap order; a refusal drops only its own change. False until the session's values are known. */
     fun change(patch: MissionSettings): Boolean {
         synchronized(lock) {
-            if (confirmed == null) return false
+            if (confirmed == null || !fromSession) return false
             pending.addLast(patch)
             show(refused = null)
         }
@@ -149,7 +161,7 @@ class MissionControls(
     /** Call with [lock] held. */
     private fun show(refused: String?) {
         val shown = confirmed?.let { pending.fold(it) { settings, patch -> settings.overlaid(patch) } }
-        _settings.value = MissionSettingsState(shown, refused)
+        _settings.value = MissionSettingsState(shown, refused, fromSession)
     }
 
     private suspend fun <T> optional(what: String, block: suspend () -> T): T? = try {
@@ -161,6 +173,8 @@ class MissionControls(
         null
     }
 }
+
+private val READ_RETRY = 2.seconds
 
 /** Adds [item], true when it was not there yet. */
 private fun MutableStateFlow<Set<String>>.getAndUpdateSet(item: String): Boolean {

@@ -25,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -34,6 +35,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class MissionDetailTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -283,10 +286,10 @@ class MissionDetailTest {
     @Test
     fun aChangeShowsAtOnceSendsOnlyItsFieldAndARefusalRestoresTheOldValue() = runBlocking {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.echoOnRead(SESSION_VALUES)
         val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope)
         val following = scope.launch { controls.followSettings() }
-        controls.settings.await { it.settings != null }
-        withTimeout(5_000) { while (daemon.calls.none { it.first == UPDATE }) delay(10) }
+        controls.settings.await { it.fromSession }
 
         controls.change(MissionSettings(workerReasoningEffort = "low"))
         assertEquals("low", controls.settings.value.settings?.workerReasoningEffort)
@@ -295,14 +298,103 @@ class MissionDetailTest {
         assertEquals("low", controls.settings.value.settings?.workerReasoningEffort)
 
         daemon.errors = mapOf(UPDATE to """{"code":-32603,"message":"No active session found for ID"}""")
-        controls.change(MissionSettings(skipScrutiny = false))
-        assertEquals(false, controls.settings.value.settings?.skipScrutiny)
+        controls.change(MissionSettings(skipScrutiny = true))
+        assertEquals(true, controls.settings.value.settings?.skipScrutiny)
         val refused = controls.settings.await { it.refused != null }
         assertEquals("No active session found for ID", refused.refused)
-        assertEquals(MissionSettings(workerModel = "m1", workerReasoningEffort = "low", skipScrutiny = true), refused.settings)
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = false), refused.settings)
 
         val sent = daemon.calls.filter { it.first == UPDATE }.map { it.second.getValue("missionSettings").jsonObject }
         assertEquals(listOf(emptySet(), setOf("workerReasoningEffort"), setOf("skipScrutiny")), sent.map { it.keys })
+        following.cancel()
+    }
+
+    @Test
+    fun noChangeGoesOutWhileOnlyTheDefaultsAreKnown() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        val echoed = CompletableDeferred<Unit>()
+        daemon.beforeAnswer = { method -> if (method == UPDATE) scope.launch { echoed.await(); daemon.notify(echo(SESSION_VALUES)) } }
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope)
+        val following = scope.launch { controls.followSettings() }
+        assertEquals(false, controls.settings.await { it.settings != null }.fromSession)
+        daemon.awaitCalls(UPDATE, 1)
+
+        assertEquals(false, controls.change(MissionSettings(workerModel = "m3", workerReasoningEffort = "none")))
+        assertEquals("m1", controls.settings.value.settings?.workerModel)
+        echoed.complete(Unit)
+        controls.settings.await { it.fromSession }
+        assertEquals(true, controls.change(MissionSettings(skipScrutiny = true)))
+        daemon.awaitCalls(UPDATE, 2)
+        assertEquals(listOf(emptySet(), setOf("skipScrutiny")), daemon.sentSettings().map { it.keys })
+        following.cancel()
+    }
+
+    @Test
+    fun aRefusedReadIsTriedAgainUntilTheSessionAnswers() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf(UPDATE), defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.beforeAnswer = { method ->
+            if (method == UPDATE && daemon.calls.count { it.first == UPDATE } == 2) {
+                daemon.failing = emptySet()
+                daemon.notify(echo(SESSION_VALUES))
+            }
+        }
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope)
+        val following = scope.launch { controls.followSettings() }
+        assertEquals(false, controls.settings.await { it.settings != null }.fromSession)
+
+        val session = withTimeout(10_000) { controls.settings.first { it.fromSession } }
+        assertEquals("m3", session.settings?.workerModel)
+        assertEquals(listOf(emptySet<String>(), emptySet()), daemon.sentSettings().map { it.keys })
+        following.cancel()
+    }
+
+    @Test
+    fun twoQuickChangesSendInTapOrderAndARefusedSecondKeepsTheFirst() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.beforeAnswer = { method ->
+            val updates = daemon.calls.count { it.first == UPDATE }
+            if (method == UPDATE && updates == 1) daemon.notify(echo(SESSION_VALUES))
+            if (method == UPDATE && updates == 3) daemon.errors = mapOf(UPDATE to """{"code":-32602,"message":"Invalid option"}""")
+        }
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.fromSession }
+
+        controls.change(MissionSettings(workerReasoningEffort = "low"))
+        controls.change(MissionSettings(skipScrutiny = true))
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = true), controls.settings.value.settings)
+        val refused = controls.settings.await { it.refused != null }
+        assertEquals("Invalid option", refused.refused)
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = false), refused.settings)
+        assertEquals(listOf(emptySet(), setOf("workerReasoningEffort"), setOf("skipScrutiny")), daemon.sentSettings().map { it.keys })
+        following.cancel()
+    }
+
+    @Test
+    fun aReconnectDuringAChangeKeepsTheChangeShown() = runBlocking {
+        val first = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        val release = CountDownLatch(1)
+        first.beforeAnswer = { method ->
+            val updates = first.calls.count { it.first == UPDATE }
+            if (method == UPDATE && updates == 1) first.notify(echo(SESSION_VALUES))
+            // Holds the change's answer, as a slow daemon would.
+            if (method == UPDATE && updates == 2) release.await(5, TimeUnit.SECONDS)
+        }
+        val second = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        second.echoOnRead(SESSION_VALUES)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.fromSession }
+
+        controls.change(MissionSettings(workerReasoningEffort = "low"))
+        first.awaitCalls(UPDATE, 2)
+        connections.value = mapOf("box" to daemons.connect(second))
+        second.awaitCalls(UPDATE, 1)
+        delay(300)
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "low", skipScrutiny = false), controls.settings.value.settings)
+        assertEquals(null, controls.settings.value.refused)
+        release.countDown()
         following.cancel()
     }
 
@@ -332,6 +424,17 @@ class MissionDetailTest {
     }
 
     private fun echo(values: String) = """{"type":"settings_updated","settings":{"missionSettings":$values}}"""
+
+    /** Echoes [values] before answering the first settings update, as the daemon echoes before it answers. */
+    private fun ScriptedDaemon.echoOnRead(values: String) {
+        beforeAnswer = { method -> if (method == UPDATE && calls.count { it.first == UPDATE } == 1) notify(echo(values)) }
+    }
+
+    private fun ScriptedDaemon.sentSettings() = calls.filter { it.first == UPDATE }.map { it.second.getValue("missionSettings").jsonObject }
+
+    private suspend fun ScriptedDaemon.awaitCalls(method: String, count: Int) = withTimeout(5_000) {
+        while (calls.count { it.first == method } < count) delay(10)
+    }
 
     private fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
 

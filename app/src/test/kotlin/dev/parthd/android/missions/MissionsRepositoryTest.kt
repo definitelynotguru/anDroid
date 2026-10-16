@@ -33,6 +33,8 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -109,6 +111,16 @@ class MissionsRepositoryTest {
         {"sessionId":"o3","updatedAt":1700000100,"mission":{"state":"completed","title":"Billing"}},
         {"sessionId":"w1","updatedAt":1700000400,"tags":[{"name":"mission-session","metadata":{"role":"worker","missionId":"o1"}}]}
     ]}"""
+
+    @Test
+    fun eachOrchestratorKeepsOneSetOfControls() {
+        val repo = MissionsRepository(repoScope, MutableStateFlow(emptyMap()), flowOf(emptyMap()))
+        val first = repo.controls("box", "o1")
+
+        assertSame(first, repo.controls("box", "o1"))
+        assertNotSame(first, repo.controls("box", "o2"))
+        assertNotSame(first, repo.controls("laptop", "o1"))
+    }
 
     @Test
     fun asksForMissionMetadataAndTheFiltersSplitTheRowsByState() = runBlocking {

@@ -45,7 +45,8 @@ import dev.parthd.protocol.ModelInfo
 
 /**
  * The orchestrator's worker and validator models and levels, and desktop's two validation
- * switches. Each change goes to [onChange] as only the fields it sets.
+ * switches. Each change goes to [onChange] as only the fields it sets. The user's defaults show
+ * read-only until the session's own values arrive.
  */
 @Composable
 fun MissionSettingsSheet(
@@ -61,12 +62,14 @@ fun MissionSettingsSheet(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             BasicText(stringResource(R.string.mission_settings), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             val settings = state.settings
-            if (settings == null) {
+            val editable = state.fromSession
+            if (!editable) {
                 Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Spinner()
                     BasicText(stringResource(R.string.mission_settings_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 }
-            } else {
+            }
+            if (settings != null) {
                 for (role in MissionRole.entries) {
                     val modelId = if (role == MissionRole.Worker) settings.workerModel else settings.validationWorkerModel
                     val effort = if (role == MissionRole.Worker) settings.workerReasoningEffort else settings.validationWorkerReasoningEffort
@@ -74,7 +77,8 @@ fun MissionSettingsSheet(
                         label = stringResource(if (role == MissionRole.Worker) R.string.mission_worker_model else R.string.mission_validator_model),
                         modelId = modelId,
                         models = models,
-                        expanded = open == role,
+                        expanded = editable && open == role,
+                        enabled = editable,
                         onToggle = { open = if (open == role) null else role },
                         onPick = { model ->
                             open = null
@@ -85,6 +89,7 @@ fun MissionSettingsSheet(
                         label = stringResource(if (role == MissionRole.Worker) R.string.mission_worker_level else R.string.mission_validator_level),
                         current = effort,
                         choices = effortsFor(modelId, models).ifEmpty { listOfNotNull(effort) },
+                        enabled = editable,
                         onPick = { picked ->
                             if (picked != effort) {
                                 onChange(if (role == MissionRole.Worker) MissionSettings(workerReasoningEffort = picked) else MissionSettings(validationWorkerReasoningEffort = picked))
@@ -96,12 +101,14 @@ fun MissionSettingsSheet(
                     label = stringResource(R.string.mission_skip_scrutiny),
                     help = stringResource(R.string.mission_skip_scrutiny_help),
                     checked = settings.skipScrutiny == true,
+                    enabled = editable,
                     onChange = { onChange(MissionSettings(skipScrutiny = it)) },
                 )
                 SwitchRow(
                     label = stringResource(R.string.mission_skip_user_testing),
                     help = stringResource(R.string.mission_skip_user_testing_help),
                     checked = settings.skipUserTesting == true,
+                    enabled = editable,
                     onChange = { onChange(MissionSettings(skipUserTesting = it)) },
                 )
             }
@@ -113,7 +120,15 @@ fun MissionSettingsSheet(
 }
 
 @Composable
-private fun ModelField(label: String, modelId: String?, models: List<ModelInfo>, expanded: Boolean, onToggle: () -> Unit, onPick: (ModelInfo) -> Unit) {
+private fun ModelField(
+    label: String,
+    modelId: String?,
+    models: List<ModelInfo>,
+    expanded: Boolean,
+    enabled: Boolean,
+    onToggle: () -> Unit,
+    onPick: (ModelInfo) -> Unit,
+) {
     val colors = FactoryTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FieldLabel(label)
@@ -122,7 +137,7 @@ private fun ModelField(label: String, modelId: String?, models: List<ModelInfo>,
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .border(1.dp, colors.borderInner, FactoryTheme.shapes.control)
-                .clickable(role = Role.DropdownList, onClick = onToggle)
+                .clickable(enabled = enabled, role = Role.DropdownList, onClick = onToggle)
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -170,23 +185,23 @@ private fun ModelField(label: String, modelId: String?, models: List<ModelInfo>,
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EffortField(label: String, current: String?, choices: List<String>, onPick: (String) -> Unit) {
+private fun EffortField(label: String, current: String?, choices: List<String>, enabled: Boolean, onPick: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FieldLabel(label)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (choice in choices) FilterChip(effortLabel(choice), choice == current) { onPick(choice) }
+            for (choice in choices) FilterChip(effortLabel(choice), choice == current, enabled = enabled) { onPick(choice) }
         }
     }
 }
 
 @Composable
-private fun SwitchRow(label: String, help: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SwitchRow(label: String, help: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
     val colors = FactoryTheme.colors
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

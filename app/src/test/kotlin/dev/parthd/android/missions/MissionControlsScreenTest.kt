@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -18,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionProgressEntry
@@ -70,12 +73,12 @@ class MissionControlsScreenTest {
     )
 
     private fun show(daemon: ScriptedDaemon, tab: MissionTab = MissionTab.Workers): MissionControls {
-        val controls = MissionControls("box", "o1", MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
         compose.setContent {
             FactoryTheme {
                 Box(Modifier.size(400.dp, 800.dp)) {
                     MissionContent(
-                        orchestratorId = "o1",
+                        orchestratorId = SESSION,
                         title = "Checkout",
                         mission = mission,
                         listed = null,
@@ -100,6 +103,39 @@ class MissionControlsScreenTest {
     }
 
     private fun ScriptedDaemon.sent(method: String) = calls.filter { it.first == method }.map { it.second }
+
+    /** The session's values, which are the defaults here, echoed before the read is answered. */
+    private fun ScriptedDaemon.echoOnRead() {
+        beforeAnswer = { method ->
+            if (method == UPDATE && calls.count { it.first == UPDATE } == 1) {
+                notify("""{"type":"settings_updated","settings":{"missionSettings":$DEFAULTS}}""")
+            }
+        }
+    }
+
+    @Test
+    fun theDefaultsShowReadOnlyUntilTheSessionsValuesArrive() {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        val controls = show(daemon, MissionTab.Chat)
+        compose.onNodeWithContentDescription("Mission settings").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Model One").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Loading mission settings", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Skip scrutiny").assertIsNotEnabled()
+        compose.onNodeWithText("Model One").performClick()
+        compose.onNodeWithText("Skip scrutiny", useUnmergedTree = true).performScrollTo()
+        compose.onNodeWithText("Skip scrutiny").performClick()
+        compose.waitForIdle()
+        // An expanded worker model list would add a second Model One row.
+        compose.onNodeWithText("Loading mission settings", useUnmergedTree = true).assertExists()
+        assertEquals(1, compose.onAllNodesWithText("Model One", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(false, controls.settings.value.fromSession)
+        assertEquals(1, daemon.sent(UPDATE).size)
+
+        daemon.notify("""{"type":"settings_updated","settings":{"missionSettings":$DEFAULTS}}""")
+        compose.waitUntil(5_000) { controls.settings.value.fromSession }
+        compose.onNodeWithText("Skip scrutiny").assertIsEnabled()
+        assertEquals(0, compose.onAllNodesWithText("Loading mission settings", useUnmergedTree = true).fetchSemanticsNodes().size)
+    }
 
     @Test
     fun onlyTheRunningWorkerOffersStopAndCancelSendsNothing() {
@@ -126,7 +162,7 @@ class MissionControlsScreenTest {
 
         compose.waitUntil(5_000) { daemon.sent(KILL).isNotEmpty() }
         val kill = daemon.sent(KILL).single()
-        assertEquals("o1", kill.getValue("sessionId").jsonPrimitive.content)
+        assertEquals(SESSION, kill.getValue("sessionId").jsonPrimitive.content)
         assertEquals("w3", kill.getValue("workerSessionId").jsonPrimitive.content)
         compose.onNodeWithText("Stopping").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Stop worker").fetchSemanticsNodes().size)
@@ -149,6 +185,7 @@ class MissionControlsScreenTest {
     @Test
     fun theSheetShowsTheSessionsValuesAndARefusedChangeComesBack() {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.echoOnRead()
         show(daemon, MissionTab.Chat)
         compose.onNodeWithContentDescription("Mission settings").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Model One").fetchSemanticsNodes().isNotEmpty() }
@@ -172,6 +209,7 @@ class MissionControlsScreenTest {
     @Test
     fun pickingAModelSendsItWithItsDefaultLevelWhenTheOldOneIsMissing() {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.echoOnRead()
         show(daemon, MissionTab.Chat)
         compose.onNodeWithContentDescription("Mission settings").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Model One").fetchSemanticsNodes().isNotEmpty() }
