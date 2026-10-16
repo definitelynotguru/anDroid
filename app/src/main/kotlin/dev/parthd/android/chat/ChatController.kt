@@ -472,7 +472,13 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
     private val _byMachine = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val byMachine: StateFlow<Map<String, List<String>>> = _byMachine.asStateFlow()
 
-    fun loaded(machineId: String, ids: List<String>) = _byMachine.update { it + (machineId to ids) }
+    // Keeps whose acknowledgement is in flight, which a defaults answer read before the write lacks.
+    private val acknowledging = MutableStateFlow<Set<Pair<String, String>>>(emptySet())
+
+    fun loaded(machineId: String, ids: List<String>) {
+        val pending = acknowledging.value.filter { it.first == machineId }.map { it.second }
+        _byMachine.update { it + (machineId to (ids + pending).distinct()) }
+    }
 
     suspend fun load(machineId: String, connection: DaemonConnection) {
         val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return
@@ -482,11 +488,18 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
     /** Kept at once; a refusal drops it again, so the next pick only asks again. */
     fun keep(machineId: String, connection: DaemonConnection, modelId: String) {
         if (modelId in _byMachine.value[machineId].orEmpty()) return
+        val key = machineId to modelId
+        acknowledging.update { it + key }
         _byMachine.update { it + (machineId to it[machineId].orEmpty() + modelId) }
         scope.launch {
-            optionalCall("update_session_defaults", debug) {
-                connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
-            } ?: _byMachine.update { it + (machineId to it[machineId].orEmpty() - modelId) }
+            val acknowledged = try {
+                optionalCall("update_session_defaults", debug) {
+                    connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
+                }
+            } finally {
+                acknowledging.update { it - key }
+            }
+            if (acknowledged == null) _byMachine.update { it + (machineId to it[machineId].orEmpty() - modelId) }
         }
     }
 
