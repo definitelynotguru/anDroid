@@ -539,6 +539,33 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aLoadThatLandsDuringAKeepDoesNotDropIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val held = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.update_session_defaults") {
+                asked.countDown()
+                held.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val legacy = LegacyOverrides(chatScope)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope, legacy = legacy)
+        chat.models.await { it.isNotEmpty() }
+        chat.legacyOverrides.await { it.isEmpty() }
+
+        chat.keepLegacy(chat.models.value.single { it.id == "m3" })
+        assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        // A get_default_settings answer read before the acknowledgement was written.
+        legacy.loaded("box", emptyList())
+        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+        held.countDown()
+        legacy.loaded("box", listOf("m3"))
+        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+        chat.close()
+    }
+
+    @Test
     fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
         val chat = readyWithModels(daemon)
