@@ -700,7 +700,8 @@ private fun ModelRow(model: ModelInfo, selected: Boolean, modifier: Modifier, on
             if (model.isNew) NewBadge()
         }
         val trailing = if (isRouter(model)) stringResource(R.string.effort_dynamic) else multiplierText(model)
-        trailing?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1) }
+        // Secondary, not tertiary: tertiary measures under 3:1 on the light sheet.
+        trailing?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 1) }
         Box(Modifier.width(16.dp)) {
             if (selected) Check()
         }
