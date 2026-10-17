@@ -81,8 +81,18 @@ class ComposerModelTest {
         ModelInfo(id, id.uppercase(), modelProvider = provider, tokenMultiplier = multiplier)
 
     @Test
+    fun aCustomModelStaysCustomEvenWithALegacyId() {
+        assertEquals(emptyList<ModelInfo>(), groupModels(emptyList()).all)
+        val custom = ModelInfo("claude-opus-5", "My Opus", isCustom = true)
+        val groups = groupModels(listOf(priced("claude-opus-5-5", 1.6), custom))
+        assertEquals(listOf(custom), groups.custom)
+        assertEquals(emptyList<ModelInfo>(), groups.legacy)
+    }
+
+    @Test
     fun aRowNamesItsMultiplierAsDesktopDoes() {
         assertEquals("0.8x 50% off", multiplierText(ModelInfo("gemini-4-argon", "Argon", tokenMultiplier = 0.8, promoLabel = "50% off")))
+        assertEquals("0.8x", multiplierText(ModelInfo("gemini-4-argon", "Argon", tokenMultiplier = 0.8, promoLabel = " ")))
         assertEquals("2x", multiplierText(priced("claude-opus-5", 2.0)))
         assertEquals("1.6x", multiplierText(priced("claude-opus-5-5", 1.6)))
         assertEquals("0.25x", multiplierText(priced("glm-5.3-flash", 0.25)))
