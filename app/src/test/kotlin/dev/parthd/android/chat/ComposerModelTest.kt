@@ -135,6 +135,9 @@ class ComposerModelTest {
         val skipped = groupModels(listOf(priced("claude-opus-5", 2.0), priced("claude-opus-4-8", 2.0)))
         assertEquals(listOf("claude-opus-4-8"), skipped.legacy.map { it.id })
         assertEquals("claude-opus-5", skipped.replacements.getValue("claude-opus-4-8").id)
+        val unpriced = groupModels(listOf(priced("claude-opus-5-5", null), priced("claude-opus-5", 2.0), priced("claude-opus-4-8", 2.0)))
+        assertEquals(listOf("claude-opus-4-8"), unpriced.legacy.map { it.id })
+        assertEquals("claude-opus-5", unpriced.replacements.getValue("claude-opus-4-8").id)
         // Newest of its family, alone in its family, in no family, or replaced by a model without a price.
         val none = groupModels(
             listOf(priced("claude-opus-5-5", 1.6), priced("gpt-6-astra", 3.0, "openai"), priced("gemini-4-argon", 0.8, "google"), priced("grok-4.7", null, "xai"), priced("grok-4.6", 1.0, "xai")),

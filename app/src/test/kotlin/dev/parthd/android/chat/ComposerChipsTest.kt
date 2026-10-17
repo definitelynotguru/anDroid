@@ -194,6 +194,34 @@ class ComposerChipsTest {
     }
 
     @Test
+    fun theConfirmationGivesWayWhenItsModelLeavesTheList() {
+        var listed by mutableStateOf(listOf(sonnet55, opus55, opus5, argon))
+        compose.setContent {
+            FactoryTheme {
+                Column {
+                    PickerContent(
+                        picker = ComposerPicker.Model,
+                        settings = SessionSettings(sonnet55.id, "high"),
+                        models = listed,
+                        skills = emptyList(),
+                        mcpServers = emptyList(),
+                        onModel = {},
+                        onAutonomy = {},
+                        onMode = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Show legacy models (1)").performClick()
+        compose.onNodeWithText("Opus 5").performClick()
+        compose.onNodeWithText("Keep using legacy").assertIsDisplayed()
+        listed = listOf(sonnet55, opus55, argon)
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Keep using legacy").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Opus 5.5").assertIsDisplayed()
+    }
+
+    @Test
     fun aModelOnlySkillIsExplained() {
         skillSheet(listOf(SkillInfo("review", userInvocable = false)))
         compose.onNodeWithText("Model only").assertIsDisplayed()
