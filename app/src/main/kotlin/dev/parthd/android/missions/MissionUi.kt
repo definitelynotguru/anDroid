@@ -73,10 +73,10 @@ internal fun FeatureProgress(completed: Int, total: Int, modifier: Modifier = Mo
 }
 
 @Composable
-internal fun FilterChip(text: String, selected: Boolean, onClick: () -> Unit) {
+internal fun FilterChip(text: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.control
-    Box(Modifier.heightIn(min = 48.dp).clickable(role = Role.RadioButton, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick), contentAlignment = Alignment.Center) {
         BasicText(
             text = text,
             modifier = Modifier

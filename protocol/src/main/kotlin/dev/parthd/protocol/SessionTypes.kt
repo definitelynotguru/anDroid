@@ -65,6 +65,8 @@ data class DefaultSettings(
     val specModeModelId: String? = null,
     val specModeReasoningEffort: String? = null,
     val legacyModelOverrides: List<String> = emptyList(),
+    /** The user's mission defaults, which a mission's settings start from. */
+    val missionSettings: MissionSettings? = null,
 )
 
 @Serializable
@@ -105,6 +107,8 @@ data class SessionSettings(
     val availableAutonomyLevels: List<String> = emptyList(),
     val specModeModelId: String? = null,
     val specModeReasoningEffort: String? = null,
+    /** Null from load_session until the mission's proposal is accepted; the `settings_updated` echo carries it. */
+    val missionSettings: MissionSettings? = null,
 )
 
 @Serializable

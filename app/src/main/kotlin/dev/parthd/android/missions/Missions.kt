@@ -3,8 +3,10 @@ package dev.parthd.android.missions
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
+import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.ModelInfo
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -299,6 +301,37 @@ internal fun workerStatus(mission: MissionSnapshot, workerSessionId: String): Wo
             state?.exitCode != null || state?.completedAt != null -> WorkerStatus.Done
             else -> WorkerStatus.Running
         }
+    }
+}
+
+/** Only a running worker has Stop worker; one that ended cannot be killed. */
+fun canStop(worker: WorkerRow) = worker.status == WorkerStatus.Running
+
+/** Whose model and level a Mission settings field sets. */
+enum class MissionRole { Worker, Validator }
+
+/** [patch]'s fields over these. */
+fun MissionSettings.overlaid(patch: MissionSettings) = MissionSettings(
+    workerModel = patch.workerModel ?: workerModel,
+    workerReasoningEffort = patch.workerReasoningEffort ?: workerReasoningEffort,
+    validationWorkerModel = patch.validationWorkerModel ?: validationWorkerModel,
+    validationWorkerReasoningEffort = patch.validationWorkerReasoningEffort ?: validationWorkerReasoningEffort,
+    skipScrutiny = patch.skipScrutiny ?: skipScrutiny,
+    skipUserTesting = patch.skipUserTesting ?: skipUserTesting,
+)
+
+/** The levels [modelId] offers, empty for a model missing from the list. */
+fun effortsFor(modelId: String?, models: List<ModelInfo>): List<String> =
+    models.firstOrNull { it.id == modelId }?.supportedReasoningEfforts.orEmpty()
+
+/** Picking [model] for [role] keeps its level when the model offers it, else takes the model's default, as the composer does. */
+fun modelPick(role: MissionRole, current: MissionSettings, model: ModelInfo): MissionSettings {
+    val effort = if (role == MissionRole.Worker) current.workerReasoningEffort else current.validationWorkerReasoningEffort
+    val keep = model.supportedReasoningEfforts.isEmpty() || effort in model.supportedReasoningEfforts
+    val next = if (keep) null else model.defaultReasoningEffort
+    return when (role) {
+        MissionRole.Worker -> MissionSettings(workerModel = model.id, workerReasoningEffort = next)
+        MissionRole.Validator -> MissionSettings(validationWorkerModel = model.id, validationWorkerReasoningEffort = next)
     }
 }
 

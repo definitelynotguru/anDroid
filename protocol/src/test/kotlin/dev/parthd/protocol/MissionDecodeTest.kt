@@ -298,6 +298,41 @@ class MissionDecodeTest {
     }
 
     @Test
+    fun missionSettingsDecodeFromTheDefaultsAndTheSettingsEcho() {
+        val defaults = decode(DefaultSettings.serializer(), """{"modelId":"glm-5.3-flash","missionSettings":$RECORDED_MISSION_SETTINGS}""")
+        val echo = notification(
+            """{"type":"settings_updated","requestId":"c3bfcc7a-90fb-4dae-b4d9-9ecfdf53747d","settings":{"availableAutonomyLevels":["off","low","medium","high"],""" +
+                """"missionSettings":$RECORDED_MISSION_SETTINGS,"migrationActive":false}}""",
+        ) as SessionEvent.SettingsUpdated
+        val loaded = decode(
+            SessionSettings.serializer(),
+            """{"modelId":"claude-haiku-5-5","reasoningEffort":"off","interactionMode":"mission","tags":[{"name":"mission-session","metadata":{"role":"orchestrator","missionId":"b6c3"}}]}""",
+        )
+
+        val recorded = MissionSettings(
+            workerModel = "custom:DeepSeek-V4-Flash---OpenCode-Go-5",
+            workerReasoningEffort = "max",
+            validationWorkerModel = "custom:GLM-5.3-Flash-[GMI-Cloud]-0",
+            validationWorkerReasoningEffort = "high",
+            skipScrutiny = true,
+            skipUserTesting = true,
+        )
+        assertEquals(recorded, defaults.missionSettings)
+        assertEquals(recorded, echo.settings.missionSettings)
+        assertEquals("c3bfcc7a-90fb-4dae-b4d9-9ecfdf53747d", echo.requestId)
+        assertNull(loaded.missionSettings)
+        assertNull((notification("""{"type":"settings_updated","settings":{"modelId":"m1"}}""") as SessionEvent.SettingsUpdated).settings.missionSettings)
+    }
+
+    @Test
+    fun anEmptyMissionSettingsReadEncodesAsAnEmptyObject() {
+        val read = encode(UpdateSessionSettingsParams.serializer(), UpdateSessionSettingsParams(sessionId = "orch-1", missionSettings = MissionSettings()))
+
+        assertEquals(setOf("sessionId", "missionSettings"), read.keys)
+        assertEquals(JsonObject(emptyMap()), read.getValue("missionSettings"))
+    }
+
+    @Test
     fun missionMethodParamsRoundTrip() {
         val kill = KillWorkerSessionParams("orch-1", "w-1")
         val cwd = CwdParams("/home/p/f1")
@@ -341,6 +376,10 @@ class MissionDecodeTest {
 
     private companion object {
         val ListSerializer = kotlinx.serialization.builtins.ListSerializer(MissionProgressEntry.serializer())
+
+        /** From droid 0.243.0's `settings_updated` after `update_session_settings` with `missionSettings: {}`. */
+        const val RECORDED_MISSION_SETTINGS = """{"workerModel":"custom:DeepSeek-V4-Flash---OpenCode-Go-5","workerReasoningEffort":"max",""" +
+            """"validationWorkerModel":"custom:GLM-5.3-Flash-[GMI-Cloud]-0","validationWorkerReasoningEffort":"high","skipScrutiny":true,"skipUserTesting":true}"""
 
         const val FEATURE = """{"id":"calendar-integration","description":"Implement the race calendar.","status":"in_progress",
             "skillName":"fullstack-worker","preconditions":["walking-skeleton-shell"],"expectedBehavior":["Calendar shows all races"],
