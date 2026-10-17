@@ -98,7 +98,7 @@ data class SessionSettings(
     val availableAutonomyLevels: List<String> = emptyList(),
     val specModeModelId: String? = null,
     val specModeReasoningEffort: String? = null,
-    /** Null from load_session on droid 0.243.0 even after a change; the `settings_updated` echo carries it. */
+    /** Null from load_session until the mission's proposal is accepted; the `settings_updated` echo carries it. */
     val missionSettings: MissionSettings? = null,
 )
 

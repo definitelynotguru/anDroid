@@ -44,10 +44,9 @@ data class MissionSettingsState(
 )
 
 /**
- * Stop worker and Mission settings for one orchestrator. load_session carries no mission settings
- * (null on droid 0.243.0 even right after a change), so [followSettings] reads them from the
- * `settings_updated` echo of an empty `missionSettings` update, showing the user's defaults until
- * the echo lands.
+ * Stop worker and Mission settings for one orchestrator. load_session carries mission settings only
+ * once the proposal is accepted, so [followSettings] reads them from the `settings_updated` echo of
+ * an empty `missionSettings` update, showing the user's defaults until the echo lands.
  */
 class MissionControls(
     private val machineId: String,
