@@ -449,7 +449,6 @@ class AskUserExitLiveTest {
 
     private fun blocks(live: LiveDaemon, id: String) = messages(live, id).flatMap { it["content"]?.jsonArray.orEmpty() }.map { it.jsonObject }
 
-    /** The ids of the session's stored [tool] calls. */
     private fun toolUses(live: LiveDaemon, id: String, tool: String) = blocks(live, id)
         .filter { it.text("type") == "tool_use" && it.text("name") == tool }
         .mapNotNull { it.text("id") }

@@ -405,7 +405,7 @@ private fun PendingToolRow(tool: ToolConfirmation) {
 /**
  * Replaces the composer's input while an AskUser is pending: one question at a time behind topic
  * tabs. A single-select pick answers its question at once; the request goes out once every
- * question has an answer. Cancel only calls [onCancel], which asks before anything is sent.
+ * question has an answer.
  */
 @Composable
 internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onCancel: () -> Unit, onAnswer: (AskUserAnswer) -> Unit) {
