@@ -386,6 +386,29 @@ class MissionDetailTest {
     }
 
     @Test
+    fun aRefusedFirstOfTwoQuickChangesKeepsTheSecond() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.beforeAnswer = { method ->
+            val updates = daemon.calls.count { it.first == UPDATE }
+            if (method == UPDATE && updates == 1) daemon.notify(echo(SESSION_VALUES))
+            if (method == UPDATE && updates == 2) daemon.errors = mapOf(UPDATE to """{"code":-32602,"message":"Invalid option"}""")
+            if (method == UPDATE && updates == 3) daemon.errors = emptyMap()
+        }
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.fromSession }
+
+        controls.change(MissionSettings(workerReasoningEffort = "low"))
+        controls.change(MissionSettings(skipScrutiny = true))
+        daemon.awaitCalls(UPDATE, 3)
+        withTimeout(5_000) { while (controls.busy) delay(10) }
+        assertEquals("Invalid option", controls.settings.value.refused)
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = true), controls.settings.value.settings)
+        assertEquals(listOf(emptySet(), setOf("workerReasoningEffort"), setOf("skipScrutiny")), daemon.sentSettings().map { it.keys })
+        following.cancel()
+    }
+
+    @Test
     fun aReconnectDuringAChangeKeepsTheChangeShown() = runBlocking {
         val first = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         val release = CountDownLatch(1)
