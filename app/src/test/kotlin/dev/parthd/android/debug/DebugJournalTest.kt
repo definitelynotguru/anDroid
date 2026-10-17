@@ -1,8 +1,10 @@
 package dev.parthd.android.debug
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -163,7 +165,7 @@ class DebugJournalTest {
         // The writer reads the clock only to stamp a drop notice, so this parks it mid-batch.
         val directory = tmp.newFolder()
         val journal = journal(maxQueuedEntries = 4, directory = directory, clock = {
-            if (blockWriter.get() && Thread.currentThread().name.startsWith("DefaultDispatcher")) {
+            if (blockWriter.get() && Thread.currentThread().name == "debug-journal") {
                 writerBlocked.countDown()
                 release.await(10, TimeUnit.SECONDS)
             }
@@ -274,5 +276,14 @@ class DebugJournalTest {
                 assertTrue(lines.any { it.contains("multi $t $i") })
             }
         }
+    }
+
+    // Robolectric builds the app, and so a journal, for every test in one JVM.
+    @Test
+    fun manyJournalsLeaveTheIoDispatcherFree() {
+        repeat(70) { journal() }
+        val ran = CountDownLatch(1)
+        CoroutineScope(Dispatchers.IO).launch { ran.countDown() }
+        assertTrue(ran.await(5, TimeUnit.SECONDS))
     }
 }
