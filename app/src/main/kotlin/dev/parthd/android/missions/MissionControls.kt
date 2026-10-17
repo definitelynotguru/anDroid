@@ -11,6 +11,7 @@ import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.UpdateSessionSettingsParams
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
@@ -107,10 +109,14 @@ class MissionControls(
         connections.map { it[machineId] }.distinctUntilChanged().collectLatest { connection ->
             if (connection == null) return@collectLatest
             coroutineScope {
+                val echoed = CompletableDeferred<Unit>()
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     connection.events.collect { event ->
                         if (event is SessionEvent.SettingsUpdated && event.sessionId == orchestratorId) {
-                            event.settings.missionSettings?.let { confirm(it, session = true) }
+                            event.settings.missionSettings?.let {
+                                confirm(it, session = true)
+                                echoed.complete(Unit)
+                            }
                         }
                     }
                 }
@@ -118,13 +124,13 @@ class MissionControls(
                     optional("get_default_settings") { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
                         ?.missionSettings?.let { confirm(it, session = false) }
                 }
-                // Refused while load_session has not opened the session yet, so a failed read is retried.
-                while (
+                // The echo reaches only connections that loaded the session, so a read sent before this
+                // connection's load_session is refused or answers {} unseen, and is sent again.
+                while (!echoed.isCompleted) {
                     optional("mission settings read") {
                         connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
-                    } == null
-                ) {
-                    delay(READ_RETRY)
+                    }
+                    withTimeoutOrNull(READ_RETRY) { echoed.await() }
                 }
             }
         }
