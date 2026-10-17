@@ -52,9 +52,9 @@ import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonCredential
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.Endpoint
-import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.ListAvailableSessionsParams
+import dev.parthd.protocol.LoadSessionParams
 import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.PermissionAnswer
@@ -62,13 +62,11 @@ import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
 import dev.parthd.protocol.SessionTag
 import dev.parthd.protocol.UpdateSessionSettingsParams
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -76,22 +74,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -115,8 +106,10 @@ import kotlin.time.Duration.Companion.seconds
  * finishes (lane 3), worker 2 sleeps so lanes 10, 2, 8 and 1 can act on it. Each lane prints its
  * own verdict. The other lanes each use a fresh orchestrator that never plans.
  *
- * load_session carries no mission settings on droid 0.243.0, so "load_session returns" checks go
- * through a second client's echo read and print what load_session returned.
+ * load_session carries no mission settings, and on droid 0.244.0 each load_session resets them to
+ * the user's defaults, and only a client that loaded the session gets its echoes. So lanes set
+ * values after the screen's own load, read them back through an empty update on the loaded
+ * connection, and print what load_session returned last.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -148,7 +141,7 @@ class MissionControlsLiveTest {
         answerEverything(live, scope)
         val id = orchestrator(live, "anDroid live mission controls", autonomy = "high")
         val echoes = Echoes(scope, live.connection, id)
-        val second = connect(live, scope)
+        val second = connect(live, scope).also { load(it, id) }
         val controlsConnections = MutableStateFlow(mapOf(LIVE_MACHINE to second))
         cleanups += { controlsConnections.value.values.forEach { it.close() } }
         val chat = live.chat(id)
@@ -170,7 +163,8 @@ class MissionControlsLiveTest {
         lane(5) {
             val opened = System.nanoTime()
             openSettings(controls)
-            compose.waitUntil(CHANGE_MS) { echoes.after(opened) { true } != null }
+            compose.waitUntil(CHANGE_MS) { controls.settings.value.fromSession }
+            println("LIVE perf settings read ${(System.nanoTime() - opened) / 1_000_000} ms")
             frame(live, 5)
             val models = chat.models.value
             val before = controls.settings.value.settings!!
@@ -202,7 +196,9 @@ class MissionControlsLiveTest {
             val rows = rows(chat)
             println("LIVE lane 3 rows ${rows.map { "${it.name} ${it.status}" }}")
             capture(live, "mission-stop-done", 3)
-            assertTrue(rows.single { it.sessionId == first.workerSessionId }.status != WorkerStatus.Running)
+            val done = rows.single { it.sessionId == first.workerSessionId }
+            assertTrue(done.status != WorkerStatus.Running)
+            assertTrue("the Workers tab does not show ${done.name}", count(done.name) > 0)
             assertEquals("Stop worker shows only on running rows", rows.count(::canStop), count("Stop worker"))
         }
 
@@ -258,7 +254,8 @@ class MissionControlsLiveTest {
             assertTrue("the worker ended", rawWorkerRunning(live, id, target.sessionId))
             assertEquals(1, count("Stop worker"))
         }
-        controlsConnections.value = mapOf(LIVE_MACHINE to connect(live, scope))
+        controlsConnections.value = mapOf(LIVE_MACHINE to connect(live, scope).also { load(it, id) })
+        setMission(live, id, PINNED)
 
         lane(1) {
             println("LIVE lane 1 trunk not run: trunk has no MissionControls and its MissionScreen takes no controls, so this class does not compile there")
@@ -297,11 +294,13 @@ class MissionControlsLiveTest {
         val live = live()
         val scope = scope()
         val id = orchestrator(live, "anDroid live mission settings")
+        val echoes = Echoes(scope, live.connection, id)
         // Away from the defaults, so the sheet cannot pass by showing them.
-        setMission(live, id, MissionSettings(validationWorkerModel = LIVE_MODEL, validationWorkerReasoningEffort = "off", skipUserTesting = false))
-        val (chat, controls) = settingsScreen(live, scope, id)
-        val session = freshClientMissionSettings(id)
-        println("LIVE lane 4 session=$session shown=${controls.settings.value.settings} loadSession=${loadSessionMissionSettings(live, id)}")
+        val preset = MissionSettings(validationWorkerModel = LIVE_MODEL, validationWorkerReasoningEffort = "off", skipUserTesting = false)
+        val (chat, controls) = settingsScreen(live, scope, id, preset)
+        val session = sessionValues(live, id, echoes)
+        println("LIVE lane 4 session=$session shown=${controls.settings.value.settings}")
+        assertEquals(preset, session.copy(workerModel = null, workerReasoningEffort = null, skipScrutiny = null))
         compose.waitUntil(CHANGE_MS) { controls.settings.value.settings == session }
         val models = chat.models.value
         // The composer behind the sheet can show the same model names, and the sheet comes after it.
@@ -312,6 +311,7 @@ class MissionControlsLiveTest {
         if (session.skipScrutiny == true) compose.onNodeWithText("Skip scrutiny").assertIsOn() else compose.onNodeWithText("Skip scrutiny").assertIsOff()
         compose.onNodeWithText(SHEET_LABELS.first(), useUnmergedTree = true).performScrollTo()
         capture(live, "mission-settings", 4)
+        println("LIVE lane 4 loadSession=${loadSessionMissionSettings(live, id)}")
     }
 
     @Test
@@ -319,9 +319,8 @@ class MissionControlsLiveTest {
         val live = live()
         val scope = scope()
         val id = orchestrator(live, "anDroid live mission skip")
-        setMission(live, id, MissionSettings(skipScrutiny = false))
         val echoes = Echoes(scope, live.connection, id)
-        val (_, controls) = settingsScreen(live, scope, id)
+        val (_, controls) = settingsScreen(live, scope, id, MissionSettings(skipScrutiny = false))
         compose.waitUntil(CHANGE_MS) { controls.settings.value.settings?.skipScrutiny == false }
         compose.onNodeWithText("Skip scrutiny", useUnmergedTree = true).performScrollTo()
         compose.onNodeWithText("Skip scrutiny").assertIsOff()
@@ -332,7 +331,7 @@ class MissionControlsLiveTest {
         println("LIVE perf settings change skipScrutiny ${echoes.msAfter(started) { it.skipScrutiny == true }} ms")
         compose.onNodeWithText("Skip scrutiny").assertIsOn()
         capture(live, "mission-skip", 6)
-        val session = freshClientMissionSettings(id)
+        val session = sessionValues(live, id, echoes)
         println("LIVE lane 6 session=$session loadSession=${loadSessionMissionSettings(live, id)}")
         assertEquals(true, session.skipScrutiny)
     }
@@ -361,9 +360,8 @@ class MissionControlsLiveTest {
         val live = live()
         val scope = scope()
         val id = orchestrator(live, "anDroid live mission validator")
-        setMission(live, id, MissionSettings(validationWorkerModel = LIVE_MODEL, validationWorkerReasoningEffort = "off"))
         val echoes = Echoes(scope, live.connection, id)
-        val (chat, controls) = settingsScreen(live, scope, id)
+        val (chat, controls) = settingsScreen(live, scope, id, MissionSettings(validationWorkerModel = LIVE_MODEL, validationWorkerReasoningEffort = "off"))
         compose.waitUntil(CHANGE_MS) { controls.settings.value.settings?.validationWorkerModel == LIVE_MODEL }
         val efforts = chat.models.value.single { it.id == LIVE_MODEL }.supportedReasoningEfforts
         val picked = efforts.first { it != "off" }
@@ -374,7 +372,7 @@ class MissionControlsLiveTest {
         compose.waitUntil(CHANGE_MS) { echoes.after(started) { it.validationWorkerReasoningEffort == picked } != null }
         println("LIVE perf settings change validator level ${echoes.msAfter(started) { it.validationWorkerReasoningEffort == picked }} ms")
         capture(live, "mission-validator", 9)
-        val session = freshClientMissionSettings(id)
+        val session = sessionValues(live, id, echoes)
         println("LIVE lane 9 session=$session loadSession=${loadSessionMissionSettings(live, id)}")
         assertEquals(picked, session.validationWorkerReasoningEffort)
 
@@ -435,13 +433,17 @@ class MissionControlsLiveTest {
         compose.waitForIdle()
     }
 
-    /** A fresh orchestrator on the Chat tab with the sheet open on the session's own values. */
-    private fun settingsScreen(live: LiveDaemon, scope: CoroutineScope, id: String): Pair<ChatController, MissionControls> {
+    /**
+     * A fresh orchestrator on the Chat tab with the sheet open on the session's own values. [preset]
+     * goes out after the screen's load_session, which would reset it.
+     */
+    private fun settingsScreen(live: LiveDaemon, scope: CoroutineScope, id: String, preset: MissionSettings? = null): Pair<ChatController, MissionControls> {
         val echoes = Echoes(scope, live.connection, id)
         val chat = live.chat(id)
         val controls = MissionControls(LIVE_MACHINE, id, live.connections, scope)
         show { MissionScreen(chat, null, "Live mission settings", { null }, {}, {}, controls) }
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready && chat.models.value.any { it.id == LIVE_MODEL } }
+        preset?.let { setMission(live, id, it) }
         val opened = System.nanoTime()
         openSettings(controls)
         // The defaults show first; the lane waits for the session's own echo.
@@ -478,6 +480,19 @@ class MissionControlsLiveTest {
 
     private fun setMission(live: LiveDaemon, id: String, settings: MissionSettings) {
         runBlocking { live.connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(id, missionSettings = settings)) }
+    }
+
+    /** The session's values, from the echo of an empty update on the connection that loaded it. */
+    private fun sessionValues(live: LiveDaemon, id: String, echoes: Echoes): MissionSettings {
+        val asked = System.nanoTime()
+        setMission(live, id, MissionSettings())
+        compose.waitUntil(CHANGE_MS) { echoes.after(asked) { true } != null }
+        return echoes.after(asked) { true }!!.second
+    }
+
+    /** The daemon sends a session's events only to clients that loaded it. */
+    private fun load(connection: DaemonConnection, id: String) {
+        runBlocking { connection.call(DaemonMethods.LoadSession, LoadSessionParams(id, apiKey)) }
     }
 
     /** Answers every permission with its first proceed option and every question with no preference, as a hands-off user would. */
@@ -541,8 +556,10 @@ class MissionControlsLiveTest {
         return (System.nanoTime() - started) / 1_000_000
     }
 
+    /** The load resets the mission settings to the user's defaults, so the lane's models go back after it. */
     private fun rawMission(live: LiveDaemon, id: String): JsonObject =
         raw(live, "daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) }).getValue("mission").jsonObject
+            .also { setMission(live, id, PINNED) }
 
     private fun rawWorkerIds(live: LiveDaemon, id: String): Set<String> {
         val mission = rawMission(live, id)
@@ -563,102 +580,6 @@ class MissionControlsLiveTest {
 
     private fun loadSessionMissionSettings(live: LiveDaemon, id: String) =
         raw(live, "daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })["settings"]?.jsonObject?.get("missionSettings")
-
-    /**
-     * A second client's view, encoded by hand: load the session, send an empty mission settings
-     * update, and return the mission settings its echo carries.
-     */
-    private fun freshClientMissionSettings(id: String): MissionSettings {
-        repeat(RAW_ATTEMPTS - 1) {
-            val result = runCatching { echoRead(id) }
-            result.getOrNull()?.let { return it }
-            if (result.exceptionOrNull()?.message?.startsWith("daemon.authenticate failed") != true) throw result.exceptionOrNull()!!
-            Thread.sleep(1_000)
-        }
-        return echoRead(id)
-    }
-
-    private fun echoRead(id: String): MissionSettings = runBlocking {
-        val client = OkHttpClient()
-        val frames = Channel<JsonObject>(Channel.UNLIMITED)
-        val opened = CompletableDeferred<Unit>()
-        val socket = client.newWebSocket(
-            Request.Builder().url(url).build(),
-            object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    opened.complete(Unit)
-                }
-
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    frames.trySend(Json.parseToJsonElement(text).jsonObject)
-                }
-
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    opened.completeExceptionally(t)
-                    frames.close(t)
-                }
-            },
-        )
-        try {
-            withTimeout(LiveDaemon.CALL_TIMEOUT) {
-                opened.await()
-                val notes = mutableListOf<JsonObject>()
-                suspend fun send(method: String, params: JsonObject): String {
-                    val requestId = UUID.randomUUID().toString()
-                    val request = buildJsonObject {
-                        put("jsonrpc", "2.0")
-                        put("factoryApiVersion", FrameCodec.FACTORY_API_VERSION)
-                        put("factoryProtocolVersion", FrameCodec.FACTORY_PROTOCOL_VERSION)
-                        put("type", "request")
-                        put("id", requestId)
-                        put("method", method)
-                        put("params", params)
-                    }
-                    check(socket.send(request.toString())) { "$method could not be sent" }
-                    while (true) {
-                        val frame = frames.receive()
-                        if ((frame["id"] as? JsonPrimitive)?.content != requestId) {
-                            notes += frame
-                            continue
-                        }
-                        frame["error"]?.takeUnless { it is JsonNull }?.let { error("$method failed: $it") }
-                        return requestId
-                    }
-                }
-                send("daemon.authenticate", authenticate())
-                send("daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })
-                val read = send("daemon.update_session_settings", buildJsonObject { put("sessionId", id); putJsonObject("missionSettings") {} })
-                fun echo() = notes.firstNotNullOfOrNull { frame ->
-                    val note = (frame["params"] as? JsonObject)?.get("notification") as? JsonObject ?: return@firstNotNullOfOrNull null
-                    val matches = note["type"]?.jsonPrimitive?.contentOrNull == "settings_updated" && note["requestId"]?.jsonPrimitive?.contentOrNull == read
-                    (note["settings"] as? JsonObject)?.get("missionSettings")?.takeIf { matches && it is JsonObject }
-                }
-                while (echo() == null) notes += frames.receive()
-                LENIENT.decodeFromJsonElement(MissionSettings.serializer(), echo()!!)
-            }
-        } finally {
-            socket.close(1000, null)
-            client.dispatcher.executorService.shutdown()
-            client.connectionPool.evictAll()
-        }
-    }
-
-    private fun authenticate() = buildJsonObject {
-        put("apiKey", apiKey)
-        put("connectionId", UUID.randomUUID().toString())
-        put("caller", "sdk")
-        putJsonObject("metadata") {
-            putJsonObject("tracing") {
-                put("app", "sdk")
-                put("machineType", "local")
-                put("daemonTransport", "ws_localhost")
-            }
-            putJsonObject("sdk") {
-                put("language", "typescript")
-                put("version", "0.9.1")
-            }
-        }
-    }
 
     /** [LiveDaemon.raw], retried because an idle daemon's authenticate can fail on its own API call. */
     private fun raw(live: LiveDaemon, method: String, params: JsonObject): JsonObject {
@@ -733,7 +654,14 @@ class MissionControlsLiveTest {
     private val apiKey: String get() = System.getenv("FACTORY_API_KEY")
 
     private companion object {
-        val LENIENT = Json { ignoreUnknownKeys = true }
+        val PINNED = MissionSettings(
+            workerModel = LIVE_MODEL,
+            workerReasoningEffort = "off",
+            validationWorkerModel = LIVE_MODEL,
+            validationWorkerReasoningEffort = "off",
+            skipScrutiny = true,
+            skipUserTesting = true,
+        )
         val SHEET_LABELS = listOf("Mission settings", "Worker model", "Worker reasoning level", "Validator model", "Validator reasoning level", "Skip scrutiny", "Skip user testing")
         const val STOP_BODY = "It shows as failed and the mission pauses. Resume the mission to let the orchestrator decide what to do next."
         const val NO_PREFERENCE = "No preference. Use your best judgment and proceed."
