@@ -107,13 +107,14 @@ class ModelSheetLiveTest {
         if (failures.isNotEmpty()) throw AssertionError("lane cleanup failed: $failures")
     }
 
-    /** Lane 1, also run at trunk, where no row has a badge. */
+    /** Lane 1. With `LANE_BASELINE=trunk` it runs at trunk, where no row has a badge. */
     @Test
     fun theSheetMarksEveryNewModel() {
         val live = live()
         val raw = rawModels(live)
         val fresh = raw.filter { it.flag("isNew") }
         println("LIVE raw models=${raw.size} isNew=${fresh.map { it.text("id") }}")
+        assertTrue("the daemon marks no model new, so the lane would prove nothing", fresh.isNotEmpty())
         val chat = live.chat(live.newSession("anDroid live models sheet").sessionId)
         show { ChatScreen(chat, "Live models", onBack = {}) }
         openSheet(chat)
@@ -123,8 +124,8 @@ class ModelSheetLiveTest {
         val first = fresh.first().text("displayName")!!
         sheet().performScrollToNode(row(first))
         shot(live, "models-sheet")
-        if (badges == 0) {
-            println("LIVE no NEW badge shows, as at trunk")
+        if (System.getenv("LANE_BASELINE") == "trunk") {
+            assertEquals(0, badges)
             return
         }
         assertEquals(fresh.size, badges)
