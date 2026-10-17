@@ -199,7 +199,8 @@ class MissionControlsLiveTest {
             val done = rows.single { it.sessionId == first.workerSessionId }
             assertTrue(done.status != WorkerStatus.Running)
             assertTrue("the Workers tab does not show ${done.name}", count(done.name) > 0)
-            assertEquals("Stop worker shows only on running rows", rows.count(::canStop), count("Stop worker"))
+            // The next worker can start between reading the rows and the screen, so both are read until they agree.
+            compose.waitUntil(CHANGE_MS) { rows(chat).count(::canStop) == count("Stop worker") }
         }
 
         compose.waitUntil(WORKER_MS) { rows(chat).any(::canStop) }
