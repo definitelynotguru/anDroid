@@ -591,8 +591,32 @@ class ChatControllerTest {
     }
 
     @Test
-    fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {
-        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
+    fun aRefusalFromBeforeASignOutLeavesTheNextKeepAlone() = runBlocking {
+        val held = java.util.concurrent.CountDownLatch(1)
+        val asked = java.util.concurrent.CountDownLatch(1)
+        val old = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
+        old.beforeAnswer = { method ->
+            if (method == "daemon.update_session_defaults") {
+                asked.countDown()
+                held.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val next = ScriptedDaemon("[]")
+        val legacy = LegacyOverrides(chatScope)
+
+        legacy.keep("box", connect(old), "m3")
+        assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        legacy.clear()
+        legacy.keep("box", connect(next), "m3")
+        withTimeout(5_000) { while (next.calls.none { it.first == "daemon.update_session_defaults" }) delay(10) }
+        delay(300)
+        held.countDown()
+        delay(300)
+        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+    }
+
+    @Test
+    fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
         val chat = readyWithModels(daemon)
 
         chat.keepLegacy(chat.models.value.single { it.id == "m3" })
