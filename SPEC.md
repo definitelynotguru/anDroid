@@ -84,8 +84,11 @@ Every frame uses this envelope:
 ```
 
 - `daemon.authenticate` without `metadata` fails with `-32700 Parse error` (measured).
-- A wrong key returns `-32001` (measured).
-- Daemon 1.248.0 accepts client protocol 1.201.1 and reports `protocolVersionMismatch` in error data only (measured).
+- Droid 0.244.0 speaks protocol 1.269.0 and accepts any client version, including 1.201.1 and none. When the versions differ, it adds `protocolVersionMismatch` to the data of every error it sends and changes nothing else. Factory Desktop sends 1.257.0 (measured).
+- Every `daemon.authenticate` failure answers `-32001`. Only `data.reason` tells them apart (measured, droid 0.244.0):
+  - `user_mismatch`, `organization_selection_mismatch`, or `organization_access_denied`: the credential belongs to someone else. The app goes offline as rejected.
+  - `verification_unavailable`: the check could not run. The app backs off and retries.
+  - No reason, message `Internal error`: a wrong key, or the daemon's own key check against the Factory API timing out after 10 s. The two look the same. The timeout often hits the first connection to a daemon that has been quiet, and up to 3 in a row have been seen. So the app backs off and retries, and goes offline as rejected only once 4 attempts in a row were refused this way.
 - Server requests arrive with `"type":"request"`. Answer them with `"type":"response"` and the same `id`.
 
 ## Daemon methods

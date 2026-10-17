@@ -236,7 +236,7 @@ class DaemonConnection(
     private fun handleAuthenticateResponse(frame: Frame.Response) {
         authenticateId = null
         handshakeJob?.cancel()
-        frame.error?.let { return dispatch(ConnectionInput.AuthFailed(it.code, it.message)) }
+        frame.error?.let { return dispatch(ConnectionInput.AuthFailed(it.code, it.message, (it.data as? JsonObject)?.string("reason"))) }
         val result = frame.result?.let { decodeOrNull(DaemonMethods.Authenticate.result, it) }
             ?: return dispatch(ConnectionInput.SocketFailed("daemon.authenticate returned an unreadable result"))
         dispatch(ConnectionInput.Authenticated(result.userId, result.orgId))
@@ -456,18 +456,18 @@ private fun renderInput(input: ConnectionInput): String = when (input) {
     ConnectionInput.RelayAuthOk -> "RelayAuthOk"
     is ConnectionInput.RelayAuthRejected -> "RelayAuthRejected(message=${input.message})"
     is ConnectionInput.Authenticated -> "Authenticated(userId=${input.userId}, orgId=${input.orgId})"
-    is ConnectionInput.AuthFailed -> "AuthFailed(code=${input.code}, message=${input.message})"
+    is ConnectionInput.AuthFailed -> "AuthFailed(code=${input.code}, message=${input.message}, reason=${input.reason})"
     is ConnectionInput.SocketClosed -> "SocketClosed(code=${input.code}, reason=${input.reason})"
     is ConnectionInput.SocketFailed -> "SocketFailed(message=${input.message})"
 }
 
 private fun renderState(state: ConnectionState): String = when (state) {
     ConnectionState.Idle -> "Idle"
-    is ConnectionState.Connecting -> "Connecting(retries=${state.retries})"
-    is ConnectionState.RelayAuth -> "RelayAuth(retries=${state.retries})"
-    is ConnectionState.Authenticating -> "Authenticating(retries=${state.retries})"
+    is ConnectionState.Connecting -> "Connecting(retries=${state.retries}, rejections=${state.rejections})"
+    is ConnectionState.RelayAuth -> "RelayAuth(retries=${state.retries}, rejections=${state.rejections})"
+    is ConnectionState.Authenticating -> "Authenticating(retries=${state.retries}, rejections=${state.rejections})"
     is ConnectionState.Ready -> "Ready(userId=${state.userId}, orgId=${state.orgId})"
-    is ConnectionState.Backoff -> "Backoff(attempt=${state.attempt}, retryAtMillis=${state.retryAtMillis}, cause=${state.cause})"
+    is ConnectionState.Backoff -> "Backoff(attempt=${state.attempt}, retryAtMillis=${state.retryAtMillis}, cause=${state.cause}, rejections=${state.rejections})"
     is ConnectionState.Offline -> "Offline(reason=${state.reason})"
 }
 

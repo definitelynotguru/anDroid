@@ -1,5 +1,6 @@
 package dev.parthd.android.live
 
+import dev.parthd.protocol.ConnectionReducer
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.FrameCodec
 import kotlinx.serialization.json.jsonObject
@@ -15,11 +16,12 @@ import org.junit.Test
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
-/** [LiveDaemon]'s connect against a local fake daemon whose authenticate rejects the key a set number of times. */
+/** [LiveDaemon] against a local fake daemon that refuses the next [refusals] key checks the way droid 0.244.0 does. */
 class LiveDaemonAuthRetryTest {
     private val server = MockWebServer()
     private val laneDir = Files.createTempDirectory("live-retry").toFile()
     private val authenticates = AtomicInteger()
+    private val refusals = AtomicInteger()
 
     @After
     fun tearDown() {
@@ -27,19 +29,23 @@ class LiveDaemonAuthRetryTest {
         laneDir.deleteRecursively()
     }
 
-    private fun serve(rejections: Int) {
-        repeat(LiveDaemon.AUTH_ATTEMPTS) {
-            server.enqueue(MockResponse.Builder().webSocketUpgrade(FakeDaemon(rejections)).build())
+    private fun serve() {
+        repeat(ConnectionReducer.REJECTIONS_TO_CONFIRM + 2) {
+            server.enqueue(MockResponse.Builder().webSocketUpgrade(FakeDaemon()).build())
         }
         server.start()
     }
 
-    private inner class FakeDaemon(private val rejections: Int) : WebSocketListener() {
+    private fun live() = LiveDaemon(url = "ws://127.0.0.1:${server.port}", key = "synthetic-key", laneDir = laneDir)
+
+    private inner class FakeDaemon : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
             val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
             val id = frame.getValue("id").jsonPrimitive.content
-            val reply = if (frame["method"]?.jsonPrimitive?.content == "daemon.authenticate" && authenticates.incrementAndGet() <= rejections) {
-                """"error":{"code":${DaemonError.AUTHENTICATION_ERROR},"message":"TimeoutError: The operation timed out."}"""
+            val authenticate = frame["method"]?.jsonPrimitive?.content == "daemon.authenticate"
+            if (authenticate) authenticates.incrementAndGet()
+            val reply = if (authenticate && refusals.getAndDecrement() > 0) {
+                """"error":{"code":${DaemonError.AUTHENTICATION_ERROR},"message":"Internal error"}"""
             } else {
                 """"result":{"userId":"user_1","orgId":"org_1"}"""
             }
@@ -52,17 +58,29 @@ class LiveDaemonAuthRetryTest {
     }
 
     @Test
-    fun twoRejectedAuthenticatesThenASuccessConnect() {
-        serve(rejections = 2)
-        LiveDaemon(url = "ws://127.0.0.1:${server.port}", key = "synthetic-key", laneDir = laneDir).close()
-        assertEquals(3, authenticates.get())
+    fun threeRefusedKeyChecksThenASuccessConnect() {
+        refusals.set(3)
+        serve()
+        live().close()
+        assertEquals(4, authenticates.get())
     }
 
     @Test
-    fun aKeyRejectedOnEveryAttemptFailsAfterThree() {
-        serve(rejections = Int.MAX_VALUE)
-        val failure = runCatching { LiveDaemon(url = "ws://127.0.0.1:${server.port}", key = "synthetic-key", laneDir = laneDir) }.exceptionOrNull()
+    fun aKeyRefusedFourTimesInARowFails() {
+        refusals.set(Int.MAX_VALUE)
+        serve()
+        val failure = runCatching { live() }.exceptionOrNull()
         assertTrue("$failure", failure is AssertionError && failure.message.orEmpty().contains("refused the connection: Offline(reason=AuthRejected)"))
-        assertEquals(3, authenticates.get())
+        assertEquals(4, authenticates.get())
+    }
+
+    @Test
+    fun aRawCallRetriesThreeRefusedKeyChecks() {
+        serve()
+        live().use { live ->
+            refusals.set(3)
+            assertEquals("user_1", live.raw("daemon.list_models")["userId"]?.jsonPrimitive?.content)
+        }
+        assertEquals(5, authenticates.get())
     }
 }

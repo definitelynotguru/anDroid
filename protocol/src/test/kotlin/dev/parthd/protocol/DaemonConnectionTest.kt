@@ -665,6 +665,93 @@ class DaemonConnectionTest {
         }
     }
 
+    /** The daemon's answer when its own key check times out, as droid 0.244.0 sent it to a 1.201.1 client. */
+    private fun timedOutKeyCheck(id: String) = FrameCodec.json.parseToJsonElement(
+        """{"type":"response","jsonrpc":"2.0","factoryApiVersion":"1.0.0","factoryProtocolVersion":"1.269.0","id":"$id",""" +
+            """"error":{"code":-32001,"message":"Internal error","data":{"protocolVersionMismatch":{"localFactoryProtocolVersion":"1.269.0",""" +
+            """"peerFactoryProtocolVersion":"1.201.1","messageType":"request","method":"daemon.authenticate","requestId":"$id"}}}}""",
+    ).jsonObject
+
+    /** A key check the daemon refused with [reason], with the version mismatch it adds for a 1.201.1 client. */
+    private fun authError(id: String, reason: String) = buildJsonObject {
+        put("type", "response")
+        put("id", id)
+        put("error", buildJsonObject {
+            put("code", DaemonError.AUTHENTICATION_ERROR)
+            put("message", "Authentication service is temporarily unavailable. Please try again.")
+            put("data", buildJsonObject {
+                put("reason", reason)
+                put("protocolVersionMismatch", buildJsonObject {
+                    put("localFactoryProtocolVersion", "1.269.0")
+                    put("peerFactoryProtocolVersion", "1.201.1")
+                })
+            })
+        })
+    }
+
+    @Test
+    fun aTimedOutKeyCheckIsRetriedInsteadOfRejectingTheKey() = runBlocking {
+        val first = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first, backoff = BackoffPolicy(baseMillis = 50, capMillis = 50))
+        val second = ServerSocket()
+        upgrade(second)
+        val seen = Collections.synchronizedList(mutableListOf<ConnectionState>())
+        val watcher = scope.launch { connection.state.collect { seen += it } }
+
+        first.send(timedOutKeyCheck(first.take()["id"]!!.jsonPrimitive.content))
+        authenticate(connection, second)
+
+        watcher.cancel()
+        assertEquals(emptyList<ConnectionState>(), seen.filterIsInstance<ConnectionState.Offline>())
+        connection.close()
+    }
+
+    @Test
+    fun aKeyRefusedFourTimesInARowGoesOfflineAsRejected() = runBlocking {
+        val sockets = List(4) { ServerSocket() }
+        val connection = connect(Endpoint.Direct(""), sockets.first(), backoff = BackoffPolicy(baseMillis = 50, capMillis = 50))
+        sockets.drop(1).forEach(::upgrade)
+        upgrade(ServerSocket())
+
+        for (socket in sockets) socket.send(timedOutKeyCheck(socket.take()["id"]!!.jsonPrimitive.content))
+
+        withTimeout(10_000) {
+            assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.first { it is ConnectionState.Offline })
+        }
+        delay(500)
+        assertEquals(4, server.requestCount)
+        connection.close()
+    }
+
+    @Test
+    fun aKeyCheckTheDaemonCouldNotRunIsRetried() = runBlocking {
+        val first = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first, backoff = BackoffPolicy(baseMillis = 50, capMillis = 50))
+        val second = ServerSocket()
+        upgrade(second)
+
+        first.send(authError(first.take()["id"]!!.jsonPrimitive.content, "verification_unavailable"))
+
+        authenticate(connection, second)
+        connection.close()
+    }
+
+    @Test
+    fun aKeyForAnotherUserGoesOfflineWithoutRetrying() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, backoff = BackoffPolicy(baseMillis = 50, capMillis = 50))
+        upgrade(ServerSocket())
+
+        socket.send(authError(socket.take()["id"]!!.jsonPrimitive.content, "user_mismatch"))
+
+        withTimeout(10_000) {
+            assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.first { it is ConnectionState.Offline })
+        }
+        delay(500)
+        assertEquals(1, server.requestCount)
+        connection.close()
+    }
+
     @Test
     fun anAuthErrorReadBeforeACloseRejectsInsteadOfRetrying() = withHeldThread { connectionScope, hold, release ->
         val socket = ServerSocket()
@@ -676,7 +763,8 @@ class DaemonConnectionTest {
             put("id", authenticate["id"]!!.jsonPrimitive.content)
             put("error", buildJsonObject {
                 put("code", DaemonError.AUTHENTICATION_ERROR)
-                put("message", "Invalid API key")
+                put("message", "This computer belongs to a different user.")
+                put("data", buildJsonObject { put("reason", "user_mismatch") })
             })
         })
         socket.close(1000, "auth rejected")
