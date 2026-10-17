@@ -223,7 +223,7 @@ class ModelSheetLiveTest {
         println("LIVE keep overrides before=$before")
         assertTrue("$LEGACY_ID is already kept, so the lane would prove nothing", LEGACY_ID !in before)
         val refused = runCatching {
-            raw(live, "daemon.update_session_defaults", buildJsonObject { put("acknowledgeLegacyModelId", REPLACEMENT_ID) })
+            live.raw("daemon.update_session_defaults", buildJsonObject { put("acknowledgeLegacyModelId", REPLACEMENT_ID) })
         }.exceptionOrNull()
         println("LIVE keep refusal for $REPLACEMENT_ID: ${refused?.message}")
         // The daemon throws "Model is not legacy" before it writes, and answers with its generic save error.
@@ -417,10 +417,10 @@ class ModelSheetLiveTest {
     private fun short(models: List<ModelInfo>, id: String) = models.first { it.id == id }.let { it.shortDisplayName ?: it.displayName }
 
     private fun rawModels(live: LiveDaemon): List<JsonObject> =
-        raw(live, "daemon.list_models", JsonObject(emptyMap())).getValue("models").jsonArray.map { it.jsonObject }.filterNot { it.flag("disabled") }
+        live.raw("daemon.list_models", JsonObject(emptyMap())).getValue("models").jsonArray.map { it.jsonObject }.filterNot { it.flag("disabled") }
 
     private fun decoded(live: LiveDaemon): List<ModelInfo> =
-        FrameCodec.json.decodeFromJsonElement(ListModelsResult.serializer(), raw(live, "daemon.list_models", JsonObject(emptyMap()))).models.filterNot { it.disabled }
+        FrameCodec.json.decodeFromJsonElement(ListModelsResult.serializer(), live.raw("daemon.list_models", JsonObject(emptyMap()))).models.filterNot { it.disabled }
 
     private fun JsonObject.flag(key: String) = this[key]?.jsonPrimitive?.booleanOrNull == true
 
@@ -434,10 +434,10 @@ class ModelSheetLiveTest {
     }
 
     private fun overrides(live: LiveDaemon): List<String> =
-        raw(live, "daemon.get_default_settings", JsonObject(emptyMap()))["legacyModelOverrides"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
+        live.raw("daemon.get_default_settings", JsonObject(emptyMap()))["legacyModelOverrides"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty()
 
     private fun waitForDaemonModel(live: LiveDaemon, id: String, modelId: String): String = waitFor("the daemon to report $modelId") {
-        raw(live, "daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })
+        live.raw("daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })
             .getValue("settings").jsonObject["modelId"]?.jsonPrimitive?.contentOrNull?.takeIf { it == modelId }
     }
 
@@ -486,23 +486,10 @@ class ModelSheetLiveTest {
         return 0.2126 * channel(color shr 16 and 0xFF) + 0.7152 * channel(color shr 8 and 0xFF) + 0.0722 * channel(color and 0xFF)
     }
 
-    /** [LiveDaemon.raw], retried because an idle daemon's authenticate can fail on its own API call. */
-    private fun raw(live: LiveDaemon, method: String, params: JsonObject): JsonObject {
-        repeat(RAW_ATTEMPTS - 1) {
-            val result = runCatching { live.raw(method, params) }
-            result.getOrNull()?.let { return it }
-            val failure = result.exceptionOrNull()!!
-            if (failure.message?.startsWith("daemon.authenticate failed") != true) throw failure
-            Thread.sleep(1_000)
-        }
-        return live.raw(method, params)
-    }
-
     private companion object {
         const val LEGACY_ID = "claude-opus-5"
         const val REPLACEMENT_ID = "claude-opus-5-5"
         const val OTHER_ID = "claude-sonnet-5-5"
-        const val RAW_ATTEMPTS = 3
         const val LOAD_MS = 30_000L
     }
 }

@@ -107,8 +107,7 @@ class HiddenTagsLiveTest {
         val live = live()
         val id = live.newSession("anDroid live tags image").sessionId
         val typed = "Reply with only the word ok. Do not use tools."
-        raw(
-            live,
+        live.raw(
             "daemon.add_user_message",
             buildJsonObject {
                 put("sessionId", id)
@@ -360,20 +359,8 @@ class HiddenTagsLiveTest {
     private fun userTexts(items: List<TranscriptItem>) = items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text }
 
     private fun messages(live: LiveDaemon, id: String): List<JsonObject> =
-        raw(live, "daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })
+        live.raw("daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })
             .getValue("session").jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
-
-    /** [LiveDaemon.raw], retried because an idle daemon's authenticate can fail on its own API call. */
-    private fun raw(live: LiveDaemon, method: String, params: JsonObject): JsonObject {
-        repeat(RAW_ATTEMPTS - 1) {
-            val result = runCatching { live.raw(method, params) }
-            result.getOrNull()?.let { return it }
-            val failure = result.exceptionOrNull()!!
-            if (failure.message?.startsWith("daemon.authenticate failed") != true) throw failure
-            Thread.sleep(1_000)
-        }
-        return live.raw(method, params)
-    }
 
     /** The transcript a fresh `load_session` gives, through the app's own builder. */
     private fun reloaded(live: LiveDaemon, id: String) = transcriptOf(messages(live, id))
@@ -401,7 +388,7 @@ class HiddenTagsLiveTest {
     private fun settle(live: LiveDaemon, id: String): String {
         val deadline = System.nanoTime() + TURN_MS * 1_000_000
         while (System.nanoTime() < deadline) {
-            val load = raw(live, "daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })
+            val load = live.raw("daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })
             val state = load["workingState"]?.jsonPrimitive?.contentOrNull ?: IDLE
             val running = load["isAgentLoopInProgress"]?.jsonPrimitive?.booleanOrNull == true
             val last = load.getValue("session").jsonObject.getValue("messages").jsonArray.lastOrNull()?.jsonObject
@@ -434,7 +421,6 @@ class HiddenTagsLiveTest {
         const val GREET_RUNNING = "/greet is running"
         const val LONG_SESSION = 500
         const val IDLE = "idle"
-        const val RAW_ATTEMPTS = 3
         const val LOAD_MS = 30_000L
         const val TURN_MS = 120_000L
         const val ONE_PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg=="

@@ -138,6 +138,7 @@ class ConnectionReducer(
                 }
                 else -> unchanged
             }
+
             is ConnectionInput.SocketClosed -> when {
                 !state.isActive() -> unchanged
                 input.code == COMPUTER_NOT_CONNECTED -> offline(OfflineReason.ComputerOffline, "computer not connected")
