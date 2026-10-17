@@ -136,6 +136,18 @@ class MissionsRepositoryTest {
     }
 
     @Test
+    fun aReopenedMissionOutlastsTheCapAndTheNextOldestGoes() {
+        val repo = MissionsRepository(repoScope, MutableStateFlow(emptyMap()), flowOf(emptyMap()))
+        val opened = (1..8).map { repo.controls("box", "o$it") }
+
+        assertSame(opened[0], repo.controls("box", "o1"))
+        repo.controls("box", "o9")
+        assertSame(opened[0], repo.controls("box", "o1"))
+        assertNotSame(opened[1], repo.controls("box", "o2"))
+        assertEquals(8, repo.keptControls)
+    }
+
+    @Test
     fun controlsWithAChangeStillSendingOutlastTheCap() = runBlocking {
         val release = CountDownLatch(1)
         val harness = DaemonHarness(ApprovalsBroker())
