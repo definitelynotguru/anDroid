@@ -455,7 +455,7 @@ class AskUserExitLiveTest {
 
     /** The stored result of tool call [toolUseId] as text, or null while there is none. */
     private fun toolResult(live: LiveDaemon, id: String, toolUseId: String): String? = blocks(live, id)
-        .firstOrNull { it.text("type") == "tool_result" && it.text("tool_use_id") == toolUseId }
+        .firstOrNull { it.text("type") == "tool_result" && it.text("toolUseId") == toolUseId }
         ?.let { block -> block.text("content") ?: block["content"]?.toString() }
 
     /** The stored result of the session's AskUser call, or null while it waits. */
