@@ -188,7 +188,7 @@ private fun MissionApproval() {
 @Composable
 private fun AskUser() {
     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Waiting { AskUserPrompt(questions, online = true) {} }
-        Waiting { AskUserPrompt(questions.copy(requestId = "q2", questions = questions.questions.drop(1)), online = false) {} }
+        Waiting { AskUserPrompt(questions, online = true, onCancel = {}) {} }
+        Waiting { AskUserPrompt(questions.copy(requestId = "q2", questions = questions.questions.drop(1)), online = false, onCancel = {}) {} }
     }
 }
