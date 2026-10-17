@@ -14,7 +14,7 @@ object FrameCodec {
     const val JSONRPC_VERSION = "2.0"
     const val FACTORY_API_VERSION = "1.0.0"
 
-    // Daemon 1.248.0 accepts this older client version and only reports the mismatch in error data.
+    // Droid 0.244.0 (protocol 1.269.0) accepts any client version and only reports the mismatch in error data.
     const val FACTORY_PROTOCOL_VERSION = "1.201.1"
 
     val json = Json {

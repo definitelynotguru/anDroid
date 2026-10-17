@@ -10,20 +10,21 @@ enum class OfflineReason {
 
 /**
  * [retries] counts the failed attempts before the current one, so a later failure knows which
- * backoff step comes next.
+ * backoff step comes next. [rejections] counts the attempts in a row since the last [Ready] that
+ * the daemon refused with no reason, the answer a wrong key and a timed-out key check both get.
  */
 sealed interface ConnectionState {
     data object Idle : ConnectionState
 
-    data class Connecting(val retries: Int = 0) : ConnectionState
+    data class Connecting(val retries: Int = 0, val rejections: Int = 0) : ConnectionState
 
-    data class RelayAuth(val retries: Int = 0) : ConnectionState
+    data class RelayAuth(val retries: Int = 0, val rejections: Int = 0) : ConnectionState
 
-    data class Authenticating(val retries: Int = 0) : ConnectionState
+    data class Authenticating(val retries: Int = 0, val rejections: Int = 0) : ConnectionState
 
     data class Ready(val userId: String, val orgId: String) : ConnectionState
 
-    data class Backoff(val attempt: Int, val retryAtMillis: Long, val cause: String) : ConnectionState
+    data class Backoff(val attempt: Int, val retryAtMillis: Long, val cause: String, val rejections: Int = 0) : ConnectionState
 
     data class Offline(val reason: OfflineReason) : ConnectionState
 }
@@ -43,7 +44,8 @@ sealed interface ConnectionInput {
 
     data class Authenticated(val userId: String, val orgId: String) : ConnectionInput
 
-    data class AuthFailed(val code: Int, val message: String) : ConnectionInput
+    /** [reason] is the error's `data.reason`, absent for a wrong key and for a key check that timed out. */
+    data class AuthFailed(val code: Int, val message: String, val reason: String? = null) : ConnectionInput
 
     data class SocketClosed(val code: Int, val reason: String) : ConnectionInput
 
@@ -87,28 +89,30 @@ class ConnectionReducer(
             ConnectionInput.Connect -> when (state) {
                 ConnectionState.Idle, is ConnectionState.Offline ->
                     Transition(ConnectionState.Connecting(), listOf(ConnectionEffect.CancelRetry, ConnectionEffect.OpenSocket))
-                is ConnectionState.Backoff ->
-                    Transition(ConnectionState.Connecting(state.attempt), listOf(ConnectionEffect.CancelRetry, ConnectionEffect.OpenSocket))
+                is ConnectionState.Backoff -> Transition(
+                    ConnectionState.Connecting(state.attempt, state.rejections),
+                    listOf(ConnectionEffect.CancelRetry, ConnectionEffect.OpenSocket),
+                )
                 else -> unchanged
             }
 
             ConnectionInput.RetryDue -> when (state) {
-                is ConnectionState.Backoff -> Transition(ConnectionState.Connecting(state.attempt), listOf(ConnectionEffect.OpenSocket))
+                is ConnectionState.Backoff -> Transition(ConnectionState.Connecting(state.attempt, state.rejections), listOf(ConnectionEffect.OpenSocket))
                 else -> unchanged
             }
 
             ConnectionInput.SocketOpened -> when (state) {
                 is ConnectionState.Connecting -> if (relay) {
-                    Transition(ConnectionState.RelayAuth(state.retries), listOf(ConnectionEffect.SendRelayAuth))
+                    Transition(ConnectionState.RelayAuth(state.retries, state.rejections), listOf(ConnectionEffect.SendRelayAuth))
                 } else {
-                    Transition(ConnectionState.Authenticating(state.retries), listOf(ConnectionEffect.SendAuthenticate))
+                    Transition(ConnectionState.Authenticating(state.retries, state.rejections), listOf(ConnectionEffect.SendAuthenticate))
                 }
                 else -> unchanged
             }
 
             ConnectionInput.RelayAuthOk -> when (state) {
                 is ConnectionState.RelayAuth ->
-                    Transition(ConnectionState.Authenticating(state.retries), listOf(ConnectionEffect.SendAuthenticate))
+                    Transition(ConnectionState.Authenticating(state.retries, state.rejections), listOf(ConnectionEffect.SendAuthenticate))
                 else -> unchanged
             }
 
@@ -123,14 +127,17 @@ class ConnectionReducer(
             }
 
             is ConnectionInput.AuthFailed -> when (state) {
-                is ConnectionState.Authenticating -> if (input.code == DaemonError.AUTHENTICATION_ERROR) {
-                    offline(OfflineReason.AuthRejected, "daemon rejected the key: ${input.message}")
-                } else {
-                    drop(state, "authenticate failed: ${input.code} ${input.message}", nowMillis)
+                is ConnectionState.Authenticating -> when {
+                    input.code != DaemonError.AUTHENTICATION_ERROR ->
+                        drop(state, "authenticate failed: ${input.code} ${input.message}", nowMillis)
+                    input.reason == VERIFICATION_UNAVAILABLE ->
+                        drop(state, "daemon could not check the key: ${input.message}", nowMillis)
+                    input.reason == null && state.rejections + 1 < REJECTIONS_TO_CONFIRM ->
+                        drop(state, "daemon refused the key: ${input.message}", nowMillis, rejections = state.rejections + 1)
+                    else -> offline(OfflineReason.AuthRejected, "daemon rejected the key: ${input.message}")
                 }
                 else -> unchanged
             }
-
             is ConnectionInput.SocketClosed -> when {
                 !state.isActive() -> unchanged
                 input.code == COMPUTER_NOT_CONNECTED -> offline(OfflineReason.ComputerOffline, "computer not connected")
@@ -157,11 +164,11 @@ class ConnectionReducer(
         listOf(ConnectionEffect.CloseSocket, ConnectionEffect.FailPending(message)),
     )
 
-    private fun drop(state: ConnectionState, cause: String, nowMillis: Long): Transition {
+    private fun drop(state: ConnectionState, cause: String, nowMillis: Long, rejections: Int = state.rejections()): Transition {
         val attempt = state.retries() + 1
         val delay = backoff.delayFor(attempt)
         return Transition(
-            ConnectionState.Backoff(attempt, nowMillis + delay, cause),
+            ConnectionState.Backoff(attempt, nowMillis + delay, cause, rejections),
             listOf(ConnectionEffect.CloseSocket, ConnectionEffect.FailPending(cause), ConnectionEffect.ScheduleRetry(delay)),
         )
     }
@@ -178,8 +185,23 @@ class ConnectionReducer(
         else -> 0
     }
 
+    private fun ConnectionState.rejections(): Int = when (this) {
+        is ConnectionState.Connecting -> rejections
+        is ConnectionState.RelayAuth -> rejections
+        is ConnectionState.Authenticating -> rejections
+        else -> 0
+    }
+
     companion object {
         /** The relay's close code for a computer whose daemon is not connected. */
         const val COMPUTER_NOT_CONNECTED = 4000
+
+        /**
+         * Droid 0.244.0 answers a key check that timed out on its own Factory API call with the same
+         * reasonless -32001 as a wrong key, up to 3 in a row, so only a 4th in a row rejects the key.
+         */
+        const val REJECTIONS_TO_CONFIRM = 4
+
+        private const val VERIFICATION_UNAVAILABLE = "verification_unavailable"
     }
 }

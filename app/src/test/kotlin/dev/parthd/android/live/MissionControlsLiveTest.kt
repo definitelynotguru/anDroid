@@ -577,17 +577,14 @@ class MissionControlsLiveTest {
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
         }
-        repeat(LiveDaemon.AUTH_ATTEMPTS) {
-            val connection = DaemonConnection(Endpoint.Direct(url), DaemonCredential.ApiKey(apiKey), client, live.broker.handlersFor(LIVE_MACHINE), scope)
-            connection.connect()
-            val state = runBlocking {
-                withTimeoutOrNull(LiveDaemon.CONNECT_TIMEOUT) { connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Offline } }
-            }
-            if (state is ConnectionState.Ready) return connection
-            connection.close()
-            Thread.sleep(1_000)
+        val connection = DaemonConnection(Endpoint.Direct(url), DaemonCredential.ApiKey(apiKey), client, live.broker.handlersFor(LIVE_MACHINE), scope)
+        connection.connect()
+        val state = runBlocking {
+            withTimeoutOrNull(LiveDaemon.CONNECT_TIMEOUT) { connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Offline } }
         }
-        error("a second connection to $url did not get ready")
+        if (state is ConnectionState.Ready) return connection
+        connection.close()
+        error("a second connection to $url did not get ready: $state")
     }
 
     private fun started(chat: ChatController) =

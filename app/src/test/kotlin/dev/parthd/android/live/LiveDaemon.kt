@@ -8,21 +8,23 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.screens.screenshot
 import dev.parthd.protocol.ArchiveSessionParams
+import dev.parthd.protocol.ConnectionReducer
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonCredential
+import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.InitializeSessionResult
-import dev.parthd.protocol.OfflineReason
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -34,7 +36,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.OkHttpClient
@@ -78,27 +82,22 @@ class LiveDaemon(
     private val created = mutableListOf<String>()
     val shots = File(laneDir, "shots")
 
-    val connection: DaemonConnection = connect(AUTH_ATTEMPTS)
+    val connection: DaemonConnection = connect()
 
-    private fun connect(attempts: Int): DaemonConnection {
+    private fun connect(): DaemonConnection {
         val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope)
         connection.connect()
-        // A closed port only backs off and retries, so its first failure ends the wait at once. The
-        // longer timeout is for the daemon's authenticate, which has stalled past 10 s on its API call.
+        // A closed port only backs off and retries, so its first failure ends the wait at once. A
+        // refused key check also backs off, and the connection retries it until it is confirmed.
         val settled = runBlocking {
             withTimeoutOrNull(CONNECT_TIMEOUT) {
-                connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Backoff || it is ConnectionState.Offline }
+                connection.state.first {
+                    it is ConnectionState.Ready || it is ConnectionState.Offline || it is ConnectionState.Backoff && it.rejections == 0
+                }
             }
         }
         if (settled is ConnectionState.Ready) return connection
         connection.close()
-        // After the daemon sits idle, its authenticate can time out on its own API call after 10 s
-        // and report that as a rejected key. An attempt right after also timed out; one a second
-        // later succeeded. A wrong key still fails every attempt.
-        if (attempts > 1 && settled == ConnectionState.Offline(OfflineReason.AuthRejected)) {
-            Thread.sleep(1_000)
-            return connect(attempts - 1)
-        }
         release()
         fail(
             when (settled) {
@@ -158,9 +157,9 @@ class LiveDaemon(
             },
         )
         try {
-            withTimeout(CALL_TIMEOUT) {
+            withTimeout(CONNECT_TIMEOUT + CALL_TIMEOUT) {
                 opened.await()
-                suspend fun send(method: String, params: JsonObject): JsonObject {
+                suspend fun exchange(method: String, params: JsonObject): JsonObject {
                     val id = UUID.randomUUID().toString()
                     val request = buildJsonObject {
                         put("jsonrpc", "2.0")
@@ -174,34 +173,45 @@ class LiveDaemon(
                     check(socket.send(request.toString())) { "$method could not be sent, the socket is closed" }
                     while (true) {
                         val frame = frames.receive()
-                        if ((frame["id"] as? JsonPrimitive)?.content != id) continue
-                        frame["error"]?.takeUnless { it is JsonNull }?.let { error("$method failed: $it") }
-                        return frame["result"] as? JsonObject ?: error("$method replied without a result: $frame")
+                        if ((frame["id"] as? JsonPrimitive)?.content == id) return frame
                     }
                 }
-                send(
-                    "daemon.authenticate",
-                    buildJsonObject {
-                        put("apiKey", apiKey)
-                        put("connectionId", UUID.randomUUID().toString())
-                        put("caller", "sdk")
-                        putJsonObject("metadata") {
-                            putJsonObject("tracing") {
-                                put("app", "sdk")
-                                put("machineType", "local")
-                                put("daemonTransport", "ws_localhost")
-                            }
-                            putJsonObject("sdk") {
-                                put("language", "typescript")
-                                put("version", "0.9.1")
-                            }
-                        }
-                    },
-                )
+                suspend fun send(method: String, params: JsonObject): JsonObject {
+                    val frame = exchange(method, params)
+                    frame["error"]?.takeUnless { it is JsonNull }?.let { error("$method failed: $it") }
+                    return frame["result"] as? JsonObject ?: error("$method replied without a result: $frame")
+                }
+                suspend fun authenticate() {
+                    repeat(ConnectionReducer.REJECTIONS_TO_CONFIRM) { attempt ->
+                        val refusal = exchange("daemon.authenticate", authenticateParams())["error"]?.takeUnless { it is JsonNull }?.jsonObject ?: return
+                        val unconfirmed = refusal["code"]?.jsonPrimitive?.intOrNull == DaemonError.AUTHENTICATION_ERROR &&
+                            (refusal["data"] as? JsonObject)?.get("reason") == null
+                        if (!unconfirmed || attempt == ConnectionReducer.REJECTIONS_TO_CONFIRM - 1) error("daemon.authenticate failed: $refusal")
+                        delay(1_000)
+                    }
+                }
+                authenticate()
                 send(method, params)
             }
         } finally {
             socket.close(1000, null)
+        }
+    }
+
+    private fun authenticateParams() = buildJsonObject {
+        put("apiKey", apiKey)
+        put("connectionId", UUID.randomUUID().toString())
+        put("caller", "sdk")
+        putJsonObject("metadata") {
+            putJsonObject("tracing") {
+                put("app", "sdk")
+                put("machineType", "local")
+                put("daemonTransport", "ws_localhost")
+            }
+            putJsonObject("sdk") {
+                put("language", "typescript")
+                put("version", "0.9.1")
+            }
         }
     }
 
@@ -250,8 +260,8 @@ class LiveDaemon(
     }
 
     companion object {
-        val CONNECT_TIMEOUT = 30.seconds
-        const val AUTH_ATTEMPTS = 3
+        /** Covers 3 key checks that each time out after 10 s, the backoff between them, and a 4th. */
+        val CONNECT_TIMEOUT = 60.seconds
         val CALL_TIMEOUT = 30.seconds
     }
 }
