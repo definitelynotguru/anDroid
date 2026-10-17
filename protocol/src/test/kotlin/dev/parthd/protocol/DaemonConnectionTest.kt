@@ -672,13 +672,20 @@ class DaemonConnectionTest {
             """"peerFactoryProtocolVersion":"1.201.1","messageType":"request","method":"daemon.authenticate","requestId":"$id"}}}}""",
     ).jsonObject
 
+    /** A key check the daemon refused with [reason], with the version mismatch it adds for a 1.201.1 client. */
     private fun authError(id: String, reason: String) = buildJsonObject {
         put("type", "response")
         put("id", id)
         put("error", buildJsonObject {
             put("code", DaemonError.AUTHENTICATION_ERROR)
             put("message", "Authentication service is temporarily unavailable. Please try again.")
-            put("data", buildJsonObject { put("reason", reason) })
+            put("data", buildJsonObject {
+                put("reason", reason)
+                put("protocolVersionMismatch", buildJsonObject {
+                    put("localFactoryProtocolVersion", "1.269.0")
+                    put("peerFactoryProtocolVersion", "1.201.1")
+                })
+            })
         })
     }
 
@@ -744,6 +751,7 @@ class DaemonConnectionTest {
         assertEquals(1, server.requestCount)
         connection.close()
     }
+
     @Test
     fun anAuthErrorReadBeforeACloseRejectsInsteadOfRetrying() = withHeldThread { connectionScope, hold, release ->
         val socket = ServerSocket()

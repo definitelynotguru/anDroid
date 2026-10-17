@@ -120,7 +120,9 @@ class ConnectionStateTest {
             SocketOpened, refused,
         )
 
-        assertEquals(listOf(true, true, true, true), listOf(2, 4, 7, 10).map { steps[it].state is Backoff })
+        val backoffs = listOf(2, 4, 7, 10).map { steps[it].state as Backoff }
+        assertEquals(listOf(1, 2, 3, 4), backoffs.map { it.attempt })
+        assertEquals(listOf(1, 1, 2, 3), backoffs.map { it.rejections })
         assertEquals(Offline(OfflineReason.AuthRejected), steps.last().state)
     }
 
@@ -139,6 +141,26 @@ class ConnectionStateTest {
         assertEquals(Ready("u", "o"), steps[11].state)
         assertEquals(Backoff::class, steps.last().state::class)
     }
+
+    @Test
+    fun aKeyCheckTheDaemonCouldNotRunKeepsBackingOff() {
+        val unavailable = AuthFailed(-32001, "Authentication service is temporarily unavailable. Please try again.", "verification_unavailable")
+        val inputs = listOf(Connect) + List(ConnectionReducer.REJECTIONS_TO_CONFIRM + 1) { listOf(SocketOpened, unavailable, RetryDue) }.flatten()
+        val steps = direct.run(*inputs.toTypedArray())
+
+        val answers = listOf(2, 5, 8, 11, 14).map { steps[it].state as Backoff }
+        assertEquals(listOf(1, 2, 3, 4, 5), answers.map { it.attempt })
+        assertEquals(listOf(0, 0, 0, 0, 0), answers.map { it.rejections })
+    }
+
+    @Test
+    fun aRejectionWithAnIdentityReasonGoesOfflineAtOnce() {
+        for (reason in listOf("user_mismatch", "organization_selection_mismatch", "organization_access_denied")) {
+            val steps = direct.run(Connect, SocketOpened, AuthFailed(-32001, "refused", reason))
+            assertEquals(reason, Offline(OfflineReason.AuthRejected), steps.last().state)
+        }
+    }
+
     @Test
     fun relayAuthErrorGoesOfflineAuthRejected() {
         val steps = relay.run(Connect, SocketOpened, RelayAuthRejected("bad token"))
