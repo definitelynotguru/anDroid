@@ -4,12 +4,14 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.MissionMemory
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionState
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.reduce
 import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSettings
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -437,6 +440,56 @@ class MissionDetailTest {
     }
 
     @Test
+    fun aWorkerModelPickedBeforeAcceptanceSurvivesAReconnect() = runBlocking {
+        val memory = MissionMemory(DEFAULTS)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(ScriptedDaemon("[]", mission = memory))))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        chat.status.await { it == ChatStatus.Ready }
+        controls.settings.await { it.fromSession }
+
+        controls.change(MissionSettings(workerModel = "m3", workerReasoningEffort = "none"))
+        memory.await { it.string("workerModel") == "m3" }
+        val second = ScriptedDaemon("[]", mission = memory)
+        connections.value = mapOf("box" to daemons.connect(second))
+        memory.awaitLoads(2)
+
+        assertEquals("m3", memory.await { it.string("workerModel") == "m3" }.string("workerModel"))
+        assertEquals("none", memory.values.string("workerReasoningEffort"))
+        assertEquals("m3", controls.settings.await { it.settings?.workerModel == "m3" }.settings?.workerModel)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", mission = memory)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        chat.status.await { it == ChatStatus.Ready }
+        memory.awaitLoads(1)
+
+        val desktops = FrameCodec.json.parseToJsonElement(SESSION_VALUES).jsonObject
+        assertEquals(desktops, memory.await { it == desktops })
+        chat.close()
+    }
+
+    @Test
+    fun anAcceptedMissionsLoadSendsNothingBack() = runBlocking {
+        val memory = MissionMemory(DEFAULTS, accepted = true).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", mission = memory)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        chat.status.await { it == ChatStatus.Ready }
+        memory.awaitLoads(1)
+        delay(300)
+
+        assertEquals(0, daemon.calls.count { it.first == UPDATE })
+        assertEquals("m3", memory.values.string("workerModel"))
+        chat.close()
+    }
+
+    @Test
     fun aModelWithoutTheCurrentLevelAlsoSendsItsDefault() {
         val models = listOf(
             ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "medium"),
@@ -475,6 +528,16 @@ class MissionDetailTest {
     }
 
     private fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
+
+    private suspend fun MissionMemory.awaitLoads(count: Int) = withTimeout(5_000) {
+        while (loads < count) delay(10)
+    }
+
+    /** The daemon's values once [predicate] holds, or the last ones after 2 s. */
+    private suspend fun MissionMemory.await(predicate: (JsonObject) -> Boolean): JsonObject {
+        withTimeoutOrNull(2_000) { while (!predicate(values)) delay(10) }
+        return values
+    }
 
     private companion object {
         const val VALIDATE = "daemon.validate_working_directory"
