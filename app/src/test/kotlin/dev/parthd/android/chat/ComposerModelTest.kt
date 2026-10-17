@@ -77,6 +77,74 @@ class ComposerModelTest {
         assertEquals(models.size, groups.all.size)
     }
 
+    private fun priced(id: String, multiplier: Double?, provider: String = "anthropic") =
+        ModelInfo(id, id.uppercase(), modelProvider = provider, tokenMultiplier = multiplier)
+
+    @Test
+    fun aCustomModelStaysCustomEvenWithALegacyId() {
+        assertEquals(emptyList<ModelInfo>(), groupModels(emptyList()).all)
+        val custom = ModelInfo("claude-opus-5", "My Opus", isCustom = true)
+        val groups = groupModels(listOf(priced("claude-opus-5-5", 1.6), custom))
+        assertEquals(listOf(custom), groups.custom)
+        assertEquals(emptyList<ModelInfo>(), groups.legacy)
+    }
+
+    @Test
+    fun aRowNamesItsMultiplierAsDesktopDoes() {
+        assertEquals("0.8x 50% off", multiplierText(ModelInfo("gemini-4-argon", "Argon", tokenMultiplier = 0.8, promoLabel = "50% off")))
+        assertEquals("0.8x", multiplierText(ModelInfo("gemini-4-argon", "Argon", tokenMultiplier = 0.8, promoLabel = " ")))
+        assertEquals("2x", multiplierText(priced("claude-opus-5", 2.0)))
+        assertEquals("1.6x", multiplierText(priced("claude-opus-5-5", 1.6)))
+        assertEquals("0.25x", multiplierText(priced("glm-5.3-flash", 0.25)))
+        assertEquals("12x", multiplierText(priced("gpt-5.5-pro", 12.0)))
+        assertNull(multiplierText(priced("my-llama", null)))
+        assertNull(multiplierText(ModelInfo("auto", "Auto", modelProvider = "factory", kind = "router", tokenMultiplier = 1.0)))
+    }
+
+    @Test
+    fun aReplacedGenerationAndItsVariantsGroupAsLegacyAtTheEnd() {
+        val models = listOf(
+            priced("claude-opus-5-5", 1.6),
+            priced("claude-opus-5", 2.0),
+            priced("claude-opus-5-fast", 12.0),
+            priced("claude-sonnet-5-5", 0.8),
+            priced("my-llama", null, provider = "generic-chat-completion-api").copy(isCustom = true),
+        )
+        val groups = groupModels(models)
+        assertEquals(listOf("claude-opus-5", "claude-opus-5-fast"), groups.legacy.map { it.id })
+        assertEquals(listOf("claude-sonnet-5-5"), groups.providers.flatMap { it.second }.map { it.id })
+        assertEquals(listOf("claude-opus-5-5"), groups.top.map { it.id })
+        assertEquals("claude-opus-5-5", groups.replacements.getValue("claude-opus-5").id)
+        assertEquals("claude-opus-5-5", groups.replacements.getValue("claude-opus-5-fast").id)
+        assertEquals(models.toSet(), groups.all.toSet())
+        assertEquals(models.size, groups.all.size)
+    }
+
+    @Test
+    fun aReplacementAboveFiveTimesTheBaseRateDoesNotCount() {
+        val pricey = groupModels(listOf(priced("gpt-6.1-sol", 6.0, "openai"), priced("gpt-5.5-pro", 12.0, "openai")))
+        assertEquals(emptyList<ModelInfo>(), pricey.legacy)
+        val cheaper = groupModels(listOf(priced("gpt-6.1-sol", 6.0, "openai"), priced("gpt-6-sol", 5.0, "openai"), priced("gpt-5.5-pro", 12.0, "openai")))
+        assertEquals(listOf("gpt-5.5-pro"), cheaper.legacy.map { it.id })
+        assertEquals("gpt-6-sol", cheaper.replacements.getValue("gpt-5.5-pro").id)
+    }
+
+    @Test
+    fun onlyAnAvailableNewerGenerationMakesAModelLegacy() {
+        // The newest generation missing from the list, the next newer one replaces it.
+        val skipped = groupModels(listOf(priced("claude-opus-5", 2.0), priced("claude-opus-4-8", 2.0)))
+        assertEquals(listOf("claude-opus-4-8"), skipped.legacy.map { it.id })
+        assertEquals("claude-opus-5", skipped.replacements.getValue("claude-opus-4-8").id)
+        val unpriced = groupModels(listOf(priced("claude-opus-5-5", null), priced("claude-opus-5", 2.0), priced("claude-opus-4-8", 2.0)))
+        assertEquals(listOf("claude-opus-4-8"), unpriced.legacy.map { it.id })
+        assertEquals("claude-opus-5", unpriced.replacements.getValue("claude-opus-4-8").id)
+        // Newest of its family, alone in its family, in no family, or replaced by a model without a price.
+        val none = groupModels(
+            listOf(priced("claude-opus-5-5", 1.6), priced("gpt-6-astra", 3.0, "openai"), priced("gemini-4-argon", 0.8, "google"), priced("grok-4.7", null, "xai"), priced("grok-4.6", 1.0, "xai")),
+        )
+        assertEquals(emptyList<ModelInfo>(), none.legacy)
+    }
+
     @Test
     fun searchMatchesEveryWordAgainstNamesAndIdIgnoringPunctuation() {
         val opus = model("claude-opus-5-5", "anthropic", short = "Opus 5.5")

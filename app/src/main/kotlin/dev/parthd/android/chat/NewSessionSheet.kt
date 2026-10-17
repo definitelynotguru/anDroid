@@ -2,11 +2,10 @@ package dev.parthd.android.chat
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -42,6 +41,7 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
 
 /**
@@ -59,6 +59,8 @@ fun NewSessionSheet(
     onStart: (machineId: String, cwd: String, settings: SessionSettings?) -> Unit,
     onDismiss: () -> Unit,
     onCheckFolders: (MachineUi) -> Unit = {},
+    legacyOverrides: (machineId: String) -> List<String> = { emptyList() },
+    onKeepLegacy: (machineId: String, ModelInfo) -> Unit = { _, _ -> },
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -94,16 +96,17 @@ fun NewSessionSheet(
         val settings = chosen
         if (open != null && loaded != null && settings != null) {
             BackHandler { picker = null }
+            val pickModel = { model: ModelInfo ->
+                picks = settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort)
+                picker = null
+            }
             PickerContent(
                 picker = open,
                 settings = settings,
                 models = loaded.models,
                 skills = emptyList(),
                 mcpServers = emptyList(),
-                onModel = { model ->
-                    picks = settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort)
-                    picker = null
-                },
+                onModel = pickModel,
                 onAutonomy = {
                     picks = settings.copy(autonomyLevel = it)
                     picker = null
@@ -111,6 +114,11 @@ fun NewSessionSheet(
                 onMode = {
                     picks = settings.copy(interactionMode = it)
                     picker = null
+                },
+                legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
+                onKeepLegacy = { model ->
+                    machineId?.let { onKeepLegacy(it, model) }
+                    pickModel(model)
                 },
             )
             return@BottomSheet
@@ -138,10 +146,11 @@ fun NewSessionSheet(
                 }
             }
             if (loaded != null && settings != null) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 4.dp),
+                // A horizontal scroll gives the model chip unbounded width, which collapses its weighted name to nothing.
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(top = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     SettingsChips(
                         settings,

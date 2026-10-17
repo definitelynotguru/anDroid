@@ -114,6 +114,34 @@ class FrameDecodeTest {
     }
 
     @Test
+    fun aRecordedModelListCarriesTheBadgeMultipliersAndImageSupport() {
+        val response = framesOf("list-models-0.243").filterIsInstance<Frame.Response>().single()
+        val models = FrameCodec.json.decodeFromJsonElement(ListModelsResult.serializer(), response.result!!).models.associateBy { it.id }
+
+        assertEquals(69, models.size)
+        assertEquals(listOf("gemini-4-argon", "nemotron-3.5-super", "muse-spark-open", "muse-spark-1.2"), models.values.filter { it.isNew }.map { it.id })
+        val argon = models.getValue("gemini-4-argon")
+        assertEquals(0.8, argon.tokenMultiplier!!, 0.0)
+        assertEquals("50% off", argon.promoLabel)
+        assertEquals(2.0, models.getValue("claude-opus-5").tokenMultiplier!!, 0.0)
+        assertEquals(null, models.getValue("claude-opus-5").promoLabel)
+        assertEquals(9, models.values.count { it.noImageSupport })
+        assertTrue(models.getValue("glm-5.3").noImageSupport)
+        assertEquals(listOf(null), models.values.filter { it.isCustom }.map { it.tokenMultiplier }.distinct())
+    }
+
+    @Test
+    fun aModelWithoutTheNewFieldsAndDefaultsWithLegacyOverridesDecode() {
+        val bare = FrameCodec.json.decodeFromString(ModelInfo.serializer(), """{"id":"x","displayName":"X"}""")
+        assertEquals(false, bare.isNew)
+        assertEquals(null, bare.tokenMultiplier)
+        assertEquals(false, bare.noImageSupport)
+        assertEquals(emptyList<String>(), FrameCodec.json.decodeFromString(DefaultSettings.serializer(), "{}").legacyModelOverrides)
+        val kept = FrameCodec.json.decodeFromString(DefaultSettings.serializer(), """{"modelId":"glm-5.3-flash","legacyModelOverrides":["claude-opus-5"]}""")
+        assertEquals(listOf("claude-opus-5"), kept.legacyModelOverrides)
+    }
+
+    @Test
     fun scriptConfirmationDecodesItsCallsAndSkipsAMalformedOne() {
         val decoded = FrameCodec.json.decodeFromString(
             PermissionRequest.serializer(),

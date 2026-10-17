@@ -134,6 +134,60 @@ class NewSessionSheetTest {
     }
 
     @Test
+    fun theModelChipShowsItsNameAndOpensTheModelSheet() {
+        show()
+        compose.onNodeWithText("Model One").assertIsDisplayed().performClick()
+        compose.onNodeWithText("MODEL").assertIsDisplayed()
+    }
+
+    @Test
+    fun keepingALegacyModelPicksItForTheMachineAndTheNextPickAsksNoMore() {
+        var kept by mutableStateOf(emptyList<String>())
+        val keeps = mutableListOf<Pair<String, String>>()
+        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val opus55 = ModelInfo("claude-opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", tokenMultiplier = 1.6)
+        val opus5 = ModelInfo("claude-opus-5", "Opus 5", "Opus 5", "anthropic", tokenMultiplier = 2.0)
+        val defaults = SessionDefaults(SessionSettings(opus55.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(opus55, opus5))
+        compose.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = true,
+                    machines = listOf(machine),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    state = NewSessionState.Idle,
+                    onStart = { _, _, settings -> started += settings },
+                    onDismiss = {},
+                    legacyOverrides = { if (it == "box") kept else emptyList() },
+                    onKeepLegacy = { machineId, model ->
+                        keeps += machineId to model.id
+                        kept = kept + model.id
+                    },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Opus 5.5").performClick()
+        compose.onNodeWithText("Show legacy models (1)").performClick()
+        compose.onNodeWithText("Opus 5").performClick()
+        compose.onNodeWithText("Keep using legacy").performClick()
+        assertEquals(listOf("box" to opus5.id), keeps)
+        compose.onNodeWithText(START).performClick()
+        assertEquals(opus5.id, started.last()?.modelId)
+
+        compose.onNodeWithText("Opus 5").performClick()
+        compose.onNodeWithText("Opus 5.5").performClick()
+        compose.onNodeWithText("Opus 5.5").performClick()
+        compose.onNodeWithText("Show legacy models (1)").performClick()
+        compose.onNodeWithText("Opus 5").performClick()
+        assertEquals(0, compose.onAllNodesWithText("Keep using legacy").fetchSemanticsNodes().size)
+        compose.onNodeWithText(START).performClick()
+        assertEquals(opus5.id, started.last()?.modelId)
+        assertEquals(1, keeps.size)
+    }
+
+    @Test
     fun theBackdropOverAPickerReturnsToTheForm() {
         show()
         compose.onNodeWithText(NORMAL).performClick()

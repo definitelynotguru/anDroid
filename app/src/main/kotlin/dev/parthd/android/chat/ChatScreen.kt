@@ -78,6 +78,7 @@ fun ChatScreen(
     val status by controller.status.collectAsStateWithLifecycle()
     val models by controller.models.collectAsStateWithLifecycle()
     val skills by controller.skills.collectAsStateWithLifecycle()
+    val legacyOverrides by controller.legacyOverrides.collectAsStateWithLifecycle()
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     val draft = rememberTextFieldState()
     LaunchedEffect(controller) {
@@ -206,6 +207,11 @@ fun ChatScreen(
                             picker = null
                             start()
                         }
+                    },
+                    legacyOverrides = legacyOverrides,
+                    onKeepLegacy = {
+                        controller.keepLegacy(it)
+                        picker = null
                     },
                 )
             }
