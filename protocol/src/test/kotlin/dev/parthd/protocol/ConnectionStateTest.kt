@@ -89,14 +89,76 @@ class ConnectionStateTest {
     }
 
     @Test
-    fun daemonAuthErrorGoesOfflineAuthRejected() {
-        val steps = direct.run(Connect, SocketOpened, AuthFailed(-32001, "Invalid API key"), RetryDue)
-
-        assertEquals(
-            Transition(Offline(OfflineReason.AuthRejected), listOf(CloseSocket, FailPending("daemon rejected the key: Invalid API key"))),
-            steps[2],
+    fun aRejectionWithoutAReasonBacksOffUntilFourInARow() {
+        val refused = AuthFailed(-32001, "Internal error")
+        val steps = direct.run(
+            Connect,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
         )
-        assertEquals(Offline(OfflineReason.AuthRejected), steps[3].state)
+
+        val answers = listOf(2, 5, 8, 11).map { steps[it] }
+        assertEquals(listOf(1, 2, 3), answers.take(3).map { (it.state as Backoff).attempt })
+        assertEquals(
+            Transition(Offline(OfflineReason.AuthRejected), listOf(CloseSocket, FailPending("daemon rejected the key: Internal error"))),
+            answers.last(),
+        )
+        assertEquals(Offline(OfflineReason.AuthRejected), steps.last().state)
+    }
+
+    @Test
+    fun aDroppedSocketBetweenRejectionsKeepsTheCount() {
+        val refused = AuthFailed(-32001, "Internal error")
+        val steps = direct.run(
+            Connect,
+            SocketOpened, refused, RetryDue,
+            SocketFailed("Connection reset"), RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused,
+        )
+
+        val backoffs = listOf(2, 4, 7, 10).map { steps[it].state as Backoff }
+        assertEquals(listOf(1, 2, 3, 4), backoffs.map { it.attempt })
+        assertEquals(listOf(1, 1, 2, 3), backoffs.map { it.rejections })
+        assertEquals(Offline(OfflineReason.AuthRejected), steps.last().state)
+    }
+
+    @Test
+    fun aReadyBetweenRejectionsStartsTheCountAgain() {
+        val refused = AuthFailed(-32001, "Internal error")
+        val steps = direct.run(
+            Connect,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, Authenticated("u", "o"), SocketFailed("reset"), RetryDue,
+            SocketOpened, refused,
+        )
+
+        assertEquals(Ready("u", "o"), steps[11].state)
+        assertEquals(Backoff::class, steps.last().state::class)
+    }
+
+    @Test
+    fun aKeyCheckTheDaemonCouldNotRunKeepsBackingOff() {
+        val unavailable = AuthFailed(-32001, "Authentication service is temporarily unavailable. Please try again.", "verification_unavailable")
+        val inputs = listOf(Connect) + List(ConnectionReducer.REJECTIONS_TO_CONFIRM + 1) { listOf(SocketOpened, unavailable, RetryDue) }.flatten()
+        val steps = direct.run(*inputs.toTypedArray())
+
+        val answers = listOf(2, 5, 8, 11, 14).map { steps[it].state as Backoff }
+        assertEquals(listOf(1, 2, 3, 4, 5), answers.map { it.attempt })
+        assertEquals(listOf(0, 0, 0, 0, 0), answers.map { it.rejections })
+    }
+
+    @Test
+    fun aRejectionWithAnIdentityReasonGoesOfflineAtOnce() {
+        for (reason in listOf("user_mismatch", "organization_selection_mismatch", "organization_access_denied")) {
+            val steps = direct.run(Connect, SocketOpened, AuthFailed(-32001, "refused", reason))
+            assertEquals(reason, Offline(OfflineReason.AuthRejected), steps.last().state)
+        }
     }
 
     @Test

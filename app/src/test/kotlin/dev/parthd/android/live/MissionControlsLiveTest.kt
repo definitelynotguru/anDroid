@@ -341,7 +341,7 @@ class MissionControlsLiveTest {
         val id = orchestrator(live, "anDroid live mission refused")
         val (_, controls) = settingsScreen(live, scope, id)
         val before = controls.settings.value.settings!!.skipUserTesting == true
-        raw(live, "daemon.close_session", buildJsonObject { put("sessionId", id) })
+        live.raw("daemon.close_session", buildJsonObject { put("sessionId", id) })
         compose.onNodeWithText("Skip user testing", useUnmergedTree = true).performScrollTo()
         compose.onNodeWithText("Skip user testing").performClick()
         compose.waitUntil(CHANGE_MS) { controls.settings.value.refused != null }
@@ -577,17 +577,14 @@ class MissionControlsLiveTest {
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
         }
-        repeat(LiveDaemon.AUTH_ATTEMPTS) {
-            val connection = DaemonConnection(Endpoint.Direct(url), DaemonCredential.ApiKey(apiKey), client, live.broker.handlersFor(LIVE_MACHINE), scope)
-            connection.connect()
-            val state = runBlocking {
-                withTimeoutOrNull(LiveDaemon.CONNECT_TIMEOUT) { connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Offline } }
-            }
-            if (state is ConnectionState.Ready) return connection
-            connection.close()
-            Thread.sleep(1_000)
+        val connection = DaemonConnection(Endpoint.Direct(url), DaemonCredential.ApiKey(apiKey), client, live.broker.handlersFor(LIVE_MACHINE), scope)
+        connection.connect()
+        val state = runBlocking {
+            withTimeoutOrNull(LiveDaemon.CONNECT_TIMEOUT) { connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Offline } }
         }
-        error("a second connection to $url did not get ready")
+        if (state is ConnectionState.Ready) return connection
+        connection.close()
+        error("a second connection to $url did not get ready: $state")
     }
 
     private fun started(chat: ChatController) =
@@ -609,7 +606,7 @@ class MissionControlsLiveTest {
     }
 
     private fun rawMission(live: LiveDaemon, id: String): JsonObject =
-        raw(live, "daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) }).getValue("mission").jsonObject
+        live.raw("daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) }).getValue("mission").jsonObject
 
     private fun rawWorkerIds(live: LiveDaemon, id: String): Set<String> {
         val mission = rawMission(live, id)
@@ -629,19 +626,7 @@ class MissionControlsLiveTest {
     }
 
     private fun loadSessionMissionSettings(live: LiveDaemon, id: String) =
-        raw(live, "daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })["settings"]?.jsonObject?.get("missionSettings")
-
-    /** [LiveDaemon.raw], retried because an idle daemon's authenticate can fail on its own API call. */
-    private fun raw(live: LiveDaemon, method: String, params: JsonObject): JsonObject {
-        repeat(RAW_ATTEMPTS - 1) {
-            val result = runCatching { live.raw(method, params) }
-            result.getOrNull()?.let { return it }
-            val failure = result.exceptionOrNull()!!
-            if (failure.message?.startsWith("daemon.authenticate failed") != true) throw failure
-            Thread.sleep(1_000)
-        }
-        return live.raw(method, params)
-    }
+        live.raw("daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })["settings"]?.jsonObject?.get("missionSettings")
 
     /** Interrupts the orchestrator, then archives it and every worker it started in the lane folder. */
     private fun archiveAll(live: LiveDaemon, id: String) {
@@ -714,7 +699,6 @@ class MissionControlsLiveTest {
             "Feature 2, id wait-a-while: run the shell command `sleep 900` in the foreground, then create wait.txt containing done.",
             "Keep everything minimal. After the proposal is accepted, start the mission run immediately.",
         ).joinToString(" ")
-        const val RAW_ATTEMPTS = 3
         const val PERF_CHANGES = 10
         const val LOAD_MS = 30_000L
         const val CHANGE_MS = 10_000L
