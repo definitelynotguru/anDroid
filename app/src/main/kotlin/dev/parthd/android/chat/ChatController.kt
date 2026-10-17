@@ -425,7 +425,7 @@ class ChatController(
         mcp?.let { status -> session.update { reduce(it, status) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
-        // that was ever sent mission settings loads the same way, and its echo stays put.
+        // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
         val dropped = missionSettings.takeIf { isMission(loaded.settings) && loaded.settings.missionSettings == null }
         if (dropped != null) {
             launch { optional("mission settings put back") { connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = dropped)) } }
