@@ -89,16 +89,56 @@ class ConnectionStateTest {
     }
 
     @Test
-    fun daemonAuthErrorGoesOfflineAuthRejected() {
-        val steps = direct.run(Connect, SocketOpened, AuthFailed(-32001, "Invalid API key"), RetryDue)
-
-        assertEquals(
-            Transition(Offline(OfflineReason.AuthRejected), listOf(CloseSocket, FailPending("daemon rejected the key: Invalid API key"))),
-            steps[2],
+    fun aRejectionWithoutAReasonBacksOffUntilFourInARow() {
+        val refused = AuthFailed(-32001, "Internal error")
+        val steps = direct.run(
+            Connect,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
         )
-        assertEquals(Offline(OfflineReason.AuthRejected), steps[3].state)
+
+        val answers = listOf(2, 5, 8, 11).map { steps[it] }
+        assertEquals(listOf(1, 2, 3), answers.take(3).map { (it.state as Backoff).attempt })
+        assertEquals(
+            Transition(Offline(OfflineReason.AuthRejected), listOf(CloseSocket, FailPending("daemon rejected the key: Internal error"))),
+            answers.last(),
+        )
+        assertEquals(Offline(OfflineReason.AuthRejected), steps.last().state)
     }
 
+    @Test
+    fun aDroppedSocketBetweenRejectionsKeepsTheCount() {
+        val refused = AuthFailed(-32001, "Internal error")
+        val steps = direct.run(
+            Connect,
+            SocketOpened, refused, RetryDue,
+            SocketFailed("Connection reset"), RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused,
+        )
+
+        assertEquals(listOf(true, true, true, true), listOf(2, 4, 7, 10).map { steps[it].state is Backoff })
+        assertEquals(Offline(OfflineReason.AuthRejected), steps.last().state)
+    }
+
+    @Test
+    fun aReadyBetweenRejectionsStartsTheCountAgain() {
+        val refused = AuthFailed(-32001, "Internal error")
+        val steps = direct.run(
+            Connect,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, refused, RetryDue,
+            SocketOpened, Authenticated("u", "o"), SocketFailed("reset"), RetryDue,
+            SocketOpened, refused,
+        )
+
+        assertEquals(Ready("u", "o"), steps[11].state)
+        assertEquals(Backoff::class, steps.last().state::class)
+    }
     @Test
     fun relayAuthErrorGoesOfflineAuthRejected() {
         val steps = relay.run(Connect, SocketOpened, RelayAuthRejected("bad token"))
