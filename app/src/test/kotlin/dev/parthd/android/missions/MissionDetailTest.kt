@@ -37,6 +37,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
 
 class MissionDetailTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -246,6 +247,20 @@ class MissionDetailTest {
         assertEquals(SESSION, kills.single().string("sessionId"))
         assertEquals("w1", kills.single().string("workerSessionId"))
         assertEquals(setOf("w1"), controls.stopping.value)
+        assertEquals(emptyMap<String, String>(), controls.stopFailures.value)
+    }
+
+    @Test
+    fun anAcceptedStopWhoseWorkerKeepsRunningCanBeTriedAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), scope, stopSettle = 300.milliseconds)
+
+        controls.stopWorker("w1")
+        assertEquals(setOf("w1"), controls.stopping.value)
+        controls.stopping.await { it.isEmpty() }
+        controls.stopWorker("w1")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == KILL } < 2) delay(10) }
+
         assertEquals(emptyMap<String, String>(), controls.stopFailures.value)
     }
 

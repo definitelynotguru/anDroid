@@ -51,6 +51,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 private const val UPDATE = "daemon.update_session_settings"
+private const val KILL = "daemon.kill_worker_session"
 
 /** Answers each request by method name and params, or with an error for null. */
 private class FakeDaemon(private val methods: (String, JsonObject) -> String?) : WebSocketListener() {
@@ -159,6 +160,27 @@ class MissionsRepositoryTest {
             assertSame(first, repo.controls("box", SESSION))
             assertEquals(true, first.settings.value.settings?.skipScrutiny)
             follower.cancel()
+        } finally {
+            release.countDown()
+            harness.close()
+        }
+    }
+
+    @Test
+    fun controlsWithAStopInFlightOutlastTheCap() = runBlocking {
+        val release = CountDownLatch(1)
+        val harness = DaemonHarness(ApprovalsBroker())
+        try {
+            val daemon = ScriptedDaemon("[]")
+            daemon.beforeAnswer = { method -> if (method == KILL) release.await(10, TimeUnit.SECONDS) }
+            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("box" to harness.connect(daemon))), flowOf(emptyMap()))
+            val first = repo.controls("box", SESSION)
+            first.stopWorker("w1")
+            withTimeout(5_000) { while (daemon.calls.none { it.first == KILL }) delay(10) }
+
+            repeat(8) { repo.controls("box", "x$it") }
+            assertSame(first, repo.controls("box", SESSION))
+            assertEquals(setOf("w1"), first.stopping.value)
         } finally {
             release.countDown()
             harness.close()
