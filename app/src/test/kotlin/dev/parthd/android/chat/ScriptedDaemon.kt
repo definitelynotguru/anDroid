@@ -53,6 +53,9 @@ internal class ScriptedDaemon(
     @Volatile
     var socket: WebSocket? = null
 
+    @Volatile
+    private var loaded = false
+
     /** Runs on the socket thread before [method] is answered, so its frames land before the answer. */
     @Volatile
     var beforeAnswer: (method: String) -> Unit = {}
@@ -82,13 +85,17 @@ internal class ScriptedDaemon(
             return
         }
         if (mission != null && method == "daemon.update_session_settings") {
-            params["missionSettings"]?.jsonObject?.let { notify(missionEcho(mission.change(it))) }
+            params["missionSettings"]?.jsonObject?.let { patch -> mission.change(patch).also { if (loaded) notify(missionEcho(it)) } }
         }
-        if (mission != null && method == "daemon.load_session") notify(missionEcho(mission.values))
+        if (mission != null && method == "daemon.load_session") {
+            loaded = true
+            if (!mission.accepted) notify(missionEcho(mission.values))
+        }
         val result = answerFor(method, params) ?: answers[method] ?: when (method) {
             "daemon.load_session" -> {
                 val missionSettings = mission?.takeIf { it.accepted }?.let { ""","missionSettings":${it.values}""" }.orEmpty()
-                """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"$missionSettings}$loadExtra}"""
+                val mode = mission?.let { ""","interactionMode":"${if (it.orchestrator) "mission" else "auto"}"""" }.orEmpty()
+                """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"$mode$missionSettings}$loadExtra}"""
             }
             "daemon.initialize_session" -> {
                 val params = frame.getValue("params").jsonObject
@@ -128,11 +135,17 @@ internal class ScriptedDaemon(
 }
 
 /**
- * A mission's settings as the daemon keeps them, shared by the daemons a test reconnects through.
+ * A session's mission settings as the daemon keeps them, shared by the daemons a test reconnects through.
  * Until [accepted] they live only in memory, and each load_session echoes them, answers without
- * them, then drops them to [defaults] without an echo, as droid 0.244.0 does.
+ * them, then drops them to [defaults] without an echo, as droid 0.244.0 does. Once accepted, a load
+ * answers with them and sends no echo. Echoes reach only daemons whose connection loaded the session.
+ * A non-[orchestrator] is a plain chat that was sent mission settings, which loads the same way.
  */
-internal class MissionMemory(private val defaults: String, @Volatile var accepted: Boolean = false) {
+internal class MissionMemory(
+    private val defaults: String,
+    @Volatile var accepted: Boolean = false,
+    val orchestrator: Boolean = true,
+) {
     @Volatile
     var values: JsonObject = json(defaults)
         private set

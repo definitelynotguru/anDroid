@@ -167,6 +167,40 @@ class MissionsRepositoryTest {
     }
 
     @Test
+    fun aBusyEldestStillLetsTheCapDropTheOthers() = runBlocking {
+        val release = CountDownLatch(1)
+        val harness = DaemonHarness(ApprovalsBroker())
+        try {
+            val daemon = ScriptedDaemon("[]", defaultSettings = """{"missionSettings":{"skipScrutiny":false}}""")
+            daemon.beforeAnswer = { method ->
+                if (method == UPDATE) {
+                    when (daemon.calls.count { it.first == UPDATE }) {
+                        1 -> daemon.notify("""{"type":"settings_updated","settings":{"missionSettings":{"skipScrutiny":false}}}""")
+                        2 -> release.await(10, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("box" to harness.connect(daemon))), flowOf(emptyMap()))
+            val first = repo.controls("box", SESSION)
+            val follower = repoScope.launch { first.followSettings() }
+            first.settings.await { it.fromSession }
+            assertTrue(first.change(MissionSettings(skipScrutiny = true)))
+            withTimeout(5_000) { while (daemon.calls.count { it.first == UPDATE } < 2) delay(10) }
+
+            repeat(9) { repo.controls("box", "x$it") }
+            assertEquals(8, repo.keptControls)
+            release.countDown()
+            withTimeout(5_000) { while (first.busy) delay(10) }
+            repo.controls("box", "y")
+            assertEquals(8, repo.keptControls)
+            follower.cancel()
+        } finally {
+            release.countDown()
+            harness.close()
+        }
+    }
+
+    @Test
     fun controlsWithAStopInFlightOutlastTheCap() = runBlocking {
         val release = CountDownLatch(1)
         val harness = DaemonHarness(ApprovalsBroker())

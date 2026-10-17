@@ -442,12 +442,15 @@ class MissionDetailTest {
     @Test
     fun aWorkerModelPickedBeforeAcceptanceSurvivesAReconnect() = runBlocking {
         val memory = MissionMemory(DEFAULTS)
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(ScriptedDaemon("[]", mission = memory))))
+        val first = ScriptedDaemon("[]", mission = memory)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
         val controls = MissionControls("box", SESSION, connections, scope)
         val following = scope.launch { controls.followSettings() }
         chat.status.await { it == ChatStatus.Ready }
         controls.settings.await { it.fromSession }
+        // The load's put back goes out after its echo, so a change sent sooner would be overwritten.
+        withTimeout(5_000) { while (first.sentSettings().none { it.isNotEmpty() }) delay(10) }
 
         controls.change(MissionSettings(workerModel = "m3", workerReasoningEffort = "none"))
         memory.await { it.string("workerModel") == "m3" }
@@ -486,6 +489,39 @@ class MissionDetailTest {
 
         assertEquals(0, daemon.calls.count { it.first == UPDATE })
         assertEquals("m3", memory.values.string("workerModel"))
+        chat.close()
+    }
+
+    @Test
+    fun aSheetOpenedBeforeThisConnectionsLoadTurnsEditableWithTheSessionsValues() = runBlocking {
+        val memory = MissionMemory(DEFAULTS, accepted = true).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        assertEquals(false, controls.settings.await { it.settings != null }.fromSession)
+
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        chat.status.await { it == ChatStatus.Ready }
+        val session = withTimeout(10_000) { controls.settings.first { it.fromSession } }
+
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = false), session.settings)
+        assertEquals(true, controls.change(MissionSettings(skipUserTesting = true)))
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aPlainChatsLoadSendsNoMissionSettingsBack() = runBlocking {
+        val memory = MissionMemory(DEFAULTS, orchestrator = false).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", mission = memory)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        chat.status.await { it == ChatStatus.Ready }
+        memory.awaitLoads(1)
+        delay(300)
+
+        assertEquals(0, daemon.calls.count { it.first == UPDATE })
         chat.close()
     }
 

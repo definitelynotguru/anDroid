@@ -129,6 +129,8 @@ class MissionsRepository(
         controls.getOrPut(machineId to sessionId) { MissionControls(machineId, sessionId, connections, scope, debug) }
     }
 
+    internal val keptControls: Int get() = synchronized(controls) { controls.size }
+
     /** Polls only while some caller is shown, asking at once. Call the result when it is hidden again. */
     fun show(): () -> Unit {
         shown.update { it + 1 }
