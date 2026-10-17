@@ -59,6 +59,7 @@ import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.AskUserAnswer
 import kotlinx.coroutines.delay
 
 /** The chat column caps at desktop's width. */
@@ -80,6 +81,8 @@ fun ChatScreen(
     val skills by controller.skills.collectAsStateWithLifecycle()
     val legacyOverrides by controller.legacyOverrides.collectAsStateWithLifecycle()
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
+    var exitingQuestion by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(status) { if (status != ChatStatus.Ready) exitingQuestion = null }
     val draft = rememberTextFieldState()
     LaunchedEffect(controller) {
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
@@ -173,7 +176,11 @@ fun ChatScreen(
                             }
                         }
                         question != null -> {
-                            { AskUserPrompt(question, ready) { controller.answer(question.requestId, it) } }
+                            {
+                                AskUserPrompt(question, ready, onCancel = { exitingQuestion = question.requestId }) {
+                                    controller.answer(question.requestId, it)
+                                }
+                            }
                         }
                         else -> null
                     },
@@ -222,6 +229,15 @@ fun ChatScreen(
             working = state.working || status != ChatStatus.Ready,
             onAction = onGitAction,
             onDismiss = { gitMenu = false },
+        )
+        val exiting = state.pendingQuestions.firstOrNull()?.takeIf { it.requestId == exitingQuestion }
+        AskUserExitSheet(
+            visible = exiting != null,
+            onStay = { exitingQuestion = null },
+            onAbort = {
+                exitingQuestion = null
+                exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
+            },
         )
     }
 }
