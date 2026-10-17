@@ -152,6 +152,10 @@
     <string name="chat_ask_free_text">Or type your own answer…</string>
     <string name="chat_ask_next">Next question</string>
     <string name="chat_ask_topic_fallback">Question %1$d</string>
+    <string name="chat_ask_exit_title">Exit AskUser?</string>
+    <string name="chat_ask_exit_body">What would you like to do?</string>
+    <string name="chat_ask_exit_stay">Cancel (Stay)</string>
+    <string name="chat_ask_exit_abort">Abort Message</string>
     <string name="chat_submit">Submit</string>
 
     <string name="new_session">New session</string>

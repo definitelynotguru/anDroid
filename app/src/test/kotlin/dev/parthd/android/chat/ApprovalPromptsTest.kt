@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -21,16 +23,30 @@ import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserQuestion
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.ConfirmationDetails
+import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ToolConfirmation
 import dev.parthd.protocol.ToolUse
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.TimeUnit
 
 private val options = listOf(
     PermissionOption("Yes, allow", "proceed_once"),
@@ -69,8 +85,11 @@ class ApprovalPromptsTest {
     private fun showPermission(request: PermissionRequest = permission, total: Int = 1, online: Boolean = true) =
         compose.setContent { FactoryTheme { PermissionPrompt(request, 1, total, online) { permissionAnswers += it } } }
 
-    private fun showQuestions(vararg questions: AskUserQuestion, online: Boolean = true) =
-        compose.setContent { FactoryTheme { AskUserPrompt(AskUserRequest("s1", "q1", "tool-1", questions.toList()), online) { askAnswers += it } } }
+    private var cancels = 0
+
+    private fun showQuestions(vararg questions: AskUserQuestion, online: Boolean = true) = compose.setContent {
+        FactoryTheme { AskUserPrompt(AskUserRequest("s1", "q1", "tool-1", questions.toList()), online, onCancel = { cancels++ }) { askAnswers += it } }
+    }
 
     private fun tap(text: String) = compose.onNodeWithText(text).performClick()
 
@@ -235,10 +254,113 @@ class ApprovalPromptsTest {
     }
 
     @Test
-    fun cancelSendsTheCancelledAnswer() {
+    fun cancelAsksInsteadOfSending() {
         showQuestions(stack, color)
         tap("Cancel")
-        assertEquals(listOf(AskUserAnswer(emptyList(), cancelled = true)), askAnswers)
-        compose.onNodeWithText("Next question").assertIsNotEnabled()
+        assertEquals(1, cancels)
+        assertEquals(emptyList<AskUserAnswer>(), askAnswers)
+        compose.onNodeWithText("Which languages?").assertIsDisplayed()
+    }
+
+    @Test
+    fun cancelOpensTheExitDialogAndSendsNothing() = inChat { daemon, _ ->
+        tap("Cancel")
+        compose.onNodeWithText("Exit AskUser?").assertIsDisplayed()
+        compose.onNodeWithText("What would you like to do?").assertIsDisplayed()
+        compose.onNodeWithText("Cancel (Stay)").assertIsDisplayed()
+        compose.onNodeWithText("Abort Message").assertIsDisplayed()
+        assertNull(daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun stayKeepsTheQuestionAndItsPicks() = inChat { daemon, _ ->
+        tap("Rust")
+        tap("Cancel")
+        tap("Cancel (Stay)")
+        compose.onNodeWithText("Exit AskUser?").assertDoesNotExist()
+        compose.onNodeWithText("Which languages?").assertIsDisplayed()
+        assertNull(daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+        tap("Submit")
+        val result = answerTo(daemon)
+        assertEquals("false", result.getValue("cancelled").jsonPrimitive.content)
+        assertEquals("Rust", result.getValue("answers").jsonArray.single().jsonObject.getValue("answer").jsonPrimitive.content)
+    }
+
+    @Test
+    fun abortSendsTheCancelledAnswer() = inChat { daemon, controller ->
+        tap("Cancel")
+        tap("Abort Message")
+        val result = answerTo(daemon)
+        assertEquals("true", result.getValue("cancelled").jsonPrimitive.content)
+        assertEquals(0, result.getValue("answers").jsonArray.size)
+        compose.waitUntil(WAIT_MS) { controller.state.value.pendingQuestions.isEmpty() }
+        compose.onNodeWithText("Exit AskUser?").assertDoesNotExist()
+        assertNull(daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun backClosesOnlyTheDialog() = inChat { daemon, _ ->
+        tap("Cancel")
+        compose.onNodeWithText("Exit AskUser?").assertIsDisplayed()
+        compose.runOnUiThread { back!!.onBackPressed() }
+        compose.onNodeWithText("Exit AskUser?").assertDoesNotExist()
+        compose.onNodeWithText("Which languages?").assertIsDisplayed()
+        assertNull(daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    fun goingOfflineClosesTheDialogAndReconnectingLeavesItClosed() = inChat { daemon, controller ->
+        tap("Cancel")
+        val connection = connections.value.getValue("box")
+        connections.value = emptyMap()
+        compose.waitUntil(WAIT_MS) { controller.status.value != ChatStatus.Ready }
+        compose.onNodeWithText("Exit AskUser?").assertDoesNotExist()
+        compose.onNodeWithText("Offline. Reconnect to answer.").assertIsDisplayed()
+        connections.value = mapOf("box" to connection)
+        compose.waitUntil(WAIT_MS) { controller.status.value == ChatStatus.Ready }
+        compose.onNodeWithText("Exit AskUser?").assertDoesNotExist()
+        compose.onNodeWithText("Cancel").assertIsEnabled()
+        assertNull(daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private var back: OnBackPressedDispatcher? = null
+
+    @After
+    fun tearDown() = scope.cancel()
+
+    /** The real chat screen with one multi-select question pending from its own session. */
+    private fun inChat(block: (ScriptedDaemon, ChatController) -> Unit) {
+        val broker = ApprovalsBroker()
+        DaemonHarness(broker).use { daemons ->
+            val daemon = ScriptedDaemon("[]")
+            connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+            val controller = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+            runBlocking { controller.status.await { it == ChatStatus.Ready } }
+            compose.setContent {
+                back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                FactoryTheme { ChatScreen(controller, "Title", onBack = {}) }
+            }
+            daemon.request(
+                "ask-1",
+                "daemon.ask_user",
+                """{"sessionId":"$SESSION","toolCallId":"tool-1","questions":[{"index":1,"topic":"Stack","question":"Which languages?","options":["Kotlin","Rust","Go"],"multiSelect":true}]}""",
+            )
+            compose.waitUntil(WAIT_MS) { controller.state.value.pendingQuestions.isNotEmpty() }
+            block(daemon, controller)
+            controller.close()
+        }
+    }
+
+    private fun answerTo(daemon: ScriptedDaemon): JsonObject {
+        val response = daemon.responses.poll(WAIT_MS, TimeUnit.MILLISECONDS) ?: error("the daemon got no answer")
+        assertEquals("ask-1", response.getValue("id").jsonPrimitive.content)
+        return response.getValue("result").jsonObject
+    }
+
+    private companion object {
+        const val WAIT_MS = 5_000L
+        const val QUIET_MS = 300L
     }
 }

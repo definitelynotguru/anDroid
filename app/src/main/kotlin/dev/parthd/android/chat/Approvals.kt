@@ -61,6 +61,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
 import dev.parthd.android.chat.markdown.Markdown
+import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -407,7 +408,7 @@ private fun PendingToolRow(tool: ToolConfirmation) {
  * question has an answer.
  */
 @Composable
-internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onAnswer: (AskUserAnswer) -> Unit) {
+internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onCancel: () -> Unit, onAnswer: (AskUserAnswer) -> Unit) {
     val colors = FactoryTheme.colors
     val questions = request.questions
     var current by rememberSaveable(request.requestId) { mutableIntStateOf(0) }
@@ -486,21 +487,29 @@ internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onAnswer: (
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FactoryButton(
-                stringResource(R.string.cancel),
-                onClick = {
-                    sent = true
-                    onAnswer(AskUserAnswer(emptyList(), cancelled = true))
-                },
-                style = ButtonStyle.Secondary,
-                enabled = enabled,
-            )
+            FactoryButton(stringResource(R.string.cancel), onClick = onCancel, style = ButtonStyle.Secondary, enabled = enabled)
             val othersOpen = questions.withIndex().any { (position, it) -> position != current && it.index !in answers }
             FactoryButton(
                 stringResource(if (othersOpen) R.string.chat_ask_next else R.string.chat_submit),
                 onClick = commitCurrent,
                 enabled = enabled && (question == null || canCommit),
             )
+        }
+    }
+}
+
+/** Desktop's "Exit AskUser?" dialog. Stay, Back, and the scrim keep the question and its drafts. */
+@Composable
+internal fun AskUserExitSheet(visible: Boolean, onStay: () -> Unit, onAbort: () -> Unit) {
+    val colors = FactoryTheme.colors
+    BottomSheet(visible, onStay) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BasicText(stringResource(R.string.chat_ask_exit_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+            BasicText(stringResource(R.string.chat_ask_exit_body), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                FactoryButton(stringResource(R.string.chat_ask_exit_stay), onStay, style = ButtonStyle.Secondary)
+                FactoryButton(stringResource(R.string.chat_ask_exit_abort), onAbort)
+            }
         }
     }
 }
