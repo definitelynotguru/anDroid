@@ -28,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 data class MissionSettingsState(
@@ -54,13 +55,17 @@ class MissionControls(
     private val connections: StateFlow<Map<String, DaemonConnection>>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
+    private val stopSettle: Duration = STOP_SETTLE,
 ) {
     private val _settings = MutableStateFlow(MissionSettingsState())
     val settings: StateFlow<MissionSettingsState> = _settings.asStateFlow()
 
     private val _stopping = MutableStateFlow<Set<String>>(emptySet())
 
-    /** Workers with a stop in flight or accepted, until their failed entry arrives. */
+    /**
+     * Workers with a stop in flight, or accepted within the last [stopSettle]. The failed entry
+     * normally lands well inside it; a worker still running after it can be stopped again.
+     */
     val stopping: StateFlow<Set<String>> = _stopping.asStateFlow()
 
     private val _stopFailures = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -74,8 +79,8 @@ class MissionControls(
     private val pending = ArrayDeque<MissionSettings>()
     private val sender = Mutex()
 
-    /** True while a settings change has not been answered yet. */
-    val sending: Boolean get() = synchronized(lock) { pending.isNotEmpty() }
+    /** True while a settings change has not been answered yet or a stop is in [stopping]. */
+    val busy: Boolean get() = synchronized(lock) { pending.isNotEmpty() } || _stopping.value.isNotEmpty()
 
     private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
 
@@ -86,6 +91,8 @@ class MissionControls(
         scope.launch {
             try {
                 connection().call(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))
+                delay(stopSettle)
+                _stopping.update { it - workerSessionId }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -178,6 +185,7 @@ class MissionControls(
 }
 
 private val READ_RETRY = 2.seconds
+private val STOP_SETTLE = 10.seconds
 
 /** Adds [item], true when it was not there yet. */
 private fun MutableStateFlow<Set<String>>.getAndUpdateSet(item: String): Boolean {

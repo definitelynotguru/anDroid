@@ -116,14 +116,14 @@ class MissionsRepository(
 
     private val controls = object : LinkedHashMap<Pair<String, String>, MissionControls>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, String>, MissionControls>) =
-            size > KEPT_CONTROLS && !eldest.value.sending
+            size > KEPT_CONTROLS && !eldest.value.busy
     }
 
     /**
      * Stop worker and Mission settings for the orchestrator [sessionId] on [machineId]. One per
      * orchestrator, so reopening a mission while a change is still sending queues behind it
      * instead of racing it. Past the cap the least recently used is dropped, unless it is still
-     * sending a change.
+     * sending a change or stopping a worker.
      */
     fun controls(machineId: String, sessionId: String): MissionControls = synchronized(controls) {
         controls.getOrPut(machineId to sessionId) { MissionControls(machineId, sessionId, connections, scope, debug) }
