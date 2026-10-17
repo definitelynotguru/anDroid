@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -117,7 +118,7 @@ class ChatController(
 
     /** The legacy models kept on this machine, which the model sheet picks without asking. */
     val legacyOverrides: StateFlow<List<String>> =
-        legacy.byMachine.map { it[machineId].orEmpty() }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+        legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     private val _unsentTexts = Channel<String>(Channel.UNLIMITED)
 
@@ -470,24 +471,47 @@ sealed interface NewSessionState {
  * user chose to keep. The daemon holds one list per machine, so its chats and New session share it.
  */
 class LegacyOverrides(private val scope: CoroutineScope, private val debug: DebugLog = DebugLog.None) {
-    private val _byMachine = MutableStateFlow<Map<String, List<String>>>(emptyMap())
-    val byMachine: StateFlow<Map<String, List<String>>> = _byMachine.asStateFlow()
+    /** `legacyModelOverrides` as answered to a request sent at [since]. */
+    data class Read(val ids: List<String>, val since: Long)
+
+    /** A Keep using legacy made at [at], and when the daemon acknowledged it, if it has yet. */
+    data class Keep(val at: Long, val machineId: String, val modelId: String, val acknowledgedAt: Long? = null)
+
+    /**
+     * Every mark comes from one clock, so a read sent after a keep was acknowledged lists it, and
+     * whatever was marked before [clearedAt] belongs to a user who signed out.
+     */
+    data class State(val reads: Map<String, Read> = emptyMap(), val keeps: List<Keep> = emptyList(), val clearedAt: Long = 0) {
+        private val byMachine: Map<String, List<String>> = (reads.keys + keeps.map { it.machineId }).associateWith { machineId ->
+            val read = reads[machineId]
+            val unseen = keeps.filter { it.machineId == machineId && (it.acknowledgedAt ?: Long.MAX_VALUE) > (read?.since ?: 0) }
+            (read?.ids.orEmpty() + unseen.map { it.modelId }).distinct()
+        }
+
+        /** The machine's last read plus the keeps that read may not list. */
+        operator fun get(machineId: String): List<String> = byMachine[machineId].orEmpty()
+
+        fun read(machineId: String, ids: List<String>, since: Long): State =
+            if (since < clearedAt || since < (reads[machineId]?.since ?: 0)) this else copy(reads = reads + (machineId to Read(ids, since)))
+
+        fun kept(at: Long, machineId: String, modelId: String): State =
+            if (at < clearedAt || modelId in get(machineId)) this else copy(keeps = keeps + Keep(at, machineId, modelId))
+
+        /** A refusal drops only the keep, so a model the daemon lists stays kept. */
+        fun answered(at: Long, acknowledgedAt: Long?): State = copy(
+            keeps = if (acknowledgedAt == null) keeps.filterNot { it.at == at } else keeps.map { if (it.at == at) it.copy(acknowledgedAt = acknowledgedAt) else it },
+        )
+    }
+
+    private val state = MutableStateFlow(State())
+    val byMachine: StateFlow<State> = state.asStateFlow()
 
     private val clock = AtomicLong()
-
-    private data class Keep(val machineId: String, val modelId: String, val acknowledgedAt: Long? = null)
-
-    // A defaults answer can be read before a keep's write lands, so loaded() adds the keeps it may lack.
-    private val keeps = MutableStateFlow<List<Keep>>(emptyList())
 
     /** The point to pass to [loaded] for a defaults request sent now. */
     fun mark(): Long = clock.incrementAndGet()
 
-    /** [ids] as read by a request sent at [since], plus the keeps not acknowledged before then. */
-    fun loaded(machineId: String, ids: List<String>, since: Long = mark()) {
-        val unseen = keeps.value.filter { it.machineId == machineId && (it.acknowledgedAt ?: Long.MAX_VALUE) > since }.map { it.modelId }
-        _byMachine.update { it + (machineId to (ids + unseen).distinct()) }
-    }
+    fun loaded(machineId: String, ids: List<String>, since: Long) = state.update { it.read(machineId, ids, since) }
 
     suspend fun load(machineId: String, connection: DaemonConnection) {
         val since = mark()
@@ -497,29 +521,19 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
 
     /** Kept at once; a refusal drops it again, so the next pick only asks again. */
     fun keep(machineId: String, connection: DaemonConnection, modelId: String) {
-        if (modelId in _byMachine.value[machineId].orEmpty()) return
-        val keep = Keep(machineId, modelId)
-        keeps.update { it + keep }
-        _byMachine.update { it + (machineId to it[machineId].orEmpty() + modelId) }
+        val at = mark()
+        if (state.updateAndGet { it.kept(at, machineId, modelId) }.keeps.none { it.at == at }) return
         scope.launch {
             val acknowledged = optionalCall("update_session_defaults", debug) {
                 connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
             }
-            // A keep from before clear() belongs to a signed-out connection, and an equal keep may have replaced it since.
-            if (keeps.value.none { it === keep }) return@launch
-            if (acknowledged == null) {
-                keeps.update { all -> all.filterNot { it === keep } }
-                _byMachine.update { it + (machineId to it[machineId].orEmpty() - modelId) }
-            } else {
-                val at = mark()
-                keeps.update { all -> all.map { if (it === keep) it.copy(acknowledgedAt = at) else it } }
-            }
+            val answeredAt = mark()
+            state.update { it.answered(at, answeredAt.takeIf { acknowledged != null }) }
         }
     }
 
     fun clear() {
-        keeps.value = emptyList()
-        _byMachine.value = emptyMap()
+        state.value = State(clearedAt = mark())
     }
 }
 

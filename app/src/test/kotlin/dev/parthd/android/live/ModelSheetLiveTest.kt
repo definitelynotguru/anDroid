@@ -294,7 +294,7 @@ class ModelSheetLiveTest {
                 state = NewSessionState.Idle,
                 onStart = { _, _, _ -> error("the lane starts no session") },
                 onDismiss = {},
-                legacyOverrides = { kept[it].orEmpty() },
+                legacyOverrides = { kept[it] },
                 onKeepLegacy = sessions::keepLegacy,
             )
         }

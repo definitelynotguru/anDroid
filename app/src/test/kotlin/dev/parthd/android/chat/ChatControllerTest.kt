@@ -558,10 +558,10 @@ class ChatControllerTest {
         chat.keepLegacy(chat.models.value.single { it.id == "m3" })
         assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
         // A get_default_settings answer read before the acknowledgement was written.
-        legacy.loaded("box", emptyList())
+        legacy.loaded("box", emptyList(), legacy.mark())
         assertEquals(listOf("m3"), legacy.byMachine.value["box"])
         held.countDown()
-        legacy.loaded("box", listOf("m3"))
+        legacy.loaded("box", listOf("m3"), legacy.mark())
         assertEquals(listOf("m3"), legacy.byMachine.value["box"])
         chat.close()
     }
@@ -631,7 +631,7 @@ class ChatControllerTest {
         legacy.keep("box", connect(daemon), "m3")
         assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
         // Another device kept it first, and a defaults answer says so.
-        legacy.loaded("box", listOf("m3"))
+        legacy.loaded("box", listOf("m3"), legacy.mark())
         held.countDown()
         delay(300)
         assertEquals(listOf("m3"), legacy.byMachine.value["box"])

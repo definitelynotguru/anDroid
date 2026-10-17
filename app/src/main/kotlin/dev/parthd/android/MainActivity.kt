@@ -290,7 +290,7 @@ class MainActivity : ComponentActivity() {
                                 onStart = app.chats::create,
                                 onDismiss = { newSession = false },
                                 onCheckFolders = checkFolders,
-                                legacyOverrides = { machineId -> legacyOverrides[machineId].orEmpty() },
+                                legacyOverrides = { machineId -> legacyOverrides[machineId] },
                                 onKeepLegacy = app.chats::keepLegacy,
                             )
                         }
