@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -47,6 +48,7 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.StatusBanner
+import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.SectionLabel
@@ -56,6 +58,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.ModelInfo
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.ZoneId
@@ -76,8 +79,10 @@ fun MissionScreen(
     waitOf: (workerSessionId: String) -> WorkerWait?,
     onBack: () -> Unit,
     onOpenWorker: (WorkerRow) -> Unit,
+    controls: MissionControls,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
+    val models by controller.models.collectAsStateWithLifecycle()
     val status by controller.status.collectAsStateWithLifecycle()
     val missingFolder by controller.missingFolder.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(MissionTab.Chat) }
@@ -106,6 +111,8 @@ fun MissionScreen(
         onOpenWorker = onOpenWorker,
         chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true) },
         missingFolder = missingFolder,
+        controls = controls,
+        models = models,
     )
 }
 
@@ -128,6 +135,10 @@ fun MissionContent(
     onOpenWorker: (WorkerRow) -> Unit,
     chat: @Composable () -> Unit,
     missingFolder: String? = null,
+    /** Stop worker and Mission settings; without it neither shows. */
+    controls: MissionControls? = null,
+    /** For the settings sheet's model fields. */
+    models: List<ModelInfo> = emptyList(),
 ) {
     val colors = FactoryTheme.colors
     val missionState = mission?.state?.takeIf { it != MissionState.Unknown } ?: listed?.state ?: MissionState.Unknown
@@ -148,59 +159,117 @@ fun MissionContent(
         if (failedAt != key) resumeError = null
     }
     val resuming = key != null && key == resumedAt
-    Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
-        MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
-            when {
-                canPause(missionState) -> FactoryButton(stringResource(R.string.mission_pause), onPause, style = ButtonStyle.Secondary, enabled = ready)
-                resuming -> FactoryButton(stringResource(R.string.mission_resuming), {}, enabled = false)
-                canResume(missionState) -> FactoryButton(
-                    stringResource(R.string.mission_resume),
-                    {
-                        resumeError = null
-                        val sentAt = key
-                        val sent = onResume { reason ->
-                            resumedAt = null
-                            failedAt = sentAt
-                            resumeError = reason
-                        }
-                        if (sent) resumedAt = key
-                    },
-                    enabled = ready,
-                )
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var confirmStop by rememberSaveable { mutableStateOf<String?>(null) }
+    val stopping = controls?.stopping?.collectAsState()?.value.orEmpty()
+    val stopFailures = controls?.stopFailures?.collectAsState()?.value.orEmpty()
+    Box(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
+            MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
+                if (controls != null) SettingsButton { settingsOpen = true }
+                when {
+                    canPause(missionState) -> FactoryButton(stringResource(R.string.mission_pause), onPause, style = ButtonStyle.Secondary, enabled = ready)
+                    resuming -> FactoryButton(stringResource(R.string.mission_resuming), {}, enabled = false)
+                    canResume(missionState) -> FactoryButton(
+                        stringResource(R.string.mission_resume),
+                        {
+                            resumeError = null
+                            val sentAt = key
+                            val sent = onResume { reason ->
+                                resumedAt = null
+                                failedAt = sentAt
+                                resumeError = reason
+                            }
+                            if (sent) resumedAt = key
+                        },
+                        enabled = ready,
+                    )
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                missingFolder?.let {
+                    BasicText(stringResource(R.string.mission_folder_gone, it), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                }
+                resumeError?.takeIf { failedAt == key }?.let {
+                    BasicText(stringResource(R.string.mission_resume_failed, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SectionLabel(stringResource(R.string.mission_label))
+                    if (resuming) ResumingChip() else StateChip(missionState)
+                    Spacer(Modifier.weight(1f))
+                    val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
+                    BasicText(stringResource(R.string.mission_active_time, activeTime(elapsed)), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FeatureProgress(completed, total, Modifier.weight(1f))
+                    Spacer(Modifier.width(8.dp))
+                    BasicText(pluralStringResource(R.plurals.mission_features_count, total, completed, total), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
+                }
+            }
+            MissionTabs(tab, waiting, onTab)
+            if (tab == MissionTab.Chat) {
+                Box(Modifier.fillMaxWidth().weight(1f)) { chat() }
+                return@Column
+            }
+            StatusBanner(status, onRetry)
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                when (tab) {
+                    MissionTab.Features -> FeaturesPane(mission?.features.orEmpty())
+                    MissionTab.Log -> LogPane(mission, orchestratorId)
+                    MissionTab.Workers -> WorkersPane(
+                        workers,
+                        waitOf,
+                        onOpenWorker,
+                        stopping = stopping,
+                        stopFailures = stopFailures,
+                        onStop = if (controls != null) { worker -> confirmStop = worker.sessionId } else null,
+                    )
+                    MissionTab.Chat -> {}
+                }
             }
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            missingFolder?.let {
-                BasicText(stringResource(R.string.mission_folder_gone, it), style = FactoryTheme.type.caption.copy(color = colors.errorText))
-            }
-            resumeError?.takeIf { failedAt == key }?.let {
-                BasicText(stringResource(R.string.mission_resume_failed, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel(stringResource(R.string.mission_label))
-                if (resuming) ResumingChip() else StateChip(missionState)
-                Spacer(Modifier.weight(1f))
-                val elapsed = mission?.let { elapsedMs(listed?.elapsedMs, it, nowMs, listed?.fetchedAtMs) } ?: listed?.elapsedMs
-                BasicText(stringResource(R.string.mission_active_time, activeTime(elapsed)), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                FeatureProgress(completed, total, Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                BasicText(pluralStringResource(R.plurals.mission_features_count, total, completed, total), style = FactoryTheme.type.mono.copy(color = colors.textSecondary))
-            }
+        if (controls != null) {
+            LaunchedEffect(settingsOpen, controls) { if (settingsOpen) controls.followSettings() }
+            val settings by controls.settings.collectAsState()
+            MissionSettingsSheet(settingsOpen, settings, models, onChange = { controls.change(it) }, onDismiss = { settingsOpen = false })
+            StopWorkerSheet(
+                visible = confirmStop != null,
+                onConfirm = {
+                    confirmStop?.let(controls::stopWorker)
+                    confirmStop = null
+                },
+                onDismiss = { confirmStop = null },
+            )
         }
-        MissionTabs(tab, waiting, onTab)
-        if (tab == MissionTab.Chat) {
-            Box(Modifier.fillMaxWidth().weight(1f)) { chat() }
-            return@Column
-        }
-        StatusBanner(status, onRetry)
-        Box(Modifier.fillMaxWidth().weight(1f)) {
-            when (tab) {
-                MissionTab.Features -> FeaturesPane(mission?.features.orEmpty())
-                MissionTab.Log -> LogPane(mission, orchestratorId)
-                MissionTab.Workers -> WorkersPane(workers, waitOf, onOpenWorker)
-                MissionTab.Chat -> {}
+    }
+}
+
+@Composable
+private fun SettingsButton(onClick: () -> Unit) {
+    val description = stringResource(R.string.mission_settings)
+    Box(
+        Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = description, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            painter = painterResource(R.drawable.ic_wrench),
+            contentDescription = description,
+            modifier = Modifier.size(18.dp),
+            colorFilter = ColorFilter.tint(FactoryTheme.colors.textSecondary),
+        )
+    }
+}
+
+@Composable
+private fun StopWorkerSheet(visible: Boolean, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+    val colors = FactoryTheme.colors
+    BottomSheet(visible, onDismiss) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BasicText(stringResource(R.string.mission_stop_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+            BasicText(stringResource(R.string.mission_stop_body), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                FactoryButton(stringResource(R.string.cancel), onDismiss, style = ButtonStyle.Secondary)
+                FactoryButton(stringResource(R.string.mission_stop_worker), onConfirm)
             }
         }
     }
@@ -334,7 +403,14 @@ private fun LogPane(mission: MissionSnapshot?, orchestratorId: String) {
 }
 
 @Composable
-private fun WorkersPane(workers: List<WorkerRow>, waitOf: (String) -> WorkerWait?, onOpen: (WorkerRow) -> Unit) {
+private fun WorkersPane(
+    workers: List<WorkerRow>,
+    waitOf: (String) -> WorkerWait?,
+    onOpen: (WorkerRow) -> Unit,
+    stopping: Set<String>,
+    stopFailures: Map<String, String>,
+    onStop: ((WorkerRow) -> Unit)?,
+) {
     if (workers.isEmpty()) return EmptyPane(stringResource(R.string.mission_no_workers))
     val colors = FactoryTheme.colors
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -358,10 +434,20 @@ private fun WorkersPane(workers: List<WorkerRow>, waitOf: (String) -> WorkerWait
                             BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.errorText), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
+                    if (canStop(worker)) {
+                        stopFailures[worker.sessionId]?.let {
+                            BasicText(stringResource(R.string.mission_stop_failed, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 val wait = waitOf(worker.sessionId)
+                val stoppingNow = canStop(worker) && worker.sessionId in stopping
                 when {
+                    stoppingNow -> Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spinner()
+                        BasicText(stringResource(R.string.mission_worker_stopping), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+                    }
                     wait != null -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         StatusDot(colors.accentFill)
                         BasicText(
@@ -378,6 +464,10 @@ private fun WorkersPane(workers: List<WorkerRow>, waitOf: (String) -> WorkerWait
                         style = FactoryTheme.type.caption.copy(color = colors.errorText),
                     )
                     else -> BasicText(stringResource(R.string.mission_worker_done), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+                }
+                if (onStop != null && canStop(worker) && !stoppingNow) {
+                    Spacer(Modifier.width(8.dp))
+                    FactoryButton(stringResource(R.string.mission_stop_worker), { onStop(worker) }, style = ButtonStyle.Secondary)
                 }
             }
         }

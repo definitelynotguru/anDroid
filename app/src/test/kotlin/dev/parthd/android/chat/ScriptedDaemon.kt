@@ -31,7 +31,7 @@ internal const val SESSION = "s1"
  * Answers load_session with [transcript] plus [loadExtra] result fields, get_git_diff with [gitDiff], get_default_settings with
  * [defaultSettings], list_skills with [skills], [failing] methods and the first [failLoads] loads with an error, any method in
  * [errors] with that error object, any method in [answers] with its result, everything else with `{}`, and lets the test push frames.
- * [answerFor] goes first, for answers that depend on the params.
+ * [answerFor] goes first, for answers that depend on the params. [mission] keeps a mission's settings as [MissionMemory] describes.
  */
 internal class ScriptedDaemon(
     private val transcript: String,
@@ -45,6 +45,7 @@ internal class ScriptedDaemon(
     @Volatile var answers: Map<String, String> = emptyMap(),
     @Volatile var errors: Map<String, String> = emptyMap(),
     @Volatile var answerFor: (method: String, params: JsonObject) -> String? = { _, _ -> null },
+    private val mission: MissionMemory? = null,
 ) : WebSocketListener() {
     val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
     val responses = LinkedBlockingQueue<JsonObject>()
@@ -80,8 +81,15 @@ internal class ScriptedDaemon(
             webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","error":$it}""")
             return
         }
+        if (mission != null && method == "daemon.update_session_settings") {
+            params["missionSettings"]?.jsonObject?.let { notify(missionEcho(mission.change(it))) }
+        }
+        if (mission != null && method == "daemon.load_session") notify(missionEcho(mission.values))
         val result = answerFor(method, params) ?: answers[method] ?: when (method) {
-            "daemon.load_session" -> """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}$loadExtra}"""
+            "daemon.load_session" -> {
+                val missionSettings = mission?.takeIf { it.accepted }?.let { ""","missionSettings":${it.values}""" }.orEmpty()
+                """{"session":{"messages":$transcript,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"$missionSettings}$loadExtra}"""
+            }
             "daemon.initialize_session" -> {
                 val params = frame.getValue("params").jsonObject
                 val sessionId = params.getValue("sessionId").jsonPrimitive.content
@@ -99,7 +107,10 @@ internal class ScriptedDaemon(
             else -> "{}"
         }
         webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":$result}""")
+        if (method == "daemon.load_session") mission?.drop()
     }
+
+    private fun missionEcho(values: JsonObject) = """{"type":"settings_updated","settings":{"missionSettings":$values}}"""
 
     fun notify(notification: String) {
         checkNotNull(socket).send(
@@ -114,6 +125,33 @@ internal class ScriptedDaemon(
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
         webSocket.close(code, null)
     }
+}
+
+/**
+ * A mission's settings as the daemon keeps them, shared by the daemons a test reconnects through.
+ * Until [accepted] they live only in memory, and each load_session echoes them, answers without
+ * them, then drops them to [defaults] without an echo, as droid 0.244.0 does.
+ */
+internal class MissionMemory(private val defaults: String, @Volatile var accepted: Boolean = false) {
+    @Volatile
+    var values: JsonObject = json(defaults)
+        private set
+
+    fun change(patch: JsonObject): JsonObject = synchronized(this) { JsonObject(values + patch).also { values = it } }
+
+    fun change(patch: String) = change(json(patch))
+
+    /** How many load_session answers have gone out. */
+    @Volatile
+    var loads = 0
+        private set
+
+    fun drop() = synchronized(this) {
+        if (!accepted) values = json(defaults)
+        loads++
+    }
+
+    private fun json(text: String) = FrameCodec.json.parseToJsonElement(text).jsonObject
 }
 
 internal val syntheticCredentials = CredentialSource { Credential.ApiKey("synthetic-key") }

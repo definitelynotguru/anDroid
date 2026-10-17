@@ -1,0 +1,196 @@
+package dev.parthd.android.missions
+
+import dev.parthd.android.chat.describe
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.DebugLog
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.KillWorkerSessionParams
+import dev.parthd.protocol.MissionSettings
+import dev.parthd.protocol.NoParams
+import dev.parthd.protocol.SessionEvent
+import dev.parthd.protocol.UpdateSessionSettingsParams
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.io.IOException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+data class MissionSettingsState(
+    /** The session's values plus every change not answered yet, in tap order. Null until known. */
+    val settings: MissionSettings? = null,
+    /** The daemon's reason for the last refused change, cleared by the next change. */
+    val refused: String? = null,
+    /**
+     * False while [settings] are the user's defaults. A change waits for the session's own values,
+     * since a model pick keeps or replaces the level it is shown.
+     */
+    val fromSession: Boolean = false,
+)
+
+/**
+ * Stop worker and Mission settings for one orchestrator. load_session carries mission settings only
+ * once the proposal is accepted, so [followSettings] reads them from the `settings_updated` echo of
+ * an empty `missionSettings` update, showing the user's defaults until the echo lands.
+ */
+class MissionControls(
+    private val machineId: String,
+    private val orchestratorId: String,
+    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val scope: CoroutineScope,
+    private val debug: DebugLog = DebugLog.None,
+    private val stopSettle: Duration = STOP_SETTLE,
+) {
+    private val _settings = MutableStateFlow(MissionSettingsState())
+    val settings: StateFlow<MissionSettingsState> = _settings.asStateFlow()
+
+    private val _stopping = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * Workers with a stop in flight, or accepted within the last [stopSettle]. The failed entry
+     * normally lands well inside it; a worker still running after it can be stopped again.
+     */
+    val stopping: StateFlow<Set<String>> = _stopping.asStateFlow()
+
+    private val _stopFailures = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Why the last stop of each worker failed. */
+    val stopFailures: StateFlow<Map<String, String>> = _stopFailures.asStateFlow()
+
+    private val lock = Any()
+    private var confirmed: MissionSettings? = null
+    private var fromSession = false
+    private val pending = ArrayDeque<MissionSettings>()
+    private val sender = Mutex()
+
+    /** True while a settings change has not been answered yet or a stop is in [stopping]. */
+    val busy: Boolean get() = synchronized(lock) { pending.isNotEmpty() } || _stopping.value.isNotEmpty()
+
+    private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
+
+    fun stopWorker(workerSessionId: String) {
+        val first = _stopping.getAndUpdateSet(workerSessionId)
+        if (!first) return
+        _stopFailures.update { it - workerSessionId }
+        scope.launch {
+            try {
+                connection().call(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))
+                delay(stopSettle)
+                _stopping.update { it - workerSessionId }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "kill_worker_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                _stopping.update { it - workerSessionId }
+                _stopFailures.update { it + (workerSessionId to describe(e)) }
+            }
+        }
+    }
+
+    /** Follows the session's mission settings on each connection until cancelled, as while the sheet shows. */
+    suspend fun followSettings() {
+        connections.map { it[machineId] }.distinctUntilChanged().collectLatest { connection ->
+            if (connection == null) return@collectLatest
+            coroutineScope {
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    connection.events.collect { event ->
+                        if (event is SessionEvent.SettingsUpdated && event.sessionId == orchestratorId) {
+                            event.settings.missionSettings?.let { confirm(it, session = true) }
+                        }
+                    }
+                }
+                launch {
+                    optional("get_default_settings") { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
+                        ?.missionSettings?.let { confirm(it, session = false) }
+                }
+                // Refused while load_session has not opened the session yet, so a failed read is retried.
+                while (
+                    optional("mission settings read") {
+                        connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
+                    } == null
+                ) {
+                    delay(READ_RETRY)
+                }
+            }
+        }
+    }
+
+    /** Shown at once and sent in tap order; a refusal drops only its own change. False until the session's values are known. */
+    fun change(patch: MissionSettings): Boolean {
+        synchronized(lock) {
+            if (confirmed == null || !fromSession) return false
+            pending.addLast(patch)
+            show(refused = null)
+        }
+        // Undispatched, so each change queues on the mutex in tap order before this returns.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            sender.withLock {
+                val refusal = try {
+                    connection().call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
+                    null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "mission settings change failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                    describe(e)
+                }
+                synchronized(lock) {
+                    pending.removeFirst()
+                    if (refusal == null) confirmed = confirmed?.overlaid(patch)
+                    show(refused = refusal ?: _settings.value.refused)
+                }
+            }
+        }
+        return true
+    }
+
+    /** The defaults stand in only until the session's own values arrive. */
+    private fun confirm(values: MissionSettings, session: Boolean) = synchronized(lock) {
+        if (!session && fromSession) return@synchronized
+        fromSession = fromSession || session
+        confirmed = values
+        show(refused = _settings.value.refused)
+    }
+
+    /** Call with [lock] held. */
+    private fun show(refused: String?) {
+        val shown = confirmed?.let { pending.fold(it) { settings, patch -> settings.overlaid(patch) } }
+        _settings.value = MissionSettingsState(shown, refused, fromSession)
+    }
+
+    private suspend fun <T> optional(what: String, block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+        null
+    }
+}
+
+private val READ_RETRY = 2.seconds
+private val STOP_SETTLE = 10.seconds
+
+/** Adds [item], true when it was not there yet. */
+private fun MutableStateFlow<Set<String>>.getAndUpdateSet(item: String): Boolean {
+    while (true) {
+        val current = value
+        if (item in current) return false
+        if (compareAndSet(current, current + item)) return true
+    }
+}

@@ -18,6 +18,7 @@ import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.ListModelsParams
 import dev.parthd.protocol.LoadSessionParams
+import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.PermissionAnswer
@@ -401,11 +402,19 @@ class ChatController(
         if (folder != null) launch { checkFolder(connection, folder) }
         // load_session carries no MCP status, so the newest report before its mark still applies.
         var mcp: SessionEvent.McpStatusChanged? = null
+        var missionSettings: MissionSettings? = null
         for (event in events) {
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
             if (event is SessionEvent.McpStatusChanged) mcp = event
+            if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
         mcp?.let { status -> session.update { reduce(it, status) } }
+        // Before a mission's proposal is accepted, load_session echoes its settings, answers without
+        // them, then drops them to the user's defaults, so the echoed values go back.
+        val dropped = missionSettings.takeIf { loaded.settings.missionSettings == null }
+        if (dropped != null) {
+            launch { optional("mission settings put back") { connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = dropped)) } }
+        }
         for (event in events) {
             if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
         }
