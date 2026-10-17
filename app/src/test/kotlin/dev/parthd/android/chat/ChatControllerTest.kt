@@ -670,6 +670,33 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aDefaultsAnswerFromBeforeASignOutIsDropped() {
+        val legacy = LegacyOverrides(chatScope)
+        val before = legacy.mark()
+        legacy.clear()
+        legacy.loaded("box", listOf("m3"), before)
+        assertEquals(emptyList<String>(), legacy.byMachine.value["box"])
+        legacy.loaded("box", listOf("m3"), legacy.mark())
+        assertEquals(listOf("m3"), legacy.byMachine.value["box"])
+    }
+
+    @Test
+    fun aSecondKeepTapSendsNoSecondAcknowledgement() = runBlocking {
+        val held = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.update_session_defaults") held.await(5, TimeUnit.SECONDS) }
+        val connection = connect(daemon)
+        val legacy = LegacyOverrides(acknowledging)
+
+        legacy.keep("box", connection, "m3")
+        legacy.keep("box", connection, "m3")
+        held.countDown()
+        acknowledged()
+        assertEquals(1, daemon.calls.count { it.first == "daemon.update_session_defaults" })
+        assertEquals(1, legacy.byMachine.value.keeps.size)
+    }
+
+    @Test
     fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {
         val held = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
