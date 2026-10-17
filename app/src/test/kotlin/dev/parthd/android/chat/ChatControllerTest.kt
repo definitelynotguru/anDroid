@@ -11,6 +11,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -38,6 +40,11 @@ class ChatControllerTest {
 
     private suspend fun connect(daemon: ScriptedDaemon): DaemonConnection = daemons.connect(daemon)
 
+    // A LegacyOverrides on this scope launches each acknowledgement as a child of acknowledgements.
+    private val acknowledgements = SupervisorJob(chatScope.coroutineContext.job)
+    private val acknowledging = CoroutineScope(chatScope.coroutineContext + acknowledgements)
+
+    private suspend fun acknowledged() = acknowledgements.children.toList().joinAll()
     @Test
     fun loadsStreamsSendsAndReloadsOnANewConnection() = runBlocking {
         val first = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""")
@@ -542,12 +549,12 @@ class ChatControllerTest {
     @Test
     fun aLoadThatLandsDuringAKeepDoesNotDropIt() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val held = java.util.concurrent.CountDownLatch(1)
-        val asked = java.util.concurrent.CountDownLatch(1)
+        val held = CountDownLatch(1)
+        val asked = CountDownLatch(1)
         daemon.beforeAnswer = { method ->
             if (method == "daemon.update_session_defaults") {
                 asked.countDown()
-                held.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                held.await(5, TimeUnit.SECONDS)
             }
         }
         val legacy = LegacyOverrides(chatScope)
@@ -556,7 +563,7 @@ class ChatControllerTest {
         chat.legacyOverrides.await { it.isEmpty() }
 
         chat.keepLegacy(chat.models.value.single { it.id == "m3" })
-        assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
         // A get_default_settings answer read before the acknowledgement was written.
         legacy.loaded("box", emptyList(), legacy.mark())
         assertEquals(listOf("m3"), legacy.byMachine.value["box"])
@@ -568,23 +575,22 @@ class ChatControllerTest {
 
     @Test
     fun aLoadAnsweredAfterAKeepIsAcknowledgedDoesNotDropIt() = runBlocking {
-        val held = java.util.concurrent.CountDownLatch(1)
-        val asked = java.util.concurrent.CountDownLatch(1)
+        val held = CountDownLatch(1)
+        val asked = CountDownLatch(1)
         val reading = ScriptedDaemon("[]")
         reading.beforeAnswer = { method ->
             if (method == "daemon.get_default_settings") {
                 asked.countDown()
-                held.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                held.await(5, TimeUnit.SECONDS)
             }
         }
         val writing = ScriptedDaemon("[]")
-        val legacy = LegacyOverrides(chatScope)
+        val legacy = LegacyOverrides(acknowledging)
 
         val load = chatScope.launch { legacy.load("box", connect(reading)) }
-        assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
         legacy.keep("box", connect(writing), "m3")
-        withTimeout(5_000) { while (writing.calls.none { it.first == "daemon.update_session_defaults" }) delay(10) }
-        delay(300)
+        acknowledged()
         held.countDown()
         load.join()
         assertEquals(listOf("m3"), legacy.byMachine.value["box"])
@@ -592,48 +598,47 @@ class ChatControllerTest {
 
     @Test
     fun aRefusalFromBeforeASignOutLeavesTheNextKeepAlone() = runBlocking {
-        val held = java.util.concurrent.CountDownLatch(1)
-        val asked = java.util.concurrent.CountDownLatch(1)
+        val held = CountDownLatch(1)
+        val asked = CountDownLatch(1)
         val old = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
         old.beforeAnswer = { method ->
             if (method == "daemon.update_session_defaults") {
                 asked.countDown()
-                held.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                held.await(5, TimeUnit.SECONDS)
             }
         }
         val next = ScriptedDaemon("[]")
-        val legacy = LegacyOverrides(chatScope)
+        val legacy = LegacyOverrides(acknowledging)
 
         legacy.keep("box", connect(old), "m3")
-        assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
         legacy.clear()
         legacy.keep("box", connect(next), "m3")
-        withTimeout(5_000) { while (next.calls.none { it.first == "daemon.update_session_defaults" }) delay(10) }
-        delay(300)
+        legacy.byMachine.await { state -> state.keeps.any { it.acknowledgedAt != null } }
         held.countDown()
-        delay(300)
+        acknowledged()
         assertEquals(listOf("m3"), legacy.byMachine.value["box"])
     }
 
     @Test
     fun aRefusedKeepLeavesAModelTheDaemonListsAsKept() = runBlocking {
-        val held = java.util.concurrent.CountDownLatch(1)
-        val asked = java.util.concurrent.CountDownLatch(1)
+        val held = CountDownLatch(1)
+        val asked = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
         daemon.beforeAnswer = { method ->
             if (method == "daemon.update_session_defaults") {
                 asked.countDown()
-                held.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                held.await(5, TimeUnit.SECONDS)
             }
         }
-        val legacy = LegacyOverrides(chatScope)
+        val legacy = LegacyOverrides(acknowledging)
 
         legacy.keep("box", connect(daemon), "m3")
-        assertTrue(asked.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
         // Another device kept it first, and a defaults answer says so.
         legacy.loaded("box", listOf("m3"), legacy.mark())
         held.countDown()
-        delay(300)
+        acknowledged()
         assertEquals(listOf("m3"), legacy.byMachine.value["box"])
     }
 
@@ -665,11 +670,20 @@ class ChatControllerTest {
     }
 
     @Test
-    fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
-        val chat = readyWithModels(daemon)
+    fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {
+        val held = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
+        daemon.beforeAnswer = { method -> if (method == "daemon.update_session_defaults") held.await(5, TimeUnit.SECONDS) }
+        val legacy = LegacyOverrides(acknowledging)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope, legacy = legacy)
+        chat.state.await { it.settings != null }
+        chat.models.await { it.isNotEmpty() }
 
         chat.keepLegacy(chat.models.value.single { it.id == "m3" })
-        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.update_session_defaults" }) delay(10) }
+        assertEquals(listOf("m3"), chat.legacyOverrides.await { it.isNotEmpty() })
+        held.countDown()
+        acknowledged()
+        assertEquals(emptyList<String>(), legacy.byMachine.value["box"])
         chat.legacyOverrides.await { it.isEmpty() }
         assertEquals("m3", daemon.settingsCalls(1).single().getValue("modelId").jsonPrimitive.content)
         chat.close()
