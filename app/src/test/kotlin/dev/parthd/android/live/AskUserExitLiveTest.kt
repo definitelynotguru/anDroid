@@ -132,7 +132,7 @@ class AskUserExitLiveTest {
     }
 
     @Test
-    fun lane03AbortCancelsAndTheTurnGoesOn() {
+    fun lane03AbortCancelsAndEndsTheTurn() {
         val live = live()
         val (id, chat) = asked(live, "anDroid live askuser abort", COLOR_PROMPT)
         live.screenshot(compose, "askuser-abort", prepare = {
@@ -140,16 +140,16 @@ class AskUserExitLiveTest {
             onNodeWithText("Cancel").performClick()
             waitForIdle()
             onNodeWithText(ABORT).performClick()
-            waitUntil(TURN_MS) { askResult(live, id) != null && !chat.state.value.working }
+            waitUntil(TURN_MS) { askResult(live, id) != null && !chat.state.value.working && workerDone(live, id) }
         }) { screen(chat) }
-        val state = settle(live, id)
+        Thread.sleep(QUIET_MS)
         val result = askResult(live, id)
         val after = messages(live, id).takeLastWhile { !it.toString().contains("tool_result") }
-        println("LIVE lane 3 storedResult=$result state=$state messagesAfterResult=${after.map { it["role"]?.jsonPrimitive?.contentOrNull }}")
+        println("LIVE lane 3 storedResult=$result messagesAfterResult=${after.map { it["role"]?.jsonPrimitive?.contentOrNull }}")
         assertNotNull(result)
-        assertTrue("the stored result does not read as cancelled: $result", result!!.contains("cancel", ignoreCase = true))
+        assertTrue("the stored result does not read as cancelled: $result", result!!.contains("cancelled by user"))
         assertEquals(0, chat.state.value.pendingQuestions.size)
-        assertTrue("the turn did not go on after the cancel", after.any { it["role"]?.jsonPrimitive?.contentOrNull == "assistant" })
+        assertTrue("the droid went on after the abort", after.none { it["role"]?.jsonPrimitive?.contentOrNull == "assistant" })
     }
 
     @Test
@@ -457,6 +457,7 @@ class AskUserExitLiveTest {
     private fun toolResult(live: LiveDaemon, id: String, toolUseId: String): String? = blocks(live, id)
         .firstOrNull { it.text("type") == "tool_result" && it.text("toolUseId") == toolUseId }
         ?.let { block -> block.text("content") ?: block["content"]?.toString() }
+        ?.takeUnless { it == PENDING_RESULT }
 
     /** The stored result of the session's AskUser call, or null while it waits. */
     private fun askResult(live: LiveDaemon, id: String): String? = toolUses(live, id, "AskUser").firstOrNull()?.let { toolResult(live, id, it) }
@@ -541,6 +542,7 @@ class AskUserExitLiveTest {
         ).joinToString(" ")
         const val NO_PREFERENCE = "No preference. Use your best judgment and proceed."
         const val IDLE = "idle"
+        const val PENDING_RESULT = "__TOOL_RESULT_PENDING__"
         const val RAW_ATTEMPTS = 3
         const val QUIET_MS = 3_000L
         const val LOAD_MS = 30_000L
