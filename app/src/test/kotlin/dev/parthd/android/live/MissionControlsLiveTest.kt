@@ -42,6 +42,7 @@ import dev.parthd.android.missions.ROLE_ORCHESTRATOR
 import dev.parthd.android.missions.WorkerRow
 import dev.parthd.android.missions.WorkerStatus
 import dev.parthd.android.missions.canStop
+import dev.parthd.android.missions.overlaid
 import dev.parthd.android.missions.workerRows
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AddUserMessageParams
@@ -106,10 +107,8 @@ import kotlin.time.Duration.Companion.seconds
  * finishes (lane 3), worker 2 sleeps so lanes 10, 2, 8 and 1 can act on it. Each lane prints its
  * own verdict. The other lanes each use a fresh orchestrator that never plans.
  *
- * load_session carries no mission settings, and on droid 0.244.0 each load_session resets them to
- * the user's defaults, and only a client that loaded the session gets its echoes. So lanes set
- * values after the screen's own load, read them back through an empty update on the loaded
- * connection, and print what load_session returned last.
+ * Only a client that loaded the session gets its echoes, so lanes read the session's values back
+ * through an empty update on a loaded connection, and print what load_session returned last.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -157,7 +156,6 @@ class MissionControlsLiveTest {
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, GOAL)) }
 
-        // Accepting the proposal resets the mission settings to the user's defaults, so the pick comes after it.
         compose.waitUntil(PLAN_MS) { chat.state.value.mission?.progressLog.orEmpty().any { it is MissionProgressEntry.MissionAccepted } }
         compose.waitUntil(LOAD_MS) { chat.models.value.any { it.id == LIVE_MODEL } }
         lane(5) {
@@ -256,7 +254,6 @@ class MissionControlsLiveTest {
             assertEquals(1, count("Stop worker"))
         }
         controlsConnections.value = mapOf(LIVE_MACHINE to connect(live, scope).also { load(it, id) })
-        setMission(live, id, PINNED)
 
         lane(1) {
             println("LIVE lane 1 trunk not run: trunk has no MissionControls and its MissionScreen takes no controls, so this class does not compile there")
@@ -389,6 +386,63 @@ class MissionControlsLiveTest {
         println("LIVE perf settings changes ms=$times median=${times.sorted()[times.size / 2]} max=${times.max()}")
     }
 
+    @Test
+    fun aReconnectBeforeAcceptanceKeepsThePhonesAndDesktopsSettings() {
+        val live = live()
+        val scope = scope()
+        // live.connection made the session, so it gets its echoes and stands in for desktop.
+        val id = orchestrator(live, "anDroid live mission reconnect")
+        val echoes = Echoes(scope, live.connection, id)
+        val phone = MutableStateFlow(mapOf(LIVE_MACHINE to connect(live, scope)))
+        cleanups += { phone.value.values.forEach { it.close() } }
+        val chat = ChatController(LIVE_MACHINE, id, phone, live.credentials, live.broker, scope)
+        val controls = MissionControls(LIVE_MACHINE, id, phone, scope)
+        show { MissionScreen(chat, null, "Live mission reconnect", { null }, {}, {}, controls) }
+        compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready && chat.models.value.any { it.id == LIVE_MODEL } }
+        openSettings(controls)
+        compose.waitUntil(CHANGE_MS) { controls.settings.value.fromSession }
+        val models = chat.models.value
+        val before = controls.settings.value.settings!!
+        println("LIVE lane 11 before $before")
+        assertTrue("the user's default worker is already $LIVE_MODEL, so the pick shows nothing", before.workerModel != LIVE_MODEL)
+        val picked = System.nanoTime()
+        compose.onAllNodesWithText(modelLabel(before.workerModel!!, models), useUnmergedTree = true).onFirst().performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText(modelLabel(LIVE_MODEL, models), useUnmergedTree = true).onLast().performScrollTo().performClick()
+        compose.waitUntil(CHANGE_MS) { echoes.after(picked) { it.workerModel == LIVE_MODEL } != null }
+        back()
+
+        reconnect(live, scope, phone, chat, echoes)
+        val afterPhone = sessionValues(live, id, echoes)
+        println("LIVE lane 11 phone pick after a reconnect session=$afterPhone")
+        assertEquals(LIVE_MODEL, afterPhone.workerModel)
+
+        phone.value.values.forEach { it.close() }
+        phone.value = emptyMap()
+        val desktops = MissionSettings(skipScrutiny = afterPhone.skipScrutiny != true, skipUserTesting = afterPhone.skipUserTesting != true)
+        setMission(live, id, desktops)
+        reconnect(live, scope, phone, chat, echoes)
+        val afterDesktop = sessionValues(live, id, echoes)
+        println("LIVE lane 11 desktop change after the phone opened the mission session=$afterDesktop")
+        assertEquals(afterPhone.overlaid(desktops), afterDesktop)
+        openSettings(controls)
+        compose.waitUntil(CHANGE_MS) { controls.settings.value.settings == afterDesktop }
+        compose.onNodeWithText("Skip user testing", useUnmergedTree = true).performScrollTo()
+        capture(live, "mission-reconnect", 11)
+        println("LIVE lane 11 loadSession=${loadSessionMissionSettings(live, id)}")
+    }
+
+    /** Gives the phone a new connection and waits until its load_session has answered and any put back has landed. */
+    private fun reconnect(live: LiveDaemon, scope: CoroutineScope, phone: MutableStateFlow<Map<String, DaemonConnection>>, chat: ChatController, echoes: Echoes) {
+        val old = phone.value.values.toList()
+        val asked = System.nanoTime()
+        phone.value = mapOf(LIVE_MACHINE to connect(live, scope))
+        old.forEach { it.close() }
+        // Each load_session first echoes the session's values to every client that loaded it.
+        compose.waitUntil(LOAD_MS) { echoes.after(asked) { true } != null && chat.status.value == ChatStatus.Ready }
+        Thread.sleep(1_000)
+    }
+
     /** One composition per lane, so a lane can capture several moments; [dark] switches the theme in place. */
     private fun show(content: @Composable () -> Unit) {
         // The library's init provider does not run under Robolectric.
@@ -434,10 +488,7 @@ class MissionControlsLiveTest {
         compose.waitForIdle()
     }
 
-    /**
-     * A fresh orchestrator on the Chat tab with the sheet open on the session's own values. [preset]
-     * goes out after the screen's load_session, which would reset it.
-     */
+    /** A fresh orchestrator on the Chat tab with the sheet open on the session's own values, after [preset] went out. */
     private fun settingsScreen(live: LiveDaemon, scope: CoroutineScope, id: String, preset: MissionSettings? = null): Pair<ChatController, MissionControls> {
         val echoes = Echoes(scope, live.connection, id)
         val chat = live.chat(id)
@@ -557,10 +608,8 @@ class MissionControlsLiveTest {
         return (System.nanoTime() - started) / 1_000_000
     }
 
-    /** The load resets the mission settings to the user's defaults, so the lane's models go back after it. */
     private fun rawMission(live: LiveDaemon, id: String): JsonObject =
         raw(live, "daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) }).getValue("mission").jsonObject
-            .also { setMission(live, id, PINNED) }
 
     private fun rawWorkerIds(live: LiveDaemon, id: String): Set<String> {
         val mission = rawMission(live, id)
@@ -655,14 +704,6 @@ class MissionControlsLiveTest {
     private val apiKey: String get() = System.getenv("FACTORY_API_KEY")
 
     private companion object {
-        val PINNED = MissionSettings(
-            workerModel = LIVE_MODEL,
-            workerReasoningEffort = "off",
-            validationWorkerModel = LIVE_MODEL,
-            validationWorkerReasoningEffort = "off",
-            skipScrutiny = true,
-            skipUserTesting = true,
-        )
         val SHEET_LABELS = listOf("Mission settings", "Worker model", "Worker reasoning level", "Validator model", "Validator reasoning level", "Skip scrutiny", "Skip user testing")
         const val STOP_BODY = "It shows as failed and the mission pauses. Resume the mission to let the orchestrator decide what to do next."
         const val NO_PREFERENCE = "No preference. Use your best judgment and proceed."
