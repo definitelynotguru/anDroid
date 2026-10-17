@@ -505,8 +505,10 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
             val acknowledged = optionalCall("update_session_defaults", debug) {
                 connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
             }
+            // A keep from before clear() belongs to a signed-out connection, and an equal keep may have replaced it since.
+            if (keeps.value.none { it === keep }) return@launch
             if (acknowledged == null) {
-                keeps.update { it - keep }
+                keeps.update { all -> all.filterNot { it === keep } }
                 _byMachine.update { it + (machineId to it[machineId].orEmpty() - modelId) }
             } else {
                 val at = mark()
