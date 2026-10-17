@@ -64,7 +64,6 @@ data class DefaultSettings(
     val availableAutonomyLevels: List<String> = emptyList(),
     val specModeModelId: String? = null,
     val specModeReasoningEffort: String? = null,
-    /** Legacy models the user chose to keep, so picking one asks no more. */
     val legacyModelOverrides: List<String> = emptyList(),
 )
 

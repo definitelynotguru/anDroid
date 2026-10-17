@@ -116,7 +116,6 @@ class ChatController(
     /** From `daemon.list_skills`; null until it answers. */
     val skills: StateFlow<List<SkillInfo>?> = _skills.asStateFlow()
 
-    /** The legacy models kept on this machine, which the model sheet picks without asking. */
     val legacyOverrides: StateFlow<List<String>> =
         legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -262,7 +261,6 @@ class ChatController(
         updateSettings(UpdateSessionSettingsParams(sessionId, modelId = model.id, reasoningEffort = modelChange(settings, model)))
     }
 
-    /** Desktop's Keep using legacy: picks [model] and keeps it on the machine, so it is not asked about again. */
     fun keepLegacy(model: ModelInfo) {
         connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
         setModel(model)
@@ -467,14 +465,12 @@ sealed interface NewSessionState {
 }
 
 /**
- * Each machine's `legacyModelOverrides` from `daemon.get_default_settings`: the legacy models the
+ * Each machine's `legacyModelOverrides` from `daemon.get_default_settings`, the legacy models the
  * user chose to keep. The daemon holds one list per machine, so its chats and New session share it.
  */
 class LegacyOverrides(private val scope: CoroutineScope, private val debug: DebugLog = DebugLog.None) {
-    /** `legacyModelOverrides` as answered to a request sent at [since]. */
     data class Read(val ids: List<String>, val since: Long)
 
-    /** A Keep using legacy made at [at], and when the daemon acknowledged it, if it has yet. */
     data class Keep(val at: Long, val machineId: String, val modelId: String, val acknowledgedAt: Long? = null)
 
     /**
@@ -488,7 +484,6 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
             (read?.ids.orEmpty() + unseen.map { it.modelId }).distinct()
         }
 
-        /** The machine's last read plus the keeps that read may not list. */
         operator fun get(machineId: String): List<String> = byMachine[machineId].orEmpty()
 
         fun read(machineId: String, ids: List<String>, since: Long): State =
@@ -519,7 +514,6 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
         loaded(machineId, settings.legacyModelOverrides, since)
     }
 
-    /** Kept at once; a refusal drops it again, so the next pick only asks again. */
     fun keep(machineId: String, connection: DaemonConnection, modelId: String) {
         val at = mark()
         if (state.updateAndGet { it.kept(at, machineId, modelId) }.keeps.none { it.at == at }) return
@@ -575,7 +569,6 @@ class ChatSessions(
         }
     }
 
-    /** Desktop's Keep using legacy from New session. */
     fun keepLegacy(machineId: String, model: ModelInfo) {
         connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
     }

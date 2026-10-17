@@ -650,7 +650,6 @@ private fun LegacyToggle(open: Boolean, count: Int, onToggle: () -> Unit) = Basi
     style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textSecondary),
 )
 
-/** Desktop's legacy dialog, shown in the sheet. Its buttons wrap when a phone is too narrow for both. */
 @Composable
 private fun LegacyConfirmation(name: String, replacement: String, onKeep: () -> Unit, onSwitch: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -700,7 +699,7 @@ private fun ModelRow(model: ModelInfo, selected: Boolean, modifier: Modifier, on
             if (model.isNew) NewBadge()
         }
         val trailing = if (isRouter(model)) stringResource(R.string.effort_dynamic) else multiplierText(model)
-        // Secondary, not tertiary: tertiary measures under 3:1 on the light sheet.
+        // Tertiary measures under 3:1 on the light sheet.
         trailing?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 1) }
         Box(Modifier.width(16.dp)) {
             if (selected) Check()
@@ -708,7 +707,6 @@ private fun ModelRow(model: ModelInfo, selected: Boolean, modifier: Modifier, on
     }
 }
 
-/** Desktop's badge: accent text on a 12% accent fill inside a 30% accent border. */
 @Composable
 private fun NewBadge() {
     val accent = FactoryTheme.colors.accentFill

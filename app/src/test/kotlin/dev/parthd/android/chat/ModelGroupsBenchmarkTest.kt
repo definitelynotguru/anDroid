@@ -10,8 +10,7 @@ import java.io.File
 /**
  * `groupModels` over a recorded `daemon.list_models` answer, the file `MODELS_BENCH` names. Skipped
  * unless it is set, so the gate does not pay for it. One call takes microseconds, so each timed run
- * is [BATCH] calls and prints the time per call. Prints the median of 20 runs after 5 warmups;
- * `MODELS_BENCH_WARMUPS` and `MODELS_BENCH_RUNS` override those counts for a steady-state run.
+ * is [BATCH] calls. `MODELS_BENCH_WARMUPS` and `MODELS_BENCH_RUNS` set the counts for a steady-state run.
  */
 class ModelGroupsBenchmarkTest {
     @Test

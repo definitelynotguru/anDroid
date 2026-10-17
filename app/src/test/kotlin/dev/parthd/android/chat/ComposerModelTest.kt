@@ -88,7 +88,6 @@ class ComposerModelTest {
         assertEquals("0.25x", multiplierText(priced("glm-5.3-flash", 0.25)))
         assertEquals("12x", multiplierText(priced("gpt-5.5-pro", 12.0)))
         assertNull(multiplierText(priced("my-llama", null)))
-        // A router shows Dynamic in its place.
         assertNull(multiplierText(ModelInfo("auto", "Auto", modelProvider = "factory", kind = "router", tokenMultiplier = 1.0)))
     }
 

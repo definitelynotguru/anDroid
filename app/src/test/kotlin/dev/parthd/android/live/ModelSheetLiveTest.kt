@@ -184,10 +184,10 @@ class ModelSheetLiveTest {
         show { ChatScreen(chat, "Live models", onBack = {}) }
         openSheet(chat)
         pickLegacy()
-        assertShows("This model is no longer the latest version")
-        assertShows("${short(models, LEGACY_ID)} has been superseded by a newer version. You can keep using it, or switch now to get the latest improvements.")
-        assertShows("Switch to latest (${short(models, REPLACEMENT_ID)})")
-        assertShows("Keep using legacy")
+        compose.onNode(hasText("This model is no longer the latest version")).assertExists()
+        compose.onNode(hasText("${short(models, LEGACY_ID)} has been superseded by a newer version. You can keep using it, or switch now to get the latest improvements.")).assertExists()
+        compose.onNode(hasText("Switch to latest (${short(models, REPLACEMENT_ID)})")).assertExists()
+        compose.onNode(hasText("Keep using legacy")).assertExists()
         shot(live, "models-legacy-dialog")
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
@@ -413,8 +413,6 @@ class ModelSheetLiveTest {
         compose.onNode(target).performClick()
         compose.waitForIdle()
     }
-
-    private fun assertShows(text: String) = compose.onNode(hasText(text)).assertExists()
 
     private fun short(models: List<ModelInfo>, id: String) = models.first { it.id == id }.let { it.shortDisplayName ?: it.displayName }
 

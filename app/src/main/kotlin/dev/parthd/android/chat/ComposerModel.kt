@@ -5,6 +5,7 @@ import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.UpdateSessionSettingsParams
+import java.util.EnumMap
 
 internal const val EFFORT_NONE = "none"
 private const val EFFORT_OFF = "off"
@@ -80,14 +81,13 @@ data class ModelGroups(
     val providers: List<Pair<ProviderGroup, List<ModelInfo>>>,
     val custom: List<ModelInfo>,
     val legacy: List<ModelInfo> = emptyList(),
-    /** Each legacy model's id, mapped to the model that replaces it. */
     val replacements: Map<String, ModelInfo> = emptyMap(),
 ) {
     val all: List<ModelInfo> get() = top + providers.flatMap { it.second } + custom + legacy
 }
 
 /**
- * Desktop's grouping: a legacy model that is not a top model leaves its provider group for Legacy.
+ * Desktop's grouping. A legacy model that is not a top model leaves its provider group for Legacy.
  * Models are matched by id, since comparing whole models costs more than the legacy lookups.
  */
 internal fun groupModels(models: List<ModelInfo>): ModelGroups {
@@ -103,7 +103,7 @@ internal fun groupModels(models: List<ModelInfo>): ModelGroups {
     val custom = ArrayList<ModelInfo>()
     val legacy = ArrayList<ModelInfo>()
     val replacements = HashMap<String, ModelInfo>(models.size)
-    val rest = java.util.EnumMap<ProviderGroup, MutableList<ModelInfo>>(ProviderGroup::class.java)
+    val rest = EnumMap<ProviderGroup, MutableList<ModelInfo>>(ProviderGroup::class.java)
     for (model in models) {
         when {
             model.isCustom -> custom += model
@@ -130,7 +130,6 @@ internal fun groupModels(models: List<ModelInfo>): ModelGroups {
 
 internal fun isRouter(model: ModelInfo) = model.modelProvider == "factory" && model.kind == "router"
 
-/** Desktop's right-hand text on a row, "2x" or "0.8x 50% off". None for a router, which shows Dynamic, or a model without a price. */
 internal fun multiplierText(model: ModelInfo): String? {
     if (isRouter(model)) return null
     val multiplier = model.tokenMultiplier ?: return null
