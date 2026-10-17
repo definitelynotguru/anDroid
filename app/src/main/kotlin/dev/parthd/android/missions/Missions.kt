@@ -304,13 +304,10 @@ internal fun workerStatus(mission: MissionSnapshot, workerSessionId: String): Wo
     }
 }
 
-/** Only a running worker has Stop worker; one that ended cannot be killed. */
 fun canStop(worker: WorkerRow) = worker.status == WorkerStatus.Running
 
-/** Whose model and level a Mission settings field sets. */
 enum class MissionRole { Worker, Validator }
 
-/** [patch]'s fields over these. */
 fun MissionSettings.overlaid(patch: MissionSettings) = MissionSettings(
     workerModel = patch.workerModel ?: workerModel,
     workerReasoningEffort = patch.workerReasoningEffort ?: workerReasoningEffort,
@@ -320,7 +317,6 @@ fun MissionSettings.overlaid(patch: MissionSettings) = MissionSettings(
     skipUserTesting = patch.skipUserTesting ?: skipUserTesting,
 )
 
-/** The levels [modelId] offers, empty for a model missing from the list. */
 fun effortsFor(modelId: String?, models: List<ModelInfo>): List<String> =
     models.firstOrNull { it.id == modelId }?.supportedReasoningEfforts.orEmpty()
 
