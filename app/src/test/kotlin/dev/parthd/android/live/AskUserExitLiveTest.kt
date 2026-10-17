@@ -232,6 +232,7 @@ class AskUserExitLiveTest {
             assertTrue("the worker's question does not show in its chat", count(asked!!.questions.first().question) > 0)
             assertEquals("the worker's question shows in the orchestrator's chat", 0, chat.state.value.pendingQuestions.size)
         } else {
+            assertTrue("the worker never tried AskUser, so the lane shows nothing", calls.isNotEmpty())
             assertTrue("the worker ran AskUser but no question reached the phone", calls.map { toolResult(live, workerId, it) }.all { it == null || it.contains("not available") })
         }
     }
