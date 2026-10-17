@@ -638,8 +638,34 @@ class ChatControllerTest {
     }
 
     @Test
-    fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {
-        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
+    fun aKeepBetweenALoadsReadAndItsPublishIsNotDropped() = runBlocking {
+        val held = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.update_session_defaults") held.await(5, TimeUnit.SECONDS) }
+        val connection = connect(daemon)
+        val legacy = LegacyOverrides(chatScope)
+        var kept = false
+        // loaded() reads the daemon's list while it publishes, so the keep lands mid-publish.
+        val listed = object : AbstractList<String>() {
+            override val size: Int
+                get() {
+                    if (!kept) {
+                        kept = true
+                        legacy.keep("box", connection, "m3")
+                    }
+                    return 1
+                }
+
+            override fun get(index: Int) = "m1"
+        }
+
+        legacy.loaded("box", listed, legacy.mark())
+        assertEquals(listOf("m1", "m3"), legacy.byMachine.value["box"])
+        held.countDown()
+    }
+
+    @Test
+    fun aRefusedAcknowledgementAsksAgainNextTime() = runBlocking {        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.update_session_defaults"))
         val chat = readyWithModels(daemon)
 
         chat.keepLegacy(chat.models.value.single { it.id == "m3" })
