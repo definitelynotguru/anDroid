@@ -503,6 +503,7 @@ class MissionControlsLiveTest {
         flip(during = true)
         flip(during = false)
     }
+
     /** Gives the phone a new connection and waits until its load_session has answered and any put back has landed. */
     private fun reconnect(live: LiveDaemon, scope: CoroutineScope, phone: MutableStateFlow<Map<String, DaemonConnection>>, chat: ChatController, echoes: Echoes) {
         val old = phone.value.values.toList()
