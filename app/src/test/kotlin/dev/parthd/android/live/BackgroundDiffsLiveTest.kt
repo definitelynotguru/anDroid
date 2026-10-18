@@ -130,7 +130,8 @@ class BackgroundDiffsLiveTest {
         note = "In the background: $TURNS turns, ${background.full} full diffs, ${background.stats} stats only"
         capture("changes-background", 1)
         assertEquals("full diffs while in the background", 0, background.full)
-        assertEquals("stats-only diffs while in the background", TURNS, background.stats)
+        // The daemon sometimes runs an extra agent run with no user message after a turn, and that settle refreshes too.
+        assertTrue("stats-only diffs while in the background: ${background.stats}", background.stats >= TURNS)
 
         val back = diffs.snapshot()
         val started = System.nanoTime()
