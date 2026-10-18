@@ -9,6 +9,7 @@ import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionState
 import dev.parthd.android.chat.await
+import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.chat.reduce
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.ConnectionState
@@ -622,6 +623,24 @@ class MissionDetailTest {
         assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = true), controls.settings.value.settings)
         following.cancel()
         chat.close()
+    }
+
+    @Test
+    fun anotherSessionsTurnDoesNotHoldAChange() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.echoOnRead(SESSION_VALUES)
+        val connection = daemons.connect(daemon)
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to connection)), scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.fromSession }
+        val other = missionSettingsTurn(connection, "s2").apply { lock() }
+
+        assertEquals(true, controls.change(MissionSettings(workerReasoningEffort = "low")))
+        withTimeout(5_000) { while (controls.busy) delay(10) }
+
+        assertEquals(listOf(emptySet(), setOf("workerReasoningEffort")), daemon.sentSettings().map { it.keys })
+        other.unlock()
+        following.cancel()
     }
 
     @Test
