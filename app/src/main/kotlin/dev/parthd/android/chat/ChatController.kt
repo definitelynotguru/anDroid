@@ -12,10 +12,12 @@ import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.AskUserAnswer
+import dev.parthd.protocol.CompactSessionParams
 import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ForkSessionParams
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.ListModelsParams
 import dev.parthd.protocol.LoadSessionParams
@@ -23,6 +25,7 @@ import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.RenameSessionParams
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
 import dev.parthd.protocol.SessionSettings
@@ -34,6 +37,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -122,18 +126,20 @@ class ChatController(
 
     private val _commands = MutableStateFlow<List<CustomCommand>?>(null)
 
+    /** From `daemon.list_commands`, once per session; null until it answers, empty when it fails. */
     val commands: StateFlow<List<CustomCommand>?> = _commands.asStateFlow()
 
     private val _compaction = MutableStateFlow<Compaction>(Compaction.Idle)
-
     val compaction: StateFlow<Compaction> = _compaction.asStateFlow()
 
     private val _context = MutableStateFlow<ContextUsage>(ContextUsage.Loading)
-
     val context: StateFlow<ContextUsage> = _context.asStateFlow()
+
+    private var contextLoad: Job? = null
 
     private val _forks = Channel<String>(Channel.UNLIMITED)
 
+    /** The id of each session `/fork` made, for the screen to open. */
     val forks: Flow<String> = _forks.receiveAsFlow()
 
     val legacyOverrides: StateFlow<List<String>> =
@@ -222,9 +228,70 @@ class ChatController(
 
     fun retry() = retries.update { it + 1 }
 
-    fun submit(text: String): Submitted = if (send(text)) Submitted.Sent else Submitted.NotSent
+    /**
+     * Runs a built-in typed as the draft's first word. Anything else goes out as a message, since the
+     * machine resolves custom commands and skills itself.
+     */
+    fun submit(text: String): Submitted {
+        val call = builtInCall(text) ?: return if (send(text)) Submitted.Sent else Submitted.NotSent
+        if (_status.value != ChatStatus.Ready) return Submitted.NotSent
+        when (call.action) {
+            BuiltInAction.Compress -> if (!compress(call.args)) return Submitted.NotSent
+            BuiltInAction.Context -> {
+                loadContext()
+                return Submitted.OpenContext
+            }
+            BuiltInAction.Rename -> {
+                if (call.args.isEmpty()) return Submitted.NeedsTitle
+                rename(call.args)
+            }
+            BuiltInAction.Fork -> fork()
+        }
+        return Submitted.Sent
+    }
 
-    fun loadContext() {}
+    /** False while an earlier `/compress` runs. */
+    private fun compress(instructions: String): Boolean {
+        if (_compaction.value == Compaction.Running) return false
+        _compaction.value = Compaction.Running
+        scope.launch {
+            var removed: Int? = null
+            try {
+                failInto("compress/${UUID.randomUUID()}", keep = true) {
+                    removed = connection().call(DaemonMethods.CompactSession, CompactSessionParams(sessionId, instructions.ifEmpty { null })).removedCount
+                }
+            } finally {
+                _compaction.value = removed?.let { Compaction.Done(it) } ?: Compaction.Idle
+            }
+        }
+        return true
+    }
+
+    private fun rename(title: String) {
+        scope.launch {
+            failInto("rename/${UUID.randomUUID()}", keep = true) {
+                connection().call(DaemonMethods.RenameSession, RenameSessionParams(sessionId, title))
+                session.update { it.copy(title = title) }
+            }
+        }
+    }
+
+    private fun fork() {
+        scope.launch {
+            failInto("fork/${UUID.randomUUID()}", keep = true) {
+                _forks.send(connection().call(DaemonMethods.ForkSession, ForkSessionParams(sessionId)).newSessionId)
+            }
+        }
+    }
+
+    fun loadContext() {
+        contextLoad?.cancel()
+        _context.value = ContextUsage.Loading
+        contextLoad = scope.launch {
+            val breakdown = optional("get_context_breakdown") { connection().call(DaemonMethods.GetContextBreakdown, SessionIdParams(sessionId)) }
+            _context.value = breakdown?.let { ContextUsage.Loaded(it) } ?: ContextUsage.Failed
+        }
+    }
 
     /** False, changing nothing, unless the session is [ChatStatus.Ready] and [text] is not blank. */
     fun send(text: String): Boolean = send(text) { _, _ -> _unsentTexts.trySend(text.trim()) }
@@ -447,6 +514,9 @@ class ChatController(
         })
         // Skills can change while disconnected, and no event reports them, so every connection asks again.
         launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
+        if (_commands.value == null) {
+            launch { _commands.value = optional("list_commands") { connection.call(DaemonMethods.ListCommands, SessionIdParams(sessionId)).commands }.orEmpty() }
+        }
         val folder = loaded.mission?.let { it.workingDirectory ?: loaded.cwd }
         missionFolder = folder
         if (folder != null) launch { checkFolder(connection, folder) }

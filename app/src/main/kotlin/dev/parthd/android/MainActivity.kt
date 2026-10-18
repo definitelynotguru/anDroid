@@ -168,6 +168,10 @@ class MainActivity : ComponentActivity() {
                                         missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
                                         newMission = true
                                     },
+                                    onOpenSession = { forked ->
+                                        close()
+                                        openSession = OpenSession(current.machineId, forked, "")
+                                    },
                                 )
                                 val from = missionFrom
                                 if (from != null && from.sessionId == current.sessionId) {

@@ -73,6 +73,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     embedded: Boolean = false,
     onStartMission: (() -> Unit)? = null,
+    onOpenSession: ((String) -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
@@ -80,12 +81,22 @@ fun ChatScreen(
     val models by controller.models.collectAsStateWithLifecycle()
     val skills by controller.skills.collectAsStateWithLifecycle()
     val legacyOverrides by controller.legacyOverrides.collectAsStateWithLifecycle()
+    val commands by controller.commands.collectAsStateWithLifecycle()
+    val compaction by controller.compaction.collectAsStateWithLifecycle()
+    val contextUsage by controller.context.collectAsStateWithLifecycle()
+    var contextOpen by rememberSaveable { mutableStateOf(false) }
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     var exitingQuestion by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(status) { if (status != ChatStatus.Ready) exitingQuestion = null }
     val draft = rememberTextFieldState()
     LaunchedEffect(controller) {
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
+    }
+    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
+    // A notice holds only while the draft is what it was when the notice came.
+    var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
+    LaunchedEffect(compaction) {
+        (compaction as? Compaction.Done)?.let { notice = SlashNotice.Compressed(it.removedCount) to draft.text.toString() }
     }
 
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
@@ -144,14 +155,28 @@ fun ChatScreen(
                 val pendingQuestion = state.pendingQuestions.isNotEmpty()
                 val permission = state.pendingPermissions.firstOrNull()
                 val question = state.pendingQuestions.firstOrNull()
+                if (permission == null && question == null) {
+                    SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first)
+                }
                 Composer(
                     draft = draft,
                     prompt = composerPrompt(ready, state.items.isEmpty(), state.working, pendingPermission, pendingQuestion),
-                    status = statusMode(state.workingState, pendingPermission || pendingQuestion),
+                    status = if (compaction == Compaction.Running) StatusMode.Compacting else statusMode(state.workingState, pendingPermission || pendingQuestion),
                     queued = state.queued.size,
                     working = state.working,
                     block = sendBlock(ready, draft.text.isNotBlank(), pendingPermission, pendingQuestion),
-                    onSend = { if (controller.send(draft.text.toString())) draft.clearText() },
+                    onSend = {
+                        val text = draft.text.toString()
+                        when (controller.submit(text)) {
+                            Submitted.Sent -> draft.clearText()
+                            Submitted.OpenContext -> {
+                                draft.clearText()
+                                contextOpen = true
+                            }
+                            Submitted.NeedsTitle -> notice = SlashNotice.NeedsTitle to text
+                            Submitted.NotSent -> {}
+                        }
+                    },
                     onStop = controller::stop,
                     controls = {
                         val settings = state.settings
@@ -223,6 +248,7 @@ fun ChatScreen(
                 )
             }
         }
+        BottomSheet(contextOpen, onDismiss = { contextOpen = false }) { ContextSheet(contextUsage) }
         GitActionSheet(
             visible = gitMenu && tab == ChatTab.Changes,
             state = changes,
