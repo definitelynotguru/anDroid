@@ -133,8 +133,41 @@ class ChatTabsTest {
         assertEquals(listOf("true", null, null), statsOnly(daemon))
     }
 
+    @Test
+    fun aTurnThatSettlesOnTheChatTabOnlyFetchesStats() {
+        val (daemon, chat) = openChat()
+        settleATurn(daemon, chat)
+        awaitDiffs(daemon, 2)
+        Thread.sleep(QUIET_MS)
+        assertEquals(listOf("true", "true"), statsOnly(daemon))
+    }
+
+    @Test
+    fun goingToTheBackgroundMidTurnStillSettlesStatsOnly() {
+        val (daemon, chat) = openChanges()
+        runBlocking {
+            daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+            chat.state.await { it.working }
+        }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        runBlocking {
+            daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+            chat.state.await { !it.working }
+        }
+        awaitDiffs(daemon, 3)
+        assertEquals(listOf("true", null, "true"), statsOnly(daemon))
+    }
+
     /** A loaded session on the Changes tab, after its first stats-only refresh and the full diff the tab opened. */
     private fun openChanges(capture: (@Composable () -> Unit) -> Unit = {}): Pair<ScriptedDaemon, ChatController> {
+        val opened = openChat(capture)
+        compose.onNodeWithText("Changes").performClick()
+        awaitDiffs(opened.first, 2)
+        return opened
+    }
+
+    /** A loaded session on the Chat tab, after its first stats-only refresh. */
+    private fun openChat(capture: (@Composable () -> Unit) -> Unit = {}): Pair<ScriptedDaemon, ChatController> {
         val daemon = ScriptedDaemon("[]", gitDiff = DIFF)
         val connection = runBlocking { daemons.connect(daemon) }
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
@@ -144,8 +177,6 @@ class ChatTabsTest {
         val content: @Composable () -> Unit = { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }
         capture(content)
         compose.setContent(content)
-        compose.onNodeWithText("Changes").performClick()
-        awaitDiffs(daemon, 2)
         return daemon to chat
     }
 

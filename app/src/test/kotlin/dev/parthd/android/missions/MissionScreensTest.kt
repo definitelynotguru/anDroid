@@ -161,6 +161,19 @@ class MissionScreensTest {
     }
 
     @Test
+    fun theHeaderShowsTheLoggedActiveTimeWithoutAListedRow() {
+        mission = MissionSnapshot(
+            MissionState.Paused,
+            progressLog = listOf(
+                MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z"),
+                MissionProgressEntry.MissionPaused("1970-01-01T00:35:00Z"),
+            ),
+        )
+        showMission()
+        compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+    }
+
+    @Test
     fun theLiveStateWinsOverTheListedOne() {
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
         showMission()
