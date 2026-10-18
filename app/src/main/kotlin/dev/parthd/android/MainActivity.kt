@@ -199,6 +199,7 @@ class MainActivity : ComponentActivity() {
                                 onBack = close,
                                 onOpenWorker = { openSession = OpenSession(mission.machineId, it.sessionId, it.name) },
                                 controls = remember { app.missions.controls(mission.machineId, mission.sessionId) },
+                                onOpenSession = { openSession = OpenSession(mission.machineId, it, "") },
                             )
                         }
                     } else if (missionsOpen) saved.SaveableStateProvider("missions") {

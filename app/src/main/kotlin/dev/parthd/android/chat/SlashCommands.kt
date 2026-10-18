@@ -78,7 +78,7 @@ internal fun matchCommands(commands: List<SlashCommand>, query: String): List<Sl
 data class BuiltInCall(val action: BuiltInAction, val args: String)
 
 internal fun builtInCall(text: String): BuiltInCall? {
-    val message = text.trim()
+    val message = text.trimEnd()
     if (!message.startsWith('/')) return null
     val end = message.indexOfFirst { it.isWhitespace() }.let { if (it < 0) message.length else it }
     val name = message.substring(1, end)

@@ -285,6 +285,11 @@ class ChatController(
         }
     }
 
+    /** Called once the screen has shown [done], so a recreated screen does not show it again. */
+    fun acknowledgeCompaction(done: Compaction.Done) {
+        _compaction.compareAndSet(done, Compaction.Idle)
+    }
+
     fun loadContext() {
         contextLoad?.cancel()
         _context.value = ContextUsage.Loading

@@ -101,7 +101,7 @@ class SlashCommandsTest {
     @Test
     fun aBuiltInRunsOnlyAsTheDraftsFirstWord() {
         assertEquals(BuiltInCall(BuiltInAction.Compress, "keep the API notes"), builtInCall("/compress keep the API notes"))
-        assertEquals(BuiltInCall(BuiltInAction.Compress, ""), builtInCall("  /compact  "))
+        assertEquals(BuiltInCall(BuiltInAction.Compress, ""), builtInCall("/compact  "))
         assertEquals(BuiltInCall(BuiltInAction.Context, ""), builtInCall("/context"))
         assertEquals(BuiltInCall(BuiltInAction.Rename, "My Title"), builtInCall("/rename  My Title "))
         assertEquals(BuiltInCall(BuiltInAction.Fork, ""), builtInCall("/fork"))
@@ -109,6 +109,8 @@ class SlashCommandsTest {
         assertNull(builtInCall("/forked"))
         assertNull(builtInCall("see /fork"))
         assertNull(builtInCall("fork"))
+        // The menu opens only on a slash at the very start, so a send agrees with it.
+        assertNull(builtInCall("  /fork"))
     }
 
     @Test
@@ -119,6 +121,10 @@ class SlashCommandsTest {
         assertEquals("200K", compactTokens(200_000))
         assertEquals("2M", compactTokens(2_000_000))
         assertEquals("1.2B", compactTokens(1_240_000_000))
+        assertEquals("999.9K", compactTokens(999_949))
+        assertEquals("1M", compactTokens(999_950))
+        assertEquals("999.9M", compactTokens(999_949_999))
+        assertEquals("1B", compactTokens(999_950_000))
         assertEquals("0.0%", tokenPercent(10, 0))
         assertEquals("0.0%", tokenPercent(0, 200_000))
         assertEquals("<0.1%", tokenPercent(1, 200_000))

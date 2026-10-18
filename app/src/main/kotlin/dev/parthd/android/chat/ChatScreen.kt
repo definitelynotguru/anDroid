@@ -96,7 +96,10 @@ fun ChatScreen(
     // A notice holds only while the draft is what it was when the notice came.
     var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
     LaunchedEffect(compaction) {
-        (compaction as? Compaction.Done)?.let { notice = SlashNotice.Compressed(it.removedCount) to draft.text.toString() }
+        (compaction as? Compaction.Done)?.let {
+            notice = SlashNotice.Compressed(it.removedCount) to draft.text.toString()
+            controller.acknowledgeCompaction(it)
+        }
     }
 
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }

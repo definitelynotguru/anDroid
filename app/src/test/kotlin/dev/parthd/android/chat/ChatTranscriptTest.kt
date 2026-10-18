@@ -17,9 +17,13 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
@@ -151,6 +155,30 @@ class ChatTranscriptTest {
         controller.close()
     }
 
+    @Test
+    fun theCompressedNoticeDoesNotReturnAfterRecreation() {
+        val broker = ApprovalsBroker()
+        DaemonHarness(broker).use { daemons ->
+            val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
+            val connection = runBlocking { daemons.connect(daemon) }
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+            runBlocking { controller.status.await { it == ChatStatus.Ready } }
+            val restoration = StateRestorationTester(compose)
+            restoration.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+            compose.onNode(hasSetTextAction()).performTextReplacement("/compress")
+            compose.onNodeWithContentDescription("Send").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(COMPRESSED).fetchSemanticsNodes().isNotEmpty() }
+
+            restoration.emulateSavedInstanceStateRestore()
+            compose.onNodeWithText(COMPRESSED).assertDoesNotExist()
+            controller.close()
+        }
+    }
+
     private fun editableText(): String = compose.onNode(hasSetTextAction()).fetchSemanticsNode()
         .config[SemanticsProperties.EditableText].text
+
+    private companion object {
+        const val COMPRESSED = "Compressed 10 messages."
+    }
 }

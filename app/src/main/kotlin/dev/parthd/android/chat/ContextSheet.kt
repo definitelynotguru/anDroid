@@ -36,11 +36,15 @@ sealed interface ContextUsage {
 }
 
 /** Desktop's token count: 1 decimal at K, M, and B, without a trailing .0. */
-internal fun compactTokens(tokens: Long): String = when {
-    tokens >= 1_000_000_000 -> oneDecimal(tokens / 1e9).removeSuffix(".0") + "B"
-    tokens >= 1_000_000 -> oneDecimal(tokens / 1e6).removeSuffix(".0") + "M"
-    tokens >= 1_000 -> oneDecimal(tokens / 1e3).removeSuffix(".0") + "K"
-    else -> tokens.toString()
+internal fun compactTokens(tokens: Long): String {
+    // A count that rounds up to 1000 of a unit moves to the next one, so 999,950 reads 1M and not 1000K.
+    val (scale, suffix) = when {
+        tokens >= 999_950_000 -> 1e9 to "B"
+        tokens >= 999_950 -> 1e6 to "M"
+        tokens >= 1_000 -> 1e3 to "K"
+        else -> return tokens.toString()
+    }
+    return oneDecimal(tokens / scale).removeSuffix(".0") + suffix
 }
 
 /** Desktop's share of [budget], to 1 decimal, and "<0.1%" for a sliver. */

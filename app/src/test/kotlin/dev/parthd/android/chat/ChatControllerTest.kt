@@ -16,11 +16,13 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -817,6 +819,65 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aSecondCompressWhileOneRunsIsNotSent() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
+        val answering = CountDownLatch(1)
+        daemon.beforeAnswer = { method -> if (method == "daemon.compact_session") answering.await(5, TimeUnit.SECONDS) }
+        val chat = readyChat(daemon)
+        assertEquals(Submitted.Sent, chat.submit("/compress"))
+        chat.compaction.await { it == Compaction.Running }
+        assertEquals(Submitted.NotSent, chat.submit("/compact"))
+        answering.countDown()
+        assertEquals(Compaction.Done(10), chat.compaction.await { it is Compaction.Done })
+        assertEquals(1, daemon.calls.count { it.first == "daemon.compact_session" })
+        chat.close()
+    }
+
+    @Test
+    fun aBlankSubmitSendsNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        assertEquals(Submitted.NotSent, chat.submit(""))
+        assertEquals(Submitted.NotSent, chat.submit("  \n "))
+        assertTrue(daemon.calls.none { it.first == "daemon.add_user_message" })
+        chat.close()
+    }
+
+    @Test
+    fun onlyTheLatestContextLoadLands() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, _ ->
+            val call = daemon.calls.count { it.first == method }
+            if (method == "daemon.get_context_breakdown") {
+                """{"modelId":"m1","modelDisplayName":"Model One","contextBudget":200000,"usedTokens":$call,"freeTokens":0}"""
+            } else {
+                null
+            }
+        }
+        val first = CountDownLatch(1)
+        val second = CountDownLatch(1)
+        daemon.beforeAnswer = { method ->
+            when (daemon.calls.count { it.first == "daemon.get_context_breakdown" }.takeIf { method == "daemon.get_context_breakdown" }) {
+                1 -> first.await(5, TimeUnit.SECONDS)
+                2 -> second.await(5, TimeUnit.SECONDS)
+            }
+        }
+        val chat = readyChat(daemon)
+        chat.loadContext()
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.get_context_breakdown" }) delay(10) }
+        chat.loadContext()
+        first.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_context_breakdown" } < 2) delay(10) }
+        // The first answer has gone out by now; a load that was not cancelled would publish it.
+        delay(300)
+        assertEquals(ContextUsage.Loading, chat.context.value)
+        second.countDown()
+        val loaded = chat.context.await { it is ContextUsage.Loaded } as ContextUsage.Loaded
+        assertEquals(2L, loaded.breakdown.usedTokens)
+        chat.close()
+    }
+
+    @Test
     fun aRefusedCompressShowsTheReasonAndEnds() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.compact_session"))
         val chat = readyChat(daemon)
@@ -884,6 +945,17 @@ class ChatControllerTest {
         assertEquals(Submitted.Sent, chat.submit("/fork"))
         assertEquals("s9", withTimeout(5_000) { chat.forks.first() })
         assertEquals(SESSION, daemon.call("daemon.fork_session").getValue("sessionId").jsonPrimitive.content)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedForkShowsTheReasonAndOpensNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.fork_session"))
+        val chat = readyChat(daemon)
+        assertEquals(Submitted.Sent, chat.submit("/fork"))
+        val error = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }.items.filterIsInstance<TranscriptItem.Error>().single()
+        assertEquals("daemon.fork_session refused", error.message)
+        assertNull(withTimeoutOrNull(300) { chat.forks.first() })
         chat.close()
     }
 
