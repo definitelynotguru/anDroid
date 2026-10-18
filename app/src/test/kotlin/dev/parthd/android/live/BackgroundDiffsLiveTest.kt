@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -434,12 +435,11 @@ class BackgroundDiffsLiveTest {
     }
 
     /** Writes `shots/[name].png` for the lane, and the same image as a video frame. */
-    private fun capture(name: String, lane: Int): File {
+    private fun capture(name: String, lane: Int) {
         val live = checkNotNull(opened)
         val file = write(live.shots, "$name.png")
         println("LIVE screenshot ${file.absolutePath}")
         write(File(live.shots.parentFile, "frames"), "lane%02d-%d.png".format(lane, System.nanoTime()))
-        return file
     }
 
     private fun write(dir: File, name: String): File {
@@ -464,7 +464,7 @@ class BackgroundDiffsLiveTest {
     /** The header's active time in seconds, or null when it shows none. */
     private fun activeSeconds(): Long? {
         val texts = compose.onAllNodes(hasText("Active time: ", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
-            .flatMap { node -> node.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.map { it.text } }
+            .flatMap { node -> node.config.getOrElse(SemanticsProperties.Text) { emptyList() }.map { it.text } }
         val value = texts.firstOrNull { it.startsWith("Active time: ") }?.removePrefix("Active time: ") ?: return null
         val hours = Regex("(\\d+)h").find(value)?.groupValues?.get(1)?.toLong() ?: 0
         val minutes = Regex("(\\d+)m").find(value)?.groupValues?.get(1)?.toLong() ?: 0
