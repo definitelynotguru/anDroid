@@ -333,7 +333,12 @@ class MissionsTest {
         val justStarted = MissionSnapshot(MissionState.Completed, progressLog = listOf(log[1]))
         assertEquals(0L, elapsedMs(null, justStarted, now))
         assertEquals(42L, elapsedMs(42, justStarted, now))
-        assertEquals("—", activeTime(null))
+    }
+
+    @Test
+    fun activeTimeIsNullWhenUnknownAndFormatsAnyKnownTimeIncludingZero() {
+        assertEquals(null, activeTime(null))
+        assertEquals("0s", activeTime(0))
         assertEquals("35m", activeTime(35 * 60_000L))
     }
 

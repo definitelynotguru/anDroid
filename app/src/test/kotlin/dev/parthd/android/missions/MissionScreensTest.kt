@@ -151,9 +151,9 @@ class MissionScreensTest {
     }
 
     @Test
-    fun theHeaderShowsTheActiveTimeOrADashWhenItIsUnknown() {
+    fun theHeaderShowsTheActiveTimeAndLeavesTheLineOutWhenItIsUnknown() {
         showMission()
-        compose.onNodeWithText("Active time: —").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Active time", substring = true).fetchSemanticsNodes().size)
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, elapsedMs = 35 * 60_000L)
         compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
     }
