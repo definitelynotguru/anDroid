@@ -193,8 +193,8 @@ fun elapsedMs(listed: Long?, mission: MissionSnapshot, nowMs: Long, listedAtMs: 
     return if (listedAtMs != null && canPause(mission.state)) listed + (nowMs - listedAtMs).coerceAtLeast(0) else listed
 }
 
-/** Desktop shows a dash while the active time is unknown. */
-fun activeTime(ms: Long?): String = ms?.let(::formatElapsed) ?: "—"
+/** Null while the active time is unknown, where desktop shows a dash. */
+fun activeTime(ms: Long?): String? = ms?.let(::formatElapsed)
 
 fun formatElapsed(ms: Long): String {
     val minutes = ms / 60_000

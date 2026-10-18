@@ -182,7 +182,7 @@ class ChatController(
         }
     }
 
-    /** The Changes tab fetches hunks only while it shows; otherwise refreshes are stats only. */
+    /** The Changes tab fetches hunks only while it shows with the app in front; otherwise refreshes are stats only. */
     fun showChanges(visible: Boolean) {
         val opened = visible && !changesVisible
         changesVisible = visible
