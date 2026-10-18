@@ -111,7 +111,8 @@
     <string name="context_free">Free Space</string>
     <string name="context_loading" tools:ignore="TypographyEllipsis">Loading context breakdown...</string>
     <string name="context_failed">Failed to load context breakdown.</string>
-    <string name="context_footnote">Token counts reflect raw LLM tokens and not Factory Standard Credits.</string>    <string name="mcp">MCP</string>
+    <string name="context_footnote">Token counts reflect raw LLM tokens and not Factory Standard Credits.</string>
+    <string name="mcp">MCP</string>
     <string name="mcp_count">MCP (%1$d)</string>
     <string name="mcp_connected">Connected</string>
     <string name="mcp_connecting">Connecting</string>

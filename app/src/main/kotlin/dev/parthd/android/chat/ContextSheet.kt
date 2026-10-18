@@ -27,7 +27,6 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ContextBreakdown
 import java.util.Locale
 
-/** `daemon.get_context_breakdown` for the Context usage sheet. */
 sealed interface ContextUsage {
     data object Loading : ContextUsage
 

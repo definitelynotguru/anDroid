@@ -86,7 +86,6 @@ internal fun builtInCall(text: String): BuiltInCall? {
     return BuiltInCall(source.action, message.substring(end).trim())
 }
 
-/** What a send did with the draft. */
 enum class Submitted { Sent, NotSent, NeedsTitle, OpenContext }
 
 /** `/compress` from its call until the daemon answers, then the count it reported. */
