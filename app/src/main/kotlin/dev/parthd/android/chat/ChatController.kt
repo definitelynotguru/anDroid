@@ -386,14 +386,18 @@ class ChatController(
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
             connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
         }
-        // Taken before load_session goes out, since the sheet turns editable at the load's echo.
+        // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
+        // that already holds it goes out first, so the echo and the put back carry it.
         val putBack = CompletableDeferred<MissionSettings?>()
+        val turnTaken = CompletableDeferred<Unit>()
         launch(start = CoroutineStart.UNDISPATCHED) {
             missionSettingsTurn(connection, sessionId).withLock {
+                turnTaken.complete(Unit)
                 val dropped = putBack.await() ?: return@withLock
                 optional("mission settings put back") { connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = dropped)) }
             }
         }
+        turnTaken.await()
         val started = System.nanoTime()
         val marked = try {
             val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
