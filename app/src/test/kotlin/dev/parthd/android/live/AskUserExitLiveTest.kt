@@ -14,25 +14,15 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.PendingRequest
-import dev.parthd.android.missions.MISSION_TAG
-import dev.parthd.android.missions.MODE_MISSION
-import dev.parthd.android.missions.ROLE_ORCHESTRATOR
 import dev.parthd.android.screens.screenshot
 import dev.parthd.android.ui.theme.LightFactoryColors
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ArchiveSessionParams
-import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonMethods
-import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.ListOpenedSessionsParams
-import dev.parthd.protocol.MissionProgressEntry
-import dev.parthd.protocol.MissionSettings
-import dev.parthd.protocol.PermissionAnswer
-import dev.parthd.protocol.SessionIdParams
-import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -62,14 +52,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
-import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Leaving AskUser against a real daemon, run with `scripts/live-lanes.sh run <port> '*AskUserExitLiveTest*'`.
  * Each lane has the droid call AskUser for real, acts on the chat screen, and checks what the daemon
- * stored, so a pass is not vacuous. Lanes 5 and 6 record whether a question from another session
- * reaches the phone at all.
+ * stored, so a pass is not vacuous. Lane 5 records that a question from another session never reaches
+ * the phone. A mission worker has no AskUser tool on droid 0.244, so no lane asks from one.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -193,48 +182,6 @@ class AskUserExitLiveTest {
         assertTrue("the subagent never tried AskUser, so the lane shows nothing", calls.isNotEmpty())
         assertTrue("the daemon ran the subagent's AskUser: $results", results.all { it.orEmpty().contains("not available") })
         assertEquals("a question reached the phone", emptyList<String>(), questions.map { it.sessionId })
-    }
-
-    @Test
-    fun lane06AMissionWorkerQuestion() {
-        val live = live()
-        git(live.folder, "init", "-q")
-        File(live.folder, "README.md").writeText("# lane\n")
-        git(live.folder, "add", "README.md")
-        git(live.folder, "-c", "user.name=lane", "-c", "user.email=lane@example.com", "commit", "-q", "-m", "Start the lane repository")
-        val questions = watchQuestions(live)
-        val id = orchestrator(live)
-        answerOrchestrator(live, id)
-        val chat = live.chat(id)
-        compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
-        send(live, id, MISSION_GOAL)
-        compose.waitUntil(PLAN_MS + WORKER_MS) {
-            chat.state.value.mission?.progressLog.orEmpty().any { it is MissionProgressEntry.WorkerStarted }
-        }
-        val workerId = chat.state.value.mission!!.progressLog.filterIsInstance<MissionProgressEntry.WorkerStarted>().first().workerSessionId
-        val worker = live.chat(workerId)
-        var asked: AskUserRequest? = null
-        live.screenshot(compose, "askuser-worker", prepare = {
-            waitUntil(ASK_MS) {
-                asked = questions.firstOrNull { it.sessionId == workerId }
-                asked != null || workerDone(live, workerId)
-            }
-            asked?.questions?.firstOrNull()?.let { waitForText(it.question) }
-            waitForIdle()
-        }) { screen(worker) }
-        val calls = toolUses(live, workerId, "AskUser")
-        println(
-            "LIVE lane 6 orchestrator=$id worker=$workerId askUserCalls=${calls.size} results=${calls.map { toolResult(live, workerId, it) }} " +
-                "phoneQuestions=${questions.map { it.sessionId }} shownInWorkerChat=${asked?.questions?.map { count(it.question) }} " +
-                "inOrchestratorChat=${chat.state.value.pendingQuestions.size}",
-        )
-        if (asked != null) {
-            assertTrue("the worker's question does not show in its chat", count(asked!!.questions.first().question) > 0)
-            assertEquals("the worker's question shows in the orchestrator's chat", 0, chat.state.value.pendingQuestions.size)
-        } else {
-            assertTrue("the worker never tried AskUser, so the lane shows nothing", calls.isNotEmpty())
-            assertTrue("the worker ran AskUser but no question reached the phone", calls.map { toolResult(live, workerId, it) }.all { it == null || it.contains("not available") })
-        }
     }
 
     @Test
@@ -368,73 +315,10 @@ class AskUserExitLiveTest {
         return seen
     }
 
-    /** Approves every permission and answers the orchestrator's own questions, as a hands-off user would; a worker's question waits. */
-    private fun answerOrchestrator(live: LiveDaemon, orchestratorId: String) {
-        scope().launch {
-            live.broker.pending.collect { pending ->
-                pending.forEach { request ->
-                    when (request) {
-                        is PendingRequest.Permission -> {
-                            val values = request.request.options.map { it.value }
-                            val pick = values.firstOrNull { it == "proceed_once" } ?: values.firstOrNull { it.startsWith("proceed") } ?: values.first()
-                            println("LIVE permission ${request.sessionId} ${request.request.toolUses.map { it.toolUse.name }} -> $pick")
-                            live.broker.answer(LIVE_MACHINE, request.requestId, PermissionAnswer(pick))
-                        }
-                        is PendingRequest.Question -> if (request.sessionId == orchestratorId) {
-                            println("LIVE orchestrator ask_user ${request.request.questions.map { it.question }}")
-                            val answers = request.request.questions.map { AskUserAnswer.Answer(it.index, it.question, NO_PREFERENCE) }
-                            live.broker.answer(LIVE_MACHINE, request.requestId, AskUserAnswer(answers))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private fun orchestrator(live: LiveDaemon): String {
-        val id = UUID.randomUUID().toString()
-        val result = runBlocking {
-            live.connection.call(
-                DaemonMethods.InitializeSession,
-                InitializeSessionParams(
-                    cwd = live.folder.path,
-                    token = apiKey,
-                    sessionId = id,
-                    autonomyLevel = "high",
-                    interactionMode = MODE_MISSION,
-                    modelId = LIVE_MODEL,
-                    reasoningEffort = "off",
-                    title = "anDroid live askuser worker",
-                    tags = listOf(SessionTag(MISSION_TAG, mapOf("role" to ROLE_ORCHESTRATOR, "missionId" to id))),
-                    decompSessionType = ROLE_ORCHESTRATOR,
-                    missionSettings = MissionSettings(
-                        workerModel = LIVE_MODEL,
-                        workerReasoningEffort = "off",
-                        validationWorkerModel = LIVE_MODEL,
-                        validationWorkerReasoningEffort = "off",
-                        skipScrutiny = true,
-                        skipUserTesting = true,
-                    ),
-                ),
-            )
-        }
-        cleanups += {
-            val sessions = sessionsIn(live)
-            sessions.forEach { runCatching { runBlocking { live.connection.call(DaemonMethods.InterruptSession, SessionIdParams(it)) } } }
-            sessions.forEach { archive(live, it) }
-        }
-        assertEquals(MODE_MISSION, result.settings.interactionMode)
-        return id
-    }
-
     private fun workerDone(live: LiveDaemon, workerId: String) = opened(live, workerId)?.workingState.let { it == null || it == IDLE }
 
     private fun opened(live: LiveDaemon, id: String) =
         runBlocking { live.connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()) }.sessions.firstOrNull { it.sessionId == id }
-
-    private fun sessionsIn(live: LiveDaemon) = runBlocking {
-        live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 50)).sessions
-    }.filter { it.cwd == live.folder.path }.map { it.sessionId }
 
     private fun subagentsOf(live: LiveDaemon, id: String) = runBlocking {
         live.connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = 50)).sessions
@@ -510,12 +394,6 @@ class AskUserExitLiveTest {
         return (light + 0.05) / (dark + 0.05)
     }
 
-    private fun git(folder: File, vararg args: String) {
-        val process = ProcessBuilder(listOf("git") + args).directory(folder).redirectErrorStream(true).start()
-        val output = process.inputStream.bufferedReader().readText()
-        check(process.waitFor() == 0) { "git ${args.joinToString(" ")} failed: $output" }
-    }
-
     private companion object {
         const val EXIT_TITLE = "Exit AskUser?"
         const val EXIT_BODY = "What would you like to do?"
@@ -535,21 +413,11 @@ class AskUserExitLiveTest {
             "Options Red and Blue. Then reply with the answer and stop.' Do not call AskUser yourself. After the subagent returns, reply with only the word done."
         const val ASKER_DROID = "---\nname: asker\ndescription: Asks the user one question with the AskUser tool.\nmodel: inherit\ntools: [\"AskUser\"]\n---\n" +
             "Ask the user exactly the question you are given with the AskUser tool, then reply with the answer.\n"
-        val MISSION_GOAL = listOf(
-            "This is an automated test of AskUser in mission workers. Do not ask me any questions. Propose the mission right away.",
-            "The mission has exactly one milestone named m1 with exactly one feature and no validation features.",
-            "Feature 1, id ask-color: the worker must call the AskUser tool exactly once with the question \"Which color should the lane use?\" and the options Red and Blue, then create color.txt containing the answer.",
-            "Keep everything minimal. After the proposal is accepted, start the mission run immediately.",
-        ).joinToString(" ")
-        const val NO_PREFERENCE = "No preference. Use your best judgment and proceed."
         const val IDLE = "idle"
         const val PENDING_RESULT = "__TOOL_RESULT_PENDING__"
         const val RAW_ATTEMPTS = 3
         const val QUIET_MS = 3_000L
         const val LOAD_MS = 30_000L
         const val TURN_MS = 180_000L
-        const val ASK_MS = 240_000L
-        const val PLAN_MS = 240_000L
-        const val WORKER_MS = 420_000L
     }
 }
