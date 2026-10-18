@@ -29,6 +29,7 @@ import dev.parthd.protocol.SkillInfo
 import dev.parthd.protocol.UpdateSessionDefaultsParams
 import dev.parthd.protocol.UpdateSessionSettingsParams
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -52,6 +53,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -384,6 +386,18 @@ class ChatController(
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
             connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
         }
+        // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
+        // that already holds it goes out first, so the echo and the put back carry it.
+        val putBack = CompletableDeferred<MissionSettings?>()
+        val turnTaken = CompletableDeferred<Unit>()
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            missionSettingsTurn(connection, sessionId).withLock {
+                turnTaken.complete(Unit)
+                val dropped = putBack.await() ?: return@withLock
+                optional("mission settings put back") { connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = dropped)) }
+            }
+        }
+        turnTaken.await()
         val started = System.nanoTime()
         val marked = try {
             val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
@@ -394,6 +408,7 @@ class ChatController(
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             _status.value = ChatStatus.Failed(describe(e))
             collector.cancel()
+            putBack.complete(null)
             return@coroutineScope
         }
         val loaded = marked.result
@@ -426,10 +441,7 @@ class ChatController(
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
-        val dropped = missionSettings.takeIf { isMission(loaded.settings) && loaded.settings.missionSettings == null }
-        if (dropped != null) {
-            launch { optional("mission settings put back") { connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = dropped)) } }
-        }
+        putBack.complete(missionSettings.takeIf { isMission(loaded.settings) && loaded.settings.missionSettings == null })
         for (event in events) {
             if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
         }

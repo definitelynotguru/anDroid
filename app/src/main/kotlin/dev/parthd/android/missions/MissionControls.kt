@@ -1,6 +1,7 @@
 package dev.parthd.android.missions
 
 import dev.parthd.android.chat.describe
+import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonConnection
@@ -147,7 +148,10 @@ class MissionControls(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             sender.withLock {
                 val refusal = try {
-                    connection().call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
+                    val connection = connection()
+                    missionSettingsTurn(connection, orchestratorId).withLock {
+                        connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
+                    }
                     null
                 } catch (e: CancellationException) {
                     throw e

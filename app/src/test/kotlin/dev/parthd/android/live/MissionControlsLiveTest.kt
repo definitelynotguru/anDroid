@@ -37,11 +37,13 @@ import dev.parthd.android.missions.MISSION_RESUME_TEXT
 import dev.parthd.android.missions.MISSION_TAG
 import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.android.missions.MissionControls
+import dev.parthd.android.missions.MissionRole
 import dev.parthd.android.missions.MissionScreen
 import dev.parthd.android.missions.ROLE_ORCHESTRATOR
 import dev.parthd.android.missions.WorkerRow
 import dev.parthd.android.missions.WorkerStatus
 import dev.parthd.android.missions.canStop
+import dev.parthd.android.missions.modelPick
 import dev.parthd.android.missions.overlaid
 import dev.parthd.android.missions.workerRows
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -63,10 +65,12 @@ import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
 import dev.parthd.protocol.SessionTag
 import dev.parthd.protocol.UpdateSessionSettingsParams
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -432,6 +436,76 @@ class MissionControlsLiveTest {
         println("LIVE lane 11 loadSession=${loadSessionMissionSettings(live, id)}")
     }
 
+    @Test
+    fun aModelPickedRightAfterAReconnectsLoadReachesTheSession() {
+        val live = live()
+        val scope = scope()
+        val id = orchestrator(live, "anDroid live mission pick during a load")
+        val echoes = Echoes(scope, live.connection, id)
+        val phone = MutableStateFlow(mapOf(LIVE_MACHINE to connect(live, scope)))
+        cleanups += { phone.value.values.forEach { it.close() } }
+        val chat = ChatController(LIVE_MACHINE, id, phone, live.credentials, live.broker, scope)
+        val controls = MissionControls(LIVE_MACHINE, id, phone, scope)
+        show { MissionScreen(chat, null, "Live mission pick during a load", { null }, {}, {}, controls) }
+        compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready && chat.models.value.any { it.id == LIVE_MODEL } }
+        openSettings(controls)
+        compose.waitUntil(CHANGE_MS) { controls.settings.value.fromSession }
+        val before = controls.settings.value.settings!!
+        assertTrue("the user's default worker is already $LIVE_MODEL, so the pick shows nothing", before.workerModel != LIVE_MODEL)
+        val pick = modelPick(MissionRole.Worker, before, chat.models.value.single { it.id == LIVE_MODEL })
+        frame(live, 12)
+
+        // The pick goes in at the new connection's load echo, before the load answers and its put back goes out.
+        val fresh = connect(live, scope)
+        val picked = CompletableDeferred<Boolean>()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            fresh.events.first { it is SessionEvent.SettingsUpdated && it.sessionId == id && it.settings.missionSettings != null }
+            picked.complete(controls.change(pick))
+        }
+        val old = phone.value.values.toList()
+        phone.value = mapOf(LIVE_MACHINE to fresh)
+        old.forEach { it.close() }
+        compose.waitUntil(LOAD_MS) { picked.isCompleted && chat.status.value == ChatStatus.Ready }
+        compose.waitUntil(CHANGE_MS) { !controls.busy }
+        // Long enough for a late drop to defaults or a late put back to land.
+        Thread.sleep(3_000)
+        val session = sessionValues(live, id, echoes)
+        println("LIVE lane 12 accepted=${runBlocking { picked.await() }} before=$before pick=$pick session=$session shown=${controls.settings.value.settings}")
+        capture(live, "mission-pick-during-load", 12)
+        assertEquals(true, runBlocking { picked.await() })
+        assertEquals(before.overlaid(pick), session)
+        assertEquals(session, controls.settings.value.settings)
+        back()
+        dropTiming(live, scope)
+    }
+
+    /** Measures whether a load's drop to the defaults can land after a change sent during the load or right after its answer. */
+    private fun dropTiming(live: LiveDaemon, scope: CoroutineScope) {
+        val id = orchestrator(live, "anDroid live mission drop timing")
+        val echoes = Echoes(scope, live.connection, id)
+        val probe = connect(live, scope)
+        cleanups += { probe.close() }
+        load(probe, id)
+        fun flip(during: Boolean) {
+            val base = sessionValues(live, id, echoes)
+            val target = base.skipScrutiny != true
+            runBlocking {
+                val loading = async(start = CoroutineStart.UNDISPATCHED) { probe.call(DaemonMethods.LoadSession, LoadSessionParams(id, apiKey)) }
+                if (!during) loading.await()
+                probe.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(id, missionSettings = MissionSettings(skipScrutiny = target)))
+                loading.await()
+            }
+            val soon = sessionValues(live, id, echoes)
+            Thread.sleep(3_000)
+            val later = sessionValues(live, id, echoes)
+            println("LIVE lane 12 drop timing, change sent ${if (during) "during the load" else "right after its answer"}: sent skipScrutiny=$target, read at once=${soon.skipScrutiny}, read 3 s later=${later.skipScrutiny}")
+        }
+        repeat(DROP_TRIES) {
+            flip(during = true)
+            flip(during = false)
+        }
+    }
+
     /** Gives the phone a new connection and waits until its load_session has answered and any put back has landed. */
     private fun reconnect(live: LiveDaemon, scope: CoroutineScope, phone: MutableStateFlow<Map<String, DaemonConnection>>, chat: ChatController, echoes: Echoes) {
         val old = phone.value.values.toList()
@@ -700,6 +774,7 @@ class MissionControlsLiveTest {
             "Keep everything minimal. After the proposal is accepted, start the mission run immediately.",
         ).joinToString(" ")
         const val PERF_CHANGES = 10
+        const val DROP_TRIES = 3
         const val LOAD_MS = 30_000L
         const val CHANGE_MS = 10_000L
         const val PLAN_MS = 180_000L
