@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.chat.changes.DiffScope
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
@@ -1028,4 +1029,39 @@ class ChatControllerTest {
         assertEquals(emptyList<Any>(), chat.commands.await { it != null })
         chat.close()
     }
+
+    @Test
+    fun aStatsRefreshDecidedBeforeTheChangesTabOpensStillLeavesItsHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",
+            "unstagedDiff":"diff --git a/a.kt b/a.kt\n--- a/a.kt\n+++ b/a.kt\n@@ -1 +1 @@\n-old\n+new\n",
+            "unstagedFiles":[{"path":"a.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+
+        val opened = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.answerFor = { method, params ->
+            if (method == "daemon.get_git_diff" && "statsOnly" !in params && opened.count == 1L) {
+                opened.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            null
+        }
+        // The settle collector read the tab as hidden, then the tab opened before its refresh ran.
+        chat.showChanges(true)
+        assertTrue(opened.await(5, TimeUnit.SECONDS))
+        chat.changes.refresh(statsOnly = true)
+        release.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 3) delay(10) }
+        val settled = chat.changes.state.await { !it.loading }
+
+        assertEquals(setOf(DiffScope.Uncommitted, DiffScope.Local, DiffScope.Committed, DiffScope.Branch), settled.scopes.keys)
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        val statsOnly = daemon.calls.filter { it.first == "daemon.get_git_diff" }.map { it.second["statsOnly"]?.jsonPrimitive?.content }
+        assertEquals(listOf("true", null, null), statsOnly)
+        chat.close()
+    }
 }
+
