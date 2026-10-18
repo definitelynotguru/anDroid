@@ -182,6 +182,16 @@ class MissionScreensTest {
     }
 
     @Test
+    fun theHeaderCountsTheListedTimeOnOnlyWhileTheMissionRuns() {
+        mission = MissionSnapshot(MissionState.Running)
+        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = 59_000L, fetchedAtMs = -5_000L)
+        showMission()
+        compose.onNodeWithText("Active time: 1m").assertIsDisplayed()
+        mission = MissionSnapshot(MissionState.Paused)
+        compose.onNodeWithText("Active time: 59s").assertIsDisplayed()
+    }
+
+    @Test
     fun theLiveStateWinsOverTheListedOne() {
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, null)
         showMission()

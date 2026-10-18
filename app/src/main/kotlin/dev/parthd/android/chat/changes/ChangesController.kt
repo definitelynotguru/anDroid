@@ -123,7 +123,7 @@ class ChangesController(
         job.start()
     }
 
-    /** `daemon.git_commit` with the user's own message, then a fresh diff. */
+    /** `daemon.git_commit` with the user's own message, then a fresh diff, with hunks only if the pane still shows. */
     fun commit(message: String, onDone: () -> Unit = {}) {
         val text = message.trim()
         if (text.isEmpty() || _state.value.committing) return
@@ -134,7 +134,7 @@ class ChangesController(
                 if (!result.success) throw IllegalStateException(FAILED_TO_COMMIT)
                 _state.update { it.copy(committing = false) }
                 onDone()
-                refresh()
+                refresh(statsOnly = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

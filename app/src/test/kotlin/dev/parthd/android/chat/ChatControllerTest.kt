@@ -348,7 +348,7 @@ class ChatControllerTest {
     }
 
     @Test
-    fun aDirectCommitRefreshesTheDiff() = runBlocking {
+    fun aDirectCommitRefreshesOnlyTheStatsOfAHiddenPane() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}"""
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
@@ -360,6 +360,7 @@ class ChatControllerTest {
         chat.changes.commit("  Fix it  ")
         withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
         assertEquals("Fix it", daemon.calls.single { it.first == "daemon.git_commit" }.second.getValue("message").jsonPrimitive.content)
+        assertEquals("true", daemon.calls.last { it.first == "daemon.get_git_diff" }.second["statsOnly"]?.jsonPrimitive?.content)
         chat.close()
     }
 
