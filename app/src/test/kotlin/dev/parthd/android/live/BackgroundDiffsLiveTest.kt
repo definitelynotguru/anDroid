@@ -131,7 +131,7 @@ class BackgroundDiffsLiveTest {
         capture("changes-background", 1)
         assertEquals("full diffs while in the background", 0, background.full)
         // The daemon sometimes runs an extra agent run with no user message after a turn, and that settle refreshes too.
-        assertTrue("stats-only diffs while in the background: ${background.stats}", background.stats >= TURNS)
+        assertTrue("stats-only diffs while in the background: $background", background.stats in TURNS..background.settles)
 
         val back = diffs.snapshot()
         val started = System.nanoTime()
@@ -385,7 +385,11 @@ class BackgroundDiffsLiveTest {
             client,
             live.broker.handlersFor(LIVE_MACHINE),
             scope,
-            trace = { trace -> if (trace is ConnectionTrace.Frame && trace.direction == FrameDirection.Up) diffs.sent(trace.text) },
+            trace = { trace ->
+                if (trace is ConnectionTrace.Frame) {
+                    if (trace.direction == FrameDirection.Up) diffs.sent(trace.text) else diffs.received(trace.text)
+                }
+            },
         )
         cleanups += { connection.close() }
         connection.connect()
@@ -396,16 +400,29 @@ class BackgroundDiffsLiveTest {
         return connection
     }
 
-    /** Full and stats-only `daemon.get_git_diff` requests, as the app sent them. */
+    /** Full and stats-only `daemon.get_git_diff` requests as the app sent them, and the turns the daemon settled. */
     private class Diffs {
-        data class Count(val full: Int, val stats: Int) {
+        data class Count(val full: Int, val stats: Int, val settles: Int) {
             val total get() = full + stats
 
-            operator fun minus(other: Count) = Count(full - other.full, stats - other.stats)
+            operator fun minus(other: Count) = Count(full - other.full, stats - other.stats, settles - other.settles)
         }
 
         private val full = AtomicInteger()
         private val stats = AtomicInteger()
+        private val settles = AtomicInteger()
+        @Volatile private var working = false
+
+        fun received(frame: String) {
+            if (!frame.contains("\"droid_working_state_changed\"")) return
+            val state = NEW_STATE.find(frame)?.groupValues?.get(1) ?: return
+            if (state != "idle") {
+                working = true
+            } else if (working) {
+                working = false
+                settles.incrementAndGet()
+            }
+        }
 
         fun sent(frame: String) {
             if (!frame.contains("\"daemon.get_git_diff\"")) return
@@ -413,7 +430,11 @@ class BackgroundDiffsLiveTest {
             if (params?.get("statsOnly")?.jsonPrimitive?.boolean == true) stats.incrementAndGet() else full.incrementAndGet()
         }
 
-        fun snapshot() = Count(full.get(), stats.get())
+        fun snapshot() = Count(full.get(), stats.get(), settles.get())
+
+        private companion object {
+            val NEW_STATE = Regex("\"newState\"\\s*:\\s*\"(\\w+)\"")
+        }
     }
 
     private fun show(content: @Composable () -> Unit) {
