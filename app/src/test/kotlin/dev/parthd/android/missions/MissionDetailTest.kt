@@ -542,7 +542,91 @@ class MissionDetailTest {
     }
 
     @Test
-    fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+    fun aChangeAfterAFailedLoadStillGoesOut() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", failLoads = 1, mission = memory)
+        daemon.echoOnRead(SESSION_VALUES)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.fromSession }
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        chat.status.await { it is ChatStatus.Failed }
+
+        // Same connection, so the change waits on the turn the failed load took.
+        assertEquals(true, controls.change(MissionSettings(workerReasoningEffort = "low")))
+        withTimeout(5_000) { while (memory.values.string("workerReasoningEffort") != "low" || controls.busy) delay(10) }
+
+        assertEquals(null, controls.settings.value.refused)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun twoPicksDuringALoadGoOutAfterItsPutBackInTapOrder() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", mission = memory)
+        val loaded = CountDownLatch(1)
+        daemon.holdLoadAfterItsEcho(memory, loaded)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        controls.settings.await { it.fromSession }
+
+        assertEquals(true, controls.change(MissionSettings(workerReasoningEffort = "low")))
+        assertEquals(true, controls.change(MissionSettings(skipScrutiny = true)))
+        delay(300)
+        loaded.countDown()
+        withTimeout(5_000) { while (daemon.sentSettings().count { it.isNotEmpty() } < 3 || controls.busy) delay(10) }
+
+        assertEquals(
+            listOf(SESSION_VALUES, """{"workerReasoningEffort":"low"}""", """{"skipScrutiny":true}""").map { FrameCodec.json.parseToJsonElement(it).jsonObject },
+            daemon.sentSettings().filter { it.isNotEmpty() },
+        )
+        assertEquals(FrameCodec.json.parseToJsonElement("""{"workerModel":"m3","workerReasoningEffort":"low","skipScrutiny":true}"""), memory.values)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedPickDuringALoadLetsThePutBackAndTheNextPickLand() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", mission = memory)
+        val loaded = CountDownLatch(1)
+        daemon.holdLoadAfterItsEcho(memory, loaded)
+        val hold = daemon.beforeAnswer
+        val refusedPick = FrameCodec.json.parseToJsonElement("""{"workerReasoningEffort":"low"}""")
+        daemon.beforeAnswer = { method ->
+            hold(method)
+            // Requests are answered one at a time on the socket thread, so the last call is this one.
+            val refuse = method == UPDATE && daemon.calls.last().second["missionSettings"] == refusedPick
+            daemon.errors = if (refuse) mapOf(UPDATE to """{"code":-32602,"message":"Invalid option"}""") else emptyMap()
+        }
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        controls.settings.await { it.fromSession }
+
+        assertEquals(true, controls.change(MissionSettings(workerReasoningEffort = "low")))
+        assertEquals(true, controls.change(MissionSettings(skipScrutiny = true)))
+        delay(300)
+        loaded.countDown()
+        withTimeout(5_000) { while (daemon.sentSettings().count { it.isNotEmpty() } < 3 || controls.busy) delay(10) }
+
+        assertEquals("Invalid option", controls.settings.value.refused)
+        assertEquals(FrameCodec.json.parseToJsonElement("""{"workerModel":"m3","workerReasoningEffort":"none","skipScrutiny":true}"""), memory.values)
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = true), controls.settings.value.settings)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", mission = memory)
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
