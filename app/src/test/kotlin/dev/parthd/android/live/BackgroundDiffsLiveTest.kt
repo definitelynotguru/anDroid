@@ -33,6 +33,7 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.PendingRequest
+import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.missions.MISSION_TAG
 import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.android.missions.MissionControls
@@ -344,12 +345,15 @@ class BackgroundDiffsLiveTest {
     /** One real turn through the app's own send, done once it settles and its diff refresh went out. */
     private fun turn(chat: ChatController, diffs: Diffs) {
         val before = diffs.snapshot()
+        val replies = replies(chat)
         assertTrue("the send was refused", chat.send("Reply with only the word ok. Do not use tools."))
-        compose.waitUntil(TURN_MS) { chat.state.value.working }
-        compose.waitUntil(TURN_MS) { !chat.state.value.working }
+        // A short turn can start and settle between two polls, so the wait reads the reply instead of the working flag.
+        compose.waitUntil(TURN_MS) { !chat.state.value.working && replies(chat) > replies }
         awaitDiffs(diffs) { (it - before).total >= 1 }
         quiet()
     }
+
+    private fun replies(chat: ChatController) = chat.state.value.items.count { it is TranscriptItem.AssistantText }
 
     private fun awaitDiffs(diffs: Diffs, done: (Diffs.Count) -> Boolean) {
         compose.waitForIdle()
