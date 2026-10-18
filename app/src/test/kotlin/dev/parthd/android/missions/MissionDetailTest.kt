@@ -11,6 +11,7 @@ import dev.parthd.android.chat.SessionState
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.reduce
 import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
@@ -27,7 +28,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -500,8 +504,45 @@ class MissionDetailTest {
     }
 
     @Test
-    fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {
+    fun aChangeHeldThroughASocketReconnectGoesOutBeforeTheNextLoad() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", mission = memory)
+        val connection = daemons.connect(daemon, sockets = 2)
+        // As in MachinesRepository, the same connection object leaves the map while its socket is down and comes back.
+        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(scope, SharingStarted.Eagerly, mapOf("box" to connection))
+        val firstLoad = CountDownLatch(1)
+        daemon.holdLoadAfterItsEcho(memory, firstLoad)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        controls.settings.await { it.fromSession }
+
+        // The change waits behind the first load, then holds the turn through the reconnect.
+        assertEquals(true, controls.change(MissionSettings(workerReasoningEffort = "low")))
+        val change = CountDownLatch(1)
+        daemon.beforeAnswer = {}
+        daemon.deferUntil = { method, params ->
+            change.takeIf { method == UPDATE && params["missionSettings"]?.jsonObject?.containsKey("workerReasoningEffort") == true }
+        }
+        checkNotNull(daemon.socket).close(1001, null)
+        firstLoad.countDown()
+        withTimeout(10_000) { connection.state.first { it !is ConnectionState.Ready } }
+        withTimeout(10_000) { connection.state.first { it is ConnectionState.Ready } }
+        withTimeoutOrNull(1_000) { while (memory.loads < 2) delay(10) }
+        change.countDown()
+        withTimeout(5_000) { while (memory.loads < 2 || daemon.sentSettings().count { it.isNotEmpty() } < 2 || controls.busy) delay(10) }
+        delay(300)
+
+        assertEquals("low", memory.values.string("workerReasoningEffort"))
+        assertEquals("low", controls.settings.value.settings?.workerReasoningEffort)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", mission = memory)
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }

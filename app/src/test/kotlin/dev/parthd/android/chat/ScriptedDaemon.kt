@@ -23,7 +23,10 @@ import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 internal const val SESSION = "s1"
 
@@ -60,6 +63,10 @@ internal class ScriptedDaemon(
     @Volatile
     var beforeAnswer: (method: String) -> Unit = {}
 
+    /** A latch a request waits for on its own thread before it is handled, so the requests after it are handled first. */
+    @Volatile
+    var deferUntil: (method: String, params: JsonObject) -> CountDownLatch? = { _, _ -> null }
+
     override fun onMessage(webSocket: WebSocket, text: String) {
         val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
         val id = frame["id"]?.jsonPrimitive?.content ?: return
@@ -75,6 +82,18 @@ internal class ScriptedDaemon(
         }
         val params = frame["params"]?.jsonObject ?: JsonObject(emptyMap())
         calls += method to params
+        val deferred = deferUntil(method, params)
+        if (deferred == null) {
+            answer(webSocket, frame, id, method, params)
+        } else {
+            thread {
+                deferred.await(5, TimeUnit.SECONDS)
+                answer(webSocket, frame, id, method, params)
+            }
+        }
+    }
+
+    private fun answer(webSocket: WebSocket, frame: JsonObject, id: String, method: String, params: JsonObject) {
         beforeAnswer(method)
         if (method in failing || (method == "daemon.load_session" && failLoads-- > 0)) {
             webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","error":{"code":-32000,"message":"$method refused"}}""")
@@ -175,9 +194,10 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient()
 
-    suspend fun connect(daemon: ScriptedDaemon): DaemonConnection {
+    /** [sockets] is how many times the connection may open its socket, reconnects included. */
+    suspend fun connect(daemon: ScriptedDaemon, sockets: Int = 1): DaemonConnection {
         val server = MockWebServer().also { servers += it }
-        server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build())
+        repeat(sockets) { server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build()) }
         server.start()
         val connection = DaemonConnection(
             Endpoint.Direct("ws://127.0.0.1:${server.port}"),
