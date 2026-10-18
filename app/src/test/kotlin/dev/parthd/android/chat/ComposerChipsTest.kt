@@ -28,6 +28,9 @@ import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -249,9 +252,11 @@ class ComposerChipsTest {
     @Test
     fun aSlashOpensTheMenuInDesktopsGroups() {
         slashMenu("/")
-        listOf("Built-in commands", "/compress", "/compact", "/context", "/rename", "/fork", "Custom commands", "/greet", "Say hi • <name>", "Skills", "/review", "Reviews a diff")
-            .forEach { compose.onNodeWithText(it).assertExists() }
-        compose.onNodeWithText("Alias for /compress").assertExists()
+        listOf("Built-in commands", "/compress", "/compact", "Alias for /compress", "/context", "/rename", "/fork", "Custom commands", "/greet", "Say hi • <name>", "Skills", "/review", "Reviews a diff")
+            .forEach {
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(it))
+                compose.onNodeWithText(it).assertIsDisplayed()
+            }
     }
 
     @Test
@@ -316,7 +321,7 @@ class ComposerChipsTest {
                 ContextBreakdown("m1", "Model One", contextBudget = 200_000, usedTokens = 12_345, freeTokens = 187_655, categories = listOf(ContextCategory("System prompt", 12_345, "system"))),
             ),
         )
-        listOf("Context Usage", "12.3K/200K tokens (6.2%) · compaction at 200K", "System prompt", "12.3K tokens (6.2%)", "Free Space", "187.7K tokens (93.8%)")
+        listOf("Context Usage", "Model One", "12.3K/200K tokens (6.2%) · compaction at 200K", "System prompt", "12.3K tokens (6.2%)", "Free Space", "187.7K tokens (93.8%)")
             .forEach { compose.onNodeWithText(it).assertIsDisplayed() }
         compose.onNodeWithText("Token counts reflect raw LLM tokens and not Factory Standard Credits.").assertExists()
     }

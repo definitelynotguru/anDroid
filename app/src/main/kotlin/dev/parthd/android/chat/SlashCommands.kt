@@ -10,10 +10,9 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -127,18 +126,23 @@ internal fun SlashMenu(draft: TextFieldState, commands: List<CustomCommand>?, sk
     val matches = remember(all, token.query) { matchCommands(all, token.query) }
     MenuFrame {
         if (commands == null) Line(stringResource(R.string.slash_loading))
-        Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+        if (commands != null && matches.isEmpty()) Line(stringResource(R.string.slash_empty))
+        // Lazy, since a machine can have dozens of skills and the menu reopens on every leading slash.
+        LazyColumn(Modifier.heightIn(max = 280.dp)) {
             matches.forEachIndexed { index, command ->
-                if (index == 0 || group(matches[index - 1].source) != group(command.source)) GroupHeader(command.source)
-                CommandRow(command) {
-                    val (text, cursor) = replaceToken(draft.text.toString(), token, "/${command.name}")
-                    draft.edit {
-                        replace(0, length, text)
-                        placeCursorBeforeCharAt(cursor)
+                if (index == 0 || group(matches[index - 1].source) != group(command.source)) {
+                    item(key = "group/${group(command.source)}") { GroupHeader(command.source) }
+                }
+                item(key = "${group(command.source)}/${command.name}") {
+                    CommandRow(command) {
+                        val (text, cursor) = replaceToken(draft.text.toString(), token, "/${command.name}")
+                        draft.edit {
+                            replace(0, length, text)
+                            placeCursorBeforeCharAt(cursor)
+                        }
                     }
                 }
             }
-            if (commands != null && matches.isEmpty()) Line(stringResource(R.string.slash_empty))
         }
     }
 }

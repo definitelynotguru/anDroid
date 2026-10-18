@@ -86,6 +86,7 @@ private fun Breakdown(breakdown: ContextBreakdown) {
     val colors = FactoryTheme.colors
     val caption = FactoryTheme.type.caption
     val budget = breakdown.contextBudget
+    BasicText(breakdown.modelDisplayName, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = caption.copy(color = colors.textPrimary), maxLines = 1)
     BasicText(
         stringResource(R.string.context_summary, compactTokens(breakdown.usedTokens), compactTokens(budget), tokenPercent(breakdown.usedTokens, budget)),
         Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
