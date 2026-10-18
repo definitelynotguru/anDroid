@@ -63,6 +63,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -258,7 +259,7 @@ class ChatController(
             var removed: Int? = null
             try {
                 failInto("compress/${UUID.randomUUID()}", keep = true) {
-                    removed = connection().call(DaemonMethods.CompactSession, CompactSessionParams(sessionId, instructions.ifEmpty { null })).removedCount
+                    removed = connection().call(DaemonMethods.CompactSession, CompactSessionParams(sessionId, instructions.ifEmpty { null }), COMPACT_TIMEOUT).removedCount
                 }
             } finally {
                 _compaction.value = removed?.let { Compaction.Done(it) } ?: Compaction.Idle
@@ -550,6 +551,9 @@ class ChatController(
 
         /** A long session the daemon has not opened yet can take well over the default 30 s to load. */
         val LOAD_TIMEOUT = 120.seconds
+
+        /** The daemon summarizes the history with a model call; 10 messages took 124 s on droid 0.244.0. */
+        val COMPACT_TIMEOUT = 10.minutes
         const val TURN_START_TIMEOUT_MS = 10_000L
         const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
         const val FAILED_TO_RENAME = "Failed to rename session"

@@ -114,7 +114,7 @@ All rows are measured unless marked otherwise. Session-scoped methods take `sess
 | `daemon.get_session_messages` | paged history | |
 | `daemon.rename_session` | set the title | |
 | `daemon.fork_session` | copy a session | returns `newSessionId` |
-| `daemon.compact_session` | compress the history | takes `customInstructions`, and `mode: "handoff"` for a new session. Without `mode` it compresses in place: `newSessionId` is the same session (droid 0.244.0, 10 messages, `removedCount` 10, 4.4 s), and `session_compacted` follows with `summaryId`, `removedCount`, and `visibleBoundaryMessageId`. No working state event arrives during it, and `load_session` still returns the old messages afterward |
+| `daemon.compact_session` | compress the history | takes `customInstructions`, and `mode: "handoff"` for a new session. Without `mode` it compresses in place: `newSessionId` is the same session (droid 0.244.0, 10 messages, `removedCount` 10, 4.4 s; the same probe took 124 s hours later, so the app waits up to 10 minutes for the answer), and `session_compacted` follows with `summaryId`, `removedCount`, and `visibleBoundaryMessageId`. No working state event arrives during it, and `load_session` still returns the old messages afterward |
 | `daemon.archive_session` | archive | emits `daemon.session.archive_state_changed` |
 | `daemon.search_sessions` | full-text search across sessions | 7.9 s cold on this machine. Returns hits with context |
 | `daemon.get_context_breakdown` | context usage by category | returns `contextBudget`, `usedTokens`, `freeTokens`, and categories with `colorKey` |

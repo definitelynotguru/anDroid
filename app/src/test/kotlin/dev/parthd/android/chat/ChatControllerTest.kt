@@ -834,6 +834,17 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aCompressWaitsPastTheUsualCallTimeout() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
+        daemon.beforeAnswer = { method -> if (method == "daemon.compact_session") Thread.sleep(32_000) }
+        val chat = readyChat(daemon)
+        assertEquals(Submitted.Sent, chat.submit("/compress"))
+        assertEquals(Compaction.Done(10), withTimeout(40_000) { chat.compaction.first { it is Compaction.Done } })
+        assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
+        chat.close()
+    }
+
+    @Test
     fun aBlankSubmitSendsNothing() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyChat(daemon)
