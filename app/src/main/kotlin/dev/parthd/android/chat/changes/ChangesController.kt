@@ -13,12 +13,14 @@ import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
@@ -61,18 +63,39 @@ class ChangesController(
     private val _state = MutableStateFlow(ChangesState())
     val state: StateFlow<ChangesState> = _state.asStateFlow()
 
+    // Visibility and the fetch it decides change together under this lock, so a refresh can never
+    // decide on a hidden pane and then replace the full diff the pane fetched as it opened.
+    private val lock = Any()
+    private var visible = false
     private var fetch: Job? = null
 
-    /** A newer refresh replaces one in flight, so the last answer always wins. */
-    fun refresh(statsOnly: Boolean = false) {
+    /** The pane fetches hunks as it opens; while it shows, every refresh fetches them. */
+    fun show(shown: Boolean) = synchronized(lock) {
+        val opened = shown && !visible
+        visible = shown
+        if (opened) start(statsOnly = false)
+    }
+
+    /**
+     * A newer refresh replaces one in flight, so the last answer always wins. [statsOnly] asks for
+     * counts alone and is ignored while the pane shows.
+     */
+    fun refresh(statsOnly: Boolean = false) = synchronized(lock) { start(statsOnly && !visible) }
+
+    private fun start(statsOnly: Boolean) {
         fetch?.cancel()
         _state.update { it.copy(loading = true, error = null) }
-        fetch = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext.job
+            // A cancelled fetch can still be running past its call when its successor starts.
+            fun publish(change: (ChangesState) -> ChangesState) = synchronized(lock) {
+                if (fetch === self) _state.update(change)
+            }
             try {
                 val result = connection().call(DaemonMethods.GetGitDiff, GetGitDiffParams(sessionId, statsOnly = statsOnly.takeIf { it }))
                 val data = result.data
                 if (!result.success || data == null) {
-                    _state.update {
+                    publish {
                         it.copy(loading = false, diff = null, scopes = emptyMap(), unavailableReason = result.unavailableReason ?: "unknown", unavailableMessage = result.unavailableMessage)
                     }
                     return@launch
@@ -80,7 +103,7 @@ class ChangesController(
                 // A stats-only answer carries no diff text. Old hunks would no longer match the new
                 // counts, so they are dropped; opening the pane fetches a full diff again.
                 val parsed = if (statsOnly) emptyMap() else withContext(Dispatchers.Default) { scopesOf(data) }
-                _state.update {
+                publish {
                     it.copy(
                         loading = false,
                         diff = data,
@@ -93,9 +116,11 @@ class ChangesController(
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "get_git_diff failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                _state.update { it.copy(loading = false, error = describe(e)) }
+                publish { it.copy(loading = false, error = describe(e)) }
             }
         }
+        fetch = job
+        job.start()
     }
 
     /** `daemon.git_commit` with the user's own message, then a fresh diff. */
