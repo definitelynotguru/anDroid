@@ -270,7 +270,8 @@ class ChatController(
     private fun rename(title: String) {
         scope.launch {
             failInto("rename/${UUID.randomUUID()}", keep = true) {
-                connection().call(DaemonMethods.RenameSession, RenameSessionParams(sessionId, title))
+                val renamed = connection().call(DaemonMethods.RenameSession, RenameSessionParams(sessionId, title)).success
+                if (!renamed) throw IllegalStateException(FAILED_TO_RENAME)
                 session.update { it.copy(title = title) }
             }
         }
@@ -546,6 +547,7 @@ class ChatController(
         val LOAD_TIMEOUT = 120.seconds
         const val TURN_START_TIMEOUT_MS = 10_000L
         const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
+        const val FAILED_TO_RENAME = "Failed to rename session"
     }
 }
 

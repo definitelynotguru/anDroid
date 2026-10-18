@@ -866,6 +866,18 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aRenameTheDaemonRejectsKeepsTheTitle() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.rename_session" to """{"success":false}"""))
+        val chat = readyChat(daemon)
+        val title = chat.state.value.title
+        assertEquals(Submitted.Sent, chat.submit("/rename Probe title"))
+        val error = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }.items.filterIsInstance<TranscriptItem.Error>().single()
+        assertEquals("Failed to rename session", error.message)
+        assertEquals(title, chat.state.value.title)
+        chat.close()
+    }
+
+    @Test
     fun forkOpensTheNewSession() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s9"}"""))
         val chat = readyChat(daemon)
