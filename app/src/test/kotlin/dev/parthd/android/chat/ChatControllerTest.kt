@@ -1117,8 +1117,39 @@ class ChatControllerTest {
         chat.close()
     }
 
-    private companion object {
-        val HUNK_DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",
+    @Test
+    fun openingChangesWhileASettleFetchesStatsEndsWithHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+
+        val opened = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.answerFor = { method, params ->
+            if (method == "daemon.get_git_diff" && "statsOnly" in params && opened.count == 1L) {
+                opened.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            null
+        }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        assertTrue(opened.await(5, TimeUnit.SECONDS))
+        chat.showChanges(true)
+        release.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 3) delay(10) }
+        val settled = chat.changes.state.await { !it.loading }
+
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        val statsOnly = daemon.calls.filter { it.first == "daemon.get_git_diff" }.map { it.second["statsOnly"]?.jsonPrimitive?.content }
+        assertEquals(listOf("true", "true", null), statsOnly)
+        chat.close()
+    }
+
+    private companion object {        val HUNK_DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",
             "unstagedDiff":"diff --git a/a.kt b/a.kt\n--- a/a.kt\n+++ b/a.kt\n@@ -1 +1 @@\n-old\n+new\n",
             "unstagedFiles":[{"path":"a.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""
     }
