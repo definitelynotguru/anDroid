@@ -120,6 +120,8 @@ class SlashCommandsLiveTest {
         val live = live()
         val id = live.newSession("anDroid live slash compress").sessionId
         repeat(20) { n -> record(live, id, "Compress note $n: the number is ${n * 7}.") }
+        // The daemon acknowledges the last add before load_session can return it, and the chat loads only once.
+        awaitStored(live, id, "Compress note 19")
         val chat = live.chat(id)
         var removed: Int? = null
         live.screenshot(compose, "slash-compress", prepare = {
@@ -289,6 +291,14 @@ class SlashCommandsLiveTest {
     /** A user message stored without a turn. */
     private fun record(live: LiveDaemon, id: String, text: String) {
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, text, skipAgentLoop = true)) }
+    }
+
+    private fun awaitStored(live: LiveDaemon, id: String, text: String) {
+        val deadline = System.currentTimeMillis() + LOAD_MS
+        while (!live.rawLoadSession(id).getValue("session").jsonObject.getValue("messages").toString().contains(text)) {
+            check(System.currentTimeMillis() < deadline) { "the daemon never stored \"$text\"" }
+            Thread.sleep(250)
+        }
     }
 
     private fun archive(live: LiveDaemon, id: String) {
