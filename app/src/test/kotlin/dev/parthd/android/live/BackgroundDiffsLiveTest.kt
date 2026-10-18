@@ -556,7 +556,8 @@ class BackgroundDiffsLiveTest {
             "Keep everything minimal. After the proposal is accepted, start the mission run immediately.",
         ).joinToString(" ")
         const val LOAD_MS = 30_000L
-        const val TURN_MS = 90_000L
+        // The model's upstream stream has stalled for over 3 minutes before answering a one-word turn.
+        const val TURN_MS = 300_000L
         const val PLAN_MS = 300_000L
         const val STATE_MS = 60_000L
         const val QUIET_MS = 2_000L
