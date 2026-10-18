@@ -500,8 +500,10 @@ class MissionControlsLiveTest {
             val later = sessionValues(live, id, echoes)
             println("LIVE lane 12 drop timing, change sent ${if (during) "during the load" else "right after its answer"}: sent skipScrutiny=$target, read at once=${soon.skipScrutiny}, read 3 s later=${later.skipScrutiny}")
         }
-        flip(during = true)
-        flip(during = false)
+        repeat(DROP_TRIES) {
+            flip(during = true)
+            flip(during = false)
+        }
     }
 
     /** Gives the phone a new connection and waits until its load_session has answered and any put back has landed. */
@@ -772,6 +774,7 @@ class MissionControlsLiveTest {
             "Keep everything minimal. After the proposal is accepted, start the mission run immediately.",
         ).joinToString(" ")
         const val PERF_CHANGES = 10
+        const val DROP_TRIES = 3
         const val LOAD_MS = 30_000L
         const val CHANGE_MS = 10_000L
         const val PLAN_MS = 180_000L
