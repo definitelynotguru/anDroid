@@ -332,6 +332,18 @@ data class ForkSessionParams(val sessionId: String, val title: String? = null)
 data class ForkSessionResult(val newSessionId: String)
 
 @Serializable
+data class CompactSessionParams(
+    val sessionId: String,
+    val customInstructions: String? = null,
+    /** `handoff` starts a new session from the summary. Without it the session is compressed in place. */
+    val mode: String? = null,
+)
+
+/** In place, [newSessionId] is the session that was compressed. */
+@Serializable
+data class CompactSessionResult(val newSessionId: String, val removedCount: Int)
+
+@Serializable
 data class ArchiveSessionParams(
     val sessionId: String,
     /** Archive even while a turn is running. Without it the daemon refuses a busy session. */

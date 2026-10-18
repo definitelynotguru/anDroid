@@ -12,6 +12,7 @@ import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.AskUserAnswer
+import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
@@ -119,6 +120,22 @@ class ChatController(
     /** From `daemon.list_skills`; null until it answers. */
     val skills: StateFlow<List<SkillInfo>?> = _skills.asStateFlow()
 
+    private val _commands = MutableStateFlow<List<CustomCommand>?>(null)
+
+    val commands: StateFlow<List<CustomCommand>?> = _commands.asStateFlow()
+
+    private val _compaction = MutableStateFlow<Compaction>(Compaction.Idle)
+
+    val compaction: StateFlow<Compaction> = _compaction.asStateFlow()
+
+    private val _context = MutableStateFlow<ContextUsage>(ContextUsage.Loading)
+
+    val context: StateFlow<ContextUsage> = _context.asStateFlow()
+
+    private val _forks = Channel<String>(Channel.UNLIMITED)
+
+    val forks: Flow<String> = _forks.receiveAsFlow()
+
     val legacyOverrides: StateFlow<List<String>> =
         legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -204,6 +221,10 @@ class ChatController(
     private val gitActionInFlight = AtomicBoolean(false)
 
     fun retry() = retries.update { it + 1 }
+
+    fun submit(text: String): Submitted = if (send(text)) Submitted.Sent else Submitted.NotSent
+
+    fun loadContext() {}
 
     /** False, changing nothing, unless the session is [ChatStatus.Ready] and [text] is not blank. */
     fun send(text: String): Boolean = send(text) { _, _ -> _unsentTexts.trySend(text.trim()) }

@@ -38,6 +38,7 @@ object DaemonMethods {
         method("daemon.get_session_messages", GetSessionMessagesParams.serializer(), GetSessionMessagesResult.serializer())
     val RenameSession = method("daemon.rename_session", RenameSessionParams.serializer(), SuccessResult.serializer())
     val ForkSession = method("daemon.fork_session", ForkSessionParams.serializer(), ForkSessionResult.serializer())
+    val CompactSession = method("daemon.compact_session", CompactSessionParams.serializer(), CompactSessionResult.serializer())
     val ArchiveSession = method("daemon.archive_session", ArchiveSessionParams.serializer(), ArchiveSessionResult.serializer())
     val SearchSessions = method("daemon.search_sessions", SearchSessionsParams.serializer(), SearchSessionsResult.serializer())
     val GetContextBreakdown = method("daemon.get_context_breakdown", SessionIdParams.serializer(), ContextBreakdown.serializer())
