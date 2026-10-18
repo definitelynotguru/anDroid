@@ -78,6 +78,22 @@ class ChatTabsTest {
     }
 
     @Test
+    fun twoSettlesInTheBackgroundStayStatsOnlyAndComingBackLoadsExactlyOneFullDiff() {
+        val (daemon, chat) = openChanges()
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        settleATurn(daemon, chat)
+        awaitDiffs(daemon, 3)
+        settleATurn(daemon, chat)
+        awaitDiffs(daemon, 4)
+        assertEquals(listOf("true", null, "true", "true"), statsOnly(daemon))
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        awaitDiffs(daemon, 5)
+        Thread.sleep(QUIET_MS)
+        assertEquals(listOf("true", null, "true", "true", null), statsOnly(daemon))
+    }
+
+    @Test
     fun aPauseWithoutAStopKeepsLoadingTheHunks() {
         val (daemon, chat) = openChanges()
         compose.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
