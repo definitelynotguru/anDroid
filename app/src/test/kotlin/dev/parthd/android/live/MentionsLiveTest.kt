@@ -44,6 +44,7 @@ import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -182,6 +183,8 @@ class MentionsLiveTest {
 
     @Test
     fun lane06FastTypingOnASlowDaemonShowsTheLastQuery() {
+        // The relay opens before live() would skip, so a keyless run must skip here first.
+        assumeTrue(liveConfigured)
         val relay = SlowRelay(System.getenv("LIVE_DAEMON")) { query -> SLOW_MS[query] ?: 0 }
         lateCleanups += relay::close
         val live = live(relay.url)
