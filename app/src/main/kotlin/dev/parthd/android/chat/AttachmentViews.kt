@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +52,9 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import dev.parthd.android.R
 import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.io.InputStream
 import java.util.Base64
 
@@ -98,13 +102,18 @@ internal fun MessageAttachments(images: List<MessageImage>, files: List<MessageF
 }
 
 @Composable
-private fun rememberJpeg(bytes: ByteArray): ImageBitmap? = remember(bytes) { decodeAtMost(bytes, THUMBNAIL_EDGE)?.asImageBitmap() }
+private fun rememberJpeg(bytes: ByteArray): ImageBitmap? = rememberDecoded(bytes) { bytes }
 
 /** The daemon keeps photos at up to 1024 px, so a sampled decode is enough for a thumbnail. */
 @Composable
-private fun rememberBase64(data: String): ImageBitmap? = remember(data) {
-    runCatching { Base64.getMimeDecoder().decode(data) }.getOrNull()?.let { decodeAtMost(it, THUMBNAIL_EDGE)?.asImageBitmap() }
-}
+private fun rememberBase64(data: String): ImageBitmap? = rememberDecoded(data) { runCatching { Base64.getMimeDecoder().decode(data) }.getOrNull() }
+
+/** Decoded off the main thread, since a transcript can hold many stored photos. Null until it is ready. */
+@Composable
+private fun rememberDecoded(key: Any, bytes: () -> ByteArray?): ImageBitmap? =
+    produceState<ImageBitmap?>(null, key) {
+        value = withContext(Dispatchers.Default) { bytes()?.let { decodeAtMost(it, THUMBNAIL_EDGE)?.asImageBitmap() } }
+    }.value
 
 @Composable
 private fun Thumbnail(bitmap: ImageBitmap?, number: Int, size: Dp, onRemove: (() -> Unit)?) {
@@ -245,11 +254,13 @@ private fun Context.picked(uri: Uri): PickedFile {
         }
     }
     return PickedFile(name ?: uri.lastPathSegment, contentResolver.getType(uri), size) {
-        contentResolver.openInputStream(uri)?.use { readAtMost(it, MAX_ATTACHMENT_BYTES + 1) } ?: ByteArray(0)
+        readPicked(contentResolver.openInputStream(uri))
     }
 }
 
-internal fun readPicked(stream: InputStream?): ByteArray = stream?.use { readAtMost(it, MAX_ATTACHMENT_BYTES + 1) } ?: ByteArray(0)
+/** A provider that gives no stream fails the read, so the file counts as unsupported rather than empty. */
+internal fun readPicked(stream: InputStream?): ByteArray =
+    stream?.use { readAtMost(it, MAX_ATTACHMENT_BYTES + 1) } ?: throw IOException("the provider gave no stream")
 
 /** A file that reports no size could be any size, so reading stops one byte past the limit. */
 private fun readAtMost(stream: InputStream, limit: Long): ByteArray {

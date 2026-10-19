@@ -516,12 +516,15 @@ private fun QueuedStrip(queued: List<QueuedMessage>) {
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         queued.forEach {
-            BasicText(
-                it.text,
-                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (it.images.isNotEmpty() || it.files.isNotEmpty()) MessageAttachments(it.images, it.files)
+            if (it.text.isNotEmpty()) {
+                BasicText(
+                    it.text,
+                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

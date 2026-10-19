@@ -59,8 +59,9 @@ fun initialState(load: LoadSessionResult): SessionState {
 private fun queuedOf(message: JsonObject): QueuedMessage? {
     val id = message.string("id") ?: message.string("messageId") ?: return null
     val asUser = JsonObject(message + ("role" to JsonPrimitive("user")) - "visibility")
-    val text = message.string("text") ?: (messageItems(asUser, id).firstOrNull() as? TranscriptItem.UserMessage)?.text ?: return null
-    return QueuedMessage(id, text)
+    val shown = messageItems(asUser, id).firstOrNull() as? TranscriptItem.UserMessage
+    val text = message.string("text") ?: shown?.text ?: return null
+    return QueuedMessage(id, text, shown?.images.orEmpty(), shown?.files.orEmpty())
 }
 
 /**
@@ -75,7 +76,7 @@ fun sent(
     files: List<MessageFile> = emptyList(),
 ): SessionState =
     if (state.working) {
-        state.copy(queued = state.queued + QueuedMessage(id, text))
+        state.copy(queued = state.queued + QueuedMessage(id, text, images, files))
     } else {
         state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true, images = images, files = files))
     }

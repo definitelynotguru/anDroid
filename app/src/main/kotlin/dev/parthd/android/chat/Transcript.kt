@@ -156,9 +156,9 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
                 val source = block["source"] as? JsonObject ?: return@mapNotNull null
                 MessageImage(source.string("data") ?: return@mapNotNull null, source.string("mediaType") ?: "image/jpeg")
             }
-            val files = blocks.filter { it.string("type") == "document" }.map { block ->
-                val source = block["source"] as? JsonObject
-                MessageFile(source?.string("name")?.takeIf { it.isNotBlank() }, source?.string("mediaType"))
+            val files = blocks.filter { it.string("type") == "document" }.mapNotNull { block ->
+                val source = block["source"] as? JsonObject ?: return@mapNotNull null
+                MessageFile(source.string("name")?.takeIf { it.isNotBlank() }, source.string("mediaType"))
             }
             when {
                 action != null -> listOf(TranscriptItem.GitActionRow(id, action))

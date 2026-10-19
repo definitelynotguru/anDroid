@@ -53,9 +53,9 @@ private fun jsonStringLength(bytes: ByteArray): Long = bytes.sumOf { byte ->
 /** Whether [text] and [attachments] fit one `add_user_message` frame. */
 internal fun fitsFrame(text: CharSequence, attachments: List<Attachment>): Boolean = fitsFrame(text, attachments.sumOf(::wireBytes))
 
-/** [attachmentBytes] is the attachments' [wireBytes], which the composer keeps rather than counting again per keystroke. */
+/** [attachmentBytes] is the attachments' [wireBytes], which the composer keeps rather than counting again per keystroke. The send trims [text], so this does too. */
 internal fun fitsFrame(text: CharSequence, attachmentBytes: Long): Boolean =
-    jsonStringLength(text) + attachmentBytes + FRAME_ENVELOPE_BYTES <= MAX_FRAME_BYTES
+    jsonStringLength(text.trim()) + attachmentBytes + FRAME_ENVELOPE_BYTES <= MAX_FRAME_BYTES
 
 /** UTF-8 bytes once escaped, counted per char so a long draft is not encoded to measure it. A surrogate pair is four bytes. */
 private fun jsonStringLength(text: CharSequence): Long {
@@ -163,10 +163,13 @@ class EncodedImage(val jpeg: ByteArray, val width: Int, val height: Int, val thu
 /** Null when [bytes] is not an image the phone can decode. */
 fun encodeImage(bytes: ByteArray): EncodedImage? {
     val decoded = decodeAtMost(bytes, IMAGE_LONG_EDGE) ?: return null
-    val upright = rotate(decoded, orientation(bytes))
-    val full = scaleToFit(upright, IMAGE_LONG_EDGE)
+    val upright = rotate(decoded, orientation(bytes)).also { if (it !== decoded) decoded.recycle() }
+    val full = scaleToFit(upright, IMAGE_LONG_EDGE).also { if (it !== upright) upright.recycle() }
     val thumbnail = scaleToFit(full, THUMBNAIL_EDGE)
-    return EncodedImage(jpeg(full), full.width, full.height, jpeg(thumbnail))
+    val encoded = EncodedImage(jpeg(full), full.width, full.height, jpeg(thumbnail))
+    if (thumbnail !== full) thumbnail.recycle()
+    full.recycle()
+    return encoded
 }
 
 /** Decodes [bytes] at the smallest power-of-two step that still keeps the long edge at least [edge]. */
