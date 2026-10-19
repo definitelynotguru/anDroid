@@ -84,6 +84,7 @@ class MissionControls(
     private var fromSession = false
     private var defaults: MissionSettings? = null
     private var lossSeen: MissionSettingsLoss? = null
+    private var lossAwaitsDefaults = false
     private var notRestored: String? = null
     private val pending = ArrayDeque<MissionSettings>()
     private val sender = Mutex()
@@ -183,8 +184,9 @@ class MissionControls(
     /** The defaults stand in only until the session's own values arrive. */
     private fun confirm(values: MissionSettings, session: Boolean) = synchronized(lock) {
         if (!session) defaults = values
-        if (!session && fromSession) return@synchronized
-        fromSession = fromSession || session
+        if (!session && fromSession && !lossAwaitsDefaults) return@synchronized
+        fromSession = fromSession || session || lossAwaitsDefaults
+        lossAwaitsDefaults = false
         confirmed = values
         show(refused = _settings.value.refused)
     }
@@ -196,8 +198,10 @@ class MissionControls(
         } else if (loss !== lossSeen) {
             lossSeen = loss
             notRestored = loss.reason
-            defaults?.let {
-                confirmed = it
+            val fallback = defaults
+            lossAwaitsDefaults = fallback == null
+            if (fallback != null) {
+                confirmed = fallback
                 fromSession = true
             }
         }
