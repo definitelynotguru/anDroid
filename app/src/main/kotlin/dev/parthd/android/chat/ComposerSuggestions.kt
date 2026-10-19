@@ -100,7 +100,7 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
                         list().take(MENTION_LIMIT)
                     } else {
                         delay(SEARCH_DELAY_MS)
-                        search(query)
+                        search(query).take(MENTION_LIMIT)
                     }
                 } catch (e: CancellationException) {
                     throw e
