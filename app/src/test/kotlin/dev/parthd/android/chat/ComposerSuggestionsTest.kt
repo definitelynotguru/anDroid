@@ -132,6 +132,15 @@ class ComposerSuggestionsTest {
     }
 
     @Test
+    fun aSearchShowsAtMostTwentyPaths() = runTest {
+        val paths = (1..30).map { "src/hel$it.kt" }
+        val mentions = FileMentions(backgroundScope, list = { emptyList() }, search = { paths })
+        mentions.query("hel")
+        settle()
+        assertEquals(FileMatches("hel", paths.take(20), searching = false), mentions.matches.value)
+    }
+
+    @Test
     fun leavingTheMentionClearsTheList() = runTest {
         val mentions = FileMentions(backgroundScope, list = { listOf("src/hello.kt") }, search = { emptyList() })
         mentions.query("")
