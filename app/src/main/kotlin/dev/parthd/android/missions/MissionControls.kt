@@ -149,11 +149,11 @@ class MissionControls(
 
     /** Shown at once and sent in tap order; a refusal drops only its own change. False until the session's values are known. */
     fun change(patch: MissionSettings): Boolean {
-        synchronized(lock) {
+        val seen = synchronized(lock) {
             if (confirmed == null || !fromSession) return false
             pending.addLast(patch)
-            notRestored = null
             show(refused = null)
+            lossSeen
         }
         // Undispatched, so each change queues on the mutex in tap order before this returns.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -175,7 +175,11 @@ class MissionControls(
                 }
                 synchronized(lock) {
                     pending.removeFirst()
-                    if (refusal == null) confirmed = confirmed?.overlaid(patch)
+                    if (refusal == null) {
+                        confirmed = confirmed?.overlaid(patch)
+                        // A give up this change first saw in its turn left the other fields on defaults the user never chose.
+                        if (lossSeen === seen) notRestored = null
+                    }
                     show(refused = refusal ?: _settings.value.refused)
                 }
             }

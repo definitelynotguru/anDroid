@@ -672,9 +672,9 @@ class ChatController(
         }
     }
 
-    // The mission settings a load dropped that no put back has landed yet.
-    @Volatile
-    private var owed: MissionSettings? = null
+    private var owed: MissionSettings?
+        get() = owedMissionSettings(machineId, sessionId)
+        set(value) = oweMissionSettings(machineId, sessionId, value)
 
     /**
      * Tries [values] [PUT_BACK_TRIES] times. One the connection cut off stays [owed] for the next
