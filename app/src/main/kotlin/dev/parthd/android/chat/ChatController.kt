@@ -142,10 +142,8 @@ class ChatController(
 
     val mentions = FileMentions(
         scope,
-        list = { optional("list_files") { connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId)).files }.orEmpty() },
-        search = { query ->
-            optional("search_files") { connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, query, maxResults = MENTION_LIMIT)).files }.orEmpty()
-        },
+        list = { connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId)).files },
+        search = { connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, it, maxResults = MENTION_LIMIT)).files },
     )
 
     private val _forks = Channel<String>(Channel.UNLIMITED)

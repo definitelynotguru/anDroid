@@ -71,7 +71,7 @@ internal fun replaceToken(text: String, token: ComposerToken, replacement: Strin
 }
 
 internal const val MENTION_LIMIT = 20
-internal const val SEARCH_DELAY_MS = 150L
+private const val SEARCH_DELAY_MS = 150L
 
 /** What the `@` list shows: the paths for [query], and whether an answer for it is still to come. */
 data class FileMatches(val query: String, val files: List<String>, val searching: Boolean)
@@ -85,11 +85,6 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
     private val queries = MutableStateFlow<String?>(null)
     private val _matches = MutableStateFlow<FileMatches?>(null)
     val matches: StateFlow<FileMatches?> = _matches.asStateFlow()
-
-    /** The query of the mention the cursor is in, or null when it is in none. */
-    fun query(query: String?) {
-        queries.value = query
-    }
 
     init {
         scope.launch {
@@ -115,6 +110,11 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
                 _matches.value = FileMatches(query, files, searching = false)
             }
         }
+    }
+
+    /** The query of the mention the cursor is in, or null when it is in none. */
+    fun query(query: String?) {
+        queries.value = query
     }
 }
 
