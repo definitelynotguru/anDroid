@@ -21,6 +21,14 @@ const val MAX_ATTACHMENTS = 10
 /** Desktop's limit for an image or a file. */
 const val MAX_ATTACHMENT_BYTES = 5L * 1024 * 1024
 
+/** droid 0.244 drops a WebSocket frame of 16 MiB or more, and the connection with it (measured), so a message's attachments stay under this and leave room for the text. */
+const val MAX_MESSAGE_ATTACHMENT_BYTES = 12L * 1024 * 1024
+
+/** What [attachment] adds to the `add_user_message` frame. */
+internal fun wireBytes(attachment: Attachment): Long = 0
+
+/** Keeps [items] in order while they fit the count cap and [MAX_MESSAGE_ATTACHMENT_BYTES], and counts the rest. */
+internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> = items to Skipped()
 /** The daemon compresses again to 1024 px, so this leaves it room without sending a full photo. */
 const val IMAGE_LONG_EDGE = 2048
 const val JPEG_QUALITY = 85

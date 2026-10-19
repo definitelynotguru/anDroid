@@ -1408,4 +1408,17 @@ class ChatControllerTest {
         assertEquals(Skipped(overLimit = 10), draft.skipped)
         chat.close()
     }
+
+    @Test
+    fun aPickPastTheFrameBudgetIsSkippedAsTooLarge() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val bytes = ByteArray(MAX_ATTACHMENT_BYTES.toInt())
+        chat.attach(List(3) { PickedFile("p$it.pdf", "application/pdf", bytes.size.toLong()) { bytes } })
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(listOf("p0.pdf"), draft.items.map { (it as Attachment.Document).name })
+        assertEquals(Skipped(tooLarge = 2), draft.skipped)
+        chat.close()
+    }
 }

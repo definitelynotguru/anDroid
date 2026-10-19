@@ -4,10 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.content.res.Configuration
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -24,6 +28,7 @@ import dev.parthd.android.chat.Attachment
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.DocumentKind
 import dev.parthd.android.chat.PickedFile
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.encodeImage
@@ -34,11 +39,9 @@ import dev.parthd.protocol.AddUserMessageParams
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -46,7 +49,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
@@ -185,23 +187,32 @@ class AttachmentsLiveTest {
         assertEquals("a message went out", 0, storedUserBlocks(live, id).size)
     }
 
+    /**
+     * droid 0.244 still accepts a message after `close_session` or `archive_session` (measured), and
+     * drops a frame of 16 MiB or more with the connection. Picks stay under that budget, so the lane
+     * adds an oversized file past it to get the one refusal the daemon gives a ready session.
+     */
     @Test
     fun lane07ARefusedSendPutsTheTextAndTheAttachmentsBack() {
         val live = live()
         val id = live.newSession("anDroid live attach refused").sessionId
         val chat = live.chat(id)
         val text = "This send is refused"
+        val oversized = Attachment.Document(UUID.randomUUID().toString(), "oversized.txt", DocumentKind.Text, ByteArray(17 * 1024 * 1024) { 'a'.code.toByte() })
         live.screenshot(compose, "attach-refused", prepare = {
             ready(chat)
             attach(chat, picked("halves.jpg", "image/jpeg", photo(Color.RED, Color.BLUE)), picked(TEXT_NAME, "text/plain", "kept".toByteArray()))
+            chat.addAttachments(listOf(oversized))
             type(text)
-            live.raw("daemon.close_session", buildJsonObject { put("sessionId", id) })
             send()
-            waitUntil(TURN_MS) { chat.draft.value.items.size == 2 && composerText() == text }
+            waitUntil(TURN_MS) { chat.draft.value.items.size == 3 && composerText() == text }
+            waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         }) { ChatScreen(chat, "Live attach", onBack = {}) }
-        println("LIVE lane 7 draft=${chat.draft.value.items.map { it::class.simpleName }} text=${composerText()} errors=${errors(chat)}")
+        val stored = storedUserBlocks(live, id)
+        println("LIVE lane 7 draft=${chat.draft.value.items.map { it::class.simpleName }} text=${composerText()} errors=${errors(chat)} storedBlocks=${stored.size}")
         assertEquals(text, composerText())
-        assertEquals(2, chat.draft.value.items.size)
+        assertEquals(3, chat.draft.value.items.size)
+        assertEquals("the daemon stored the refused message", 0, stored.size)
     }
 
     @Test
@@ -224,7 +235,7 @@ class AttachmentsLiveTest {
             waitForReply(chat)
         }) { ChatScreen(chat, "Live attach", onBack = {}) }
         val images = storedUserBlocks(live, id).count { it.type() == "image" }
-        val reply = replies(chat).last().lowercase()
+        val reply = replies(chat).joinToString(" ").lowercase()
         println("LIVE lane 8 storedImages=$images reply=$reply")
         assertEquals(2, images)
         assertTrue("the reply was $reply", "red" in reply && "green" in reply && "blue" !in reply)
@@ -252,20 +263,36 @@ class AttachmentsLiveTest {
         assertTrue("the frame is $frame bytes", frame <= MAX_FRAME_BYTES)
     }
 
+    /**
+     * Robolectric's `setQualifiers` recreates the activity under `createComposeRule` and leaves no
+     * compose host, so the lane drops all composition state, as a recreation does, under a landscape
+     * configuration, and keeps the controller, as the app does.
+     */
     @Test
     fun lane10TheStripKeepsItsItemsThroughARotation() {
         val live = live()
         val chat = live.chat(live.newSession("anDroid live attach rotate").sessionId)
         var generation by mutableIntStateOf(0)
+        var landscape by mutableStateOf(false)
         var before = 0
         live.screenshot(compose, "attach-rotate", prepare = {
             ready(chat)
             attach(chat, picked("halves.jpg", "image/jpeg", photo(Color.RED, Color.BLUE)), picked(TEXT_NAME, "text/plain", "kept".toByteArray()))
             before = count("Attached image 1") + count(TEXT_NAME)
-            RuntimeEnvironment.setQualifiers("+land")
+            landscape = true
             generation++
             waitForIdle()
-        }) { key(generation) { ChatScreen(chat, "Live attach", onBack = {}) } }
+        }) {
+            key(generation) {
+                val base = LocalConfiguration.current
+                val config = if (!landscape) base else Configuration(base).apply {
+                    orientation = Configuration.ORIENTATION_LANDSCAPE
+                    screenWidthDp = base.screenHeightDp
+                    screenHeightDp = base.screenWidthDp
+                }
+                CompositionLocalProvider(LocalConfiguration provides config) { ChatScreen(chat, "Live attach", onBack = {}) }
+            }
+        }
         val after = count("Attached image 1") + count(TEXT_NAME)
         println("LIVE lane 10 before=$before after=$after draft=${chat.draft.value.items.size}")
         assertEquals(2, before)

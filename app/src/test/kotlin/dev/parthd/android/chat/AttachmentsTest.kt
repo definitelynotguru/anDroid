@@ -9,6 +9,8 @@ import android.graphics.Paint
 import android.graphics.Shader
 import androidx.exifinterface.media.ExifInterface
 import androidx.test.core.app.ApplicationProvider
+import dev.parthd.protocol.AddUserMessageParams
+import kotlinx.serialization.json.Json
 import android.content.Context
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -157,8 +159,24 @@ class AttachmentsTest {
     }
 
     @Test
-    fun theSkippedLineUsesDesktopsWords() {
-        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+    fun aDraftStaysUnderTheDaemonsFrameLimit() {
+        val pdfs = List(10) { Attachment.Document("p$it", "p$it.pdf", DocumentKind.Pdf, ByteArray(MAX_ATTACHMENT_BYTES.toInt())) }
+        val (kept, skipped) = fitted(pdfs)
+        assertEquals(listOf("p0"), kept.map { it.id })
+        assertEquals(Skipped(tooLarge = 9), skipped)
+        val params = AddUserMessageParams("s", "x".repeat(100_000), files = fileSources(kept))
+        val frame = Json.encodeToString(AddUserMessageParams.serializer(), params).toByteArray().size
+        assertTrue("the frame is $frame bytes", frame < 16 * 1024 * 1024)
+    }
+
+    @Test
+    fun aTextFileCountsItsEscapes() {
+        assertEquals(5L, wireBytes(Attachment.Document("t", "t.txt", DocumentKind.Text, "a\n\"b".toByteArray())))
+        assertEquals(8L, wireBytes(Attachment.Image("i", ByteArray(4), 1, 1, ByteArray(0))))
+    }
+
+    @Test
+    fun theSkippedLineUsesDesktopsWords() {        val resources = ApplicationProvider.getApplicationContext<Context>().resources
         assertEquals("Skipped: 1 unsupported format", skippedText(resources, Skipped(unsupported = 1)))
         assertEquals("Skipped: 2 unsupported formats", skippedText(resources, Skipped(unsupported = 2)))
         assertEquals("Skipped: 1 too large", skippedText(resources, Skipped(tooLarge = 1)))
