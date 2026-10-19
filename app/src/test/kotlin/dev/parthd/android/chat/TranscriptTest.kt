@@ -192,14 +192,17 @@ class TranscriptTest {
     }
 
     @Test
-    fun anImagePathReminderBlockIsDroppedAndTheTypedTextStays() {
+    fun anImagePathReminderBlockIsDroppedAndThePhotoAndTextStay() {
         val message = FrameCodec.json.parseToJsonElement(
             """{"id":"u1","role":"user","content":[
               {"type":"image","source":{"type":"base64","mediaType":"image/png","data":"iVBO"}},
               {"type":"text","text":"<system-reminder>Attached image local file paths:\n- Image 1: /home/me/.factory/temp/images/a.png\n</system-reminder>"},
               {"type":"text","text":"What is in this picture?"}]}""",
         ) as JsonObject
-        assertEquals(listOf(UserMessage("u1", "What is in this picture?")), transcriptOf(listOf(message)))
+        assertEquals(
+            listOf(UserMessage("u1", "What is in this picture?", images = listOf(MessageImage("iVBO", "image/png")))),
+            transcriptOf(listOf(message)),
+        )
     }
 
     @Test
