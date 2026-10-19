@@ -50,6 +50,17 @@ class ApprovalsBrokerTest {
     }
 
     @Test
+    fun aQuestionFromAnotherSessionStaysOutOfThisSessionsChat() = runBlocking {
+        val broker = ApprovalsBroker()
+        val daemonSide = async { broker.handlersFor("box").onAskUser(question) }
+        val published = withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+
+        assertEquals(emptyList<PendingRequest>(), published.forSession("box", "s1"))
+        assertEquals(listOf(PendingRequest.Question("box", question)), published.forSession("box", "s2"))
+        daemonSide.cancel()
+    }
+
+    @Test
     fun anAskUserAnswerCarriesTheChosenOption() = runBlocking {
         val broker = ApprovalsBroker()
         val daemonSide = async { broker.handlersFor("box").onAskUser(question) }
