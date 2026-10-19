@@ -21,8 +21,14 @@ const val MAX_ATTACHMENTS = 10
 /** Desktop's limit for an image or a file. */
 const val MAX_ATTACHMENT_BYTES = 5L * 1024 * 1024
 
-/** droid 0.244 drops a WebSocket frame of 16 MiB or more, and the connection with it (measured), so a message's attachments stay under this and leave room for the text. */
+/** droid 0.244 took a 15 MiB WebSocket frame and dropped a 16 MiB one, and the connection with it (measured). */
+const val MAX_FRAME_BYTES = 15L * 1024 * 1024
+
+/** A message's attachments stay under this, so a pick never fills the frame on its own and leaves room for the text. */
 const val MAX_MESSAGE_ATTACHMENT_BYTES = 12L * 1024 * 1024
+
+/** Room for the request envelope, the session id, and the file names around the payloads. */
+private const val FRAME_ENVELOPE_BYTES = 64L * 1024
 
 /** What [attachment] adds to the `add_user_message` frame. */
 internal fun wireBytes(attachment: Attachment): Long = when (attachment) {
@@ -45,7 +51,26 @@ private fun jsonStringLength(bytes: ByteArray): Long = bytes.sumOf { byte ->
 }
 
 /** Whether [text] and [attachments] fit one `add_user_message` frame. */
-internal fun fitsFrame(text: String, attachments: List<Attachment>): Boolean = true
+internal fun fitsFrame(text: CharSequence, attachments: List<Attachment>): Boolean = fitsFrame(text, attachments.sumOf(::wireBytes))
+
+/** [attachmentBytes] is the attachments' [wireBytes], which the composer keeps rather than counting again per keystroke. */
+internal fun fitsFrame(text: CharSequence, attachmentBytes: Long): Boolean =
+    jsonStringLength(text) + attachmentBytes + FRAME_ENVELOPE_BYTES <= MAX_FRAME_BYTES
+
+/** UTF-8 bytes once escaped, counted per char so a long draft is not encoded to measure it. A surrogate pair is four bytes. */
+private fun jsonStringLength(text: CharSequence): Long {
+    var total = 0L
+    for (c in text) {
+        total += when {
+            c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t' || c == '\b' || c == '\u000c' -> 2
+            c < ' ' -> 6
+            c.code < 0x80 -> 1
+            c.code < 0x800 || c.isSurrogate() -> 2
+            else -> 3
+        }
+    }
+    return total
+}
 
 /** Keeps [items] in order while they fit the count cap and [MAX_MESSAGE_ATTACHMENT_BYTES], and counts the rest. */
 internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> {

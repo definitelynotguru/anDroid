@@ -170,6 +170,7 @@ fun ChatScreen(
                 val noImagesModel = state.settings?.modelId
                     ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
                     ?.let { modelLabel(it, models) }
+                val attachmentBytes = remember(attached.items) { attached.items.sumOf(::wireBytes) }
                 Composer(
                     draft = draft,
                     prompt = composerPrompt(ready, state.items.isEmpty(), state.working, pendingPermission, pendingQuestion),
@@ -184,6 +185,7 @@ fun ChatScreen(
                         hasAttachments = attached.items.isNotEmpty(),
                         noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
                         attaching = attached.pending > 0,
+                        tooLong = !fitsFrame(draft.text, attachmentBytes),
                     ),
                     onSend = {
                         val text = draft.text.toString()

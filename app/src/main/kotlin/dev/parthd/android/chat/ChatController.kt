@@ -176,35 +176,35 @@ class ChatController(
         _draft.update { it.copy(pending = it.pending + 1) }
         scope.launch(Dispatchers.Default) {
             attaching.withLock {
-                var added = emptyList<Attachment>()
+                val added = mutableListOf<Attachment>()
                 var skipped = Skipped()
                 try {
-                    val admission = admit(_draft.value.items.size, picked)
-                    var unsupported = admission.skipped.unsupported
-                    var tooLarge = admission.skipped.tooLarge
-                    added = admission.accepted.mapNotNull { (file, kind) ->
+                    // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
+                    for (file in picked) {
+                        val admission = admit(_draft.value.items.size + added.size, listOf(file))
+                        skipped += admission.skipped
+                        val kind = admission.accepted.singleOrNull()?.second ?: continue
                         val bytes = try {
                             file.read()
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
                             debug.record(Category.Sessions, "attachment read failed", error = e)
-                            unsupported++
-                            return@mapNotNull null
+                            skipped += Skipped(unsupported = 1)
+                            continue
                         }
                         if (bytes.size > MAX_ATTACHMENT_BYTES) {
-                            tooLarge++
-                            return@mapNotNull null
+                            skipped += Skipped(tooLarge = 1)
+                            continue
                         }
                         val id = UUID.randomUUID().toString()
-                        when (kind) {
+                        val attachment = when (kind) {
                             PickedKind.Image -> encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
-                                .also { if (it == null) unsupported++ }
                             PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
                             PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
                         }
+                        if (attachment == null) skipped += Skipped(unsupported = 1) else added += attachment
                     }
-                    skipped = admission.skipped.copy(unsupported = unsupported, tooLarge = tooLarge)
                 } finally {
                     _draft.update {
                         val (kept, over) = fitted(it.items + added)
@@ -319,10 +319,17 @@ class ChatController(
         return Submitted.Sent
     }
 
-    /** The draft leaves before the send goes out, so a quick refusal puts it back rather than racing the clear. */
+    /**
+     * The draft leaves before the send goes out, so a quick refusal puts it back rather than racing the clear.
+     * A message too long for one frame stays, as the daemon would drop the connection with it.
+     */
     private fun sendDraft(text: String): Submitted {
-        val taken = _draft.getAndUpdate { if (it.pending > 0) it else AttachmentDraft() }
-        if (taken.pending > 0) return Submitted.NotSent
+        var held = false
+        val taken = _draft.getAndUpdate {
+            held = it.pending > 0 || !fitsFrame(text, it.items)
+            if (held) it else AttachmentDraft()
+        }
+        if (held) return Submitted.NotSent
         val attachments = taken.items
         if (send(text, attachments)) return Submitted.Sent
         restore(attachments)
