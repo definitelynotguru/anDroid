@@ -351,6 +351,20 @@ class ComposerChipsTest {
         mentionMenu("@hel", FileMatches("he", listOf("docs/ship.md"), searching = false))
         compose.onNodeWithText("Searching files").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No files found").fetchSemanticsNodes().size)
+        // The older rows stay under the line so the list does not blink on each keystroke.
+        compose.onNodeWithText("docs/ship.md").assertIsDisplayed()
+    }
+
+    @Test
+    fun aRangedSelectionInAMentionOpensNoList() {
+        val queries = mutableListOf<String?>()
+        val draft = mentionMenu("see @hel", FileMatches("hel", listOf("src/hello.kt"), searching = false), queries)
+        draft.edit { selection = TextRange(5, 8) }
+        compose.waitForIdle()
+        assertEquals(null, queries.last())
+        assertEquals(0, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Searching files").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("No files found").fetchSemanticsNodes().size)
     }
 
     @Test

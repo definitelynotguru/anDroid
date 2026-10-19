@@ -60,6 +60,36 @@ class ComposerSuggestionsTest {
     }
 
     @Test
+    fun aBareAtListsWithoutTheSearchDelay() = runTest {
+        val searched = mutableListOf<String>()
+        val mentions = FileMentions(backgroundScope, list = { listOf("src/hello.kt") }, search = { searched += it; listOf("src/hello.kt") })
+        mentions.query("")
+        runCurrent()
+        assertEquals(FileMatches("", listOf("src/hello.kt"), searching = false), mentions.matches.value)
+        mentions.query("h")
+        runCurrent()
+        assertEquals(emptyList<String>(), searched)
+        advanceTimeBy(150)
+        runCurrent()
+        assertEquals(listOf("h"), searched)
+    }
+
+    @Test
+    fun theLastListStaysWhileTheNextSearchRuns() = runTest {
+        val listed = listOf("src/hello.kt", "README.md")
+        val answer = CompletableDeferred<List<String>>()
+        val mentions = FileMentions(backgroundScope, list = { listed }, search = { answer.await() })
+        mentions.query("")
+        settle()
+        mentions.query("hel")
+        advanceTimeBy(200)
+        assertEquals(FileMatches("hel", listed, searching = true), mentions.matches.value)
+        answer.complete(listOf("src/hello.kt"))
+        settle()
+        assertEquals(FileMatches("hel", listOf("src/hello.kt"), searching = false), mentions.matches.value)
+    }
+
+    @Test
     fun aSearchWaitsUntilTheTypingStops() = runTest {
         val searched = mutableListOf<String>()
         val mentions = FileMentions(backgroundScope, list = { emptyList() }, search = { searched += it; listOf("src/hello.kt") })
