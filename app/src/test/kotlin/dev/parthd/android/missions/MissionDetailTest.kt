@@ -13,6 +13,7 @@ import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.chat.reduce
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
@@ -796,8 +797,106 @@ class MissionDetailTest {
     }
 
     @Test
-    fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {
+    fun aChangeHeldThroughTheReconnectAfterACutOffPutBackLandsWithTheOwedValues() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        val connection = daemons.connect(daemon, sockets = 2)
+        val connections = whileReady(connection)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        var cut = false
+        var queued = false
+        daemon.beforeAnswer = { method ->
+            val putBack = method == UPDATE && daemon.calls.last().second["missionSettings"]?.jsonObject?.isNotEmpty() == true
+            if (putBack && !cut) {
+                cut = true
+                val deadline = System.nanoTime() + 2_000_000_000
+                while (!controls.settings.value.fromSession && System.nanoTime() < deadline) Thread.sleep(5)
+                // Queued behind the put back's turn, so it goes out on the reconnected socket before the next load.
+                queued = controls.change(MissionSettings(skipUserTesting = true))
+                daemon.errors = mapOf(UPDATE to """{"code":-32603,"message":"unsent"}""")
+                checkNotNull(daemon.socket).close(1001, null)
+            } else {
+                daemon.errors = emptyMap()
+            }
+        }
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        withTimeout(10_000) { while (memory.loads < 2) delay(10) }
+        val wanted = JsonObject(json(SESSION_VALUES) + json("""{"skipUserTesting":true}"""))
+        withTimeoutOrNull(5_000) { while (memory.values != wanted || controls.busy) delay(10) }
+        delay(300)
+
+        assertEquals(true, queued)
+        assertEquals(wanted, memory.values)
+        assertEquals(settingsOf(memory.values), controls.settings.value.settings)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aLoadThatKeepsItsSettingsSendsNoOwedValuesBack() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        val connection = daemons.connect(daemon, sockets = 2)
+        val connections = whileReady(connection)
+        var cut = false
+        daemon.beforeAnswer = { method ->
+            val putBack = method == UPDATE && daemon.calls.last().second["missionSettings"]?.jsonObject?.isNotEmpty() == true
+            if (putBack && !cut) {
+                cut = true
+                // Accepted while the socket is down, so the next load answers with the settings and drops nothing.
+                memory.accepted = true
+                daemon.errors = mapOf(UPDATE to """{"code":-32603,"message":"unsent"}""")
+                checkNotNull(daemon.socket).close(1001, null)
+            } else {
+                daemon.errors = emptyMap()
+            }
+        }
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        withTimeout(10_000) { while (memory.loads < 2) delay(10) }
+        delay(ChatController.PUT_BACK_RETRY + 500.milliseconds)
+
+        assertEquals(listOf(json(SESSION_VALUES)), daemon.sentSettings().filter { it.isNotEmpty() })
+        assertEquals(json(DEFAULTS), memory.values)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aPutBackThatLandsAfterAGivenUpOneClearsTheNotice() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        daemon.refusePutBacks(ChatController.PUT_BACK_TRIES)
+        val connection = daemons.connect(daemon, sockets = 2)
+        val connections = whileReady(connection)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        controls.settings.await { it.notRestored != null }
+
+        checkNotNull(daemon.socket).close(1001, null)
+        withTimeout(10_000) { while (memory.loads < 2) delay(10) }
+        withTimeoutOrNull(5_000) { controls.settings.first { it.notRestored == null } }
+
+        assertEquals(json(DEFAULTS), memory.values)
+        assertEquals(null, controls.settings.value.notRestored)
+        assertEquals(settingsOf(memory.values), controls.settings.value.settings)
+        following.cancel()
+        chat.close()
+    }
+
+    /** As in MachinesRepository, the same connection object leaves the map while its socket is down and comes back. */
+    private fun whileReady(connection: DaemonConnection) =
+        connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(scope, SharingStarted.Eagerly, mapOf("box" to connection))
+
+    @Test
+    fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", mission = memory)
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
         chat.status.await { it == ChatStatus.Ready }
