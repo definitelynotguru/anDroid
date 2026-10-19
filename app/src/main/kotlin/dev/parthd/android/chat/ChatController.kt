@@ -19,6 +19,7 @@ import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ForkSessionParams
 import dev.parthd.protocol.InitializeSessionParams
+import dev.parthd.protocol.ListFilesParams
 import dev.parthd.protocol.ListModelsParams
 import dev.parthd.protocol.LoadSessionParams
 import dev.parthd.protocol.MissionSettings
@@ -26,6 +27,7 @@ import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.RenameSessionParams
+import dev.parthd.protocol.SearchFilesParams
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
 import dev.parthd.protocol.SessionSettings
@@ -138,7 +140,13 @@ class ChatController(
 
     private var contextLoad: Job? = null
 
-    val mentions = FileMentions(scope, list = { emptyList() }, search = { emptyList() })
+    val mentions = FileMentions(
+        scope,
+        list = { optional("list_files") { connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId)).files }.orEmpty() },
+        search = { query ->
+            optional("search_files") { connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, query, maxResults = MENTION_LIMIT)).files }.orEmpty()
+        },
+    )
 
     private val _forks = Channel<String>(Channel.UNLIMITED)
 

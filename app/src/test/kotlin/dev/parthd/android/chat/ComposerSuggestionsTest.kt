@@ -5,7 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -54,7 +54,7 @@ class ComposerSuggestionsTest {
         val paths = (1..30).map { "src/file$it.kt" }
         val mentions = FileMentions(backgroundScope, list = { paths }, search = { searched += it; emptyList() })
         mentions.query("")
-        advanceUntilIdle()
+        settle()
         assertEquals(FileMatches("", paths.take(20), searching = false), mentions.matches.value)
         assertEquals(emptyList<String>(), searched)
     }
@@ -71,7 +71,7 @@ class ComposerSuggestionsTest {
         advanceTimeBy(149)
         runCurrent()
         assertEquals(emptyList<String>(), searched)
-        advanceUntilIdle()
+        settle()
         assertEquals(listOf("hel"), searched)
         assertEquals(FileMatches("hel", listOf("src/hello.kt"), searching = false), mentions.matches.value)
     }
@@ -90,7 +90,7 @@ class ComposerSuggestionsTest {
         mentions.query("h")
         advanceTimeBy(300)
         mentions.query("hel")
-        advanceUntilIdle()
+        settle()
         assertEquals(FileMatches("hel", newer, searching = false), mentions.matches.value)
         assertTrue("$seen", seen.none { it?.files == older })
     }
@@ -103,7 +103,7 @@ class ComposerSuggestionsTest {
         advanceTimeBy(200)
         assertEquals(FileMatches("zzzz", emptyList(), searching = true), mentions.matches.value)
         answer.complete(emptyList())
-        advanceUntilIdle()
+        settle()
         assertEquals(FileMatches("zzzz", emptyList(), searching = false), mentions.matches.value)
     }
 
@@ -113,10 +113,10 @@ class ComposerSuggestionsTest {
             if (query == "bad") throw IOException("The machine is not connected.") else listOf("src/hello.kt")
         })
         mentions.query("bad")
-        advanceUntilIdle()
+        settle()
         assertEquals(FileMatches("bad", emptyList(), searching = false), mentions.matches.value)
         mentions.query("hel")
-        advanceUntilIdle()
+        settle()
         assertEquals(FileMatches("hel", listOf("src/hello.kt"), searching = false), mentions.matches.value)
     }
 
@@ -124,9 +124,15 @@ class ComposerSuggestionsTest {
     fun leavingTheMentionClearsTheList() = runTest {
         val mentions = FileMentions(backgroundScope, list = { listOf("src/hello.kt") }, search = { emptyList() })
         mentions.query("")
-        advanceUntilIdle()
+        settle()
         mentions.query(null)
-        advanceUntilIdle()
+        settle()
         assertNull(mentions.matches.value)
+    }
+
+    // advanceUntilIdle leaves backgroundScope work alone once no foreground task is left.
+    private fun TestScope.settle() {
+        advanceTimeBy(10_000)
+        runCurrent()
     }
 }

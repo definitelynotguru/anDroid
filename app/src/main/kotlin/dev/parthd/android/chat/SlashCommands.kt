@@ -147,7 +147,7 @@ internal fun SlashMenu(draft: TextFieldState, commands: List<CustomCommand>?, sk
 }
 
 @Composable
-private fun MenuFrame(content: @Composable ColumnScope.() -> Unit) {
+internal fun MenuFrame(content: @Composable ColumnScope.() -> Unit) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
     Column(
@@ -194,7 +194,7 @@ private fun CommandRow(command: SlashCommand, onPick: () -> Unit) {
 }
 
 @Composable
-private fun Line(text: String) = BasicText(
+internal fun Line(text: String) = BasicText(
     text,
     Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
     style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textSecondary),
