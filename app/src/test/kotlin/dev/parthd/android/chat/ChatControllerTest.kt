@@ -1196,8 +1196,39 @@ class ChatControllerTest {
         withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
         val settled = chat.changes.state.await { !it.loading && !it.committing }
 
-        assertEquals("true", daemon.calls.last { it.first == "daemon.get_git_diff" }.second["statsOnly"]?.jsonPrimitive?.content)
+        val afterCommit = daemon.calls.filter { it.first == "daemon.get_git_diff" }.drop(fetches)
+        assertEquals(listOf("true"), afterCommit.map { it.second["statsOnly"]?.jsonPrimitive?.content })
         assertTrue(settled.scopes.isEmpty())
+        chat.close()
+    }
+
+    @Test
+    fun showingThePaneDuringADirectCommitReloadsItsHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
+
+        val committing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.git_commit") {
+                committing.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        chat.changes.commit("Fix it")
+        assertTrue(committing.await(5, TimeUnit.SECONDS))
+        chat.showChanges(true)
+        release.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < fetches + 2) delay(10) }
+        val settled = chat.changes.state.await { !it.loading && !it.committing }
+
+        val afterCommit = daemon.calls.filter { it.first == "daemon.get_git_diff" }.drop(fetches)
+        assertEquals(listOf(null, null), afterCommit.map { it.second["statsOnly"]?.jsonPrimitive?.content })
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
         chat.close()
     }
 

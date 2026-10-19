@@ -182,6 +182,13 @@ class MissionScreensTest {
     }
 
     @Test
+    fun theHeaderShowsZeroWhenTheLogOnlyStartedARunAndNothingIsListed() {
+        mission = MissionSnapshot(MissionState.Completed, progressLog = listOf(MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z")))
+        showMission()
+        compose.onNodeWithText("Active time: 0s").assertIsDisplayed()
+    }
+
+    @Test
     fun theHeaderCountsTheListedTimeOnOnlyWhileTheMissionRuns() {
         mission = MissionSnapshot(MissionState.Running)
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = 59_000L, fetchedAtMs = -5_000L)

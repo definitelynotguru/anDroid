@@ -143,6 +143,17 @@ class ChatTabsTest {
     }
 
     @Test
+    fun tappingBackToChatThenSettlingOnlyFetchesStats() {
+        val (daemon, chat) = openChanges()
+        compose.onNodeWithText("Chat").performClick()
+        compose.waitForIdle()
+        settleATurn(daemon, chat)
+        awaitDiffs(daemon, 3)
+        Thread.sleep(QUIET_MS)
+        assertEquals(listOf("true", null, "true"), statsOnly(daemon))
+    }
+
+    @Test
     fun goingToTheBackgroundMidTurnStillSettlesStatsOnly() {
         val (daemon, chat) = openChanges()
         runBlocking {
