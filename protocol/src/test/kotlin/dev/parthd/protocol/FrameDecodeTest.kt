@@ -3,6 +3,7 @@ package dev.parthd.protocol
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
@@ -319,6 +320,19 @@ class FrameDecodeTest {
         assertEquals("request", obj.getValue("type").jsonPrimitive.content)
         assertEquals("s1", obj.getValue("params").jsonObject.getValue("sessionId").jsonPrimitive.content)
         assertEquals(Frame.Request("id-1", "daemon.interrupt_session", obj.getValue("params").jsonObject), FrameCodec.decode(encoded))
+    }
+
+    @Test
+    fun aMessageWithAnImageAndTwoFilesEncodesAsTheRecordedProbe() {
+        val recorded = framesOf("add-user-message-attachments").filterIsInstance<Frame.Request>().single().params!!
+        fun data(field: String, index: Int) = recorded.getValue(field).jsonArray[index].jsonObject.getValue("data").jsonPrimitive.content
+        val params = AddUserMessageParams(
+            sessionId = recorded.getValue("sessionId").jsonPrimitive.content,
+            text = "In one sentence each, name the colors in the image and quote the two files. Do not use tools.",
+            images = listOf(ImageSource(data("images", 0))),
+            files = listOf(FileSource.Pdf(data("files", 0), "probe.pdf"), FileSource.Text("hello from a text file", "notes.txt")),
+        )
+        assertEquals(recorded, FrameCodec.json.encodeToJsonElement(AddUserMessageParams.serializer(), params))
     }
 
     @Test

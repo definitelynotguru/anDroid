@@ -117,6 +117,8 @@ internal fun Composer(
     controls: @Composable RowScope.() -> Unit,
     rotatePhrases: Boolean = true,
     answer: (@Composable () -> Unit)? = null,
+    attachments: (@Composable () -> Unit)? = null,
+    noImagesModel: String? = null,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
@@ -241,6 +243,7 @@ private fun SendButton(block: SendBlock?, onSend: () -> Unit) {
         SendBlock.PendingPermission -> stringResource(R.string.chat_send_pending_permission)
         SendBlock.PendingQuestion -> stringResource(R.string.chat_placeholder_questionnaire)
         SendBlock.Empty -> stringResource(R.string.chat_send_empty)
+        SendBlock.NoImageSupport -> null
         null -> null
     }
     Box(

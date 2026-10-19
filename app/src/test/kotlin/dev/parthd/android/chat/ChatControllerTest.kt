@@ -5,6 +5,7 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
+import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.jsonArray
 
 class ChatControllerTest {
     private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -1272,5 +1274,91 @@ class ChatControllerTest {
     private companion object {        val HUNK_DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",
             "unstagedDiff":"diff --git a/a.kt b/a.kt\n--- a/a.kt\n+++ b/a.kt\n@@ -1 +1 @@\n-old\n+new\n",
             "unstagedFiles":[{"path":"a.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""
+    }
+
+    private fun image(id: String, vararg bytes: Byte) = Attachment.Image(id, bytes, 2048, 1536, byteArrayOf(9))
+
+    private fun text(id: String, name: String, body: String) = Attachment.Document(id, name, DocumentKind.Text, body.toByteArray())
+
+    private fun pdf(id: String, name: String) = Attachment.Document(id, name, DocumentKind.Pdf, "%PDF-1.1".toByteArray())
+
+    @Test
+    fun aSendWithAttachmentsCarriesThemAndShowsThem() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+
+        assertTrue(chat.send("Look", listOf(image("i1", 1, 2, 3), text("t1", "notes.txt", "hello"), pdf("p1", "report.pdf"))))
+        val params = daemon.call("daemon.add_user_message")
+        val encoded = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3))
+        assertEquals("""[{"data":"$encoded","mediaType":"image/jpeg","type":"base64"}]""", params.getValue("images").toString())
+        val pdfData = Base64.getEncoder().encodeToString("%PDF-1.1".toByteArray())
+        assertEquals(
+            """[{"type":"text","data":"hello","name":"notes.txt","mediaType":"text/plain"},{"type":"base64","data":"$pdfData","name":"report.pdf","mediaType":"application/pdf"}]""",
+            params.getValue("files").toString(),
+        )
+        assertEquals(null, params["skipAgentLoop"])
+        val shown = chat.state.value.items.filterIsInstance<TranscriptItem.UserMessage>().single()
+        assertEquals(listOf(MessageImage(encoded, "image/jpeg")), shown.images)
+        assertEquals(listOf(MessageFile("notes.txt", "text/plain"), MessageFile("report.pdf", "application/pdf")), shown.files)
+        chat.close()
+    }
+
+    @Test
+    fun aPhotoWithoutTextStillSends() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        chat.addAttachments(listOf(image("i1", 7)))
+
+        assertEquals(Submitted.Sent, chat.submit("  "))
+        val params = daemon.call("daemon.add_user_message")
+        assertEquals("", params.getValue("text").jsonPrimitive.content)
+        assertEquals(1, params.getValue("images").jsonArray.size)
+        assertEquals(AttachmentDraft(), chat.draft.value)
+        chat.close()
+    }
+
+    @Test
+    fun aSubmitTakesTheDraftsAttachmentsAndClearsThem() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        chat.addAttachments(listOf(image("i1", 1), image("i2", 2), image("i3", 3)))
+        chat.removeAttachment("i2")
+
+        assertEquals(Submitted.Sent, chat.submit("Two of three"))
+        val images = daemon.call("daemon.add_user_message").getValue("images").jsonArray.map { it.jsonObject.getValue("data").jsonPrimitive.content }
+        assertEquals(listOf(byteArrayOf(1), byteArrayOf(3)).map { Base64.getEncoder().encodeToString(it) }, images)
+        assertEquals(emptyList<Attachment>(), chat.draft.value.items)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedSendRestoresTheTextAndTheAttachments() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val held = listOf(image("i1", 1), text("t1", "notes.txt", "hello"))
+        chat.addAttachments(held)
+
+        assertEquals(Submitted.Sent, chat.submit("Hello"))
+        assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
+        val restored = chat.draft.await { it.items.isNotEmpty() }
+        assertEquals(held, restored.items)
+        chat.close()
+    }
+
+    @Test
+    fun aCommandLeavesTheAttachmentsInTheDraft() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val held = listOf(text("t1", "notes.txt", "hello"))
+        chat.addAttachments(held)
+
+        assertEquals(Submitted.OpenContext, chat.submit("/context"))
+        assertEquals(held, chat.draft.value.items)
+        chat.close()
     }
 }

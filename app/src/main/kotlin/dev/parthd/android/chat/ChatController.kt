@@ -161,6 +161,21 @@ class ChatController(
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
+    private val _draft = MutableStateFlow(AttachmentDraft())
+
+    /** What the composer will send with the next message. It lives here so a rotation keeps it. */
+    val draft: StateFlow<AttachmentDraft> = _draft.asStateFlow()
+
+    /** Encodes [picked] off the main thread and adds what passes to [draft]. */
+    fun attach(picked: List<PickedFile>) {
+    }
+
+    fun addAttachments(attachments: List<Attachment>) {
+    }
+
+    fun removeAttachment(id: String) {
+    }
+
     private val _missingFolder = MutableStateFlow<String?>(null)
 
     /**
@@ -301,7 +316,7 @@ class ChatController(
     }
 
     /** False, changing nothing, unless the session is [ChatStatus.Ready] and [text] is not blank. */
-    fun send(text: String): Boolean = send(text) { _, _ -> _unsentTexts.trySend(text.trim()) }
+    fun send(text: String, attachments: List<Attachment> = emptyList()): Boolean = send(text) { _, _ -> _unsentTexts.trySend(text.trim()) }
 
     /** As [send], but a refusal goes to [onRefused] with the daemon's reason instead of back to the composer. */
     fun send(text: String, onRefused: (text: String, reason: String) -> Unit): Boolean {

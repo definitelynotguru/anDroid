@@ -1,0 +1,132 @@
+package dev.parthd.android.chat
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import androidx.test.core.app.ApplicationProvider
+import android.content.Context
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class AttachmentsTest {
+    private fun picked(name: String?, mime: String?, size: Long = 1_000) = PickedFile(name, mime, size) { ByteArray(size.toInt()) }
+
+    private fun kinds(admission: Admission) = admission.accepted.map { it.second }
+
+    @Test
+    fun aFileOverFiveMegabytesIsSkippedAsTooLarge() {
+        val admission = admit(0, listOf(picked("big.pdf", "application/pdf", 6L * 1024 * 1024), picked("edge.pdf", "application/pdf", MAX_ATTACHMENT_BYTES)))
+        assertEquals(listOf("edge.pdf"), admission.accepted.map { it.first.name })
+        assertEquals(Skipped(tooLarge = 1), admission.skipped)
+    }
+
+    @Test
+    fun aFileOfUnknownSizeIsMeasuredWhenRead() {
+        val big = PickedFile("big.txt", "text/plain", null) { ByteArray((MAX_ATTACHMENT_BYTES + 1).toInt()) }
+        val admission = admit(0, listOf(big))
+        assertEquals(emptyList<PickedKind>(), kinds(admission))
+        assertEquals(Skipped(tooLarge = 1), admission.skipped)
+    }
+
+    @Test
+    fun onlyPhotosPdfsAndPlainTextAreTaken() {
+        val admission = admit(
+            0,
+            listOf(
+                picked("a.jpg", "image/jpeg"),
+                picked("b.png", "image/png"),
+                picked("c.heic", "image/heic"),
+                picked("d.pdf", "application/pdf"),
+                picked("e.txt", "text/plain"),
+                picked("f.txt", null),
+                picked("g.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+                picked("h.zip", "application/zip"),
+                picked("i.svg", "image/svg+xml"),
+            ),
+        )
+        assertEquals(
+            listOf(PickedKind.Image, PickedKind.Image, PickedKind.Image, PickedKind.Pdf, PickedKind.Text, PickedKind.Text),
+            kinds(admission),
+        )
+        assertEquals(Skipped(unsupported = 3), admission.skipped)
+    }
+
+    @Test
+    fun theEleventhAttachmentIsRefused() {
+        val photos = (1..11).map { picked("p$it.jpg", "image/jpeg") }
+        val first = admit(0, photos)
+        assertEquals(photos.take(10), first.accepted.map { it.first })
+        assertEquals(Skipped(overLimit = 1), first.skipped)
+
+        val topUp = admit(9, listOf(picked("x.pdf", "application/pdf"), picked("y.jpg", "image/jpeg")))
+        assertEquals(listOf("x.pdf"), topUp.accepted.map { it.first.name })
+        assertEquals(Skipped(overLimit = 1), topUp.skipped)
+    }
+
+    @Test
+    fun aSkippedFileDoesNotTakeASlot() {
+        val admission = admit(9, listOf(picked("a.zip", "application/zip"), picked("b.jpg", "image/jpeg")))
+        assertEquals(listOf("b.jpg"), admission.accepted.map { it.first.name })
+        assertEquals(Skipped(unsupported = 1), admission.skipped)
+    }
+
+    private fun photo(width: Int, height: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).drawRect(0f, 0f, width.toFloat(), height.toFloat(), Paint().apply { shader = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), Color.RED, Color.BLUE, Shader.TileMode.CLAMP) })
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+    }
+
+    private fun bounds(jpeg: ByteArray): Pair<Int, Int> {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options)
+        return options.outWidth to options.outHeight
+    }
+
+    @Test
+    fun aFourThousandByThreeThousandPhotoIsScaledTo2048By1536() {
+        val encoded = checkNotNull(encodeImage(photo(4000, 3000))) { "the photo did not encode" }
+        assertEquals(2048 to 1536, encoded.width to encoded.height)
+        assertEquals(2048 to 1536, bounds(encoded.jpeg))
+        val (thumbWidth, thumbHeight) = bounds(encoded.thumbnail)
+        assertTrue("thumbnail is $thumbWidth x $thumbHeight", maxOf(thumbWidth, thumbHeight) <= THUMBNAIL_EDGE && thumbWidth > 0)
+    }
+
+    @Test
+    fun aPortraitPhotoKeepsItsLongEdgeAt2048() {
+        val encoded = checkNotNull(encodeImage(photo(3000, 4000))) { "the photo did not encode" }
+        assertEquals(1536 to 2048, bounds(encoded.jpeg))
+    }
+
+    @Test
+    fun aSmallImageIsNotEnlarged() {
+        val encoded = checkNotNull(encodeImage(photo(320, 200))) { "the photo did not encode" }
+        assertEquals(320 to 200, bounds(encoded.jpeg))
+    }
+
+    @Test
+    fun bytesThatAreNotAnImageEncodeToNothing() {
+        assertEquals(null, encodeImage("not an image".toByteArray()))
+    }
+
+    @Test
+    fun theSkippedLineUsesDesktopsWords() {
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        assertEquals("Skipped: 1 unsupported format", skippedText(resources, Skipped(unsupported = 1)))
+        assertEquals("Skipped: 2 unsupported formats", skippedText(resources, Skipped(unsupported = 2)))
+        assertEquals("Skipped: 1 too large", skippedText(resources, Skipped(tooLarge = 1)))
+        assertEquals("Skipped: 2 unsupported formats, 1 too large", skippedText(resources, Skipped(unsupported = 2, tooLarge = 1)))
+        assertEquals("Skipped: 1 over the limit of 10", skippedText(resources, Skipped(overLimit = 1)))
+        assertEquals("Skipped: 1 too large, 3 over the limit of 10", skippedText(resources, Skipped(tooLarge = 1, overLimit = 3)))
+    }
+}

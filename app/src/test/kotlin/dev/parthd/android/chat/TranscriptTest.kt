@@ -245,4 +245,39 @@ class TranscriptTest {
         val later = items + UserMessage("u2", "Thanks")
         assertEquals(later, markRunningGitAction(later, working = true))
     }
+
+    @Test
+    fun aStoredMessageWithAPhotoAndTwoFilesKeepsThemAndHidesTheDaemonsPathNote() {
+        // The shape droid 0.244 stored for the attachment probe, with the data cut short.
+        val message = FrameCodec.json.parseToJsonElement(
+            """
+            {"id":"u1","role":"user","content":[
+              {"type":"image","source":{"type":"base64","data":"/9j/4AAQ","mediaType":"image/jpeg"}},
+              {"type":"document","source":{"type":"base64","mediaType":"application/pdf","data":"JVBERi0x","name":"probe.pdf","path":"/home/u/.factory/sessions/s/attachments/1.pdf"}},
+              {"type":"document","source":{"type":"text","mediaType":"text/plain","data":"hello from a text file","name":"notes.txt"}},
+              {"type":"document","source":{"type":"text","mediaType":"text/plain","data":"no name"}},
+              {"type":"text","text":"<system-reminder>Attached image local file paths:\n- Image 1: /tmp/1.jpeg</system-reminder>"},
+              {"type":"text","text":"Name the colors"}]}
+            """.trimIndent(),
+        ) as JsonObject
+        assertEquals(
+            listOf(
+                UserMessage(
+                    "u1",
+                    "Name the colors",
+                    images = listOf(MessageImage("/9j/4AAQ", "image/jpeg")),
+                    files = listOf(MessageFile("probe.pdf", "application/pdf"), MessageFile("notes.txt", "text/plain"), MessageFile(null, "text/plain")),
+                ),
+            ),
+            messageItems(message, "#0"),
+        )
+    }
+
+    @Test
+    fun aMessageOfOnlyAPhotoIsStillShown() {
+        val message = FrameCodec.json.parseToJsonElement(
+            """{"id":"u2","role":"user","content":[{"type":"image","source":{"type":"base64","data":"/9j/","mediaType":"image/png"}}]}""",
+        ) as JsonObject
+        assertEquals(listOf(UserMessage("u2", "", images = listOf(MessageImage("/9j/", "image/png")))), messageItems(message, "#0"))
+    }
 }

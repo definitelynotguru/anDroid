@@ -17,7 +17,13 @@ sealed interface TranscriptItem {
     val key: String
 
     /** [pending] while the daemon has not echoed it back yet. */
-    data class UserMessage(override val key: String, val text: String, val pending: Boolean = false) : TranscriptItem
+    data class UserMessage(
+        override val key: String,
+        val text: String,
+        val pending: Boolean = false,
+        val images: List<MessageImage> = emptyList(),
+        val files: List<MessageFile> = emptyList(),
+    ) : TranscriptItem
 
     data class AssistantText(override val key: String, val messageId: String, val text: String, val streaming: Boolean) : TranscriptItem
 
@@ -56,6 +62,12 @@ sealed interface TranscriptItem {
 
     data class Error(override val key: String, val message: String) : TranscriptItem
 }
+
+/** An `image` block of a user message; [data] is base64. */
+data class MessageImage(val data: String, val mediaType: String)
+
+/** A `document` block of a user message. */
+data class MessageFile(val name: String?, val mediaType: String?)
 
 internal fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 

@@ -15,6 +15,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextRange
@@ -434,5 +439,90 @@ class ComposerChipsTest {
         compose.onNodeWithText("Loading context breakdown...").assertIsDisplayed()
         usage = ContextUsage.Failed
         compose.onNodeWithText("Failed to load context breakdown.").assertIsDisplayed()
+    }
+
+    private fun shot(id: String) = Attachment.Image(id, byteArrayOf(), 2048, 1536, byteArrayOf())
+
+    @Test
+    fun removingTheSecondImageLeavesTheFirstAndTheThird() {
+        var draft by mutableStateOf(AttachmentDraft(listOf(shot("a"), shot("b"), shot("c"))))
+        compose.setContent {
+            FactoryTheme {
+                AttachmentStrip(draft, noImagesModel = null) { id -> draft = draft.copy(items = draft.items.filterNot { it.id == id }) }
+            }
+        }
+        listOf("Attached image 1", "Attached image 2", "Attached image 3").forEach { compose.onNodeWithContentDescription(it).assertExists() }
+        compose.onNodeWithContentDescription("Remove image 2").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("a", "c"), draft.items.map { it.id })
+        assertEquals(0, compose.onAllNodesWithContentDescription("Attached image 3").fetchSemanticsNodes().size)
+        compose.onNodeWithContentDescription("Remove image 2").assertExists()
+    }
+
+    @Test
+    fun aFileShowsAsANamedChipThatRemoves() {
+        var removed: String? = null
+        val draft = AttachmentDraft(listOf(Attachment.Document("d", "notes.txt", DocumentKind.Text, byteArrayOf())), Skipped(tooLarge = 1))
+        compose.setContent { FactoryTheme { AttachmentStrip(draft, noImagesModel = null) { removed = it } } }
+        compose.onNodeWithText("notes.txt").assertIsDisplayed()
+        compose.onNodeWithText("Skipped: 1 too large").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove file notes.txt").performClick()
+        assertEquals("d", removed)
+    }
+
+    @Test
+    fun sendDimsWithTheReasonOnAModelWithoutImageSupport() {
+        val draft = AttachmentDraft(listOf(shot("a")))
+        var sent = 0
+        compose.setContent {
+            FactoryTheme {
+                Composer(
+                    draft = rememberTextFieldState("What is this?"),
+                    prompt = ComposerPrompt.Message,
+                    status = StatusMode.Idle,
+                    queued = 0,
+                    working = false,
+                    block = sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, noImages = true),
+                    onSend = { sent++ },
+                    onStop = {},
+                    controls = {},
+                    rotatePhrases = false,
+                    noImagesModel = "GLM-5.3",
+                    attachments = { AttachmentStrip(draft, noImagesModel = "GLM-5.3") {} },
+                )
+            }
+        }
+        val reason = "GLM-5.3 can't read images. Remove them or pick another model."
+        compose.onNodeWithText(reason).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Send") and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, reason)).assertIsNotEnabled()
+        assertEquals(0, sent)
+    }
+
+    @Test
+    fun attachmentsAloneCanBeSent() {
+        assertEquals(null, sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false, hasAttachments = true))
+        assertEquals(SendBlock.Empty, sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false))
+        assertEquals(SendBlock.NoImageSupport, sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false, hasAttachments = true, noImages = true))
+    }
+
+    @Test
+    fun aSentMessageShowsItsPhotoAndItsFiles() {
+        compose.setContent {
+            FactoryTheme {
+                TranscriptRow(TranscriptItem.UserMessage("u1", "Look", images = listOf(MessageImage("", "image/jpeg")), files = listOf(MessageFile("notes.txt", "text/plain"), MessageFile(null, "application/pdf"))))
+            }
+        }
+        compose.onNodeWithContentDescription("Attached image 1").assertExists()
+        compose.onNodeWithText("notes.txt").assertIsDisplayed()
+        compose.onNodeWithText("Untitled Document").assertIsDisplayed()
+        compose.onNodeWithText("Look").assertIsDisplayed()
+    }
+
+    @Test
+    fun theAttachButtonOffersPhotosAndFiles() {
+        compose.setContent { FactoryTheme { Row { AttachButton(onPicked = {}) } } }
+        compose.onNodeWithContentDescription("Attach file").performClick()
+        compose.onNodeWithText("Photos").assertIsDisplayed()
+        compose.onNodeWithText("Files").assertIsDisplayed()
     }
 }
