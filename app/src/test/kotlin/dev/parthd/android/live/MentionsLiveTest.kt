@@ -110,7 +110,8 @@ class MentionsLiveTest {
             send()
             waitForReply(chat) { it.contains(HELLO_MARK) }
         }) { ChatScreen(chat, "Live mentions", onBack = {}) }
-        val reply = replies(chat).last()
+        // The daemon can add a second reply after the quote, so the lane checks the reply that quotes.
+        val reply = replies(chat).firstOrNull { it.contains(HELLO_MARK) } ?: replies(chat).last()
         println("LIVE lane 1 head=$head suggested=$suggested reply=$reply")
         assertTrue("the reply was $reply", reply.contains(HELLO_MARK))
         if (head) assertTrue("the head showed no suggestion while typing", suggested)
