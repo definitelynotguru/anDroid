@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.chat.changes.DiffScope
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
@@ -347,7 +348,7 @@ class ChatControllerTest {
     }
 
     @Test
-    fun aDirectCommitRefreshesTheDiff() = runBlocking {
+    fun aDirectCommitRefreshesOnlyTheStatsOfAHiddenPane() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}"""
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
@@ -359,6 +360,27 @@ class ChatControllerTest {
         chat.changes.commit("  Fix it  ")
         withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
         assertEquals("Fix it", daemon.calls.single { it.first == "daemon.git_commit" }.second.getValue("message").jsonPrimitive.content)
+        assertEquals("true", daemon.calls.last { it.first == "daemon.get_git_diff" }.second["statsOnly"]?.jsonPrimitive?.content)
+        chat.close()
+    }
+
+    @Test
+    fun aDirectCommitFromTheShownPaneReloadsItsHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        chat.showChanges(true)
+        chat.changes.state.await { it.scopes.isNotEmpty() && !it.loading }
+        val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
+
+        chat.changes.commit("Fix it")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
+        val settled = chat.changes.state.await { !it.loading && !it.committing }
+
+        assertEquals(null, daemon.calls.last { it.first == "daemon.get_git_diff" }.second["statsOnly"]?.jsonPrimitive?.content)
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
         chat.close()
     }
 
@@ -1027,5 +1049,194 @@ class ChatControllerTest {
         val chat = readyChat(daemon)
         assertEquals(emptyList<Any>(), chat.commands.await { it != null })
         chat.close()
+    }
+
+    @Test
+    fun aStatsRefreshDecidedBeforeTheChangesTabOpensStillLeavesItsHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+
+        val opened = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.answerFor = { method, params ->
+            if (method == "daemon.get_git_diff" && "statsOnly" !in params && opened.count == 1L) {
+                opened.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            null
+        }
+        // The settle collector read the tab as hidden, then the tab opened before its refresh ran.
+        chat.showChanges(true)
+        assertTrue(opened.await(5, TimeUnit.SECONDS))
+        chat.changes.refresh(statsOnly = true)
+        release.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 3) delay(10) }
+        val settled = chat.changes.state.await { !it.loading }
+
+        assertEquals(setOf(DiffScope.Uncommitted, DiffScope.Local, DiffScope.Committed, DiffScope.Branch), settled.scopes.keys)
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        val statsOnly = daemon.calls.filter { it.first == "daemon.get_git_diff" }.map { it.second["statsOnly"]?.jsonPrimitive?.content }
+        assertEquals(listOf("true", null, null), statsOnly)
+        chat.close()
+    }
+
+    @Test
+    fun aLosingFetchThatFailsLeavesTheWinnersHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+
+        val opened = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.answerFor = { method, params ->
+            if (method == "daemon.get_git_diff" && "statsOnly" !in params && opened.count == 1L) {
+                opened.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                """{"success":false,"unavailableReason":"not_git_repository"}"""
+            } else {
+                null
+            }
+        }
+        chat.showChanges(true)
+        assertTrue(opened.await(5, TimeUnit.SECONDS))
+        chat.changes.refresh()
+        release.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 3) delay(10) }
+        val settled = chat.changes.state.await { !it.loading }
+
+        assertEquals(null, settled.unavailableReason)
+        assertEquals(null, settled.error)
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        chat.close()
+    }
+
+    @Test
+    fun leavingTheChangesTabThenSettlingFetchesOnlyStats() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        chat.showChanges(true)
+        chat.changes.state.await { it.scopes.isNotEmpty() && !it.loading }
+
+        chat.showChanges(false)
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 3) delay(10) }
+        val settled = chat.changes.state.await { !it.loading && it.scopes.isEmpty() }
+
+        assertEquals(1, settled.diff?.unstagedTotalAdditions)
+        val statsOnly = daemon.calls.filter { it.first == "daemon.get_git_diff" }.map { it.second["statsOnly"]?.jsonPrimitive?.content }
+        assertEquals(listOf("true", null, "true"), statsOnly)
+        chat.close()
+    }
+
+    @Test
+    fun openingChangesWhileASettleFetchesStatsEndsWithHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+
+        val opened = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.answerFor = { method, params ->
+            if (method == "daemon.get_git_diff" && "statsOnly" in params && opened.count == 1L) {
+                opened.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            null
+        }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        assertTrue(opened.await(5, TimeUnit.SECONDS))
+        chat.showChanges(true)
+        release.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 3) delay(10) }
+        val settled = chat.changes.state.await { !it.loading }
+
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        val statsOnly = daemon.calls.filter { it.first == "daemon.get_git_diff" }.map { it.second["statsOnly"]?.jsonPrimitive?.content }
+        assertEquals(listOf("true", "true", null), statsOnly)
+        chat.close()
+    }
+
+    @Test
+    fun hidingThePaneDuringADirectCommitRefreshesOnlyStats() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        chat.showChanges(true)
+        chat.changes.state.await { it.scopes.isNotEmpty() && !it.loading }
+        val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
+
+        val committing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.git_commit") {
+                committing.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        chat.changes.commit("Fix it")
+        assertTrue(committing.await(5, TimeUnit.SECONDS))
+        chat.showChanges(false)
+        release.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
+        val settled = chat.changes.state.await { !it.loading && !it.committing }
+
+        val afterCommit = daemon.calls.filter { it.first == "daemon.get_git_diff" }.drop(fetches)
+        assertEquals(listOf("true"), afterCommit.map { it.second["statsOnly"]?.jsonPrimitive?.content })
+        assertTrue(settled.scopes.isEmpty())
+        chat.close()
+    }
+
+    @Test
+    fun showingThePaneDuringADirectCommitReloadsItsHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
+
+        val committing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.git_commit") {
+                committing.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        chat.changes.commit("Fix it")
+        assertTrue(committing.await(5, TimeUnit.SECONDS))
+        chat.showChanges(true)
+        release.countDown()
+        chat.changes.state.await { !it.committing }
+        // The commit's refresh can cancel the pane's own fetch before it goes out, so one or two diffs follow.
+        delay(300)
+        val settled = chat.changes.state.await { !it.loading }
+
+        val afterCommit = daemon.calls.filter { it.first == "daemon.get_git_diff" }.drop(fetches)
+        assertTrue(afterCommit.isNotEmpty())
+        assertEquals(afterCommit.map { null }, afterCommit.map { it.second["statsOnly"]?.jsonPrimitive?.content })
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        chat.close()
+    }
+
+    private companion object {        val HUNK_DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",
+            "unstagedDiff":"diff --git a/a.kt b/a.kt\n--- a/a.kt\n+++ b/a.kt\n@@ -1 +1 @@\n-old\n+new\n",
+            "unstagedFiles":[{"path":"a.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""
     }
 }

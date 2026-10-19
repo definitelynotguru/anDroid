@@ -164,9 +164,6 @@ class ChatController(
     @Volatile
     private var missionFolder: String? = null
 
-    @Volatile
-    private var changesVisible = false
-
     init {
         scope.launch {
             combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
@@ -178,16 +175,12 @@ class ChatController(
         scope.launch {
             combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
                 .distinctUntilChanged()
-                .collect { settled -> if (settled) changes.refresh(statsOnly = !changesVisible) }
+                .collect { settled -> if (settled) changes.refresh(statsOnly = true) }
         }
     }
 
-    /** The Changes tab fetches hunks only while it shows; otherwise refreshes are stats only. */
-    fun showChanges(visible: Boolean) {
-        val opened = visible && !changesVisible
-        changesVisible = visible
-        if (opened) changes.refresh()
-    }
+    /** The Changes tab fetches hunks only while it shows with the app in front; otherwise refreshes are stats only. */
+    fun showChanges(visible: Boolean) = changes.show(visible)
 
     /**
      * Desktop's git actions hand the work to the droid: a user-only marker the transcript draws as a

@@ -151,11 +151,51 @@ class MissionScreensTest {
     }
 
     @Test
-    fun theHeaderShowsTheActiveTimeOrADashWhenItIsUnknown() {
+    fun theHeaderShowsAKnownActiveTimeEvenAtZeroAndLeavesTheLineOutWhenItIsUnknown() {
         showMission()
-        compose.onNodeWithText("Active time: —").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Active time", substring = true).fetchSemanticsNodes().size)
         listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Paused, "shop", 0, 0, 0, 0, elapsedMs = 35 * 60_000L)
         compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+        listed = listed?.copy(elapsedMs = 0)
+        compose.onNodeWithText("Active time: 0s").assertIsDisplayed()
+    }
+
+    @Test
+    fun theHeaderShowsTheLoggedActiveTimeWithoutAListedRow() {
+        mission = MissionSnapshot(
+            MissionState.Paused,
+            progressLog = listOf(
+                MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z"),
+                MissionProgressEntry.MissionPaused("1970-01-01T00:35:00Z"),
+            ),
+        )
+        showMission()
+        compose.onNodeWithText("Active time: 35m").assertIsDisplayed()
+    }
+
+    @Test
+    fun theHeaderShowsTheListedTimeWhenTheLogOnlyStartedARun() {
+        mission = MissionSnapshot(MissionState.Completed, progressLog = listOf(MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z")))
+        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Completed, "shop", 0, 0, 0, 0, elapsedMs = 60_000L)
+        showMission()
+        compose.onNodeWithText("Active time: 1m").assertIsDisplayed()
+    }
+
+    @Test
+    fun theHeaderShowsZeroWhenTheLogOnlyStartedARunAndNothingIsListed() {
+        mission = MissionSnapshot(MissionState.Completed, progressLog = listOf(MissionProgressEntry.MissionRunStarted("1970-01-01T00:00:00Z")))
+        showMission()
+        compose.onNodeWithText("Active time: 0s").assertIsDisplayed()
+    }
+
+    @Test
+    fun theHeaderCountsTheListedTimeOnOnlyWhileTheMissionRuns() {
+        mission = MissionSnapshot(MissionState.Running)
+        listed = MissionRow("o1", "box", "Workstation", "Checkout", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = 59_000L, fetchedAtMs = -5_000L)
+        showMission()
+        compose.onNodeWithText("Active time: 1m").assertIsDisplayed()
+        mission = MissionSnapshot(MissionState.Paused)
+        compose.onNodeWithText("Active time: 59s").assertIsDisplayed()
     }
 
     @Test

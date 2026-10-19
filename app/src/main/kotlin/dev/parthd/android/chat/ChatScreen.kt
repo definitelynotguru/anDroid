@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,7 +29,6 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.R
 import dev.parthd.android.chat.changes.ChangesPane
@@ -106,9 +107,11 @@ fun ChatScreen(
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     var gitMenu by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
-    DisposableEffect(tab) {
+    val activity = LocalActivity.current
+    // A rotation stops and disposes the screen and then restores the same tab, so it keeps Changes shown.
+    LifecycleStartEffect(tab) {
         controller.showChanges(tab == ChatTab.Changes)
-        onDispose { controller.showChanges(false) }
+        onStopOrDispose { if (activity?.isChangingConfigurations != true) controller.showChanges(false) }
     }
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
