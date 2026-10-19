@@ -183,6 +183,7 @@ fun ChatScreen(
                         pendingQuestion,
                         hasAttachments = attached.items.isNotEmpty(),
                         noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
+                        attaching = attached.pending > 0,
                     ),
                     onSend = {
                         val text = draft.text.toString()
@@ -235,6 +236,7 @@ fun ChatScreen(
                         { AttachmentStrip(attached, noImagesModel, controller::removeAttachment) }
                     },
                     noImagesModel = noImagesModel,
+                    hasAttachments = attached.items.isNotEmpty(),
                 )
                 Spacer(Modifier.height(4.dp))
             }

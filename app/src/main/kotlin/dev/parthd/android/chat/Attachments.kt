@@ -38,7 +38,7 @@ sealed interface Attachment {
     class Document(override val id: String, val name: String, val kind: DocumentKind, val data: ByteArray) : Attachment
 }
 
-/** A file a picker returned. [read] runs only once the type and the known size pass. */
+/** A file a picker returned. [read] runs only once the type and the known size pass, and a null [size] is measured after the read. */
 class PickedFile(val name: String?, val mimeType: String?, val size: Long?, val read: () -> ByteArray)
 
 data class Skipped(val unsupported: Int = 0, val tooLarge: Int = 0, val overLimit: Int = 0) {
@@ -81,7 +81,6 @@ fun admit(held: Int, picked: List<PickedFile>): Admission {
             kind == null -> unsupported++
             (file.size ?: 0) > MAX_ATTACHMENT_BYTES -> tooLarge++
             held + accepted.size >= MAX_ATTACHMENTS -> overLimit++
-            file.size == null && file.read().size > MAX_ATTACHMENT_BYTES -> tooLarge++
             else -> accepted += file to kind
         }
     }
@@ -120,15 +119,20 @@ private fun orientation(bytes: ByteArray): Int = runCatching {
     ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
 }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
-/** Phone cameras store the sensor's frame and an EXIF turn; the daemon gets the photo upright. */
+/** Phone cameras store the sensor's frame and an EXIF turn or flip; the daemon gets the photo upright. */
 private fun rotate(bitmap: Bitmap, orientation: Int): Bitmap {
-    val degrees = when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
-        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
-        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> matrix.apply { setRotate(90f); postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> matrix.apply { setRotate(-90f); postScale(-1f, 1f) }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
         else -> return bitmap
     }
-    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 
 private fun jpeg(bitmap: Bitmap): ByteArray =

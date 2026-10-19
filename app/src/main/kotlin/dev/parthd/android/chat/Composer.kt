@@ -155,7 +155,7 @@ internal fun Composer(
                 VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
             }
             if (working) StopButton(onStop)
-            if (answer == null && (!working || draft.text.isNotBlank())) SendButton(block, noImagesModel, onSend)
+            if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) SendButton(block, noImagesModel, onSend)
         }
     }
 }
