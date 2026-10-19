@@ -551,5 +551,11 @@ class ComposerChipsTest {
     @Test
     fun sendWaitsWhileAPickIsStillBeingRead() {
         assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, attaching = true))
+        assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false, attaching = true))
+    }
+
+    @Test
+    fun aMessageTooLongForOneFrameCannotBeSent() {
+        assertEquals(SendBlock.TooLong, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, tooLong = true))
     }
 }

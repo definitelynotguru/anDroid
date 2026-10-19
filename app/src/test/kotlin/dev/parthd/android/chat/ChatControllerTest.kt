@@ -1421,4 +1421,32 @@ class ChatControllerTest {
         assertEquals(Skipped(tooLarge = 2), draft.skipped)
         chat.close()
     }
+
+    @Test
+    fun aLargeFileOfUnknownSizeDoesNotTakeASmallFilesSlot() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val big = List(MAX_ATTACHMENTS) { PickedFile("big$it.pdf", "application/pdf", null) { ByteArray((MAX_ATTACHMENT_BYTES + 1).toInt()) } }
+        val small = PickedFile("small.pdf", "application/pdf", null) { "%PDF-1.1".toByteArray() }
+        chat.attach(big + small)
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(listOf("small.pdf"), draft.items.map { (it as Attachment.Document).name })
+        assertEquals(Skipped(tooLarge = MAX_ATTACHMENTS), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aLongPromptThatWouldOverflowTheFrameIsNotSent() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val held = List(2) { Attachment.Document("p$it", "p$it.pdf", DocumentKind.Pdf, ByteArray(4 * 1024 * 1024)) }
+        chat.addAttachments(held)
+
+        assertEquals(Submitted.NotSent, chat.submit("x".repeat(5 * 1024 * 1024)))
+        assertEquals(held, chat.draft.value.items)
+        assertTrue(daemon.calls.none { it.first == "daemon.add_user_message" })
+        chat.close()
+    }
 }

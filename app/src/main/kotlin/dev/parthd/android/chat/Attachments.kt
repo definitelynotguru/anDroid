@@ -44,6 +44,9 @@ private fun jsonStringLength(bytes: ByteArray): Long = bytes.sumOf { byte ->
     }
 }
 
+/** Whether [text] and [attachments] fit one `add_user_message` frame. */
+internal fun fitsFrame(text: String, attachments: List<Attachment>): Boolean = true
+
 /** Keeps [items] in order while they fit the count cap and [MAX_MESSAGE_ATTACHMENT_BYTES], and counts the rest. */
 internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> {
     var bytes = 0L

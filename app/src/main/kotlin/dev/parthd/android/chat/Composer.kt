@@ -250,6 +250,7 @@ private fun SendButton(block: SendBlock?, noImagesModel: String?, onSend: () -> 
         SendBlock.Empty -> stringResource(R.string.chat_send_empty)
         SendBlock.NoImageSupport -> stringResource(R.string.attach_no_images, noImagesModel.orEmpty())
         SendBlock.Attaching -> stringResource(R.string.attach_adding)
+        SendBlock.TooLong -> stringResource(R.string.attach_too_long)
         null -> null
     }
     Box(

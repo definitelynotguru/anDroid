@@ -170,6 +170,18 @@ class AttachmentsTest {
     }
 
     @Test
+    fun theFrameCountsThePromptWithTheAttachments() {
+        val pdfs = List(2) { Attachment.Document("p$it", "p$it.pdf", DocumentKind.Pdf, ByteArray(4 * 1024 * 1024)) }
+        assertTrue(fitsFrame("hi", pdfs))
+        assertTrue(!fitsFrame("x".repeat(5 * 1024 * 1024), pdfs))
+        assertTrue(!fitsFrame("x".repeat(16 * 1024 * 1024), emptyList()))
+        val params = AddUserMessageParams("s", "x".repeat(3 * 1024 * 1024), files = fileSources(pdfs))
+        assertTrue(fitsFrame(params.text, pdfs))
+        val frame = Json.encodeToString(AddUserMessageParams.serializer(), params).toByteArray().size
+        assertTrue("the frame is $frame bytes", frame < 16 * 1024 * 1024)
+    }
+
+    @Test
     fun aTextFileCountsItsEscapes() {
         assertEquals(6L, wireBytes(Attachment.Document("t", "t.txt", DocumentKind.Text, "a\n\"b".toByteArray())))
         assertEquals(8L, wireBytes(Attachment.Image("i", ByteArray(4), 1, 1, ByteArray(0))))
