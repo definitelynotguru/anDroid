@@ -1257,6 +1257,18 @@ class ChatControllerTest {
         chat.close()
     }
 
+    @Test
+    fun refusedFileCallsFindNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.list_files", "daemon.search_files"))
+        val chat = readyChat(daemon)
+        chat.mentions.query("")
+        assertEquals(FileMatches("", emptyList(), searching = false), chat.mentions.matches.await { it?.searching == false })
+        chat.mentions.query("hel")
+        assertEquals(FileMatches("hel", emptyList(), searching = false), chat.mentions.matches.await { it?.query == "hel" && !it.searching })
+        assertTrue(daemon.calls.any { it.first == "daemon.search_files" })
+        chat.close()
+    }
+
     private companion object {        val HUNK_DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",
             "unstagedDiff":"diff --git a/a.kt b/a.kt\n--- a/a.kt\n+++ b/a.kt\n@@ -1 +1 @@\n-old\n+new\n",
             "unstagedFiles":[{"path":"a.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""

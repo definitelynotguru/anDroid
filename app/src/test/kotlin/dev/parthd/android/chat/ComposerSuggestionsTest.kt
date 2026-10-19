@@ -121,6 +121,17 @@ class ComposerSuggestionsTest {
     }
 
     @Test
+    fun aFailedListFindsNothingAndTheNextQueryStillRuns() = runTest {
+        val mentions = FileMentions(backgroundScope, list = { throw IOException("The machine is not connected.") }, search = { listOf("src/hello.kt") })
+        mentions.query("")
+        settle()
+        assertEquals(FileMatches("", emptyList(), searching = false), mentions.matches.value)
+        mentions.query("hel")
+        settle()
+        assertEquals(FileMatches("hel", listOf("src/hello.kt"), searching = false), mentions.matches.value)
+    }
+
+    @Test
     fun leavingTheMentionClearsTheList() = runTest {
         val mentions = FileMentions(backgroundScope, list = { listOf("src/hello.kt") }, search = { emptyList() })
         mentions.query("")

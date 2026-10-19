@@ -361,6 +361,27 @@ class ComposerChipsTest {
     }
 
     @Test
+    fun aSlashAndAMentionInOneDraftShowOnlyTheMenuForTheCursor() {
+        val draft = TextFieldState("/greet @he")
+        compose.setContent {
+            FactoryTheme {
+                Column {
+                    SlashMenu(draft, listOf(greet), emptyList())
+                    MentionMenu(draft, FileMatches("he", listOf("src/hello.kt"), searching = false), onQuery = {})
+                }
+            }
+        }
+        draft.edit { placeCursorBeforeCharAt(3) }
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodesWithText("/greet").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
+        draft.edit { placeCursorAtEnd() }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("/greet").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun anEmailAddressOpensNoList() {
         val queries = mutableListOf<String?>()
         mentionMenu("me@example.com", FileMatches("example.com", listOf("src/hello.kt"), searching = false), queries)

@@ -69,11 +69,15 @@ class MentionsBenchmarkTest {
         try {
             repeat(warmups) { typeAll() }
             val frames = (1..runs).flatMap { typeAll() }
-            val shown = compose.onAllNodes(hasText("src/hello.kt"), useUnmergedTree = true).fetchSemanticsNodes().size
+            // Untimed: at the head the list must open for the mention, or the run timed nothing extra.
+            compose.onNode(hasSetTextAction()).performTextReplacement("Read @src/hel")
+            val shown = mentions && runCatching {
+                compose.waitUntil(TIMEOUT_MS) { compose.onAllNodes(hasText("src/hello.kt"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+            }.isSuccess
             println(
                 "BENCH typing mentions=$mentions chars=${TEXT.length} warmups=$warmups runs=$runs frames=${frames.size} " +
                     "median=%.3f ms p90=%.3f min=%.3f max=%.3f".format(median(frames), frames.sorted()[frames.size * 9 / 10], frames.min(), frames.max()) +
-                    " searches=${daemon.calls.count { it.first == "daemon.search_files" }} shownAfter=$shown",
+                    " searches=${daemon.calls.count { it.first == "daemon.search_files" }} listShown=$shown",
             )
         } finally {
             chat.close()
