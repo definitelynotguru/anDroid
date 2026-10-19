@@ -1361,4 +1361,51 @@ class ChatControllerTest {
         assertEquals(held, chat.draft.value.items)
         chat.close()
     }
+
+    @Test
+    fun anUnreadableFileSkipsOnlyItself() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val unreadable = PickedFile("gone.txt", "text/plain", null) { error("the provider failed") }
+        val big = PickedFile("big.txt", "text/plain", null) { ByteArray((MAX_ATTACHMENT_BYTES + 1).toInt()) }
+        val report = PickedFile("report.pdf", "application/pdf", 8) { "%PDF-1.1".toByteArray() }
+        chat.attach(listOf(unreadable, big, report))
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(listOf("report.pdf"), draft.items.map { (it as Attachment.Document).name })
+        assertEquals(Skipped(unsupported = 1, tooLarge = 1), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aSendWaitsForAPickStillBeingRead() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val release = CountDownLatch(1)
+        chat.attach(listOf(PickedFile("report.pdf", "application/pdf", 8) { release.await(5, TimeUnit.SECONDS); "%PDF-1.1".toByteArray() }))
+
+        assertEquals(1, chat.draft.value.pending)
+        assertEquals(Submitted.NotSent, chat.submit("Describe this"))
+        release.countDown()
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
+        assertEquals(Submitted.Sent, chat.submit("Describe this"))
+        assertEquals(1, daemon.call("daemon.add_user_message").getValue("files").jsonArray.size)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusalPutsBackNoMoreThanTheCap() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val refused = List(10) { text("r$it", "r$it.txt", "refused") }
+        chat.addAttachments(List(10) { text("n$it", "n$it.txt", "newer") })
+
+        assertTrue(chat.send("Ten", refused))
+        val draft = chat.draft.await { it.skipped != null }
+        assertEquals(refused, draft.items)
+        assertEquals(Skipped(overLimit = 10), draft.skipped)
+        chat.close()
+    }
 }

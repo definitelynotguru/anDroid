@@ -119,6 +119,7 @@ internal fun Composer(
     answer: (@Composable () -> Unit)? = null,
     attachments: (@Composable () -> Unit)? = null,
     noImagesModel: String? = null,
+    hasAttachments: Boolean = false,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
@@ -248,6 +249,7 @@ private fun SendButton(block: SendBlock?, noImagesModel: String?, onSend: () -> 
         SendBlock.PendingQuestion -> stringResource(R.string.chat_placeholder_questionnaire)
         SendBlock.Empty -> stringResource(R.string.chat_send_empty)
         SendBlock.NoImageSupport -> stringResource(R.string.attach_no_images, noImagesModel.orEmpty())
+        SendBlock.Attaching -> stringResource(R.string.attach_adding)
         null -> null
     }
     Box(

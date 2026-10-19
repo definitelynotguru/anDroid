@@ -45,8 +45,8 @@ data class Skipped(val unsupported: Int = 0, val tooLarge: Int = 0, val overLimi
     val none: Boolean get() = unsupported == 0 && tooLarge == 0 && overLimit == 0
 }
 
-/** The composer's attachments, and what the last pick skipped. */
-data class AttachmentDraft(val items: List<Attachment> = emptyList(), val skipped: Skipped? = null)
+/** The composer's attachments, what the last pick skipped, and how many picks are still being read. */
+data class AttachmentDraft(val items: List<Attachment> = emptyList(), val skipped: Skipped? = null, val pending: Int = 0)
 
 enum class PickedKind { Image, Pdf, Text }
 

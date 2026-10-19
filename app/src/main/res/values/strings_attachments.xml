@@ -23,6 +23,8 @@
     <string name="attach_remove_image">Remove image %d</string>
     <string name="attach_remove_file">Remove file %s</string>
     <string name="attach_untitled">Untitled Document</string>
+    <!-- Ours. -->
+    <string name="attach_adding">Adding attachments</string>
     <!-- Ours, from the plan. -->
     <string name="attach_no_images">%s can\'t read images. Remove them or pick another model.</string>
 </resources>

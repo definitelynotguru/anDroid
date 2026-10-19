@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Shader
+import androidx.exifinterface.media.ExifInterface
 import androidx.test.core.app.ApplicationProvider
 import android.content.Context
 import org.junit.Assert.assertEquals
@@ -16,6 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -32,13 +34,12 @@ class AttachmentsTest {
     }
 
     @Test
-    fun aFileOfUnknownSizeIsMeasuredWhenRead() {
-        val big = PickedFile("big.txt", "text/plain", null) { ByteArray((MAX_ATTACHMENT_BYTES + 1).toInt()) }
-        val admission = admit(0, listOf(big))
-        assertEquals(emptyList<PickedKind>(), kinds(admission))
-        assertEquals(Skipped(tooLarge = 1), admission.skipped)
+    fun aFileOfUnknownSizeIsNotReadWhileAdmitted() {
+        val unreadable = PickedFile("gone.txt", "text/plain", null) { error("the provider failed") }
+        val admission = admit(0, listOf(unreadable, picked("ok.pdf", "application/pdf")))
+        assertEquals(listOf(PickedKind.Text, PickedKind.Pdf), kinds(admission))
+        assertEquals(Skipped(), admission.skipped)
     }
-
     @Test
     fun onlyPhotosPdfsAndPlainTextAreTaken() {
         val admission = admit(
@@ -114,9 +115,45 @@ class AttachmentsTest {
         assertEquals(320 to 200, bounds(encoded.jpeg))
     }
 
+    /** Red on the left half, blue on the right, with [orientation] in its EXIF. */
+    private fun tagged(orientation: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(640, 480, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).apply {
+            drawRect(0f, 0f, 320f, 480f, Paint().apply { color = Color.RED })
+            drawRect(320f, 0f, 640f, 480f, Paint().apply { color = Color.BLUE })
+        }
+        val file = File.createTempFile("tagged", ".jpg")
+        try {
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+            ExifInterface(file.path).apply { setAttribute(ExifInterface.TAG_ORIENTATION, orientation.toString()); saveAttributes() }
+            return file.readBytes()
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun isRed(pixel: Int) = Color.red(pixel) > 200 && Color.blue(pixel) < 60
+
     @Test
-    fun bytesThatAreNotAnImageEncodeToNothing() {
-        assertEquals(null, encodeImage("not an image".toByteArray()))
+    fun aMirroredPhotoIsFlippedBack() {
+        val encoded = checkNotNull(encodeImage(tagged(ExifInterface.ORIENTATION_FLIP_HORIZONTAL)))
+        val out = BitmapFactory.decodeByteArray(encoded.jpeg, 0, encoded.jpeg.size)
+        assertEquals(640 to 480, out.width to out.height)
+        assertTrue("the left edge is still red", !isRed(out.getPixel(10, 240)))
+        assertTrue("the right edge is not red", isRed(out.getPixel(630, 240)))
+    }
+
+    @Test
+    fun aTransposedPhotoIsTurnedAndFlipped() {
+        val encoded = checkNotNull(encodeImage(tagged(ExifInterface.ORIENTATION_TRANSPOSE)))
+        val out = BitmapFactory.decodeByteArray(encoded.jpeg, 0, encoded.jpeg.size)
+        assertEquals(480 to 640, out.width to out.height)
+        assertTrue("the top is not red", isRed(out.getPixel(240, 10)))
+        assertTrue("the bottom is still red", !isRed(out.getPixel(240, 630)))
+    }
+
+    @Test
+    fun bytesThatAreNotAnImageEncodeToNothing() {        assertEquals(null, encodeImage("not an image".toByteArray()))
     }
 
     @Test

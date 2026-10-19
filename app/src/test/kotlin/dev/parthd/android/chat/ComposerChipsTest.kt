@@ -525,4 +525,31 @@ class ComposerChipsTest {
         compose.onNodeWithText("Photos").assertIsDisplayed()
         compose.onNodeWithText("Files").assertIsDisplayed()
     }
+
+    @Test
+    fun attachmentsAloneCanBeQueuedDuringATurn() {
+        compose.setContent {
+            FactoryTheme {
+                Composer(
+                    draft = rememberTextFieldState(""),
+                    prompt = ComposerPrompt.Message,
+                    status = StatusMode.Idle,
+                    queued = 0,
+                    working = true,
+                    block = sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false, hasAttachments = true),
+                    onSend = {},
+                    onStop = {},
+                    controls = {},
+                    rotatePhrases = false,
+                    hasAttachments = true,
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("Send").assertExists()
+    }
+
+    @Test
+    fun sendWaitsWhileAPickIsStillBeingRead() {
+        assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, attaching = true))
+    }
 }
