@@ -251,10 +251,9 @@ class ChatController(
         return Submitted.Sent
     }
 
-    /** False while an earlier `/compress` runs. */
+    /** False while an earlier `/compress` runs or its count has not been shown yet. */
     private fun compress(instructions: String): Boolean {
-        if (_compaction.value == Compaction.Running) return false
-        _compaction.value = Compaction.Running
+        if (!_compaction.compareAndSet(Compaction.Idle, Compaction.Running)) return false
         scope.launch {
             var removed: Int? = null
             try {
