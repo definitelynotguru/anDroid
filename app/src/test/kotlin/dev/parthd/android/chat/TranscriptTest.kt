@@ -226,6 +226,24 @@ class TranscriptTest {
     }
 
     @Test
+    fun aQueuedPhotoKeepsItsThumbnail() {
+        val result = load(
+            """{"session":{"messages":[]},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"streaming_assistant_message",
+               "queuedMessages":[{"id":"q1","content":[{"type":"image","source":{"type":"base64","data":"/9j/4AAQ","mediaType":"image/jpeg"}},{"type":"document","source":{"type":"text","mediaType":"text/plain","data":"hi","name":"n.txt"}}]}]}""",
+        )
+        assertEquals(
+            listOf(QueuedMessage("q1", "", listOf(MessageImage("/9j/4AAQ", "image/jpeg")), listOf(MessageFile("n.txt", "text/plain")))),
+            initialState(result).queued,
+        )
+    }
+
+    @Test
+    fun aDocumentBlockWithNoSourceShowsNothing() {
+        val message = FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[{"type":"document"}]}""") as JsonObject
+        assertEquals(emptyList<TranscriptItem>(), messageItems(message, "u1"))
+    }
+
+    @Test
     fun onlyAUserOnlyMarkerBecomesAGitActionRow() {
         val marker = "<factory-git-action>\ncommit\n</factory-git-action>"
         assertEquals(emptyList<TranscriptItem>(), transcriptOf(listOf(user(marker, "llm_only"))))

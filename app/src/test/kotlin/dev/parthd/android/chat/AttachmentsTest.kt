@@ -182,6 +182,17 @@ class AttachmentsTest {
     }
 
     @Test
+    fun whitespaceTheSendTrimsDoesNotCountAgainstTheFrame() {
+        assertTrue(fitsFrame(" ".repeat(16 * 1024 * 1024) + "hi", emptyList()))
+    }
+
+    @Test
+    fun aProviderWithNoStreamIsAFailedReadNotAnEmptyFile() {
+        val failed = runCatching { readPicked(null) }
+        assertTrue("read gave ${failed.getOrNull()?.size} bytes", failed.isFailure)
+    }
+
+    @Test
     fun aTextFileCountsItsEscapes() {
         assertEquals(6L, wireBytes(Attachment.Document("t", "t.txt", DocumentKind.Text, "a\n\"b".toByteArray())))
         assertEquals(8L, wireBytes(Attachment.Image("i", ByteArray(4), 1, 1, ByteArray(0))))

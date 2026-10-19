@@ -11,7 +11,7 @@ import dev.parthd.protocol.WorkerState
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-data class QueuedMessage(val id: String, val text: String)
+data class QueuedMessage(val id: String, val text: String, val images: List<MessageImage> = emptyList(), val files: List<MessageFile> = emptyList())
 
 /**
  * One session as the chat shows it. [items] is the flat transcript; [transcript] folds explore

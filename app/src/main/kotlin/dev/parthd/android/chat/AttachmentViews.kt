@@ -249,6 +249,8 @@ private fun Context.picked(uri: Uri): PickedFile {
     }
 }
 
+internal fun readPicked(stream: InputStream?): ByteArray = stream?.use { readAtMost(it, MAX_ATTACHMENT_BYTES + 1) } ?: ByteArray(0)
+
 /** A file that reports no size could be any size, so reading stops one byte past the limit. */
 private fun readAtMost(stream: InputStream, limit: Long): ByteArray {
     val out = java.io.ByteArrayOutputStream()
