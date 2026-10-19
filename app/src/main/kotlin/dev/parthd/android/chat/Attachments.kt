@@ -25,11 +25,44 @@ const val MAX_ATTACHMENT_BYTES = 5L * 1024 * 1024
 const val MAX_MESSAGE_ATTACHMENT_BYTES = 12L * 1024 * 1024
 
 /** What [attachment] adds to the `add_user_message` frame. */
-internal fun wireBytes(attachment: Attachment): Long = 0
+internal fun wireBytes(attachment: Attachment): Long = when (attachment) {
+    is Attachment.Image -> base64Length(attachment.jpeg.size)
+    is Attachment.Document -> when (attachment.kind) {
+        DocumentKind.Pdf -> base64Length(attachment.data.size)
+        DocumentKind.Text -> jsonStringLength(attachment.data)
+    }
+}
+
+private fun base64Length(bytes: Int) = 4L * ((bytes + 2) / 3)
+
+private fun jsonStringLength(bytes: ByteArray): Long = bytes.sumOf { byte ->
+    val c = byte.toInt() and 0xff
+    when {
+        c == '"'.code || c == '\\'.code || c == '\n'.code || c == '\r'.code || c == '\t'.code || c == 8 || c == 12 -> 2L
+        c < 0x20 -> 6L
+        else -> 1L
+    }
+}
 
 /** Keeps [items] in order while they fit the count cap and [MAX_MESSAGE_ATTACHMENT_BYTES], and counts the rest. */
-internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> = items to Skipped()
-/** The daemon compresses again to 1024 px, so this leaves it room without sending a full photo. */
+internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> {
+    var bytes = 0L
+    var tooLarge = 0
+    var overLimit = 0
+    val kept = mutableListOf<Attachment>()
+    for (item in items) {
+        val size = wireBytes(item)
+        when {
+            kept.size >= MAX_ATTACHMENTS -> overLimit++
+            bytes + size > MAX_MESSAGE_ATTACHMENT_BYTES -> tooLarge++
+            else -> {
+                kept += item
+                bytes += size
+            }
+        }
+    }
+    return kept to Skipped(tooLarge = tooLarge, overLimit = overLimit)
+}/** The daemon compresses again to 1024 px, so this leaves it room without sending a full photo. */
 const val IMAGE_LONG_EDGE = 2048
 const val JPEG_QUALITY = 85
 const val THUMBNAIL_EDGE = 192
@@ -51,6 +84,8 @@ class PickedFile(val name: String?, val mimeType: String?, val size: Long?, val 
 
 data class Skipped(val unsupported: Int = 0, val tooLarge: Int = 0, val overLimit: Int = 0) {
     val none: Boolean get() = unsupported == 0 && tooLarge == 0 && overLimit == 0
+
+    operator fun plus(other: Skipped) = Skipped(unsupported + other.unsupported, tooLarge + other.tooLarge, overLimit + other.overLimit)
 }
 
 /** The composer's attachments, what the last pick skipped, and how many picks are still being read. */

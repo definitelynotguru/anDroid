@@ -206,7 +206,10 @@ class ChatController(
                     }
                     skipped = admission.skipped.copy(unsupported = unsupported, tooLarge = tooLarge)
                 } finally {
-                    _draft.update { it.copy(items = it.items + added, skipped = skipped.takeUnless { s -> s.none }, pending = it.pending - 1) }
+                    _draft.update {
+                        val (kept, over) = fitted(it.items + added)
+                        it.copy(items = kept, skipped = (skipped + over).takeUnless { s -> s.none }, pending = it.pending - 1)
+                    }
                 }
             }
         }
@@ -216,13 +219,12 @@ class ChatController(
 
     fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }, skipped = null) }
 
-    /** A refused send's attachments go back in front of any picked since, and the cap drops the newest. */
+    /** A refused send's attachments go back in front of any picked since, and the limits drop the newest. */
     private fun restore(attachments: List<Attachment>) {
         if (attachments.isEmpty()) return
         _draft.update { draft ->
-            val merged = attachments + draft.items.filterNot { it in attachments }
-            val over = merged.size - MAX_ATTACHMENTS
-            draft.copy(items = merged.take(MAX_ATTACHMENTS), skipped = if (over > 0) Skipped(overLimit = over) else draft.skipped)
+            val (kept, over) = fitted(attachments + draft.items.filterNot { it in attachments })
+            draft.copy(items = kept, skipped = if (over.none) draft.skipped else over)
         }
     }
 
