@@ -208,7 +208,8 @@ internal fun sendBlock(
     !ready -> SendBlock.NotReady
     pendingPermission -> SendBlock.PendingPermission
     pendingQuestion -> SendBlock.PendingQuestion
-    !hasText -> SendBlock.Empty
+    !hasText && !hasAttachments -> SendBlock.Empty
+    noImages -> SendBlock.NoImageSupport
     else -> null
 }
 

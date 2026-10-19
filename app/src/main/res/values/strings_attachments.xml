@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Desktop's chatComposer copy, except where noted. -->
+    <string name="attach_file">Attach file</string>
+    <!-- Ours: desktop has one file picker. -->
+    <string name="attach_photos">Photos</string>
+    <string name="attach_files">Files</string>
+    <string name="attach_skipped">Skipped: %1$s</string>
+    <plurals name="attach_skipped_unsupported">
+        <item quantity="one">%d unsupported format</item>
+        <item quantity="other">%d unsupported formats</item>
+    </plurals>
+    <string name="attach_skipped_too_large">%d too large</string>
+    <!-- Ours: desktop has no cap. -->
+    <string name="attach_skipped_over_limit">%1$d over the limit of %2$d</string>
+    <string name="attach_image">Attached image %d</string>
+    <string name="attach_remove_image">Remove image %d</string>
+    <string name="attach_remove_file">Remove file %s</string>
+    <string name="attach_untitled">Untitled Document</string>
+    <!-- Ours, from the plan. -->
+    <string name="attach_no_images">%s can\'t read images. Remove them or pick another model.</string>
+</resources>

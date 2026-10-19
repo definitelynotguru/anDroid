@@ -1,8 +1,19 @@
 package dev.parthd.android.chat
 
 import android.content.res.Resources
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import dev.parthd.android.R
 import dev.parthd.protocol.FileSource
 import dev.parthd.protocol.ImageSource
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.util.Base64
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** At most this many attachments ride on one message, images and files together. */
 const val MAX_ATTACHMENTS = 10
@@ -41,17 +52,106 @@ enum class PickedKind { Image, Pdf, Text }
 
 class Admission(val accepted: List<Pair<PickedFile, PickedKind>>, val skipped: Skipped)
 
-/** Sorts [picked] for a draft that already holds [held] items. */
-fun admit(held: Int, picked: List<PickedFile>): Admission = Admission(emptyList(), Skipped())
+/** Every photo is encoded again as JPEG, so any format the phone decodes is taken. */
+private val imageTypes = setOf("image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif")
+
+private fun kindOf(file: PickedFile): PickedKind? {
+    val type = file.mimeType?.lowercase()
+    val extension = file.name?.substringAfterLast('.', "")?.lowercase()
+    return when {
+        type in imageTypes -> PickedKind.Image
+        type == DocumentKind.Pdf.mediaType || type == null && extension == "pdf" -> PickedKind.Pdf
+        type == DocumentKind.Text.mediaType || type == null && extension == "txt" -> PickedKind.Text
+        else -> null
+    }
+}
+
+/**
+ * Sorts [picked] for a draft that already holds [held] items, checking type, then size, then the
+ * cap, as desktop checks type before size. A file only takes a slot once it passes.
+ */
+fun admit(held: Int, picked: List<PickedFile>): Admission {
+    var unsupported = 0
+    var tooLarge = 0
+    var overLimit = 0
+    val accepted = mutableListOf<Pair<PickedFile, PickedKind>>()
+    for (file in picked) {
+        val kind = kindOf(file)
+        when {
+            kind == null -> unsupported++
+            (file.size ?: 0) > MAX_ATTACHMENT_BYTES -> tooLarge++
+            held + accepted.size >= MAX_ATTACHMENTS -> overLimit++
+            file.size == null && file.read().size > MAX_ATTACHMENT_BYTES -> tooLarge++
+            else -> accepted += file to kind
+        }
+    }
+    return Admission(accepted, Skipped(unsupported, tooLarge, overLimit))
+}
 
 class EncodedImage(val jpeg: ByteArray, val width: Int, val height: Int, val thumbnail: ByteArray)
 
 /** Null when [bytes] is not an image the phone can decode. */
-fun encodeImage(bytes: ByteArray): EncodedImage? = null
+fun encodeImage(bytes: ByteArray): EncodedImage? {
+    val decoded = decodeAtMost(bytes, IMAGE_LONG_EDGE) ?: return null
+    val upright = rotate(decoded, orientation(bytes))
+    val full = scaleToFit(upright, IMAGE_LONG_EDGE)
+    val thumbnail = scaleToFit(full, THUMBNAIL_EDGE)
+    return EncodedImage(jpeg(full), full.width, full.height, jpeg(thumbnail))
+}
 
-/** Desktop's "Skipped: ..." line. */
-fun skippedText(resources: Resources, skipped: Skipped): String = ""
+/** Decodes [bytes] at the smallest power-of-two step that still keeps the long edge at least [edge]. */
+internal fun decodeAtMost(bytes: ByteArray, edge: Int): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= edge) sample *= 2
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}
 
-internal fun imageSources(attachments: List<Attachment>): List<ImageSource> = emptyList()
+private fun scaleToFit(bitmap: Bitmap, edge: Int): Bitmap {
+    val long = max(bitmap.width, bitmap.height)
+    if (long <= edge) return bitmap
+    val scale = edge.toFloat() / long
+    return Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt(), true)
+}
 
-internal fun fileSources(attachments: List<Attachment>): List<FileSource> = emptyList()
+private fun orientation(bytes: ByteArray): Int = runCatching {
+    ExifInterface(ByteArrayInputStream(bytes) as InputStream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+}.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+/** Phone cameras store the sensor's frame and an EXIF turn; the daemon gets the photo upright. */
+private fun rotate(bitmap: Bitmap, orientation: Int): Bitmap {
+    val degrees = when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+        ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+        ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+        else -> return bitmap
+    }
+    return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
+}
+
+private fun jpeg(bitmap: Bitmap): ByteArray =
+    ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
+
+/** Desktop's "Skipped: ..." line, with the cap's part in our words. */
+fun skippedText(resources: Resources, skipped: Skipped): String {
+    val parts = listOfNotNull(
+        skipped.unsupported.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_unsupported, it, it) },
+        skipped.tooLarge.takeIf { it > 0 }?.let { resources.getString(R.string.attach_skipped_too_large, it) },
+        skipped.overLimit.takeIf { it > 0 }?.let { resources.getString(R.string.attach_skipped_over_limit, it, MAX_ATTACHMENTS) },
+    )
+    return resources.getString(R.string.attach_skipped, parts.joinToString(", "))
+}
+
+internal fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+internal fun imageSources(attachments: List<Attachment>): List<ImageSource> =
+    attachments.filterIsInstance<Attachment.Image>().map { ImageSource(base64(it.jpeg)) }
+
+internal fun fileSources(attachments: List<Attachment>): List<FileSource> = attachments.filterIsInstance<Attachment.Document>().map {
+    when (it.kind) {
+        DocumentKind.Pdf -> FileSource.Pdf(base64(it.data), it.name)
+        DocumentKind.Text -> FileSource.Text(it.data.decodeToString(), it.name)
+    }
+}

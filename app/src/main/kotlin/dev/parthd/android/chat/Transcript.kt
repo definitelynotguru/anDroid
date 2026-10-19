@@ -152,7 +152,19 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
             val joined = text.joinToString("\n\n").trim()
             // Only the app records user_only messages, so typed or pasted marker text stays a plain message.
             val action = if (message.string("visibility") == "user_only" && text.size == 1) parseGitActionMarker(joined) else null
-            if (text.isEmpty()) emptyList() else listOf(action?.let { TranscriptItem.GitActionRow(id, it) } ?: TranscriptItem.UserMessage(id, joined))
+            val images = blocks.filter { it.string("type") == "image" }.mapNotNull { block ->
+                val source = block["source"] as? JsonObject ?: return@mapNotNull null
+                MessageImage(source.string("data") ?: return@mapNotNull null, source.string("mediaType") ?: "image/jpeg")
+            }
+            val files = blocks.filter { it.string("type") == "document" }.map { block ->
+                val source = block["source"] as? JsonObject
+                MessageFile(source?.string("name")?.takeIf { it.isNotBlank() }, source?.string("mediaType"))
+            }
+            when {
+                action != null -> listOf(TranscriptItem.GitActionRow(id, action))
+                text.isEmpty() && images.isEmpty() && files.isEmpty() -> emptyList()
+                else -> listOf(TranscriptItem.UserMessage(id, joined, images = images, files = files))
+            }
         }
         "assistant" -> blocks.mapIndexedNotNull { index, block ->
             fun text(name: String) = block.string(name)?.let { if (streaming) it else it.trim() }?.takeIf { it.isNotEmpty() }

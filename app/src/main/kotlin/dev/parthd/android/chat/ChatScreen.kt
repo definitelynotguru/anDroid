@@ -86,6 +86,7 @@ fun ChatScreen(
     val fileMatches by controller.mentions.matches.collectAsStateWithLifecycle()
     val compaction by controller.compaction.collectAsStateWithLifecycle()
     val contextUsage by controller.context.collectAsStateWithLifecycle()
+    val attached by controller.draft.collectAsStateWithLifecycle()
     var contextOpen by rememberSaveable { mutableStateOf(false) }
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     var exitingQuestion by rememberSaveable { mutableStateOf<String?>(null) }
@@ -166,13 +167,23 @@ fun ChatScreen(
                     SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first)
                     MentionMenu(draft, fileMatches, controller.mentions::query)
                 }
+                val noImagesModel = state.settings?.modelId
+                    ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
+                    ?.let { modelLabel(it, models) }
                 Composer(
                     draft = draft,
                     prompt = composerPrompt(ready, state.items.isEmpty(), state.working, pendingPermission, pendingQuestion),
                     status = if (compaction == Compaction.Running) StatusMode.Compacting else statusMode(state.workingState, pendingPermission || pendingQuestion),
                     queued = state.queued.size,
                     working = state.working,
-                    block = sendBlock(ready, draft.text.isNotBlank(), pendingPermission, pendingQuestion),
+                    block = sendBlock(
+                        ready,
+                        draft.text.isNotBlank(),
+                        pendingPermission,
+                        pendingQuestion,
+                        hasAttachments = attached.items.isNotEmpty(),
+                        noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
+                    ),
                     onSend = {
                         val text = draft.text.toString()
                         when (controller.submit(text)) {
@@ -187,6 +198,7 @@ fun ChatScreen(
                     },
                     onStop = controller::stop,
                     controls = {
+                        AttachButton(controller::attach)
                         val settings = state.settings
                         if (settings != null) {
                             SettingsChips(
@@ -217,6 +229,12 @@ fun ChatScreen(
                         }
                         else -> null
                     },
+                    attachments = if (attached.items.isEmpty() && attached.skipped == null) {
+                        null
+                    } else {
+                        { AttachmentStrip(attached, noImagesModel, controller::removeAttachment) }
+                    },
+                    noImagesModel = noImagesModel,
                 )
                 Spacer(Modifier.height(4.dp))
             }

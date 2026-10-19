@@ -133,6 +133,10 @@ internal fun Composer(
             StatusLine(status, queued, rotatePhrases)
             SegmentDivider()
         }
+        if (answer == null && attachments != null) {
+            attachments()
+            SegmentDivider()
+        }
         if (answer != null) answer() else InputSegment(draft, placeholder(prompt))
         SegmentDivider()
         Row(
@@ -150,7 +154,7 @@ internal fun Composer(
                 VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
             }
             if (working) StopButton(onStop)
-            if (answer == null && (!working || draft.text.isNotBlank())) SendButton(block, onSend)
+            if (answer == null && (!working || draft.text.isNotBlank())) SendButton(block, noImagesModel, onSend)
         }
     }
 }
@@ -235,7 +239,7 @@ private fun StatusLine(mode: StatusMode, queued: Int, rotate: Boolean) {
 
 /** 24dp accent square with chevron-up; dimmed to half with the reason read out when it cannot send. */
 @Composable
-private fun SendButton(block: SendBlock?, onSend: () -> Unit) {
+private fun SendButton(block: SendBlock?, noImagesModel: String?, onSend: () -> Unit) {
     val colors = FactoryTheme.colors
     val label = stringResource(R.string.chat_send)
     val reason = when (block) {
@@ -243,7 +247,7 @@ private fun SendButton(block: SendBlock?, onSend: () -> Unit) {
         SendBlock.PendingPermission -> stringResource(R.string.chat_send_pending_permission)
         SendBlock.PendingQuestion -> stringResource(R.string.chat_placeholder_questionnaire)
         SendBlock.Empty -> stringResource(R.string.chat_send_empty)
-        SendBlock.NoImageSupport -> null
+        SendBlock.NoImageSupport -> stringResource(R.string.attach_no_images, noImagesModel.orEmpty())
         null -> null
     }
     Box(

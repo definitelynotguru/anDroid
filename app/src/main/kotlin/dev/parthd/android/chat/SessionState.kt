@@ -67,11 +67,17 @@ private fun queuedOf(message: JsonObject): QueuedMessage? {
  * The phone sent [text] as message [id]. While idle it shows at once as a pending bubble; during a
  * turn the daemon queues it, so it waits in [SessionState.queued] until the daemon echoes it.
  */
-fun sent(state: SessionState, id: String, text: String): SessionState =
+fun sent(
+    state: SessionState,
+    id: String,
+    text: String,
+    images: List<MessageImage> = emptyList(),
+    files: List<MessageFile> = emptyList(),
+): SessionState =
     if (state.working) {
         state.copy(queued = state.queued + QueuedMessage(id, text))
     } else {
-        state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true))
+        state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true, images = images, files = files))
     }
 
 /** `add_user_message` failed for message [id]. A reload may have shown its error already. */
