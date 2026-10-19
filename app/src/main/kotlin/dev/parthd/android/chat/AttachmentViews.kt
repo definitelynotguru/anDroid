@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -79,7 +80,7 @@ internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, onR
             }
         }
         draft.skipped?.takeUnless { it.none }?.let {
-            BasicText(skippedText(LocalContext.current.resources, it), style = caption.copy(color = colors.textSecondary))
+            BasicText(skippedText(LocalResources.current, it), style = caption.copy(color = colors.textSecondary))
         }
         if (noImagesModel != null && draft.items.any { it is Attachment.Image }) {
             BasicText(stringResource(R.string.attach_no_images, noImagesModel), style = caption.copy(color = colors.errorText))

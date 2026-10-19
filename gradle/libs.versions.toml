@@ -9,6 +9,7 @@ kotlinxSerialization = "1.11.0"
 kotlinxCoroutines = "1.11.0"
 lifecycle = "2.11.0"
 browser = "1.10.0"
+exifinterface = "1.4.1"
 robolectric = "4.17"
 androidxTestCore = "1.7.0"
 commonmark = "0.30.0"
@@ -34,6 +35,7 @@ kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-t
 lifecycle-runtime-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.ref = "lifecycle" }
 browser = { module = "androidx.browser:browser", version.ref = "browser" }
+exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTestCore" }
 commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }

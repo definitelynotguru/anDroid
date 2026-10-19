@@ -4,7 +4,8 @@ import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
-import android.media.ExifInterface
+import androidx.core.graphics.scale
+import androidx.exifinterface.media.ExifInterface
 import dev.parthd.android.R
 import dev.parthd.protocol.FileSource
 import dev.parthd.protocol.ImageSource
@@ -112,7 +113,7 @@ private fun scaleToFit(bitmap: Bitmap, edge: Int): Bitmap {
     val long = max(bitmap.width, bitmap.height)
     if (long <= edge) return bitmap
     val scale = edge.toFloat() / long
-    return Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt(), true)
+    return bitmap.scale((bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt())
 }
 
 private fun orientation(bytes: ByteArray): Int = runCatching {
@@ -137,8 +138,8 @@ private fun jpeg(bitmap: Bitmap): ByteArray =
 fun skippedText(resources: Resources, skipped: Skipped): String {
     val parts = listOfNotNull(
         skipped.unsupported.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_unsupported, it, it) },
-        skipped.tooLarge.takeIf { it > 0 }?.let { resources.getString(R.string.attach_skipped_too_large, it) },
-        skipped.overLimit.takeIf { it > 0 }?.let { resources.getString(R.string.attach_skipped_over_limit, it, MAX_ATTACHMENTS) },
+        skipped.tooLarge.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_too_large, it, it) },
+        skipped.overLimit.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_over_limit, it, it, MAX_ATTACHMENTS) },
     )
     return resources.getString(R.string.attach_skipped, parts.joinToString(", "))
 }

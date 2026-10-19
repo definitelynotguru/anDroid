@@ -10,9 +10,15 @@
         <item quantity="one">%d unsupported format</item>
         <item quantity="other">%d unsupported formats</item>
     </plurals>
-    <string name="attach_skipped_too_large">%d too large</string>
+    <plurals name="attach_skipped_too_large">
+        <item quantity="one">%d too large</item>
+        <item quantity="other">%d too large</item>
+    </plurals>
     <!-- Ours: desktop has no cap. -->
-    <string name="attach_skipped_over_limit">%1$d over the limit of %2$d</string>
+    <plurals name="attach_skipped_over_limit">
+        <item quantity="one">%1$d over the limit of %2$d</item>
+        <item quantity="other">%1$d over the limit of %2$d</item>
+    </plurals>
     <string name="attach_image">Attached image %d</string>
     <string name="attach_remove_image">Remove image %d</string>
     <string name="attach_remove_file">Remove file %s</string>
