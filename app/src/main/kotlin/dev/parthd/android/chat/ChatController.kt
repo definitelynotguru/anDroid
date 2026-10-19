@@ -138,6 +138,8 @@ class ChatController(
 
     private var contextLoad: Job? = null
 
+    val mentions = FileMentions(scope, list = { emptyList() }, search = { emptyList() })
+
     private val _forks = Channel<String>(Channel.UNLIMITED)
 
     /** The id of each session `/fork` made, for the screen to open. */
