@@ -1170,6 +1170,37 @@ class ChatControllerTest {
         chat.close()
     }
 
+    @Test
+    fun hidingThePaneDuringADirectCommitRefreshesOnlyStats() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        chat.showChanges(true)
+        chat.changes.state.await { it.scopes.isNotEmpty() && !it.loading }
+        val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
+
+        val committing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.git_commit") {
+                committing.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+        }
+        chat.changes.commit("Fix it")
+        assertTrue(committing.await(5, TimeUnit.SECONDS))
+        chat.showChanges(false)
+        release.countDown()
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
+        val settled = chat.changes.state.await { !it.loading && !it.committing }
+
+        assertEquals("true", daemon.calls.last { it.first == "daemon.get_git_diff" }.second["statsOnly"]?.jsonPrimitive?.content)
+        assertTrue(settled.scopes.isEmpty())
+        chat.close()
+    }
+
     private companion object {        val HUNK_DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",
             "unstagedDiff":"diff --git a/a.kt b/a.kt\n--- a/a.kt\n+++ b/a.kt\n@@ -1 +1 @@\n-old\n+new\n",
             "unstagedFiles":[{"path":"a.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""
