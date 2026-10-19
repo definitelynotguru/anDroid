@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -16,12 +17,15 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSnapshot
@@ -43,7 +47,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** The Workers tab's stop and the Mission settings sheet, on a real socket to a scripted daemon. */
+/** The Workers tab's stop, the Mission settings sheet, and /fork from the mission chat, on a real socket to a scripted daemon. */
 @RunWith(RobolectricTestRunner::class)
 class MissionControlsScreenTest {
     @get:Rule val compose = createComposeRule()
@@ -111,6 +115,22 @@ class MissionControlsScreenTest {
                 notify("""{"type":"settings_updated","settings":{"missionSettings":$DEFAULTS}}""")
             }
         }
+    }
+
+    @Test
+    fun aForkFromTheMissionChatOpensTheNewSession() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s9"}"""))
+        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        var opened: String? = null
+        compose.setContent { FactoryTheme { MissionScreen(chat, null, "Checkout", { null }, {}, {}, controls, onOpenSession = { opened = it }) } }
+        compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
+        compose.onNode(hasSetTextAction()).performTextReplacement("/fork")
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitUntil(5_000) { opened != null }
+        assertEquals("s9", opened)
+        chat.close()
     }
 
     @Test

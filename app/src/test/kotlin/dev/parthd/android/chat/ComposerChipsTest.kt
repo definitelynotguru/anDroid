@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -16,13 +17,20 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.ContextBreakdown
+import dev.parthd.protocol.ContextCategory
+import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -226,5 +234,104 @@ class ComposerChipsTest {
         skillSheet(listOf(SkillInfo("review", userInvocable = false)))
         compose.onNodeWithText("Model only").assertIsDisplayed()
         compose.onNodeWithText("Droid uses Model only skills on its own. You cannot run them as a command.").assertIsDisplayed()
+    }
+
+    private val greet = CustomCommand("greet", "Say hi", "<name>")
+
+    private fun slashMenu(
+        text: String,
+        commands: List<CustomCommand>? = listOf(greet),
+        skills: List<SkillInfo>? = listOf(SkillInfo("review", "Reviews a diff")),
+        notice: SlashNotice? = null,
+    ): TextFieldState {
+        val draft = TextFieldState(text)
+        compose.setContent { FactoryTheme { Column { SlashMenu(draft, commands, skills, notice) } } }
+        return draft
+    }
+
+    @Test
+    fun aSlashOpensTheMenuInDesktopsGroups() {
+        slashMenu("/")
+        listOf("Built-in commands", "/compress", "/compact", "Alias for /compress", "/context", "/rename", "/fork", "Custom commands", "/greet", "Say hi • <name>", "Skills", "/review", "Reviews a diff")
+            .forEach {
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(it))
+                compose.onNodeWithText(it).assertIsDisplayed()
+            }
+    }
+
+    @Test
+    fun theMenuNarrowsToTheQuery() {
+        slashMenu("/gr")
+        compose.onNodeWithText("/greet").assertIsDisplayed()
+        compose.onNodeWithText("Custom commands").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("/compress").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Built-in commands").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aPickInsertsTheCommandAndClosesTheMenu() {
+        val draft = slashMenu("/gr")
+        compose.onNodeWithText("/greet").performClick()
+        compose.waitForIdle()
+        assertEquals("/greet ", draft.text.toString())
+        assertEquals(TextRange(7), draft.selection)
+        assertEquals(0, compose.onAllNodesWithText("Custom commands").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aQueryThatMatchesNothingSaysSo() {
+        slashMenu("/zzz")
+        compose.onNodeWithText("No commands found").assertIsDisplayed()
+    }
+
+    @Test
+    fun theBuiltInsShowWhileTheCommandsLoad() {
+        slashMenu("/", commands = null, skills = null)
+        compose.onNodeWithText("Loading commands...").assertIsDisplayed()
+        compose.onNodeWithText("/compress").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("No commands found").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aSlashInsideASentenceOpensNothing() {
+        slashMenu("see /greet")
+        assertEquals(0, compose.onAllNodesWithText("/greet").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Custom commands").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aNoticeTakesTheMenusPlace() {
+        slashMenu("/rename", notice = SlashNotice.NeedsTitle)
+        compose.onNodeWithText("Add a title, for example /rename My Title").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Built-in commands").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aDoneCompressSaysHowManyMessagesWent() {
+        slashMenu("", notice = SlashNotice.Compressed(10))
+        compose.onNodeWithText("Compressed 10 messages.").assertIsDisplayed()
+    }
+
+    private fun contextSheet(usage: ContextUsage) = compose.setContent { FactoryTheme { Column { ContextSheet(usage) } } }
+
+    @Test
+    fun theContextSheetShowsTheBreakdownInDesktopsWords() {
+        contextSheet(
+            ContextUsage.Loaded(
+                ContextBreakdown("m1", "Model One", contextBudget = 200_000, usedTokens = 12_345, freeTokens = 187_655, categories = listOf(ContextCategory("System prompt", 12_345, "system"))),
+            ),
+        )
+        listOf("Context Usage", "Model One", "12.3K/200K tokens (6.2%) · compaction at 200K", "System prompt", "12.3K tokens (6.2%)", "Free Space", "187.7K tokens (93.8%)")
+            .forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+        compose.onNodeWithText("Token counts reflect raw LLM tokens and not Factory Standard Credits.").assertExists()
+    }
+
+    @Test
+    fun theContextSheetSaysWhenItLoadsOrFails() {
+        var usage by mutableStateOf<ContextUsage>(ContextUsage.Loading)
+        compose.setContent { FactoryTheme { Column { ContextSheet(usage) } } }
+        compose.onNodeWithText("Loading context breakdown...").assertIsDisplayed()
+        usage = ContextUsage.Failed
+        compose.onNodeWithText("Failed to load context breakdown.").assertIsDisplayed()
     }
 }

@@ -80,6 +80,7 @@ fun MissionScreen(
     onBack: () -> Unit,
     onOpenWorker: (WorkerRow) -> Unit,
     controls: MissionControls,
+    onOpenSession: ((String) -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val models by controller.models.collectAsStateWithLifecycle()
@@ -109,7 +110,7 @@ fun MissionScreen(
         onPause = controller::stop,
         onResume = { onRefused -> controller.resume(MISSION_RESUME_TEXT, onRefused) },
         onOpenWorker = onOpenWorker,
-        chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true) },
+        chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true, onOpenSession = onOpenSession) },
         missingFolder = missingFolder,
         controls = controls,
         models = models,

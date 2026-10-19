@@ -89,6 +89,29 @@
     <string name="skills_location_builtin">Built-in</string>
     <string name="skills_location_automation">Automation</string>
     <string name="skills_location_unknown">Unknown</string>
+    <!-- Desktop's command menu copy, three dots included. -->
+    <string name="slash_group_builtin">Built-in commands</string>
+    <string name="slash_group_custom">Custom commands</string>
+    <string name="slash_skill">Skill</string>
+    <string name="slash_empty">No commands found</string>
+    <string name="slash_loading" tools:ignore="TypographyEllipsis">Loading commands...</string>
+    <string name="slash_compress">Compress the current session in place. Add instructions to customize the summary (alias: compact)</string>
+    <string name="slash_compact">Alias for /compress</string>
+    <string name="slash_context">Show context window usage breakdown</string>
+    <string name="slash_rename">Rename the current session (e.g. /rename My Title)</string>
+    <string name="slash_fork">Fork this session into a new independent session</string>
+    <string name="slash_rename_hint">Add a title, for example /rename My Title</string>
+    <plurals name="slash_compressed">
+        <item quantity="one">Compressed %1$d message.</item>
+        <item quantity="other">Compressed %1$d messages.</item>
+    </plurals>
+    <string name="context_title">Context Usage</string>
+    <string name="context_summary">%1$s/%2$s tokens (%3$s) · compaction at %2$s</string>
+    <string name="context_tokens">%1$s tokens (%2$s)</string>
+    <string name="context_free">Free Space</string>
+    <string name="context_loading" tools:ignore="TypographyEllipsis">Loading context breakdown...</string>
+    <string name="context_failed">Failed to load context breakdown.</string>
+    <string name="context_footnote">Token counts reflect raw LLM tokens and not Factory Standard Credits.</string>
     <string name="mcp">MCP</string>
     <string name="mcp_count">MCP (%1$d)</string>
     <string name="mcp_connected">Connected</string>
