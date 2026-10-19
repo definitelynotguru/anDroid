@@ -1,6 +1,8 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.missions.overlaid
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.MissionSettings
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import java.util.WeakHashMap
@@ -11,6 +13,9 @@ internal class MissionSettingsLoss(val reason: String)
 private class MissionSettingsLine {
     val turn = Mutex()
     val lost = MutableStateFlow<MissionSettingsLoss?>(null)
+
+    // Read and written only while [turn] is held.
+    var sent: MissionSettings? = null
 }
 
 private val lines = WeakHashMap<DaemonConnection, MutableMap<String, MissionSettingsLine>>()
@@ -29,3 +34,19 @@ internal fun missionSettingsTurn(connection: DaemonConnection, sessionId: String
 
 /** The last put back [ChatController] gave up on, set before it leaves the turn, and null again once a later one lands. */
 internal fun missionSettingsLost(connection: DaemonConnection, sessionId: String): MutableStateFlow<MissionSettingsLoss?> = line(connection, sessionId).lost
+
+/** Call with the turn held, after [patch] was accepted. */
+internal fun missionSettingsSent(connection: DaemonConnection, sessionId: String, patch: MissionSettings) {
+    val line = line(connection, sessionId)
+    line.sent = line.sent?.overlaid(patch) ?: patch
+}
+
+/**
+ * Takes the changes accepted since the last take. [ChatController] takes them at each load, with the
+ * turn held. A change held through a reconnect lands on the defaults before the next load drops
+ * them, so values a cut off put back still owes must carry it.
+ */
+internal fun takeMissionSettingsSent(connection: DaemonConnection, sessionId: String): MissionSettings? {
+    val line = line(connection, sessionId)
+    return line.sent.also { line.sent = null }
+}

@@ -10,6 +10,7 @@ import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.folderExists
 import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
+import dev.parthd.android.missions.overlaid
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.CompactSessionParams
@@ -662,7 +663,8 @@ class ChatController(
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
         val dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null
         // After a drop the next echo carries the defaults, so values a cut off put back still owes win over it.
-        owed = if (dropped) owed ?: missionSettings else null
+        val sent = takeMissionSettingsSent(connection, sessionId)
+        owed = if (dropped) owed?.let { if (sent == null) it else it.overlaid(sent) } ?: missionSettings else null
         if (!dropped) missionSettingsLost(connection, sessionId).value = null
         putBack.complete(owed)
         for (event in events) {

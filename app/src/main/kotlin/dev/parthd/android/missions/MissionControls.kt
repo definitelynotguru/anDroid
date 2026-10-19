@@ -3,6 +3,7 @@ package dev.parthd.android.missions
 import dev.parthd.android.chat.MissionSettingsLoss
 import dev.parthd.android.chat.describe
 import dev.parthd.android.chat.missionSettingsLost
+import dev.parthd.android.chat.missionSettingsSent
 import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -163,6 +164,7 @@ class MissionControls(
                         // Before the send, so a give up the sheet has not seen yet cannot land after this change's echo.
                         lost(missionSettingsLost(connection, orchestratorId).value)
                         connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
+                        missionSettingsSent(connection, orchestratorId, patch)
                     }
                     null
                 } catch (e: CancellationException) {
