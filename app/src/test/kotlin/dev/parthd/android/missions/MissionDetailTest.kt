@@ -660,6 +660,7 @@ class MissionDetailTest {
 
         assertEquals(json(SESSION_VALUES), values)
         assertEquals(settingsOf(values), controls.settings.value.settings)
+        assertEquals(null, controls.settings.value.notRestored)
         following.cancel()
         chat.close()
     }
@@ -681,6 +682,7 @@ class MissionDetailTest {
 
         assertEquals(json(DEFAULTS), memory.values)
         assertEquals(settingsOf(memory.values), controls.settings.value.settings)
+        assertEquals("Internal error", controls.settings.value.notRestored)
         following.cancel()
         chat.close()
     }
@@ -715,9 +717,33 @@ class MissionDetailTest {
 
         assertEquals(json(SESSION_VALUES), values)
         assertEquals(settingsOf(values), controls.settings.value.settings)
+        assertEquals(null, controls.settings.value.notRestored)
         following.cancel()
         chat.close()
     }
+    @Test
+    fun aChangeAfterAGivenUpPutBackGoesOutOnTheDefaultsAndClearsTheNotice() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        daemon.refusePutBacks(ChatController.PUT_BACK_TRIES)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        controls.settings.await { it.notRestored != null }
+
+        assertEquals(true, controls.change(MissionSettings(skipUserTesting = true)))
+        withTimeout(5_000) { while (controls.busy) delay(10) }
+        delay(300)
+
+        assertEquals(JsonObject(json(DEFAULTS) + json("""{"skipUserTesting":true}""")), memory.values)
+        assertEquals(settingsOf(memory.values), controls.settings.value.settings)
+        assertEquals(null, controls.settings.value.notRestored)
+        following.cancel()
+        chat.close()
+    }
+
     @Test
     fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
