@@ -195,7 +195,7 @@ class ChatController(
                     val id = UUID.randomUUID().toString()
                     when (kind) {
                         PickedKind.Image -> encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
-                            ?: null.also { unsupported++ }
+                            .also { if (it == null) unsupported++ }
                         PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
                         PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
                     }

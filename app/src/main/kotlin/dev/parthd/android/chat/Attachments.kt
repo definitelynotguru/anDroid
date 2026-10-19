@@ -10,7 +10,6 @@ import dev.parthd.protocol.FileSource
 import dev.parthd.protocol.ImageSource
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.InputStream
 import java.util.Base64
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -117,7 +116,7 @@ private fun scaleToFit(bitmap: Bitmap, edge: Int): Bitmap {
 }
 
 private fun orientation(bytes: ByteArray): Int = runCatching {
-    ExifInterface(ByteArrayInputStream(bytes) as InputStream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
 }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
 
 /** Phone cameras store the sensor's frame and an EXIF turn; the daemon gets the photo upright. */
