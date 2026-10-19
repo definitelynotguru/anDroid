@@ -57,14 +57,27 @@ class TextSendLiveTest {
     fun textRoundTrip() {
         val live = LiveDaemon().also { opened = it }
         val id = live.newSession("anDroid live text round trip").sessionId
-        val times = (1..10).map { n ->
-            val start = System.nanoTime()
-            runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, "Round trip $n", skipAgentLoop = true)) }
-            (System.nanoTime() - start) / 1_000_000.0
-        }
-        println("LIVE perf textRoundTripMs=${times.map { "%.1f".format(it) }} median=${"%.1f".format(times.sorted().let { (it[4] + it[5]) / 2 })}")
+        val times = roundTrips(live, id, 10)
+        println("LIVE perf textRoundTripMs=${times.map { "%.1f".format(it) }} median=${"%.1f".format(median(times))}")
     }
 
+    /** The same round trip after 300 warmups, timed over 100 sends, so the JIT is out of the number. */
+    @Test
+    fun textRoundTripSteady() {
+        val live = LiveDaemon().also { opened = it }
+        val id = live.newSession("anDroid live text round trip steady").sessionId
+        roundTrips(live, id, 300)
+        val times = roundTrips(live, id, 100)
+        println("LIVE perf textRoundTripSteadyMs median=${"%.2f".format(median(times))} p90=${"%.2f".format(times.sorted()[89])} runs=${times.size}")
+    }
+
+    private fun roundTrips(live: LiveDaemon, id: String, count: Int): List<Double> = (1..count).map { n ->
+        val start = System.nanoTime()
+        runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, "Round trip $n", skipAgentLoop = true)) }
+        (System.nanoTime() - start) / 1_000_000.0
+    }
+
+    private fun median(times: List<Double>) = times.sorted().let { (it[(it.size - 1) / 2] + it[it.size / 2]) / 2 }
     private companion object {
         const val LOAD_MS = 30_000L
         const val TURN_MS = 180_000L

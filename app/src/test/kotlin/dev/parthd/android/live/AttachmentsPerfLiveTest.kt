@@ -71,8 +71,22 @@ class AttachmentsPerfLiveTest {
         assertTrue("an echo took ${echoMs.max()} ms", echoMs.max() <= ECHO_MS)
     }
 
-    private companion object {
-        const val LOAD_MS = 30_000L
+    /** Encoding after 300 warmups, timed over 100 runs, so the JIT is out of the number. */
+    @Test
+    fun encodeSteady() {
+        LiveDaemon().also { opened = it }
+        val photo = cameraPhoto(4000, 3000)
+        repeat(300) { checkNotNull(encodeImage(photo)) }
+        val times = (1..100).map {
+            val start = System.nanoTime()
+            checkNotNull(encodeImage(photo))
+            (System.nanoTime() - start) / 1_000_000.0
+        }.sorted()
+        println("LIVE perf encodeSteadyMs median=${"%.0f".format((times[49] + times[50]) / 2)} max=${"%.0f".format(times.last())} runs=${times.size}")
+        assertTrue("encoding took ${times.last()} ms", times.last() <= 2_000)
+    }
+
+    private companion object {        const val LOAD_MS = 30_000L
         const val ECHO_MS = 10_000L
         const val TURN_MS = 180_000L
     }
