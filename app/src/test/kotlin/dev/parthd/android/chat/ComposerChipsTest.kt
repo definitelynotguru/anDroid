@@ -375,7 +375,7 @@ class ComposerChipsTest {
         compose.waitForIdle()
         assertEquals(1, compose.onAllNodesWithText("/greet").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
-        draft.edit { placeCursorAtEnd() }
+        draft.edit { placeCursorBeforeCharAt(length) }
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("/greet").fetchSemanticsNodes().size)
         assertEquals(1, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
