@@ -365,6 +365,26 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aDirectCommitFromTheShownPaneReloadsItsHunks() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.gitDiff = HUNK_DIFF
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.changes.state.await { it.diff != null && !it.loading }
+        chat.showChanges(true)
+        chat.changes.state.await { it.scopes.isNotEmpty() && !it.loading }
+        val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
+
+        chat.changes.commit("Fix it")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
+        val settled = chat.changes.state.await { !it.loading && !it.committing }
+
+        assertEquals(null, daemon.calls.last { it.first == "daemon.get_git_diff" }.second["statsOnly"]?.jsonPrimitive?.content)
+        assertEquals(listOf("a.kt"), settled.scopes.getValue(DiffScope.Uncommitted).diffs.map { it.path })
+        chat.close()
+    }
+
+    @Test
     fun aRepositoryWithoutGitIsUnavailable() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
