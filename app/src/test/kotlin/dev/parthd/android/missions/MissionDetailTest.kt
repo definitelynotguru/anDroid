@@ -745,6 +745,57 @@ class MissionDetailTest {
     }
 
     @Test
+    fun aChangeTappedBetweenPutBackTriesGoesOutAfterThePutBackLands() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        daemon.refusePutBacks(2)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        controls.settings.await { it.fromSession }
+        withTimeout(5_000) { while (daemon.sentSettings().none { it.isNotEmpty() }) delay(10) }
+
+        assertEquals(true, controls.change(MissionSettings(skipUserTesting = true)))
+        withTimeout(5_000) { while (daemon.sentSettings().count { it.isNotEmpty() } < 4 || controls.busy) delay(10) }
+        delay(300)
+
+        val patch = json("""{"skipUserTesting":true}""")
+        assertEquals(listOf(json(SESSION_VALUES), json(SESSION_VALUES), json(SESSION_VALUES), patch), daemon.sentSettings().filter { it.isNotEmpty() })
+        assertEquals(JsonObject(json(SESSION_VALUES) + patch), memory.values)
+        assertEquals(settingsOf(memory.values), controls.settings.value.settings)
+        assertEquals(null, controls.settings.value.notRestored)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aPutBackGivenUpBeforeTheDefaultsArriveShowsThemOnceTheyDo() = runBlocking {
+        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        daemon.refusePutBacks(Int.MAX_VALUE)
+        val defaults = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> defaults.takeIf { method == DEFAULTS_METHOD } }
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        controls.settings.await { it.notRestored != null }
+
+        defaults.countDown()
+        withTimeoutOrNull(2_000) { controls.settings.first { it.settings == settingsOf(memory.values) } }
+
+        assertEquals(json(DEFAULTS), memory.values)
+        assertEquals(settingsOf(memory.values), controls.settings.value.settings)
+        assertEquals(true, controls.settings.value.fromSession)
+        assertEquals("Internal error", controls.settings.value.notRestored)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
     fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", mission = memory)
@@ -882,6 +933,7 @@ class MissionDetailTest {
         const val KILL = "daemon.kill_worker_session"
         const val UPDATE = "daemon.update_session_settings"
         const val LOAD = "daemon.load_session"
+        const val DEFAULTS_METHOD = "daemon.get_default_settings"
         const val DEFAULTS = """{"workerModel":"m1","workerReasoningEffort":"high","skipScrutiny":true}"""
         const val SESSION_VALUES = """{"workerModel":"m3","workerReasoningEffort":"none","skipScrutiny":false}"""
     }
