@@ -809,8 +809,11 @@ class ChatControllerTest {
         answering.countDown()
         assertEquals(SESSION, params.getValue("sessionId").jsonPrimitive.content)
         assertEquals("keep the API notes", params.getValue("customInstructions").jsonPrimitive.content)
-        assertEquals(Compaction.Done(10), chat.compaction.await { it is Compaction.Done })
+        assertEquals(null, params["mode"])
+        val done = chat.compaction.await { it is Compaction.Done } as Compaction.Done
+        assertEquals(Compaction.Done(10), done)
         assertTrue(daemon.calls.none { it.first == "daemon.add_user_message" })
+        chat.acknowledgeCompaction(done)
 
         assertEquals(Submitted.Sent, chat.submit("/compact"))
         withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.compact_session" } < 2) delay(10) }
@@ -830,6 +833,21 @@ class ChatControllerTest {
         answering.countDown()
         assertEquals(Compaction.Done(10), chat.compaction.await { it is Compaction.Done })
         assertEquals(1, daemon.calls.count { it.first == "daemon.compact_session" })
+        chat.close()
+    }
+
+    @Test
+    fun aCompressWaitsUntilTheScreenHasShownTheLastCount() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
+        val chat = readyChat(daemon)
+        assertEquals(Submitted.Sent, chat.submit("/compress"))
+        val done = chat.compaction.await { it is Compaction.Done } as Compaction.Done
+        assertEquals(Submitted.NotSent, chat.submit("/compress"))
+        assertEquals(done, chat.compaction.value)
+        assertEquals(1, daemon.calls.count { it.first == "daemon.compact_session" })
+        chat.acknowledgeCompaction(done)
+        assertEquals(Submitted.Sent, chat.submit("/compress"))
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.compact_session" } < 2) delay(10) }
         chat.close()
     }
 
