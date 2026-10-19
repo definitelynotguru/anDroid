@@ -171,7 +171,7 @@ class AttachmentsTest {
 
     @Test
     fun aTextFileCountsItsEscapes() {
-        assertEquals(5L, wireBytes(Attachment.Document("t", "t.txt", DocumentKind.Text, "a\n\"b".toByteArray())))
+        assertEquals(6L, wireBytes(Attachment.Document("t", "t.txt", DocumentKind.Text, "a\n\"b".toByteArray())))
         assertEquals(8L, wireBytes(Attachment.Image("i", ByteArray(4), 1, 1, ByteArray(0))))
     }
 
