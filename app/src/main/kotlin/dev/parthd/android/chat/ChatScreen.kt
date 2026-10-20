@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -201,7 +203,7 @@ fun ChatScreen(
                     },
                     onStop = controller::stop,
                     controls = {
-                        AttachButton(controller::attach)
+                        AttachButton(controller::attachLater)
                         val settings = state.settings
                         if (settings != null) {
                             SettingsChips(
@@ -504,6 +506,7 @@ internal fun formatDuration(ms: Long): String {
     }
 }
 
+/** Queued photos scroll inside this, so the transcript keeps its room. */
 internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
 
 @Composable
@@ -512,8 +515,10 @@ internal fun QueuedStrip(queued: List<QueuedMessage>) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = QUEUED_STRIP_MAX_HEIGHT)
             .background(colors.surface, FactoryTheme.shapes.surface)
             .border(1.dp, colors.borderOuter, FactoryTheme.shapes.surface)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

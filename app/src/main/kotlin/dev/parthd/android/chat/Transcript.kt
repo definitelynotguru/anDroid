@@ -158,6 +158,7 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
             }
             val files = blocks.filter { it.string("type") == "document" }.mapNotNull { block ->
                 val source = block["source"] as? JsonObject ?: return@mapNotNull null
+                if (source.string("name") == null && source.string("mediaType") == null && source.string("data") == null) return@mapNotNull null
                 MessageFile(source.string("name")?.takeIf { it.isNotBlank() }, source.string("mediaType"))
             }
             when {

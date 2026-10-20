@@ -190,15 +190,15 @@ private fun FileChip(name: String, onRemove: (() -> Unit)?) {
 
 /** "Attach file": the photo picker for up to [MAX_ATTACHMENTS] images, or the document picker for PDF and plain text. */
 @Composable
-internal fun AttachButton(onPicked: (List<PickedFile>) -> Unit) {
+internal fun AttachButton(onPicked: (resolve: () -> List<PickedFile>) -> Unit) {
     val colors = FactoryTheme.colors
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS)) { uris ->
-        if (uris.isNotEmpty()) onPicked(uris.map { context.picked(it) })
+        if (uris.isNotEmpty()) onPicked { uris.map { context.picked(it) } }
     }
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) onPicked(uris.map { context.picked(it) })
+        if (uris.isNotEmpty()) onPicked { uris.map { context.picked(it) } }
     }
     val label = stringResource(R.string.attach_file)
     Box {
@@ -253,7 +253,8 @@ internal fun Context.picked(uri: Uri): PickedFile {
             }
         }
     }
-    return PickedFile(name ?: uri.lastPathSegment, contentResolver.getType(uri), size) {
+    val type = runCatching { contentResolver.getType(uri) }.getOrNull()
+    return PickedFile(name ?: uri.lastPathSegment, type, size) {
         readPicked(contentResolver.openInputStream(uri))
     }
 }

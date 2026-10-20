@@ -172,7 +172,10 @@ class ChatController(
     private val attaching = Mutex()
 
     /** Encodes [picked] off the main thread and adds what passes to [draft]. Picks are taken in order. */
-    fun attach(picked: List<PickedFile>) {
+    fun attach(picked: List<PickedFile>) = attachLater { picked }
+
+    /** As [attach], but [resolve] runs off the main thread too, since a slow provider's metadata query would block it. */
+    fun attachLater(resolve: () -> List<PickedFile>) {
         _draft.update { it.copy(pending = it.pending + 1) }
         scope.launch(Dispatchers.Default) {
             attaching.withLock {
@@ -180,7 +183,7 @@ class ChatController(
                 var skipped = Skipped()
                 try {
                     // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
-                    for (file in picked) {
+                    for (file in resolve()) {
                         val admission = admit(_draft.value.items.size + added.size, listOf(file))
                         skipped += admission.skipped
                         val kind = admission.accepted.singleOrNull()?.second ?: continue
@@ -215,18 +218,16 @@ class ChatController(
         }
     }
 
-    fun attachLater(resolve: () -> List<PickedFile>) = attach(resolve())
-
     fun addAttachments(attachments: List<Attachment>) = _draft.update { it.copy(items = it.items + attachments) }
 
-    fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }, skipped = null) }
+    fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }) }
 
     /** A refused send's attachments go back in front of any picked since, and the limits drop the newest. */
     private fun restore(attachments: List<Attachment>) {
         if (attachments.isEmpty()) return
         _draft.update { draft ->
             val (kept, over) = fitted(attachments + draft.items.filterNot { it in attachments })
-            draft.copy(items = kept, skipped = if (over.none) draft.skipped else over)
+            draft.copy(items = kept, skipped = if (over.none) draft.skipped else (draft.skipped ?: Skipped()) + over)
         }
     }
 
