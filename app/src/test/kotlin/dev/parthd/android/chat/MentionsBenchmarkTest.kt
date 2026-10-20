@@ -6,7 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -29,6 +29,10 @@ import org.robolectric.annotation.Config
  * Skipped unless `MENTION_BENCH` is set, so the gate does not pay for it. The same class runs at
  * trunk, which has no list. `MENTION_BENCH_WARMUPS` and `MENTION_BENCH_RUNS` set how many times the
  * text is typed, for a steady-state run.
+ *
+ * The v2 rule queues effects on a StandardTestDispatcher, so they run on the main thread. The legacy
+ * rule's unconfined effects resume a collector on the thread that emits, so the mention search on
+ * Dispatchers.Default wrote snapshot state off the main thread and crashed layout.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w400dp-h900dp-xxhdpi")
@@ -79,6 +83,7 @@ class MentionsBenchmarkTest {
                     "median=%.3f ms p90=%.3f min=%.3f max=%.3f".format(median(frames), frames.sorted()[frames.size * 9 / 10], frames.min(), frames.max()) +
                     " searches=${daemon.calls.count { it.first == "daemon.search_files" }} listShown=$shown",
             )
+            check(shown == mentions) { "listShown=$shown with mentions=$mentions" }
         } finally {
             chat.close()
             scope.cancel()
