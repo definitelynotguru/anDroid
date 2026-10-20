@@ -1,6 +1,9 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.chat.MissionSettingsLoss
 import dev.parthd.android.chat.describe
+import dev.parthd.android.chat.missionSettingsLost
+import dev.parthd.android.chat.missionSettingsSent
 import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -44,6 +47,8 @@ data class MissionSettingsState(
      * since a model pick keeps or replaces the level it is shown.
      */
     val fromSession: Boolean = false,
+    /** Why the load's put back never landed, while the session runs on the user's defaults. Cleared by the next change. */
+    val notRestored: String? = null,
 )
 
 /**
@@ -78,6 +83,13 @@ class MissionControls(
     private val lock = Any()
     private var confirmed: MissionSettings? = null
     private var fromSession = false
+    private var defaults: MissionSettings? = null
+
+    // Defaults from an earlier attachment may have changed while the machine was away.
+    private var defaultsCurrent = false
+    private var lossSeen: MissionSettingsLoss? = null
+    private var lossAwaitsDefaults = false
+    private var notRestored: String? = null
     private val pending = ArrayDeque<MissionSettings>()
     private val sender = Mutex()
 
@@ -109,8 +121,10 @@ class MissionControls(
     suspend fun followSettings() {
         connections.map { it[machineId] }.distinctUntilChanged().collectLatest { connection ->
             if (connection == null) return@collectLatest
+            synchronized(lock) { defaultsCurrent = false }
             coroutineScope {
                 val echoed = CompletableDeferred<Unit>()
+                launch(start = CoroutineStart.UNDISPATCHED) { missionSettingsLost(connection, orchestratorId).collect(::lost) }
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     connection.events.collect { event ->
                         if (event is SessionEvent.SettingsUpdated && event.sessionId == orchestratorId) {
@@ -139,18 +153,22 @@ class MissionControls(
 
     /** Shown at once and sent in tap order; a refusal drops only its own change. False until the session's values are known. */
     fun change(patch: MissionSettings): Boolean {
-        synchronized(lock) {
+        val seen = synchronized(lock) {
             if (confirmed == null || !fromSession) return false
             pending.addLast(patch)
             show(refused = null)
+            lossSeen
         }
         // Undispatched, so each change queues on the mutex in tap order before this returns.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             sender.withLock {
                 val refusal = try {
                     val connection = connection()
-                    missionSettingsTurn(connection, orchestratorId).withLock {
+                    missionSettingsTurn(connections, machineId, orchestratorId).withLock {
+                        // Before the send, so a give up the sheet has not seen yet cannot land after this change's echo.
+                        lost(missionSettingsLost(connection, orchestratorId).value)
                         connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
+                        missionSettingsSent(connections, machineId, orchestratorId, patch)
                     }
                     null
                 } catch (e: CancellationException) {
@@ -161,7 +179,11 @@ class MissionControls(
                 }
                 synchronized(lock) {
                     pending.removeFirst()
-                    if (refusal == null) confirmed = confirmed?.overlaid(patch)
+                    if (refusal == null) {
+                        confirmed = confirmed?.overlaid(patch)
+                        // A give up this change first saw in its turn left the other fields on defaults the user never chose.
+                        if (lossSeen === seen) notRestored = null
+                    }
                     show(refused = refusal ?: _settings.value.refused)
                 }
             }
@@ -171,16 +193,38 @@ class MissionControls(
 
     /** The defaults stand in only until the session's own values arrive. */
     private fun confirm(values: MissionSettings, session: Boolean) = synchronized(lock) {
-        if (!session && fromSession) return@synchronized
-        fromSession = fromSession || session
+        if (!session) {
+            defaults = values
+            defaultsCurrent = true
+        }
+        if (!session && fromSession && !lossAwaitsDefaults) return@synchronized
+        fromSession = fromSession || session || lossAwaitsDefaults
+        lossAwaitsDefaults = false
         confirmed = values
+        show(refused = _settings.value.refused)
+    }
+
+    /** A load's drop sends no echo, so a put back given up leaves the session on the user's defaults. */
+    private fun lost(loss: MissionSettingsLoss?) = synchronized(lock) {
+        if (loss == null) {
+            notRestored = null
+        } else if (loss !== lossSeen) {
+            lossSeen = loss
+            notRestored = loss.reason
+            val fallback = defaults
+            lossAwaitsDefaults = !defaultsCurrent
+            if (fallback != null) {
+                confirmed = fallback
+                fromSession = true
+            }
+        }
         show(refused = _settings.value.refused)
     }
 
     /** Call with [lock] held. */
     private fun show(refused: String?) {
         val shown = confirmed?.let { pending.fold(it) { settings, patch -> settings.overlaid(patch) } }
-        _settings.value = MissionSettingsState(shown, refused, fromSession)
+        _settings.value = MissionSettingsState(shown, refused, fromSession, notRestored)
     }
 
     private suspend fun <T> optional(what: String, block: suspend () -> T): T? = try {

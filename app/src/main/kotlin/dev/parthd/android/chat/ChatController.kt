@@ -13,6 +13,7 @@ import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.CompactSessionParams
+import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
@@ -46,6 +47,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -603,13 +605,19 @@ class ChatController(
         }
         // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
         // that already holds it goes out first, so the echo and the put back carry it.
-        val putBack = CompletableDeferred<MissionSettings?>()
+        val outcome = CompletableDeferred<LoadOutcome?>()
         val turnTaken = CompletableDeferred<Unit>()
         launch(start = CoroutineStart.UNDISPATCHED) {
-            missionSettingsTurn(connection, sessionId).withLock {
+            missionSettingsTurn(connections, machineId, sessionId).withLock {
                 turnTaken.complete(Unit)
-                val dropped = putBack.await() ?: return@withLock
-                optional("mission settings put back") { connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = dropped)) }
+                val load = try {
+                    outcome.await()
+                } catch (e: CancellationException) {
+                    // A close after the load answered still owes what the daemon dropped, so the next load puts it back.
+                    if (outcome.isCompleted) outcome.getCompleted()?.let { owe(connection, it) }
+                    throw e
+                } ?: return@withLock
+                putBackSettings(connection, owe(connection, load) ?: return@withLock)
             }
         }
         turnTaken.await()
@@ -623,7 +631,7 @@ class ChatController(
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             _status.value = ChatStatus.Failed(describe(e))
             collector.cancel()
-            putBack.complete(null)
+            outcome.complete(null)
             return@coroutineScope
         }
         val loaded = marked.result
@@ -659,13 +667,59 @@ class ChatController(
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
-        putBack.complete(missionSettings.takeIf { isMission(loaded.settings) && loaded.settings.missionSettings == null })
+        outcome.complete(LoadOutcome(dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null, echoed = missionSettings))
         for (event in events) {
             if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
         }
     }
 
+    /**
+     * Records what [load] leaves owed, and returns it. Called only with the turn held, so a change
+     * cannot land between this and the put back.
+     */
+    private fun owe(connection: DaemonConnection, load: LoadOutcome): MissionSettings? {
+        // After a drop the next echo carries the defaults, so values a cut off put back still owes win over it.
+        val values = if (load.dropped) owed ?: load.echoed else null
+        owed = values
+        if (!load.dropped) missionSettingsLost(connection, sessionId).value = null
+        return values
+    }
+
+    private var owed: MissionSettings?
+        get() = owedMissionSettings(connections, machineId, sessionId)
+        set(value) {
+            oweMissionSettings(connections, machineId, sessionId, value)
+        }
+
+    /**
+     * Tries [values] [PUT_BACK_TRIES] times. One the connection cut off stays [owed] for the next
+     * load; one refused while the connection stays up is given up, so the sheet shows the defaults.
+     */
+    private suspend fun putBackSettings(connection: DaemonConnection, values: MissionSettings) {
+        var failure: Exception? = null
+        repeat(PUT_BACK_TRIES) { attempt ->
+            if (attempt > 0) delay(PUT_BACK_RETRY)
+            try {
+                connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = values))
+                owed = null
+                missionSettingsLost(connection, sessionId).value = null
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "mission settings put back failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                failure = e
+            }
+        }
+        if (connection.state.value !is ConnectionState.Ready) return
+        owed = null
+        missionSettingsLost(connection, sessionId).value = MissionSettingsLoss(describe(checkNotNull(failure)))
+    }
+
     companion object {
+        const val PUT_BACK_TRIES = 3
+        val PUT_BACK_RETRY = 1.seconds
+
         /** Enough for a screenful and some scrollback. Older messages are not paged in yet. */
         const val MESSAGE_LIMIT = 100
 
@@ -679,6 +733,9 @@ class ChatController(
         const val FAILED_TO_RENAME = "Failed to rename session"
     }
 }
+
+/** What a load learned about its mission settings: whether it dropped them, and the last echo before its answer. */
+private class LoadOutcome(val dropped: Boolean, val echoed: MissionSettings?)
 
 private suspend fun <T> optionalCall(what: String, debug: DebugLog, block: suspend () -> T): T? = try {
     block()

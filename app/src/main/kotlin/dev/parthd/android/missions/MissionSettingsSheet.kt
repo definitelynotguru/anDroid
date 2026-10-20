@@ -112,6 +112,9 @@ fun MissionSettingsSheet(
                     onChange = { onChange(MissionSettings(skipUserTesting = it)) },
                 )
             }
+            state.notRestored?.let {
+                BasicText(stringResource(R.string.mission_settings_not_restored, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            }
             state.refused?.let {
                 BasicText(stringResource(R.string.mission_settings_refused, it).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             }

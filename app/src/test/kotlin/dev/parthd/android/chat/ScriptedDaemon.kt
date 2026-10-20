@@ -161,7 +161,7 @@ internal class ScriptedDaemon(
  * A non-[orchestrator] is a plain chat that was sent mission settings, which loads the same way.
  */
 internal class MissionMemory(
-    private val defaults: String,
+    @Volatile var defaults: String,
     @Volatile var accepted: Boolean = false,
     val orchestrator: Boolean = true,
 ) {

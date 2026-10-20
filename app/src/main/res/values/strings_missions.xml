@@ -59,6 +59,7 @@
     <string name="mission_settings_loading">Loading mission settings</string>
     <string name="mission_settings_unset">Not set</string>
     <string name="mission_settings_refused">Could not change the mission settings. %1$s</string>
+    <string name="mission_settings_not_restored">Could not restore this mission\'s settings, so it runs on your defaults. %1$s</string>
     <string name="mission_worker_model">Worker model</string>
     <string name="mission_worker_level">Worker reasoning level</string>
     <string name="mission_validator_model">Validator model</string>
