@@ -16,6 +16,23 @@ Work lands as ten PRs on `definitelynotguru/anDroid`, each stacked on the one be
 
 Protocol tests that need a live daemon run with `-Pdaemon=ws://127.0.0.1:47125` against `droid daemon --port 47125` on cachyos.
 
+Release builds are signed with the building machine's debug key unless a shared key is set. Android only installs an update signed with the same key as the installed app, so an APK built on aevum will not install over one built on cachyos, and uninstalling first deletes the saved sign-in. To build on more than one machine, make one key and copy it to each:
+
+```
+keytool -genkeypair -keystore ~/.android/android-shared.jks -alias android -keyalg RSA -keysize 4096 -validity 10000
+```
+
+Then add it to `~/.gradle/gradle.properties` on each machine, outside the repo:
+
+```
+anDroidKeystore=/home/you/.android/android-shared.jks
+anDroidKeystorePassword=...
+anDroidKeyAlias=android
+anDroidKeyPassword=...
+```
+
+Switching an installed app from a debug-key build to the shared key needs one uninstall.
+
 ## P1. Scaffold the app and the theme
 
 Build.

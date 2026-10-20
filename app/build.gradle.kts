@@ -16,13 +16,26 @@ android {
         versionName = "0.1.0"
     }
 
+    // Each machine has its own debug key, and Android refuses to update an app signed with another
+    // key. A shared key named in ~/.gradle/gradle.properties (see docs/PLAN.md) lets an APK built on
+    // any machine install over one built on another.
+    val sharedKey = providers.gradleProperty("anDroidKeystore").orNull
+    if (sharedKey != null) {
+        signingConfigs.create("shared") {
+            storeFile = file(sharedKey)
+            storePassword = providers.gradleProperty("anDroidKeystorePassword").get()
+            keyAlias = providers.gradleProperty("anDroidKeyAlias").get()
+            keyPassword = providers.gradleProperty("anDroidKeyPassword").get()
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Until a release key exists, release builds use the local debug key so they install on a phone.
-            signingConfig = signingConfigs.getByName("debug")
+            // Until a release key exists, release builds use the shared key if one is set, else this machine's debug key.
+            signingConfig = signingConfigs.findByName("shared") ?: signingConfigs.getByName("debug")
         }
     }
 
