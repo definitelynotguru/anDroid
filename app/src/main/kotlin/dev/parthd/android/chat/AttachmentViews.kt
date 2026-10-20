@@ -242,7 +242,7 @@ private fun AttachChoice(label: String, icon: Int, onClick: () -> Unit) {
     }
 }
 
-private fun Context.picked(uri: Uri): PickedFile {
+internal fun Context.picked(uri: Uri): PickedFile {
     var name: String? = null
     var size: Long? = null
     runCatching {

@@ -504,8 +504,10 @@ internal fun formatDuration(ms: Long): String {
     }
 }
 
+internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
+
 @Composable
-private fun QueuedStrip(queued: List<QueuedMessage>) {
+internal fun QueuedStrip(queued: List<QueuedMessage>) {
     val colors = FactoryTheme.colors
     Column(
         modifier = Modifier

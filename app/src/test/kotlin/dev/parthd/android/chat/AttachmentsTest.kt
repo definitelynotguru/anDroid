@@ -11,7 +11,12 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.protocol.AddUserMessageParams
 import kotlinx.serialization.json.Json
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
+import android.net.Uri
+import org.robolectric.Robolectric
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -193,6 +198,15 @@ class AttachmentsTest {
     }
 
     @Test
+    fun aProviderThatFailsOnTheTypeLeavesTheTypeUnknown() {
+        Robolectric.setupContentProvider(FailingTypeProvider::class.java, FailingTypeProvider.AUTHORITY)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = context.picked(Uri.parse("content://${FailingTypeProvider.AUTHORITY}/report.pdf"))
+        assertEquals("report.pdf", file.name)
+        assertEquals(null, file.mimeType)
+    }
+
+    @Test
     fun aTextFileCountsItsEscapes() {
         assertEquals(6L, wireBytes(Attachment.Document("t", "t.txt", DocumentKind.Text, "a\n\"b".toByteArray())))
         assertEquals(8L, wireBytes(Attachment.Image("i", ByteArray(4), 1, 1, ByteArray(0))))
@@ -206,5 +220,23 @@ class AttachmentsTest {
         assertEquals("Skipped: 2 unsupported formats, 1 too large", skippedText(resources, Skipped(unsupported = 2, tooLarge = 1)))
         assertEquals("Skipped: 1 over the limit of 10", skippedText(resources, Skipped(overLimit = 1)))
         assertEquals("Skipped: 1 too large, 3 over the limit of 10", skippedText(resources, Skipped(tooLarge = 1, overLimit = 3)))
+    }
+}
+
+class FailingTypeProvider : ContentProvider() {
+    override fun onCreate() = true
+
+    override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?): Cursor? = null
+
+    override fun getType(uri: Uri): String = throw SecurityException("the grant was revoked")
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+    override fun delete(uri: Uri, selection: String?, args: Array<String>?) = 0
+
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<String>?) = 0
+
+    companion object {
+        const val AUTHORITY = "dev.parthd.android.test.failingtype"
     }
 }

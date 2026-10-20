@@ -21,6 +21,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.dp
@@ -552,6 +554,21 @@ class ComposerChipsTest {
     fun sendWaitsWhileAPickIsStillBeingRead() {
         assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, attaching = true))
         assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = false, pendingPermission = false, pendingQuestion = false, attaching = true))
+    }
+
+    @Test
+    fun queuedPhotosLeaveTheTranscriptItsRoom() {
+        val photos = List(MAX_ATTACHMENTS) { MessageImage("", "image/jpeg") }
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.width(320.dp).testTag("queued")) {
+                    QueuedStrip(List(3) { QueuedMessage("q$it", "Photos $it", photos) })
+                }
+            }
+        }
+        val bounds = compose.onNodeWithTag("queued").getBoundsInRoot()
+        val height = bounds.bottom - bounds.top
+        assertTrue("the queue is $height tall", height <= QUEUED_STRIP_MAX_HEIGHT)
     }
 
     @Test

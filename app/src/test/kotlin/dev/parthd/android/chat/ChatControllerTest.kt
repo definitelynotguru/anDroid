@@ -1449,4 +1449,47 @@ class ChatControllerTest {
         assertTrue(daemon.calls.none { it.first == "daemon.add_user_message" })
         chat.close()
     }
+
+    @Test
+    fun aRefusalKeepsWhatTheDraftAlreadySkipped() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val newer = List(MAX_ATTACHMENTS) { PickedFile("n$it.txt", "text/plain", 5) { "newer".toByteArray() } }
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }) + newer)
+        chat.draft.await { it.pending == 0 && it.items.size == MAX_ATTACHMENTS }
+
+        assertTrue(chat.send("One more", listOf(text("r", "r.txt", "refused"))))
+        val draft = chat.draft.await { it.skipped?.overLimit == 1 }
+        assertEquals(Skipped(unsupported = 1, overLimit = 1), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun removingAnAttachmentKeepsWhatThePickSkipped() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }, PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
+        val draft = chat.draft.await { it.pending == 0 && it.items.size == 1 }
+
+        chat.removeAttachment(draft.items.single().id)
+        assertEquals(AttachmentDraft(skipped = Skipped(unsupported = 1)), chat.draft.value)
+        chat.close()
+    }
+
+    @Test
+    fun aPicksDetailsAreLookedUpOffTheCallersThread() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val caller = Thread.currentThread()
+        var resolvedOn: Thread? = null
+        chat.attachLater {
+            resolvedOn = Thread.currentThread()
+            listOf(PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() })
+        }
+
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
+        assertTrue("resolved on ${resolvedOn?.name}", resolvedOn != null && resolvedOn !== caller)
+        chat.close()
+    }
 }

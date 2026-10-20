@@ -215,6 +215,8 @@ class ChatController(
         }
     }
 
+    fun attachLater(resolve: () -> List<PickedFile>) = attach(resolve())
+
     fun addAttachments(attachments: List<Attachment>) = _draft.update { it.copy(items = it.items + attachments) }
 
     fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }, skipped = null) }
