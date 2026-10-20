@@ -106,6 +106,7 @@ class ComposerPolishTest {
         val folder = "/home/me/pocket-ledger"
         assertEquals("hello", headerTitle(null, null, listOf(TranscriptItem.UserMessage("u1", "hello")), folder))
         assertEquals("pocket-ledger", headerTitle("New Session", null, emptyList(), folder))
+        assertEquals("pocket-ledger", headerTitle(null, null, listOf(TranscriptItem.UserMessage("u1", " \n")), folder))
     }
 
     @Test
@@ -164,29 +165,37 @@ class ComposerPolishTest {
     private fun machine(id: String, name: String) =
         MachineUi(Machine(id, name, Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
 
+    private var sheetVisible by mutableStateOf(true)
+    private var sheetState by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+    private val started = mutableListOf<String>()
+
     /** Opens New session on [machines], starts it in the first one's first folder, and fails that start. */
     private fun failFirstStart(machines: List<MachineUi>, restoration: StateRestorationTester? = null) {
         val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
-        var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
-        val started = mutableListOf<String>()
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 NewSessionSheet(
-                    visible = true,
+                    visible = sheetVisible,
                     machines = machines,
                     folders = { it.machine.repoDirs },
                     defaults = { defaults },
                     onLoadDefaults = {},
-                    state = state,
+                    state = sheetState,
                     onStart = { _, cwd, _ -> started += cwd },
                     onDismiss = {},
                 )
             }
         }
         if (restoration != null) restoration.setContent(content) else compose.setContent(content)
+        startAndFail("/gone")
+    }
+
+    private fun startAndFail(folder: String) {
+        sheetState = NewSessionState.Idle
+        compose.waitForIdle()
         compose.onNodeWithText("Start session").performClick()
-        assertEquals(listOf("/gone"), started)
-        state = NewSessionState.Failed(failure)
+        assertEquals(folder, started.last())
+        sheetState = NewSessionState.Failed(failure)
         compose.waitForIdle()
         compose.onNodeWithText(failure, substring = true).assertIsDisplayed()
     }
@@ -217,5 +226,23 @@ class ComposerPolishTest {
         restoration.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
         assertEquals(true, failureShown())
+    }
+
+    @Test
+    fun aRetryInTheNewFolderShowsItsOwnFailure() {
+        failFirstStart(listOf(machine("box", "Box")))
+        compose.onAllNodesWithText("/repo")[0].performClick()
+        compose.waitForIdle()
+        startAndFail("/repo")
+    }
+
+    @Test
+    fun reopeningTheSheetDropsTheLastFailure() {
+        failFirstStart(listOf(machine("box", "Box")))
+        sheetVisible = false
+        compose.waitForIdle()
+        sheetVisible = true
+        compose.waitForIdle()
+        assertEquals(false, failureShown())
     }
 }

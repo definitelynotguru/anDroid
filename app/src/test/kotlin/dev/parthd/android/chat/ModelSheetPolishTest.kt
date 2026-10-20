@@ -82,6 +82,20 @@ class ModelSheetPolishTest {
     }
 
     @Test
+    fun backOnTheSupersededPromptReturnsToTheList() {
+        val picks = mutableListOf<String>()
+        sheet(listOf(sonnet55, opus55, opus5), picks)
+        compose.onNodeWithText("Show legacy models (1)").performClick()
+        compose.onNodeWithText("Opus 5").performClick()
+        compose.onNodeWithText("This model is no longer the latest version").assertIsDisplayed()
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("This model is no longer the latest version").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Search Models").assertIsDisplayed()
+        assertEquals(emptyList<String>(), picks)
+    }
+
+    @Test
     fun aCustomModelShowsACustomTagWhereTheMultiplierWouldBe() {
         sheet(listOf(sonnet55, gmi), mutableListOf())
         compose.onNodeWithText("Custom models").assertIsDisplayed()

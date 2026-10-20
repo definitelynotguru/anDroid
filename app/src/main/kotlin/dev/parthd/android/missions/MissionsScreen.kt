@@ -80,8 +80,8 @@ fun MissionsScreen(
                 FilterChip(text, chip == filter) { filter = chip }
             }
         }
-        // Kept through rotation and a mission's detail, but a new [entry] starts at the newest mission.
-        val list = key(entry) { rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
+        // Kept through rotation and a mission's detail, but a new entry or filter starts at the newest mission.
+        val list = key(entry, filter) { rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
                 when (state) {

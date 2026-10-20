@@ -15,6 +15,7 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
@@ -104,6 +105,14 @@ class MissionControlPolishTest {
         openMissionControl()
         leaveAndReturn(reopened = false)
         assertEquals(false, newestShown())
+    }
+
+    @Test
+    fun anotherFilterStartsAtTheNewestMission() {
+        openMissionControl()
+        compose.onNodeWithText("Running (30)").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Mission 01").assertIsDisplayed()
     }
 
     @Test

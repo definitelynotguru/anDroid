@@ -116,7 +116,7 @@ class MainActivity : ComponentActivity() {
                             }
                             newMission = false
                             missionFrom = null
-                            if (!missionsOpen) missionsEntry++
+                            missionsEntry++
                             missionsOpen = true
                             openMission = OpenSession(it.machineId, it.sessionId, "")
                         }

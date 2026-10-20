@@ -90,6 +90,7 @@ fun NewSessionSheet(
         if (!visible) {
             picks = null
             picker = null
+            attempted = null
         }
     }
 
