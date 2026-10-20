@@ -245,7 +245,10 @@ class ChatController(
     /** A change to the attachments clears the skip notice, which spoke of the set before it. */
     fun addAttachments(attachments: List<Attachment>) = _draft.update { it.copy(items = it.items + attachments, skipped = null) }
 
-    fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }, skipped = null) }
+    fun removeAttachment(id: String) = _draft.update { draft ->
+        val items = draft.items.filterNot { it.id == id }
+        if (items.size == draft.items.size) draft else draft.copy(items = items, skipped = null)
+    }
 
     /** A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest. */
     private fun restore(attachments: List<Attachment>, skipped: Skipped? = null) {
