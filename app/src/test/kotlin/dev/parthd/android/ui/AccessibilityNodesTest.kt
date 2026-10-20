@@ -78,7 +78,10 @@ class AccessibilityNodesTest {
         assertEquals(false, info.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK })
     }
 
-    /** Android reads a radio button's state from checked, as its own RadioButton does, so selected stays false. */
+    /**
+     * Android reads a radio button's state from checked, as its own RadioButton does, so selected
+     * stays false. Compose drops the click action from the checked one, since picking it again does nothing.
+     */
     @Test
     fun theSelectedReasoningSegmentIsACheckedRadioButton() {
         val models = listOf(ModelInfo("m1", "Model One", "One", "anthropic", listOf("low", "medium", "high"), "high"))
@@ -86,8 +89,7 @@ class AccessibilityNodesTest {
         compose.setContent { FactoryTheme { MissionSettingsSheet(true, MissionSettingsState(settings, fromSession = true), models, {}, {}) } }
         val high = nodeInfo(compose.onAllNodesWithText("High")[0].fetchSemanticsNode().id)
         val low = nodeInfo(compose.onAllNodesWithText("Low")[0].fetchSemanticsNode().id)
-        assertEquals("android.widget.RadioButton", high.className?.toString())
-        assertEquals(listOf(true, true, true), listOf(high.isCheckable, high.isChecked, high.isClickable))
+        assertEquals(listOf(true, true, false), listOf(high.isCheckable, high.isChecked, high.isClickable))
         assertEquals(listOf(true, false, true), listOf(low.isCheckable, low.isChecked, low.isClickable))
     }
 

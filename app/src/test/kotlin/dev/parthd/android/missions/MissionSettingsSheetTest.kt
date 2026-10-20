@@ -36,7 +36,8 @@ class MissionSettingsSheetTest {
         low[0].assertIsNotSelected()
         high[1].assertIsNotSelected()
         low[1].assertIsSelected()
-        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).assertCountEquals(2)
+        // The sheet's own click guard merges its descendants, so the groups show in the unmerged tree.
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup), useUnmergedTree = true).assertCountEquals(2)
         low[0].performClick()
         assertEquals(MissionSettings(workerReasoningEffort = "low"), change)
     }
