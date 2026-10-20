@@ -3,6 +3,7 @@ package dev.parthd.android.missions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -40,6 +41,17 @@ class MissionSettingsSheetTest {
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup), useUnmergedTree = true).assertCountEquals(2)
         low[0].performClick()
         assertEquals(MissionSettings(workerReasoningEffort = "low"), change)
+    }
+
+    @Test
+    fun aDisabledSelectedSegmentStaysSelectedAndIgnoresTaps() {
+        var tapped = false
+        compose.setContent { FactoryTheme { FilterChip("High", selected = true, enabled = false) { tapped = true } } }
+        val high = compose.onAllNodesWithText("High")[0]
+        high.assertIsSelected()
+        high.assertIsNotEnabled()
+        high.performClick()
+        assertEquals(false, tapped)
     }
 
     @Test

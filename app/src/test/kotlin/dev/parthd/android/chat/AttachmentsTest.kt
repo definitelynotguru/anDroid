@@ -335,6 +335,17 @@ class AttachmentsTest {
     }
 
     @Test
+    fun imagesTheBudgetDropsKeepTheirNamesInPickOrder() {
+        val doc = Attachment.Document("d", "notes.txt", DocumentKind.Text, byteArrayOf(1))
+        val big = ByteArray(MAX_MESSAGE_ATTACHMENT_BYTES.toInt())
+        val named = Attachment.Image("a", big, 1, 1, byteArrayOf(), "shot.jpg")
+        val unnamed = Attachment.Image("b", big, 1, 1, byteArrayOf())
+        val (kept, skipped) = fitted(listOf(doc, named, unnamed))
+        assertEquals(listOf(doc), kept)
+        assertEquals(Skipped(listOf(SkippedFile("shot.jpg", SkipReason.OverBudget), SkippedFile(null, SkipReason.OverBudget))), skipped)
+    }
+
+    @Test
     fun aLongSkippedNameIsCutInTheMiddle() {
         val resources = ApplicationProvider.getApplicationContext<Context>().resources
         assertEquals(
