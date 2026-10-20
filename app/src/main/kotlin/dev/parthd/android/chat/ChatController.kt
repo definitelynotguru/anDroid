@@ -34,6 +34,7 @@ import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
 import dev.parthd.protocol.UpdateSessionDefaultsParams
 import dev.parthd.protocol.UpdateSessionSettingsParams
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -101,6 +102,7 @@ class ChatController(
     private val debug: DebugLog = DebugLog.None,
     private val messageLimit: Int = MESSAGE_LIMIT,
     private val legacy: LegacyOverrides = LegacyOverrides(parent, debug),
+    private val attachContext: CoroutineContext = Dispatchers.Default,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -177,7 +179,7 @@ class ChatController(
     /** As [attach], but [resolve] runs off the main thread too, since a slow provider's metadata query would block it. */
     fun attachLater(resolve: () -> List<PickedFile>) {
         _draft.update { it.copy(pending = it.pending + 1) }
-        scope.launch(Dispatchers.Default) {
+        scope.launch(attachContext) {
             attaching.withLock {
                 val added = mutableListOf<Attachment>()
                 var skipped = Skipped()

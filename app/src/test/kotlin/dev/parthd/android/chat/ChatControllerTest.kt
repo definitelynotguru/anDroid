@@ -6,6 +6,8 @@ import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
 import java.util.Base64
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -1490,6 +1492,39 @@ class ChatControllerTest {
 
         chat.draft.await { it.pending == 0 && it.items.size == 1 }
         assertTrue("resolved on ${resolvedOn?.name}", resolvedOn != null && resolvedOn !== caller)
+        chat.close()
+    }
+
+    @Test
+    fun picksJoinTheDraftInTheOrderTheyWereMade() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        // Runs the newest dispatched work first, the order a pool may start two quick picks in.
+        val queued = ArrayDeque<Runnable>()
+        val newestFirst = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = synchronized(queued) { queued.addLast(block) }
+        }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope, attachContext = newestFirst)
+        chat.attach(listOf(PickedFile("first.txt", "text/plain", 1) { "1".toByteArray() }))
+        chat.attach(listOf(PickedFile("second.txt", "text/plain", 1) { "2".toByteArray() }))
+
+        while (true) (synchronized(queued) { queued.removeLastOrNull() } ?: break).run()
+        val draft = chat.draft.await { it.pending == 0 }
+        assertEquals(listOf("first.txt", "second.txt"), draft.items.map { (it as Attachment.Document).name })
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedSendBringsBackItsSkipNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }, PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
+
+        assertEquals(Submitted.Sent, chat.submit("Hello"))
+        assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
+        val restored = chat.draft.await { it.items.isNotEmpty() }
+        assertEquals(Skipped(unsupported = 1), restored.skipped)
         chat.close()
     }
 }
