@@ -572,7 +572,7 @@ class MissionDetailTest {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
         val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
-        chat.status.await { it is ChatStatus.Failed }
+        assertEquals(true, (chat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed).gone)
         val controls = MissionControls("box", SESSION, connections, scope)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.gone != null }
@@ -583,6 +583,25 @@ class MissionDetailTest {
         chat.retry()
         assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = false), controls.settings.await { it.fromSession }.settings)
         assertEquals(null, controls.settings.value.gone)
+        assertEquals(ChatStatus.Ready, chat.status.value)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aRetriedLoadThatFailsAnotherWayNoLongerCallsTheSessionGone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.gone != null }
+
+        daemon.errors = goneErrors + (LOAD to """{"code":-32603,"message":"Internal error"}""")
+        chat.retry()
+        chat.status.await { it is ChatStatus.Failed && !it.gone }
+        controls.settings.await { it.gone == null }
+        daemon.awaitCalls(UPDATE, 1)
         following.cancel()
         chat.close()
     }

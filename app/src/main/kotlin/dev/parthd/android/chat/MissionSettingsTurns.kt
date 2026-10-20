@@ -34,7 +34,7 @@ internal fun missionSettingsLost(connection: DaemonConnection, sessionId: String
 
 private val gone = WeakHashMap<DaemonConnection, MutableMap<String, MutableStateFlow<String?>>>()
 
-/** Why [sessionId]'s last load on [connection] found no such session on the machine, and null once a load lands. */
+/** Why [sessionId]'s last load on [connection] found no such session on the machine, and null once a later load lands or fails another way. */
 internal fun sessionGone(connection: DaemonConnection, sessionId: String): MutableStateFlow<String?> = synchronized(gone) {
     gone.getOrPut(connection) { mutableMapOf() }.getOrPut(sessionId) { MutableStateFlow(null) }
 }

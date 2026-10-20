@@ -631,7 +631,7 @@ class ChatController(
         } catch (e: Exception) {
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
-            if (gone) sessionGone(connection, sessionId).value = describe(e)
+            sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
             _status.value = ChatStatus.Failed(describe(e), gone)
             collector.cancel()
             outcome.complete(null)
