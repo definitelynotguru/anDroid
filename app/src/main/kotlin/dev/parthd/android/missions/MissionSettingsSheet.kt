@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -162,7 +163,7 @@ private fun ModelField(
             )
         }
         if (expanded) {
-            Column(Modifier.fillMaxWidth().border(1.dp, colors.borderInner, FactoryTheme.shapes.control)) {
+            Column(Modifier.fillMaxWidth().border(1.dp, colors.borderInner, FactoryTheme.shapes.control).selectableGroup()) {
                 for (model in models) {
                     val current = model.id == modelId
                     Row(
@@ -170,7 +171,7 @@ private fun ModelField(
                             .fillMaxWidth()
                             .heightIn(min = 44.dp)
                             .background(if (current) colors.selected else colors.surfaceRaised)
-                            .clickable(role = Role.RadioButton) { onPick(model) }
+                            .selectable(current, role = Role.RadioButton) { onPick(model) }
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
