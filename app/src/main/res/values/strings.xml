@@ -95,6 +95,8 @@
     <string name="slash_skill">Skill</string>
     <string name="slash_empty">No commands found</string>
     <string name="slash_loading" tools:ignore="TypographyEllipsis">Loading commands...</string>
+    <string name="mention_searching">Searching files</string>
+    <string name="mention_empty">No files found</string>
     <string name="slash_compress">Compress the current session in place. Add instructions to customize the summary (alias: compact)</string>
     <string name="slash_compact">Alias for /compress</string>
     <string name="slash_context">Show context window usage breakdown</string>

@@ -312,6 +312,107 @@ class ComposerChipsTest {
         compose.onNodeWithText("Compressed 10 messages.").assertIsDisplayed()
     }
 
+    private fun mentionMenu(text: String, matches: FileMatches?, queries: MutableList<String?> = mutableListOf()): TextFieldState {
+        val draft = TextFieldState(text)
+        compose.setContent { FactoryTheme { Column { MentionMenu(draft, matches, onQuery = { queries += it }) } } }
+        return draft
+    }
+
+    @Test
+    fun anAtAsksForItsQueryAndListsTheMatches() {
+        val queries = mutableListOf<String?>()
+        mentionMenu("see @hel", FileMatches("hel", listOf("src/hello.kt", "src/help/"), searching = false), queries)
+        compose.waitForIdle()
+        assertEquals("hel", queries.last())
+        compose.onNodeWithText("src/hello.kt").assertIsDisplayed()
+        compose.onNodeWithText("src/help/").assertIsDisplayed()
+    }
+
+    @Test
+    fun aPickReplacesTheMentionAndClosesTheList() {
+        val draft = mentionMenu("see @hel now", FileMatches("hel", listOf("src/hello.kt", "src/help/"), searching = false))
+        draft.edit { placeCursorBeforeCharAt(8) }
+        compose.waitForIdle()
+        compose.onNodeWithText("src/hello.kt").performClick()
+        compose.waitForIdle()
+        assertEquals("see @src/hello.kt now", draft.text.toString())
+        assertEquals(TextRange(18), draft.selection)
+        assertEquals(0, compose.onAllNodesWithText("src/help/").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aSearchInFlightSaysSo() {
+        mentionMenu("@hel", FileMatches("hel", emptyList(), searching = true))
+        compose.onNodeWithText("Searching files").assertIsDisplayed()
+    }
+
+    @Test
+    fun matchesForAnOlderQueryWaitForTheNewOne() {
+        mentionMenu("@hel", FileMatches("he", listOf("docs/ship.md"), searching = false))
+        compose.onNodeWithText("Searching files").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("No files found").fetchSemanticsNodes().size)
+        // The older rows stay under the line so the list does not blink on each keystroke.
+        compose.onNodeWithText("docs/ship.md").assertIsDisplayed()
+    }
+
+    @Test
+    fun aPickFromTheCarriedRowsInsertsThatRow() {
+        val draft = mentionMenu("@hel", FileMatches("he", listOf("docs/ship.md"), searching = false))
+        compose.waitForIdle()
+        compose.onNodeWithText("docs/ship.md").performClick()
+        compose.waitForIdle()
+        assertEquals("@docs/ship.md ", draft.text.toString())
+    }
+
+    @Test
+    fun aRangedSelectionInAMentionOpensNoList() {
+        val queries = mutableListOf<String?>()
+        val draft = mentionMenu("see @hel", FileMatches("hel", listOf("src/hello.kt"), searching = false), queries)
+        draft.edit { selection = TextRange(5, 8) }
+        compose.waitForIdle()
+        assertEquals(null, queries.last())
+        assertEquals(0, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Searching files").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("No files found").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aMentionThatMatchesNothingSaysSo() {
+        mentionMenu("@zzzz", FileMatches("zzzz", emptyList(), searching = false))
+        compose.onNodeWithText("No files found").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Searching files").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aSlashAndAMentionInOneDraftShowOnlyTheMenuForTheCursor() {
+        val draft = TextFieldState("/greet @he")
+        compose.setContent {
+            FactoryTheme {
+                Column {
+                    SlashMenu(draft, listOf(greet), emptyList())
+                    MentionMenu(draft, FileMatches("he", listOf("src/hello.kt"), searching = false), onQuery = {})
+                }
+            }
+        }
+        draft.edit { placeCursorBeforeCharAt(3) }
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodesWithText("/greet").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
+        draft.edit { placeCursorBeforeCharAt(length) }
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("/greet").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun anEmailAddressOpensNoList() {
+        val queries = mutableListOf<String?>()
+        mentionMenu("me@example.com", FileMatches("example.com", listOf("src/hello.kt"), searching = false), queries)
+        compose.waitForIdle()
+        assertEquals(listOf<String?>(null), queries)
+        assertEquals(0, compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Searching files").fetchSemanticsNodes().size)
+    }
     private fun contextSheet(usage: ContextUsage) = compose.setContent { FactoryTheme { Column { ContextSheet(usage) } } }
 
     @Test

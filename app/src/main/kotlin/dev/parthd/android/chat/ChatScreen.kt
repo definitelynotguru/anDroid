@@ -83,6 +83,7 @@ fun ChatScreen(
     val skills by controller.skills.collectAsStateWithLifecycle()
     val legacyOverrides by controller.legacyOverrides.collectAsStateWithLifecycle()
     val commands by controller.commands.collectAsStateWithLifecycle()
+    val fileMatches by controller.mentions.matches.collectAsStateWithLifecycle()
     val compaction by controller.compaction.collectAsStateWithLifecycle()
     val contextUsage by controller.context.collectAsStateWithLifecycle()
     var contextOpen by rememberSaveable { mutableStateOf(false) }
@@ -163,6 +164,7 @@ fun ChatScreen(
                 val question = state.pendingQuestions.firstOrNull()
                 if (permission == null && question == null) {
                     SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first)
+                    MentionMenu(draft, fileMatches, controller.mentions::query)
                 }
                 Composer(
                     draft = draft,
