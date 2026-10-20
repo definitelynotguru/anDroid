@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
@@ -21,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,8 +79,10 @@ fun MissionsScreen(
                 FilterChip(text, chip == filter) { filter = chip }
             }
         }
+        // Not saved, so coming back to Mission Control starts at the newest mission.
+        val list = remember { LazyListState() }
         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
                 when (state) {
                     MissionsState.NoMachine -> item(key = "empty") { Empty(null, stringResource(R.string.missions_no_machine)) }
                     MissionsState.Loading -> item(key = "loading") {

@@ -53,7 +53,7 @@ data class MissionRow(
     val sessionId: String,
     val machineId: String,
     val machineName: String,
-    /** "Mission" when neither the mission nor the session has a title, as desktop shows it. */
+    /** [UNTITLED_MISSION] when neither the mission nor the session has a title, as desktop shows it. */
     val title: String,
     val state: MissionState,
     /** The last segment of the working directory. */
@@ -116,7 +116,7 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
             sessionId = session.sessionId,
             machineId = machineId,
             machineName = machineName,
-            title = (mission?.title ?: session.title)?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: "Mission",
+            title = (mission?.title ?: session.title)?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: UNTITLED_MISSION,
             state = mission?.state ?: MissionState.Unknown,
             repository = cwd?.let(::lastSegment),
             completedFeatures = mission?.completedFeatures ?: 0,
@@ -144,6 +144,8 @@ fun decodeEntities(text: String): String = ENTITY.replace(text) { match ->
         }
     }
 }
+
+const val UNTITLED_MISSION = "Mission"
 
 fun lastSegment(path: String): String = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
 
