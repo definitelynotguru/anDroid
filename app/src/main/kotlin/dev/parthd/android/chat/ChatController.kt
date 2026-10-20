@@ -605,12 +605,18 @@ class ChatController(
         }
         // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
         // that already holds it goes out first, so the echo and the put back carry it.
-        val putBack = CompletableDeferred<MissionSettings?>()
+        val outcome = CompletableDeferred<LoadOutcome?>()
         val turnTaken = CompletableDeferred<Unit>()
         launch(start = CoroutineStart.UNDISPATCHED) {
             missionSettingsTurn(connections, machineId, sessionId).withLock {
                 turnTaken.complete(Unit)
-                putBackSettings(connection, putBack.await() ?: return@withLock)
+                val load = outcome.await() ?: return@withLock
+                // Written only here, with the turn held, so a close cannot let a change land between this and the put back.
+                // After a drop the next echo carries the defaults, so values a cut off put back still owes win over it.
+                val values = if (load.dropped) owed ?: load.echoed else null
+                owed = values
+                if (!load.dropped) missionSettingsLost(connection, sessionId).value = null
+                putBackSettings(connection, values ?: return@withLock)
             }
         }
         turnTaken.await()
@@ -624,7 +630,7 @@ class ChatController(
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             _status.value = ChatStatus.Failed(describe(e))
             collector.cancel()
-            putBack.complete(null)
+            outcome.complete(null)
             return@coroutineScope
         }
         val loaded = marked.result
@@ -660,11 +666,7 @@ class ChatController(
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
-        val dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null
-        // After a drop the next echo carries the defaults, so values a cut off put back still owes win over it.
-        owed = if (dropped) owed ?: missionSettings else null
-        if (!dropped) missionSettingsLost(connection, sessionId).value = null
-        putBack.complete(owed)
+        outcome.complete(LoadOutcome(dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null, echoed = missionSettings))
         for (event in events) {
             if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
         }
@@ -718,6 +720,9 @@ class ChatController(
         const val FAILED_TO_RENAME = "Failed to rename session"
     }
 }
+
+/** What a load learned about its mission settings: whether it dropped them, and the last echo before its answer. */
+private class LoadOutcome(val dropped: Boolean, val echoed: MissionSettings?)
 
 private suspend fun <T> optionalCall(what: String, debug: DebugLog, block: suspend () -> T): T? = try {
     block()
