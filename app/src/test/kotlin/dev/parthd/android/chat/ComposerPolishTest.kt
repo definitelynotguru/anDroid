@@ -158,6 +158,9 @@ class ComposerPolishTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("plain text")
         compose.waitForIdle()
         compose.onNodeWithText("No messages yet").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextReplacement("@")
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("No messages yet").fetchSemanticsNodes().size)
     }
 
     @Test
