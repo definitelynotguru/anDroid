@@ -12,6 +12,7 @@ import dev.parthd.android.chat.await
 import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.chat.owedMissionSettings
 import dev.parthd.android.chat.reduce
+import dev.parthd.android.chat.sessionGone
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
@@ -586,6 +587,14 @@ class MissionDetailTest {
         assertEquals(ChatStatus.Ready, chat.status.value)
         following.cancel()
         chat.close()
+    }
+
+    @Test
+    fun aGoneSessionLeavesOtherSessionsAndConnectionsAlone() = runBlocking {
+        val connection = daemons.connect(ScriptedDaemon("[]"))
+        sessionGone(connection, SESSION).value = "Session not found: $SESSION"
+        assertEquals(null, sessionGone(connection, "other").value)
+        assertEquals(null, sessionGone(daemons.connect(ScriptedDaemon("[]")), SESSION).value)
     }
 
     @Test

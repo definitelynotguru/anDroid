@@ -44,6 +44,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -218,8 +219,16 @@ class ChatTranscriptTest {
 
     @Test
     fun aLongDraftAndNoImagesOutrankNoPdfs() {
+        assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, attaching = true, tooLong = true, noPdfs = true))
         assertEquals(SendBlock.TooLong, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, tooLong = true, noPdfs = true))
         assertEquals(SendBlock.NoImageSupport, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, noImages = true, noPdfs = true))
+    }
+
+    @Test
+    fun onlyAPdfDocumentCountsAsAPdf() {
+        assertTrue(isPdf(Attachment.Document("a", "report.pdf", DocumentKind.Pdf, ByteArray(0))))
+        assertFalse(isPdf(Attachment.Document("b", "notes.txt", DocumentKind.Text, ByteArray(0))))
+        assertFalse(isPdf(Attachment.Image("c", ByteArray(0), 1, 1, ByteArray(0))))
     }
 
     /** A chat on m1, listed with [pdfField], with [file] attached and a question typed. */
