@@ -163,9 +163,9 @@ class AttachmentsLiveTest {
             chat.attach(listOf(picked("big.pdf", "application/pdf", big)))
             waitUntil(LOAD_MS) { chat.draft.value.skipped != null }
         }) { ChatScreen(chat, "Live attach", onBack = {}) }
-        println("LIVE lane 5 attached=${chat.draft.value.items.size} skipped=${chat.draft.value.skipped} line=${count("Skipped: 1 too large")}")
+        println("LIVE lane 5 attached=${chat.draft.value.items.size} skipped=${chat.draft.value.skipped} line=${count(TOO_LARGE_LINE)}")
         assertEquals(0, chat.draft.value.items.size)
-        assertEquals(1, count("Skipped: 1 too large"))
+        assertEquals(1, count(TOO_LARGE_LINE))
     }
 
     @Test
@@ -384,7 +384,8 @@ class AttachmentsLiveTest {
         const val TEXT_NAME = "secret.txt"
         const val SECRET_WORD = "pelican"
         const val PDF_NAME = "pelican-report.pdf"
-        const val CAP_LINE = "Skipped: 1 over the limit of 10"
+        const val CAP_LINE = "Skipped shot10.jpg, over the limit of 10"
+        const val TOO_LARGE_LINE = "Skipped big.pdf, over 5 MB"
         const val MAX_FRAME_BYTES = 1_500_000
         const val LOAD_MS = 30_000L
         const val TURN_MS = 180_000L
