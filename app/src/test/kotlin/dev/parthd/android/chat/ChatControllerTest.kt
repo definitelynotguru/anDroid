@@ -1463,7 +1463,7 @@ class ChatControllerTest {
 
         assertTrue(chat.send("One more", listOf(text("r", "r.txt", "refused"))))
         val draft = chat.draft.await { it.skipped?.files.orEmpty().any { file -> file.reason == SkipReason.OverLimit } }
-        assertEquals(Skipped(listOf(SkippedFile("n9.txt", SkipReason.OverLimit), SkippedFile("a.zip", SkipReason.Unsupported))), draft.skipped)
+        assertEquals(Skipped(listOf(SkippedFile("a.zip", SkipReason.Unsupported), SkippedFile("n9.txt", SkipReason.OverLimit))), draft.skipped)
         chat.close()
     }
 
