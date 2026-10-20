@@ -220,18 +220,28 @@ private fun rotate(bitmap: Bitmap, orientation: Int): Bitmap {
 private fun jpeg(bitmap: Bitmap): ByteArray =
     ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
 
-/** Desktop's "Skipped: ..." line, with the cap's part in our words. */
+private const val MIB = 1024 * 1024
+
+/** The first skipped file with its limit, then how many more, short enough for a phone. */
 fun skippedText(resources: Resources, skipped: Skipped): String {
-    val unsupported = skipped.files.count { it.reason == SkipReason.Unsupported }
-    val tooLarge = skipped.files.count { it.reason == SkipReason.TooLarge || it.reason == SkipReason.OverBudget }
-    val overLimit = skipped.files.count { it.reason == SkipReason.OverLimit }
-    val parts = listOfNotNull(
-        unsupported.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_unsupported, it, it) },
-        tooLarge.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_too_large, it, it) },
-        overLimit.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_over_limit, it, it, MAX_ATTACHMENTS) },
-    )
-    return resources.getString(R.string.attach_skipped, parts.joinToString(", "))
+    val first = skipped.files.first()
+    val name = first.name?.let(::shortName) ?: resources.getString(R.string.attach_skipped_unnamed)
+    val reason = when (first.reason) {
+        SkipReason.Unsupported -> resources.getString(R.string.attach_skip_unsupported)
+        SkipReason.TooLarge -> resources.getString(R.string.attach_skip_too_large, MAX_ATTACHMENT_BYTES / MIB)
+        SkipReason.OverBudget -> resources.getString(R.string.attach_skip_over_budget, MAX_MESSAGE_ATTACHMENT_BYTES / MIB)
+        SkipReason.OverLimit -> resources.getString(R.string.attach_skip_over_limit, MAX_ATTACHMENTS)
+    }
+    val more = skipped.files.size - 1
+    return if (more == 0) {
+        resources.getString(R.string.attach_skipped, name, reason)
+    } else {
+        resources.getQuantityString(R.plurals.attach_skipped_more, more, name, reason, more)
+    }
 }
+
+/** Keeps the start and the extension of a long name. */
+private fun shortName(name: String): String = if (name.length <= 24) name else name.take(14) + "…" + name.takeLast(9)
 
 internal fun base64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
