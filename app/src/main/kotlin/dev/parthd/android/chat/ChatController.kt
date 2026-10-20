@@ -608,7 +608,7 @@ class ChatController(
         val putBack = CompletableDeferred<MissionSettings?>()
         val turnTaken = CompletableDeferred<Unit>()
         launch(start = CoroutineStart.UNDISPATCHED) {
-            missionSettingsTurn(connection, sessionId).withLock {
+            missionSettingsTurn(connections, machineId, sessionId).withLock {
                 turnTaken.complete(Unit)
                 putBackSettings(connection, putBack.await() ?: return@withLock)
             }

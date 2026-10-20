@@ -631,11 +631,11 @@ class MissionDetailTest {
     fun anotherSessionsTurnDoesNotHoldAChange() = runBlocking {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         daemon.echoOnRead(SESSION_VALUES)
-        val connection = daemons.connect(daemon)
-        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to connection)), scope)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
         val following = scope.launch { controls.followSettings() }
         controls.settings.await { it.fromSession }
-        val other = missionSettingsTurn(connection, "s2").apply { lock() }
+        val other = missionSettingsTurn(connections, "box", "s2").apply { lock() }
 
         assertEquals(true, controls.change(MissionSettings(workerReasoningEffort = "low")))
         withTimeout(5_000) { while (controls.busy) delay(10) }

@@ -164,7 +164,7 @@ class MissionControls(
             sender.withLock {
                 val refusal = try {
                     val connection = connection()
-                    missionSettingsTurn(connection, orchestratorId).withLock {
+                    missionSettingsTurn(connections, machineId, orchestratorId).withLock {
                         // Before the send, so a give up the sheet has not seen yet cannot land after this change's echo.
                         lost(missionSettingsLost(connection, orchestratorId).value)
                         connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
