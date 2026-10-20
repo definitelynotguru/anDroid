@@ -84,6 +84,9 @@ class MissionControls(
     private var confirmed: MissionSettings? = null
     private var fromSession = false
     private var defaults: MissionSettings? = null
+
+    // Defaults from an earlier attachment may have changed while the machine was away.
+    private var defaultsCurrent = false
     private var lossSeen: MissionSettingsLoss? = null
     private var lossAwaitsDefaults = false
     private var notRestored: String? = null
@@ -118,6 +121,7 @@ class MissionControls(
     suspend fun followSettings() {
         connections.map { it[machineId] }.distinctUntilChanged().collectLatest { connection ->
             if (connection == null) return@collectLatest
+            synchronized(lock) { defaultsCurrent = false }
             coroutineScope {
                 val echoed = CompletableDeferred<Unit>()
                 launch(start = CoroutineStart.UNDISPATCHED) { missionSettingsLost(connection, orchestratorId).collect(::lost) }
@@ -164,7 +168,7 @@ class MissionControls(
                         // Before the send, so a give up the sheet has not seen yet cannot land after this change's echo.
                         lost(missionSettingsLost(connection, orchestratorId).value)
                         connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = patch))
-                        missionSettingsSent(connection, orchestratorId, patch)
+                        missionSettingsSent(connections, machineId, orchestratorId, patch)
                     }
                     null
                 } catch (e: CancellationException) {
@@ -189,7 +193,10 @@ class MissionControls(
 
     /** The defaults stand in only until the session's own values arrive. */
     private fun confirm(values: MissionSettings, session: Boolean) = synchronized(lock) {
-        if (!session) defaults = values
+        if (!session) {
+            defaults = values
+            defaultsCurrent = true
+        }
         if (!session && fromSession && !lossAwaitsDefaults) return@synchronized
         fromSession = fromSession || session || lossAwaitsDefaults
         lossAwaitsDefaults = false
@@ -205,7 +212,7 @@ class MissionControls(
             lossSeen = loss
             notRestored = loss.reason
             val fallback = defaults
-            lossAwaitsDefaults = fallback == null
+            lossAwaitsDefaults = !defaultsCurrent
             if (fallback != null) {
                 confirmed = fallback
                 fromSession = true

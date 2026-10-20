@@ -14,9 +14,6 @@ internal class MissionSettingsLoss(val reason: String)
 private class MissionSettingsLine {
     val turn = Mutex()
     val lost = MutableStateFlow<MissionSettingsLoss?>(null)
-
-    // Read and written only while [turn] is held.
-    var sent: MissionSettings? = null
 }
 
 private val lines = WeakHashMap<DaemonConnection, MutableMap<String, MissionSettingsLine>>()
@@ -50,18 +47,10 @@ internal fun oweMissionSettings(connections: StateFlow<*>, machineId: String, se
     if (values == null) bySession.remove(machineId to sessionId) else bySession[machineId to sessionId] = values
 }
 
-/** Call with the turn held, after [patch] was accepted. */
-internal fun missionSettingsSent(connection: DaemonConnection, sessionId: String, patch: MissionSettings) {
-    val line = line(connection, sessionId)
-    line.sent = line.sent?.overlaid(patch) ?: patch
-}
-
 /**
- * Takes the changes accepted since the last take. [ChatController] takes them at each load, with the
- * turn held. A change held through a reconnect lands on the defaults before the next load drops
- * them, so values a cut off put back still owes must carry it.
+ * Call with the turn held, after [patch] was accepted. The next load drops it with everything else,
+ * and its put back sends the owed values, so they carry it. That load may run on another connection.
  */
-internal fun takeMissionSettingsSent(connection: DaemonConnection, sessionId: String): MissionSettings? {
-    val line = line(connection, sessionId)
-    return line.sent.also { line.sent = null }
+internal fun missionSettingsSent(connections: StateFlow<*>, machineId: String, sessionId: String, patch: MissionSettings) {
+    synchronized(owed) { owed[connections]?.computeIfPresent(machineId to sessionId) { _, values -> values.overlaid(patch) } }
 }
