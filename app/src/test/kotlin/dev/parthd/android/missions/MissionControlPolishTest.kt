@@ -163,6 +163,12 @@ class MissionControlPolishTest {
     }
 
     @Test
+    fun aListedTitleIsNotDecodedTwice() {
+        showMission(row(1, title = "R&amp;D"))
+        compose.onNodeWithText("R&amp;D").assertIsDisplayed()
+    }
+
+    @Test
     fun anUntitledMissionWithNoOtherTitleReadsMission() {
         val load = """{"session":{"messages":[]},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}}"""
         showMission(row(1, title = "Mission").copy(untitled = true), load)

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -107,6 +109,9 @@ class ComposerPolishTest {
         assertEquals("hello", headerTitle(null, null, listOf(TranscriptItem.UserMessage("u1", "hello")), folder))
         assertEquals("pocket-ledger", headerTitle("New Session", null, emptyList(), folder))
         assertEquals("pocket-ledger", headerTitle(null, null, listOf(TranscriptItem.UserMessage("u1", " \n")), folder))
+        assertEquals("Fix it", headerTitle(null, null, listOf(TranscriptItem.UserMessage("u1", ""), TranscriptItem.UserMessage("u2", "Fix it")), folder))
+        // A typed message, even one that reads like a placeholder, means the title is pending rather than the folder.
+        assertNull(headerTitle(null, null, listOf(TranscriptItem.UserMessage("u1", "untitled")), folder))
     }
 
     @Test
@@ -150,6 +155,9 @@ class ComposerPolishTest {
         compose.waitForIdle()
         compose.onNodeWithText("/compress").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No messages yet").fetchSemanticsNodes().size)
+        compose.onNode(hasSetTextAction()).performTextReplacement("plain text")
+        compose.waitForIdle()
+        compose.onNodeWithText("No messages yet").assertIsDisplayed()
     }
 
     @Test

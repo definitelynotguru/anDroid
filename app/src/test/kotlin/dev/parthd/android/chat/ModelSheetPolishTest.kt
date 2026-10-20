@@ -106,6 +106,13 @@ class ModelSheetPolishTest {
     }
 
     @Test
+    fun aCustomModelWithAMultiplierShowsTheMultiplierInstead() {
+        sheet(listOf(sonnet55, gmi.copy(tokenMultiplier = 1.5)), mutableListOf())
+        compose.onNodeWithText("1.5x").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Custom").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun searchStaysInViewWhenTheSheetOpensOnAModelAtTheEnd() {
         // Thirty Anthropic rows, then the current model alone in Other, the last group.
         val rows = (1..30).joinToString(",") { """{"id":"a$it","displayName":"Alpha $it","modelProvider":"anthropic","tokenMultiplier":1}""" }

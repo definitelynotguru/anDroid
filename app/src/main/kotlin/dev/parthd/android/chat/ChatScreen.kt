@@ -376,11 +376,11 @@ private val PLACEHOLDER_TITLES = setOf("new session", "untitled")
 
 /**
  * The session's own title once it is real, else the session list's, else the first line of the
- * first user message, so a new session's header does not wait for a reload. A session with no
+ * first user message with text, so a new session's header does not wait for a reload. A session with no
  * message text yet shows its folder's name. Null shows the pending title.
  */
 internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<TranscriptItem>, cwd: String? = null): String? {
-    val firstMessage = items.firstNotNullOfOrNull { it as? TranscriptItem.UserMessage }?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }
+    val firstMessage = items.firstNotNullOfOrNull { item -> (item as? TranscriptItem.UserMessage)?.text?.lineSequence()?.firstOrNull { it.isNotBlank() } }
     val folder = cwd?.takeIf { firstMessage == null }?.let(::lastSegment)
     return sequenceOf(sessionTitle, listTitle, firstMessage, folder)
         .mapNotNull { it?.trim() }
