@@ -64,7 +64,7 @@ private fun jsonStringLength(text: CharSequence): Long {
     return total
 }
 
-/** Keeps [items] in order while they fit the count cap and [MAX_MESSAGE_ATTACHMENT_BYTES], and counts the rest. */
+/** Keeps [items] in order while they fit the count cap and [MAX_MESSAGE_ATTACHMENT_BYTES], and lists the rest. */
 internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> {
     var bytes = 0L
     val skipped = mutableListOf<SkippedFile>()
@@ -82,6 +82,7 @@ internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> {
     }
     return kept to Skipped(skipped)
 }
+
 /** The daemon compresses again to 1024 px, so this leaves it room without sending a full photo. */
 const val IMAGE_LONG_EDGE = 2048
 const val JPEG_QUALITY = 85
