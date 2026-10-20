@@ -30,6 +30,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DocumentKind
 import dev.parthd.android.chat.PickedFile
+import dev.parthd.android.chat.SkipReason
 import dev.parthd.android.chat.Skipped
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.encodeImage
@@ -217,7 +218,7 @@ class AttachmentsLiveTest {
         println("LIVE lane 7 draft=${chat.draft.value.items.map { it::class.simpleName }} text=${composerText()} errors=${errors(chat)} storedBlocks=${stored.size}")
         assertEquals(text, composerText())
         assertEquals(listOf("Image", "Document"), chat.draft.value.items.map { it::class.simpleName })
-        assertEquals(Skipped(tooLarge = 1), chat.draft.value.skipped)
+        assertEquals(Skipped("oversized.txt", SkipReason.OverBudget), chat.draft.value.skipped)
         assertEquals("the daemon stored the refused message", 0, stored.size)
     }
 

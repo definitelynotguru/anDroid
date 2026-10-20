@@ -37,7 +37,7 @@ class AttachmentsTest {
     fun aFileOverFiveMegabytesIsSkippedAsTooLarge() {
         val admission = admit(0, listOf(picked("big.pdf", "application/pdf", 6L * 1024 * 1024), picked("edge.pdf", "application/pdf", MAX_ATTACHMENT_BYTES)))
         assertEquals(listOf("edge.pdf"), admission.accepted.map { it.first.name })
-        assertEquals(Skipped(tooLarge = 1), admission.skipped)
+        assertEquals(Skipped("big.pdf", SkipReason.TooLarge), admission.skipped)
     }
 
     @Test
@@ -67,7 +67,7 @@ class AttachmentsTest {
             listOf(PickedKind.Image, PickedKind.Image, PickedKind.Image, PickedKind.Pdf, PickedKind.Text, PickedKind.Text),
             kinds(admission),
         )
-        assertEquals(Skipped(unsupported = 3), admission.skipped)
+        assertEquals(Skipped(listOf("g.docx", "h.zip", "i.svg").map { SkippedFile(it, SkipReason.Unsupported) }), admission.skipped)
     }
 
     @Test
@@ -75,18 +75,18 @@ class AttachmentsTest {
         val photos = (1..11).map { picked("p$it.jpg", "image/jpeg") }
         val first = admit(0, photos)
         assertEquals(photos.take(10), first.accepted.map { it.first })
-        assertEquals(Skipped(overLimit = 1), first.skipped)
+        assertEquals(Skipped("p11.jpg", SkipReason.OverLimit), first.skipped)
 
         val topUp = admit(9, listOf(picked("x.pdf", "application/pdf"), picked("y.jpg", "image/jpeg")))
         assertEquals(listOf("x.pdf"), topUp.accepted.map { it.first.name })
-        assertEquals(Skipped(overLimit = 1), topUp.skipped)
+        assertEquals(Skipped("y.jpg", SkipReason.OverLimit), topUp.skipped)
     }
 
     @Test
     fun aSkippedFileDoesNotTakeASlot() {
         val admission = admit(9, listOf(picked("a.zip", "application/zip"), picked("b.jpg", "image/jpeg")))
         assertEquals(listOf("b.jpg"), admission.accepted.map { it.first.name })
-        assertEquals(Skipped(unsupported = 1), admission.skipped)
+        assertEquals(Skipped("a.zip", SkipReason.Unsupported), admission.skipped)
     }
 
     private fun photo(width: Int, height: Int): ByteArray {
@@ -234,7 +234,7 @@ class AttachmentsTest {
         val pdfs = List(10) { Attachment.Document("p$it", "p$it.pdf", DocumentKind.Pdf, ByteArray(MAX_ATTACHMENT_BYTES.toInt())) }
         val (kept, skipped) = fitted(pdfs)
         assertEquals(listOf("p0"), kept.map { it.id })
-        assertEquals(Skipped(tooLarge = 9), skipped)
+        assertEquals(Skipped((1..9).map { SkippedFile("p$it.pdf", SkipReason.OverBudget) }), skipped)
         val params = AddUserMessageParams("s", "x".repeat(100_000), files = fileSources(kept))
         val frame = Json.encodeToString(AddUserMessageParams.serializer(), params).toByteArray().size
         assertTrue("the frame is $frame bytes", frame < 16 * 1024 * 1024)
@@ -293,12 +293,13 @@ class AttachmentsTest {
 
     @Test
     fun theSkippedLineUsesDesktopsWords() {        val resources = ApplicationProvider.getApplicationContext<Context>().resources
-        assertEquals("Skipped: 1 unsupported format", skippedText(resources, Skipped(unsupported = 1)))
-        assertEquals("Skipped: 2 unsupported formats", skippedText(resources, Skipped(unsupported = 2)))
-        assertEquals("Skipped: 1 too large", skippedText(resources, Skipped(tooLarge = 1)))
-        assertEquals("Skipped: 2 unsupported formats, 1 too large", skippedText(resources, Skipped(unsupported = 2, tooLarge = 1)))
-        assertEquals("Skipped: 1 over the limit of 10", skippedText(resources, Skipped(overLimit = 1)))
-        assertEquals("Skipped: 1 too large, 3 over the limit of 10", skippedText(resources, Skipped(tooLarge = 1, overLimit = 3)))
+        fun skipped(vararg reasons: SkipReason) = Skipped(reasons.mapIndexed { i, reason -> SkippedFile("f$i", reason) })
+        assertEquals("Skipped: 1 unsupported format", skippedText(resources, skipped(SkipReason.Unsupported)))
+        assertEquals("Skipped: 2 unsupported formats", skippedText(resources, skipped(SkipReason.Unsupported, SkipReason.Unsupported)))
+        assertEquals("Skipped: 1 too large", skippedText(resources, skipped(SkipReason.TooLarge)))
+        assertEquals("Skipped: 2 unsupported formats, 1 too large", skippedText(resources, skipped(SkipReason.Unsupported, SkipReason.Unsupported, SkipReason.TooLarge)))
+        assertEquals("Skipped: 1 over the limit of 10", skippedText(resources, skipped(SkipReason.OverLimit)))
+        assertEquals("Skipped: 1 too large, 3 over the limit of 10", skippedText(resources, skipped(SkipReason.OverBudget, SkipReason.OverLimit, SkipReason.OverLimit, SkipReason.OverLimit)))
     }
 }
 

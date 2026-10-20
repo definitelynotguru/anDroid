@@ -464,7 +464,7 @@ class ComposerChipsTest {
     @Test
     fun aFileShowsAsANamedChipThatRemoves() {
         var removed: String? = null
-        val draft = AttachmentDraft(listOf(Attachment.Document("d", "notes.txt", DocumentKind.Text, byteArrayOf())), Skipped(tooLarge = 1))
+        val draft = AttachmentDraft(listOf(Attachment.Document("d", "notes.txt", DocumentKind.Text, byteArrayOf())), Skipped("big.pdf", SkipReason.TooLarge))
         compose.setContent { FactoryTheme { AttachmentStrip(draft, noImagesModel = null) { removed = it } } }
         compose.onNodeWithText("notes.txt").assertIsDisplayed()
         compose.onNodeWithText("Skipped: 1 too large").assertIsDisplayed()

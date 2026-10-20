@@ -214,17 +214,17 @@ class ChatController(
                     throw e
                 } catch (e: Exception) {
                     debug.record(Category.Sessions, "attachment read failed", error = e)
-                    skipped += Skipped(unsupported = 1)
+                    skipped += Skipped(file.name, SkipReason.Unsupported)
                     continue
                 }
                 if (bytes.size > MAX_ATTACHMENT_BYTES) {
-                    skipped += Skipped(tooLarge = 1)
+                    skipped += Skipped(file.name, SkipReason.TooLarge)
                     continue
                 }
                 val id = UUID.randomUUID().toString()
                 val attachment = when (kind) {
                     PickedKind.Image -> try {
-                        encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
+                        encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail, file.name) }
                     } catch (e: Exception) {
                         debug.record(Category.Sessions, "attachment encode failed", error = e)
                         null
@@ -232,7 +232,7 @@ class ChatController(
                     PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
                     PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
                 }
-                if (attachment == null) skipped += Skipped(unsupported = 1) else added += attachment
+                if (attachment == null) skipped += Skipped(file.name, SkipReason.Unsupported) else added += attachment
             }
         } finally {
             _draft.update {

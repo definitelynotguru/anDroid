@@ -67,22 +67,22 @@ private fun jsonStringLength(text: CharSequence): Long {
 /** Keeps [items] in order while they fit the count cap and [MAX_MESSAGE_ATTACHMENT_BYTES], and counts the rest. */
 internal fun fitted(items: List<Attachment>): Pair<List<Attachment>, Skipped> {
     var bytes = 0L
-    var tooLarge = 0
-    var overLimit = 0
+    val skipped = mutableListOf<SkippedFile>()
     val kept = mutableListOf<Attachment>()
     for (item in items) {
         val size = wireBytes(item)
         when {
-            kept.size >= MAX_ATTACHMENTS -> overLimit++
-            bytes + size > MAX_MESSAGE_ATTACHMENT_BYTES -> tooLarge++
+            kept.size >= MAX_ATTACHMENTS -> skipped += SkippedFile(item.name, SkipReason.OverLimit)
+            bytes + size > MAX_MESSAGE_ATTACHMENT_BYTES -> skipped += SkippedFile(item.name, SkipReason.OverBudget)
             else -> {
                 kept += item
                 bytes += size
             }
         }
     }
-    return kept to Skipped(tooLarge = tooLarge, overLimit = overLimit)
-}/** The daemon compresses again to 1024 px, so this leaves it room without sending a full photo. */
+    return kept to Skipped(skipped)
+}
+/** The daemon compresses again to 1024 px, so this leaves it room without sending a full photo. */
 const val IMAGE_LONG_EDGE = 2048
 const val JPEG_QUALITY = 85
 const val THUMBNAIL_EDGE = 192
@@ -93,19 +93,37 @@ enum class DocumentKind(val mediaType: String) { Pdf("application/pdf"), Text("t
 sealed interface Attachment {
     val id: String
 
-    /** [jpeg] is what goes out; [thumbnail] is a small JPEG for the strip. */
-    class Image(override val id: String, val jpeg: ByteArray, val width: Int, val height: Int, val thumbnail: ByteArray) : Attachment
+    /** The name the picker gave, for the skip notice. */
+    val name: String?
 
-    class Document(override val id: String, val name: String, val kind: DocumentKind, val data: ByteArray) : Attachment
+    /** [jpeg] is what goes out; [thumbnail] is a small JPEG for the strip. */
+    class Image(
+        override val id: String,
+        val jpeg: ByteArray,
+        val width: Int,
+        val height: Int,
+        val thumbnail: ByteArray,
+        override val name: String? = null,
+    ) : Attachment
+
+    class Document(override val id: String, override val name: String, val kind: DocumentKind, val data: ByteArray) : Attachment
 }
 
 /** A file a picker returned. [read] runs only once the type and the known size pass, and a null [size] is measured after the read. */
 class PickedFile(val name: String?, val mimeType: String?, val size: Long?, val read: () -> ByteArray)
 
-data class Skipped(val unsupported: Int = 0, val tooLarge: Int = 0, val overLimit: Int = 0) {
-    val none: Boolean get() = unsupported == 0 && tooLarge == 0 && overLimit == 0
+/** [TooLarge] is the 5 MB limit for one file, [OverBudget] the message's [MAX_MESSAGE_ATTACHMENT_BYTES], [OverLimit] the [MAX_ATTACHMENTS] cap. */
+enum class SkipReason { Unsupported, TooLarge, OverBudget, OverLimit }
 
-    operator fun plus(other: Skipped) = Skipped(unsupported + other.unsupported, tooLarge + other.tooLarge, overLimit + other.overLimit)
+data class SkippedFile(val name: String?, val reason: SkipReason)
+
+/** What a pick or a limit left out, in pick order. */
+data class Skipped(val files: List<SkippedFile> = emptyList()) {
+    val none: Boolean get() = files.isEmpty()
+
+    operator fun plus(other: Skipped) = Skipped(files + other.files)
+
+    constructor(name: String?, reason: SkipReason) : this(listOf(SkippedFile(name, reason)))
 }
 
 /** The composer's attachments, what the last pick skipped, and how many picks are still being read. */
@@ -134,20 +152,18 @@ private fun kindOf(file: PickedFile): PickedKind? {
  * cap, as desktop checks type before size. A file only takes a slot once it passes.
  */
 fun admit(held: Int, picked: List<PickedFile>): Admission {
-    var unsupported = 0
-    var tooLarge = 0
-    var overLimit = 0
+    val skipped = mutableListOf<SkippedFile>()
     val accepted = mutableListOf<Pair<PickedFile, PickedKind>>()
     for (file in picked) {
         val kind = kindOf(file)
         when {
-            kind == null -> unsupported++
-            (file.size ?: 0) > MAX_ATTACHMENT_BYTES -> tooLarge++
-            held + accepted.size >= MAX_ATTACHMENTS -> overLimit++
+            kind == null -> skipped += SkippedFile(file.name, SkipReason.Unsupported)
+            (file.size ?: 0) > MAX_ATTACHMENT_BYTES -> skipped += SkippedFile(file.name, SkipReason.TooLarge)
+            held + accepted.size >= MAX_ATTACHMENTS -> skipped += SkippedFile(file.name, SkipReason.OverLimit)
             else -> accepted += file to kind
         }
     }
-    return Admission(accepted, Skipped(unsupported, tooLarge, overLimit))
+    return Admission(accepted, Skipped(skipped))
 }
 
 class EncodedImage(val jpeg: ByteArray, val width: Int, val height: Int, val thumbnail: ByteArray)
@@ -206,10 +222,13 @@ private fun jpeg(bitmap: Bitmap): ByteArray =
 
 /** Desktop's "Skipped: ..." line, with the cap's part in our words. */
 fun skippedText(resources: Resources, skipped: Skipped): String {
+    val unsupported = skipped.files.count { it.reason == SkipReason.Unsupported }
+    val tooLarge = skipped.files.count { it.reason == SkipReason.TooLarge || it.reason == SkipReason.OverBudget }
+    val overLimit = skipped.files.count { it.reason == SkipReason.OverLimit }
     val parts = listOfNotNull(
-        skipped.unsupported.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_unsupported, it, it) },
-        skipped.tooLarge.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_too_large, it, it) },
-        skipped.overLimit.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_over_limit, it, it, MAX_ATTACHMENTS) },
+        unsupported.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_unsupported, it, it) },
+        tooLarge.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_too_large, it, it) },
+        overLimit.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.attach_skipped_over_limit, it, it, MAX_ATTACHMENTS) },
     )
     return resources.getString(R.string.attach_skipped, parts.joinToString(", "))
 }
