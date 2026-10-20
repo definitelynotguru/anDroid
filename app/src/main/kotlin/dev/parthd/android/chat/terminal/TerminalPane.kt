@@ -98,7 +98,8 @@ fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) 
                 client = controller.client,
                 ctrl = { ctrl.also { ctrl = false } },
                 ref = viewRef,
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                // The inset shows the page color, which is also the terminal's background.
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(start = 8.dp, end = 8.dp, top = 6.dp),
             )
             ExtraKeys(
                 ctrl = ctrl,
