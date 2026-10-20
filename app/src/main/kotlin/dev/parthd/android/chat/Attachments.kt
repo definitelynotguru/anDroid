@@ -226,7 +226,7 @@ private const val MIB = 1024 * 1024
 /** The first skipped file with its limit, then how many more, short enough for a phone. */
 fun skippedText(resources: Resources, skipped: Skipped): String {
     val first = skipped.files.first()
-    val name = first.name?.let(::shortName) ?: resources.getString(R.string.attach_skipped_unnamed)
+    val name = first.name?.takeIf { it.isNotBlank() }?.let(::shortName) ?: resources.getString(R.string.attach_skipped_unnamed)
     val reason = when (first.reason) {
         SkipReason.Unsupported -> resources.getString(R.string.attach_skip_unsupported)
         SkipReason.TooLarge -> resources.getString(R.string.attach_skip_too_large, MAX_ATTACHMENT_BYTES / MIB)

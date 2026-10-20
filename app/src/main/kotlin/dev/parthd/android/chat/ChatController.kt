@@ -201,12 +201,17 @@ class ChatController(
 
     private fun take(resolve: () -> List<PickedFile>) {
         val added = mutableListOf<Attachment>()
-        var skipped = Skipped()
+        // Pick positions, so a file the message limits drop at the end still takes its place in the notice.
+        val addedAt = mutableListOf<Int>()
+        val skips = mutableListOf<IndexedValue<SkippedFile>>()
         try {
             // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
-            for (file in resolve()) {
+            for ((index, file) in resolve().withIndex()) {
+                fun skip(reason: SkipReason) {
+                    skips += IndexedValue(index, SkippedFile(file.name, reason))
+                }
                 val admission = admit(_draft.value.items.size + added.size, listOf(file))
-                skipped += admission.skipped
+                admission.skipped.files.forEach { skip(it.reason) }
                 val kind = admission.accepted.singleOrNull()?.second ?: continue
                 val bytes = try {
                     file.read()
@@ -214,11 +219,11 @@ class ChatController(
                     throw e
                 } catch (e: Exception) {
                     debug.record(Category.Sessions, "attachment read failed", error = e)
-                    skipped += Skipped(file.name, SkipReason.Unsupported)
+                    skip(SkipReason.Unsupported)
                     continue
                 }
                 if (bytes.size > MAX_ATTACHMENT_BYTES) {
-                    skipped += Skipped(file.name, SkipReason.TooLarge)
+                    skip(SkipReason.TooLarge)
                     continue
                 }
                 val id = UUID.randomUUID().toString()
@@ -232,12 +237,21 @@ class ChatController(
                     PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
                     PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
                 }
-                if (attachment == null) skipped += Skipped(file.name, SkipReason.Unsupported) else added += attachment
+                if (attachment == null) {
+                    skip(SkipReason.Unsupported)
+                } else {
+                    added += attachment
+                    addedAt += index
+                }
             }
         } finally {
             _draft.update {
-                val (kept, over) = fitted(it.items + added)
-                it.copy(items = kept, skipped = (skipped + over).takeUnless { s -> s.none }, pending = it.pending - 1)
+                val all = it.items + added
+                val (kept, over) = fitted(all)
+                val dropped = all.filterNot { item -> item in kept }
+                val limited = dropped.zip(over.files) { item, file -> IndexedValue(addedAt.getOrElse(added.indexOf(item)) { -1 }, file) }
+                val skipped = Skipped((skips + limited).sortedBy { s -> s.index }.map { s -> s.value })
+                it.copy(items = kept, skipped = skipped.takeUnless { s -> s.none }, pending = it.pending - 1)
             }
         }
     }
