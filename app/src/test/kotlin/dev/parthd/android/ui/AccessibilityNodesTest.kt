@@ -11,7 +11,11 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import dev.parthd.android.chat.Attachment
 import dev.parthd.android.chat.AttachmentDraft
 import dev.parthd.android.chat.AttachmentStrip
@@ -21,6 +25,8 @@ import dev.parthd.android.chat.StatusMode
 import dev.parthd.android.chat.sendBlock
 import dev.parthd.android.missions.MissionSettingsSheet
 import dev.parthd.android.missions.MissionSettingsState
+import dev.parthd.android.missions.MissionsScreen
+import dev.parthd.android.missions.MissionsState
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.ModelInfo
@@ -91,6 +97,14 @@ class AccessibilityNodesTest {
         val low = nodeInfo(compose.onAllNodesWithText("Low")[0].fetchSemanticsNode().id)
         assertEquals(listOf(true, true, false), listOf(high.isCheckable, high.isChecked, high.isClickable))
         assertEquals(listOf(true, false, true), listOf(low.isCheckable, low.isChecked, low.isClickable))
+    }
+
+    @Test
+    fun theMissionFiltersAreOneRadioGroup() {
+        compose.setContent { FactoryTheme { MissionsScreen(MissionsState.Loaded(emptyList()), onBack = {}, onMission = {}, onNewMission = {}, canStart = true) } }
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup), useUnmergedTree = true).assertCountEquals(1)
+        compose.onNodeWithText("All (0)").assertIsSelected()
+        compose.onNodeWithText("Running (0)").assertIsNotSelected()
     }
 
     private fun nodeInfo(id: Int): AccessibilityNodeInfo {

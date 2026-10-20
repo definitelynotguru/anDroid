@@ -1481,6 +1481,18 @@ class ChatControllerTest {
     }
 
     @Test
+    fun removingAnAttachmentThatIsGoneKeepsTheSkipNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }, PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
+        val draft = chat.draft.await { it.pending == 0 && it.items.size == 1 }
+
+        chat.removeAttachment("gone")
+        assertEquals(draft, chat.draft.value)
+        chat.close()
+    }
+
+    @Test
     fun addingAnAttachmentClearsTheSkipNotice() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyChat(daemon)
