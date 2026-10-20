@@ -1,0 +1,164 @@
+package dev.parthd.android.chat
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextInput
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.SkillInfo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** The `/` and `@` popups, the empty session's title, and New session's folder error. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w400dp-h800dp")
+class ComposerPolishTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+    private val cleanups = mutableListOf<() -> Unit>()
+
+    @After
+    fun tearDown() {
+        cleanups.asReversed().forEach { it() }
+        scope.cancel()
+        daemons.close()
+    }
+
+    private val skills = (1..40).map { SkillInfo("skill%02d".format(it), "Skill number $it") }
+
+    @Test
+    fun theSlashMenuScrollsBackToTheTopWhenTheQueryChanges() {
+        val draft = TextFieldState("/")
+        compose.setContent { FactoryTheme { Column { SlashMenu(draft, emptyList(), skills) } } }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(44)
+        assertEquals(0, compose.onAllNodesWithText("/skill01").fetchSemanticsNodes().size)
+        draft.setTextAndPlaceCursorAtEnd("/skill")
+        compose.waitForIdle()
+        compose.onNodeWithText("/skill01").assertIsDisplayed()
+    }
+
+    @Test
+    fun theMentionMenuScrollsBackToTheTopWhenTheQueryChanges() {
+        val files = (1..20).map { "src/file%02d.kt".format(it) }
+        val draft = TextFieldState("@")
+        var matches by mutableStateOf(FileMatches("", files, searching = false))
+        compose.setContent { FactoryTheme { Column { MentionMenu(draft, matches) {} } } }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(19)
+        assertEquals(0, compose.onAllNodesWithText("src/file01.kt").fetchSemanticsNodes().size)
+        draft.setTextAndPlaceCursorAtEnd("@file")
+        matches = FileMatches("file", files, searching = false)
+        compose.waitForIdle()
+        compose.onNodeWithText("src/file01.kt").assertIsDisplayed()
+    }
+
+    @Test
+    fun slashRowsAndMentionRowsShareOneHeight() {
+        compose.setContent {
+            FactoryTheme {
+                Column {
+                    SlashMenu(TextFieldState("/rev"), emptyList(), listOf(SkillInfo("review", "Reviews a diff")))
+                    MentionMenu(TextFieldState("@"), FileMatches("", listOf("src/main.kt"), searching = false)) {}
+                }
+            }
+        }
+        val slash = compose.onNodeWithText("/review").getBoundsInRoot()
+        val mention = compose.onNodeWithText("src/main.kt").getBoundsInRoot()
+        assertEquals(48f, (slash.bottom - slash.top).value, 0.5f)
+        assertEquals(48f, (mention.bottom - mention.top).value, 0.5f)
+    }
+
+    private fun openChat(daemon: ScriptedDaemon, fallbackTitle: String? = "Title"): ChatController {
+        val connection = runBlocking { daemons.connect(daemon) }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        cleanups += { chat.close() }
+        runBlocking { chat.status.await { it == ChatStatus.Ready } }
+        runBlocking { chat.state.await { it.settings != null } }
+        compose.setContent { FactoryTheme { ChatScreen(chat, fallbackTitle, onBack = {}) } }
+        compose.waitForIdle()
+        return chat
+    }
+
+    @Test
+    fun noMessagesYetHidesWhileAPopupIsOpen() {
+        openChat(ScriptedDaemon("[]"))
+        compose.onNodeWithText("No messages yet").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("/")
+        compose.waitForIdle()
+        compose.onNodeWithText("/compress").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("No messages yet").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun anEmptyUntitledSessionShowsItsFolderName() {
+        val load = """{"session":{"messages":[]},"cwd":"/home/me/pocket-ledger","settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}}"""
+        openChat(ScriptedDaemon("[]", answers = mapOf("daemon.load_session" to load)), fallbackTitle = null)
+        compose.onNodeWithText("pocket-ledger").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Generating title...").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aMissingFolderErrorClearsWhenAnotherFolderIsPicked() {
+        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
+        var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+        val started = mutableListOf<String>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = true,
+                    machines = listOf(machine),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    state = state,
+                    onStart = { _, cwd, _ -> started += cwd },
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Start session").performClick()
+        assertEquals(listOf("/gone"), started)
+        state = NewSessionState.Failed("/gone is not on this machine. Choose another folder.")
+        compose.waitForIdle()
+        compose.onNodeWithText("/gone is not on this machine. Choose another folder.", substring = true).assertIsDisplayed()
+        compose.onAllNodesWithText("/repo")[0].performClick()
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("is not on this machine", substring = true).fetchSemanticsNodes().size)
+    }
+}
