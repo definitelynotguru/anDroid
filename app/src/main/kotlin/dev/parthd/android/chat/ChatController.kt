@@ -610,13 +610,14 @@ class ChatController(
         launch(start = CoroutineStart.UNDISPATCHED) {
             missionSettingsTurn(connections, machineId, sessionId).withLock {
                 turnTaken.complete(Unit)
-                val load = outcome.await() ?: return@withLock
-                // Written only here, with the turn held, so a close cannot let a change land between this and the put back.
-                // After a drop the next echo carries the defaults, so values a cut off put back still owes win over it.
-                val values = if (load.dropped) owed ?: load.echoed else null
-                owed = values
-                if (!load.dropped) missionSettingsLost(connection, sessionId).value = null
-                putBackSettings(connection, values ?: return@withLock)
+                val load = try {
+                    outcome.await()
+                } catch (e: CancellationException) {
+                    // A close after the load answered still owes what the daemon dropped, so the next load puts it back.
+                    if (outcome.isCompleted) outcome.getCompleted()?.let { owe(connection, it) }
+                    throw e
+                } ?: return@withLock
+                putBackSettings(connection, owe(connection, load) ?: return@withLock)
             }
         }
         turnTaken.await()
@@ -670,6 +671,18 @@ class ChatController(
         for (event in events) {
             if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
         }
+    }
+
+    /**
+     * Records what [load] leaves owed, and returns it. Called only with the turn held, so a change
+     * cannot land between this and the put back.
+     */
+    private fun owe(connection: DaemonConnection, load: LoadOutcome): MissionSettings? {
+        // After a drop the next echo carries the defaults, so values a cut off put back still owes win over it.
+        val values = if (load.dropped) owed ?: load.echoed else null
+        owed = values
+        if (!load.dropped) missionSettingsLost(connection, sessionId).value = null
+        return values
     }
 
     private var owed: MissionSettings?
