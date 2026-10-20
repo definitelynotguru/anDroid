@@ -1468,14 +1468,40 @@ class ChatControllerTest {
     }
 
     @Test
-    fun removingAnAttachmentKeepsWhatThePickSkipped() = runBlocking {
+    fun removingAnAttachmentClearsTheSkipNotice() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyChat(daemon)
         chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }, PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
         val draft = chat.draft.await { it.pending == 0 && it.items.size == 1 }
+        assertEquals(Skipped("a.zip", SkipReason.Unsupported), draft.skipped)
 
         chat.removeAttachment(draft.items.single().id)
-        assertEquals(AttachmentDraft(skipped = Skipped("a.zip", SkipReason.Unsupported)), chat.draft.value)
+        assertEquals(AttachmentDraft(), chat.draft.value)
+        chat.close()
+    }
+
+    @Test
+    fun addingAnAttachmentClearsTheSkipNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }))
+        chat.draft.await { it.pending == 0 && it.skipped != null }
+
+        chat.addAttachments(listOf(text("t1", "notes.txt", "hello")))
+        assertEquals(null, chat.draft.value.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aSentMessageClearsTheSkipNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }))
+        chat.draft.await { it.pending == 0 && it.skipped != null }
+
+        assertEquals(Submitted.Sent, chat.submit("Hello"))
+        assertEquals(AttachmentDraft(), chat.draft.value)
         chat.close()
     }
 

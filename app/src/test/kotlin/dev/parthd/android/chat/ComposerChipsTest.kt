@@ -35,6 +35,11 @@ import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.background
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
@@ -467,9 +472,54 @@ class ComposerChipsTest {
         val draft = AttachmentDraft(listOf(Attachment.Document("d", "notes.txt", DocumentKind.Text, byteArrayOf())), Skipped("big.pdf", SkipReason.TooLarge))
         compose.setContent { FactoryTheme { AttachmentStrip(draft, noImagesModel = null) { removed = it } } }
         compose.onNodeWithText("notes.txt").assertIsDisplayed()
-        compose.onNodeWithText("Skipped: 1 too large").assertIsDisplayed()
+        compose.onNodeWithText("Skipped big.pdf, over 5 MB").assertIsDisplayed()
         compose.onNodeWithContentDescription("Remove file notes.txt").performClick()
         assertEquals("d", removed)
+    }
+
+    @Test
+    fun thumbnailsAndFileChipsShareOneHeightAndTop() {
+        val draft = AttachmentDraft(listOf(shot("a"), Attachment.Document("d", "notes.txt", DocumentKind.Text, byteArrayOf())))
+        compose.setContent { FactoryTheme { AttachmentStrip(draft, noImagesModel = null) {} } }
+        val image = compose.onNodeWithContentDescription("Attached image 1").getBoundsInRoot()
+        val chip = compose.onNodeWithText("notes.txt").getBoundsInRoot()
+        assertEquals(56.dp, image.bottom - image.top)
+        assertEquals(image.bottom - image.top, chip.bottom - chip.top)
+        assertEquals(image.top, chip.top)
+    }
+
+    @Test
+    fun theStripCountsItsAttachmentsAndFadesAtTheEdgeThatScrolls() {
+        val draft = AttachmentDraft(List(10) { shot("s$it") })
+        var surface = Color.Unspecified
+        var tile = Color.Unspecified
+        compose.setContent {
+            FactoryTheme {
+                surface = FactoryTheme.colors.surface
+                tile = FactoryTheme.colors.borderInner
+                Box(Modifier.width(360.dp).background(FactoryTheme.colors.surface)) { AttachmentStrip(draft, noImagesModel = null) {} }
+            }
+        }
+        compose.onNodeWithText("10 attached").assertIsDisplayed()
+        val strip = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
+        fun edges(): Pair<Color, Color> {
+            val bitmap = strip.captureToImage().asAndroidBitmap()
+            val y = bitmap.height / 2
+            return Color(bitmap.getPixel(1, y)) to Color(bitmap.getPixel(bitmap.width - 2, y))
+        }
+        val (start, end) = edges()
+        assertClose(tile, start)
+        assertClose(surface, end)
+        compose.onNodeWithContentDescription("Attached image 10").performScrollTo()
+        compose.waitForIdle()
+        val (startAfter, endAfter) = edges()
+        assertClose(surface, startAfter)
+        assertClose(tile, endAfter)
+    }
+
+    private fun assertClose(expected: Color, actual: Color) {
+        val close = listOf(expected.red - actual.red, expected.green - actual.green, expected.blue - actual.blue).all { kotlin.math.abs(it) < 0.06f }
+        assertTrue("expected $expected but was $actual", close)
     }
 
     @Test

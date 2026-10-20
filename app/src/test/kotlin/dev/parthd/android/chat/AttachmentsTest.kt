@@ -292,14 +292,31 @@ class AttachmentsTest {
     }
 
     @Test
-    fun theSkippedLineUsesDesktopsWords() {        val resources = ApplicationProvider.getApplicationContext<Context>().resources
-        fun skipped(vararg reasons: SkipReason) = Skipped(reasons.mapIndexed { i, reason -> SkippedFile("f$i", reason) })
-        assertEquals("Skipped: 1 unsupported format", skippedText(resources, skipped(SkipReason.Unsupported)))
-        assertEquals("Skipped: 2 unsupported formats", skippedText(resources, skipped(SkipReason.Unsupported, SkipReason.Unsupported)))
-        assertEquals("Skipped: 1 too large", skippedText(resources, skipped(SkipReason.TooLarge)))
-        assertEquals("Skipped: 2 unsupported formats, 1 too large", skippedText(resources, skipped(SkipReason.Unsupported, SkipReason.Unsupported, SkipReason.TooLarge)))
-        assertEquals("Skipped: 1 over the limit of 10", skippedText(resources, skipped(SkipReason.OverLimit)))
-        assertEquals("Skipped: 1 too large, 3 over the limit of 10", skippedText(resources, skipped(SkipReason.OverBudget, SkipReason.OverLimit, SkipReason.OverLimit, SkipReason.OverLimit)))
+    fun theSkippedLineNamesTheFileAndTheLimit() {
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        assertEquals("Skipped notes.docx, unsupported format", skippedText(resources, Skipped("notes.docx", SkipReason.Unsupported)))
+        assertEquals("Skipped big.pdf, over 5 MB", skippedText(resources, Skipped("big.pdf", SkipReason.TooLarge)))
+        assertEquals("Skipped scan.pdf, over the 12 MB message limit", skippedText(resources, Skipped("scan.pdf", SkipReason.OverBudget)))
+        assertEquals("Skipped p11.jpg, over the limit of 10", skippedText(resources, Skipped("p11.jpg", SkipReason.OverLimit)))
+        assertEquals("Skipped a file, unsupported format", skippedText(resources, Skipped(null, SkipReason.Unsupported)))
+    }
+
+    @Test
+    fun severalSkippedFilesNameTheFirstAndCountTheRest() {
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        val two = Skipped(listOf(SkippedFile("big.pdf", SkipReason.TooLarge), SkippedFile("a.zip", SkipReason.Unsupported)))
+        assertEquals("Skipped big.pdf, over 5 MB, and 1 more", skippedText(resources, two))
+        val three = two + Skipped("p11.jpg", SkipReason.OverLimit)
+        assertEquals("Skipped big.pdf, over 5 MB, and 2 more", skippedText(resources, three))
+    }
+
+    @Test
+    fun aLongSkippedNameIsCutInTheMiddle() {
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        assertEquals(
+            "Skipped Quarterly-fina…al-v3.pdf, over 5 MB",
+            skippedText(resources, Skipped("Quarterly-financial-report-2026-final-v3.pdf", SkipReason.TooLarge)),
+        )
     }
 }
 
