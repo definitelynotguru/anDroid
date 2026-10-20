@@ -36,6 +36,13 @@ class ComposerSuggestionsTest {
     }
 
     @Test
+    fun anAtInsideAWordOrAfterPunctuationIsNotAMention() {
+        assertNull(composerToken("foo@bar", 7))
+        assertNull(composerToken("(@hel", 5))
+        assertEquals(ComposerToken.Mention("hel", 4..7), composerToken("see @hel", 8))
+    }
+
+    @Test
     fun aSlashAndAMentionEachKeepTheirOwnToken() {
         assertEquals(ComposerToken.Slash("greet", 0..5), composerToken("/greet @he", 3))
         assertEquals(ComposerToken.Mention("he", 7..9), composerToken("/greet @he", 10))
@@ -176,6 +183,21 @@ class ComposerSuggestionsTest {
         mentions.query("")
         settle()
         mentions.query(null)
+        settle()
+        assertNull(mentions.matches.value)
+    }
+
+    @Test
+    fun leavingTheMentionDropsTheSearchInFlight() = runTest {
+        val searched = mutableListOf<String>()
+        val answer = CompletableDeferred<List<String>>()
+        val mentions = FileMentions(backgroundScope, list = { emptyList() }, search = { searched += it; answer.await() })
+        mentions.query("hel")
+        advanceTimeBy(200)
+        assertEquals(listOf("hel"), searched)
+        mentions.query(null)
+        runCurrent()
+        answer.complete(listOf("src/hello.kt"))
         settle()
         assertNull(mentions.matches.value)
     }

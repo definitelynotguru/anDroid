@@ -356,6 +356,15 @@ class ComposerChipsTest {
     }
 
     @Test
+    fun aPickFromTheCarriedRowsInsertsThatRow() {
+        val draft = mentionMenu("@hel", FileMatches("he", listOf("docs/ship.md"), searching = false))
+        compose.waitForIdle()
+        compose.onNodeWithText("docs/ship.md").performClick()
+        compose.waitForIdle()
+        assertEquals("@docs/ship.md ", draft.text.toString())
+    }
+
+    @Test
     fun aRangedSelectionInAMentionOpensNoList() {
         val queries = mutableListOf<String?>()
         val draft = mentionMenu("see @hel", FileMatches("hel", listOf("src/hello.kt"), searching = false), queries)
