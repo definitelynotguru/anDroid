@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -82,6 +83,8 @@ class MainActivity : ComponentActivity() {
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
                     var missionsOpen by rememberSaveable { mutableStateOf(false) }
+                    // Bumped on each opening of Mission Control, so it starts at the newest mission.
+                    var missionsEntry by rememberSaveable { mutableIntStateOf(0) }
                     // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
                     var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     var newMission by rememberSaveable { mutableStateOf(false) }
@@ -113,6 +116,7 @@ class MainActivity : ComponentActivity() {
                             }
                             newMission = false
                             missionFrom = null
+                            if (!missionsOpen) missionsEntry++
                             missionsOpen = true
                             openMission = OpenSession(it.machineId, it.sessionId, "")
                         }
@@ -220,6 +224,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 canStart = online.isNotEmpty(),
                                 onRefresh = app.missions::refresh,
+                                entry = missionsEntry,
                             )
                             newMissionSheet(null, null)
                         }
@@ -277,7 +282,10 @@ class MainActivity : ComponentActivity() {
                                     app.machines.refresh()
                                     app.sessions.refresh()
                                 },
-                                onMissions = { missionsOpen = true },
+                                onMissions = {
+                                    missionsEntry++
+                                    missionsOpen = true
+                                },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(

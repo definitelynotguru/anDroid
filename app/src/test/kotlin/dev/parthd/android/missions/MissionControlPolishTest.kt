@@ -2,13 +2,16 @@ package dev.parthd.android.missions
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -37,7 +40,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** Mission Control's scroll on return and a new mission's header. */
+/** Mission Control's scroll on return and a mission's header. */
 @RunWith(RobolectricTestRunner::class)
 class MissionControlPolishTest {
     @get:Rule val compose = createComposeRule()
@@ -45,8 +48,11 @@ class MissionControlPolishTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val daemons = DaemonHarness(ApprovalsBroker())
 
+    private val chats = mutableListOf<ChatController>()
+
     @After
     fun tearDown() {
+        chats.forEach { it.close() }
         scope.cancel()
         daemons.close()
     }
@@ -54,29 +60,59 @@ class MissionControlPolishTest {
     private fun row(n: Int, title: String = "Mission %02d".format(n)) =
         MissionRow("o$n", "box", "Workstation", title, MissionState.Running, "shop", 0, 0, 1_000L - n, 0, null)
 
-    @Test
-    fun comingBackToMissionControlStartsAtTheNewestMission() {
-        val state = MissionsState.Loaded((1..30).map { row(it) })
-        var shown by mutableStateOf(true)
-        compose.setContent {
+    private val missions = MissionsState.Loaded((1..30).map { row(it) })
+    private var shown by mutableStateOf(true)
+    private var entry by mutableIntStateOf(0)
+
+    private fun openMissionControl(restoration: StateRestorationTester? = null) {
+        val content: @Composable () -> Unit = {
             val saved = rememberSaveableStateHolder()
             FactoryTheme {
                 Box(Modifier.size(400.dp, 800.dp)) {
                     if (shown) {
                         saved.SaveableStateProvider("missions") {
-                            MissionsScreen(state, onBack = {}, onMission = {}, onNewMission = {}, canStart = true)
+                            MissionsScreen(missions, onBack = {}, onMission = {}, onNewMission = {}, canStart = true, entry = entry)
                         }
                     }
                 }
             }
         }
+        if (restoration != null) restoration.setContent(content) else compose.setContent(content)
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(29)
-        assertEquals(0, compose.onAllNodesWithText("Mission 01").fetchSemanticsNodes().size)
+        assertEquals(false, newestShown())
+    }
+
+    private fun newestShown() = compose.onAllNodesWithText("Mission 01").fetchSemanticsNodes().isNotEmpty()
+
+    private fun leaveAndReturn(reopened: Boolean) {
         shown = false
         compose.waitForIdle()
+        if (reopened) entry++
         shown = true
         compose.waitForIdle()
+    }
+
+    @Test
+    fun comingBackToMissionControlStartsAtTheNewestMission() {
+        openMissionControl()
+        leaveAndReturn(reopened = true)
         compose.onNodeWithText("Mission 01").assertIsDisplayed()
+    }
+
+    @Test
+    fun backFromAMissionKeepsTheListsPlace() {
+        openMissionControl()
+        leaveAndReturn(reopened = false)
+        assertEquals(false, newestShown())
+    }
+
+    @Test
+    fun rotationKeepsTheListsPlace() {
+        val restoration = StateRestorationTester(compose)
+        openMissionControl(restoration)
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        assertEquals(false, newestShown())
     }
 
     @Test
@@ -85,7 +121,7 @@ class MissionControlPolishTest {
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         val controls = MissionControls("box", SESSION, connections, scope)
         runBlocking { chat.state.await { it.title != null } }
-        val listed = row(1, title = "Mission").copy(sessionId = SESSION)
+        val listed = row(1, title = "Mission").copy(sessionId = SESSION, untitled = true)
         compose.setContent {
             FactoryTheme {
                 Box(Modifier.size(400.dp, 800.dp)) { MissionScreen(chat, listed, null, { null }, {}, {}, controls) }
@@ -93,5 +129,34 @@ class MissionControlPolishTest {
         }
         compose.onNodeWithText("Fix the build").assertIsDisplayed()
         chat.close()
+    }
+
+    private fun showMission(listed: MissionRow, load: String? = null) {
+        val daemon = if (load == null) ScriptedDaemon("[]") else ScriptedDaemon("[]", answers = mapOf("daemon.load_session" to load))
+        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        chats += chat
+        val controls = MissionControls("box", SESSION, connections, scope)
+        runBlocking { chat.state.await { it.settings != null } }
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) { MissionScreen(chat, listed.copy(sessionId = SESSION), null, { null }, {}, {}, controls) }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun aMissionNamedMissionKeepsItsName() {
+        showMission(row(1, title = "Mission"))
+        compose.onNodeWithText("Mission").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Fix the build").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun anUntitledMissionWithNoOtherTitleReadsMission() {
+        val load = """{"session":{"messages":[]},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}}"""
+        showMission(row(1, title = "Mission").copy(untitled = true), load)
+        compose.onNodeWithText("Mission").assertIsDisplayed()
     }
 }

@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -34,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -88,6 +91,30 @@ class ComposerPolishTest {
     }
 
     @Test
+    fun theMentionMenuScrollsBackToTheTopWhenFilesArriveForTheSameQuery() {
+        val draft = TextFieldState("@file")
+        var matches by mutableStateOf(FileMatches("file", (1..20).map { "old/file%02d.kt".format(it) }, searching = false))
+        compose.setContent { FactoryTheme { Column { MentionMenu(draft, matches) {} } } }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(19)
+        matches = FileMatches("file", (1..20).map { "src/file%02d.kt".format(it) }, searching = false)
+        compose.waitForIdle()
+        compose.onNodeWithText("src/file01.kt").assertIsDisplayed()
+    }
+
+    @Test
+    fun theFirstMessageWinsOverTheFolderName() {
+        val folder = "/home/me/pocket-ledger"
+        assertEquals("hello", headerTitle(null, null, listOf(TranscriptItem.UserMessage("u1", "hello")), folder))
+        assertEquals("pocket-ledger", headerTitle("New Session", null, emptyList(), folder))
+    }
+
+    @Test
+    fun onlyTheModelPickerStopsTheSheetScrolling() {
+        assertEquals(listOf(ComposerPicker.Model), ComposerPicker.entries.filterNot(::pickerScrolls))
+        assertTrue(pickerScrolls(null))
+    }
+
+    @Test
     fun slashRowsAndMentionRowsShareOneHeight() {
         compose.setContent {
             FactoryTheme {
@@ -132,17 +159,21 @@ class ComposerPolishTest {
         assertEquals(0, compose.onAllNodesWithText("Generating title...").fetchSemanticsNodes().size)
     }
 
-    @Test
-    fun aMissingFolderErrorClearsWhenAnotherFolderIsPicked() {
-        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val failure = "/gone is not on this machine. Choose another folder."
+
+    private fun machine(id: String, name: String) =
+        MachineUi(Machine(id, name, Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+
+    /** Opens New session on [machines], starts it in the first one's first folder, and fails that start. */
+    private fun failFirstStart(machines: List<MachineUi>, restoration: StateRestorationTester? = null) {
         val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
         var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
         val started = mutableListOf<String>()
-        compose.setContent {
+        val content: @Composable () -> Unit = {
             FactoryTheme {
                 NewSessionSheet(
                     visible = true,
-                    machines = listOf(machine),
+                    machines = machines,
                     folders = { it.machine.repoDirs },
                     defaults = { defaults },
                     onLoadDefaults = {},
@@ -152,13 +183,39 @@ class ComposerPolishTest {
                 )
             }
         }
+        if (restoration != null) restoration.setContent(content) else compose.setContent(content)
         compose.onNodeWithText("Start session").performClick()
         assertEquals(listOf("/gone"), started)
-        state = NewSessionState.Failed("/gone is not on this machine. Choose another folder.")
+        state = NewSessionState.Failed(failure)
         compose.waitForIdle()
-        compose.onNodeWithText("/gone is not on this machine. Choose another folder.", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(failure, substring = true).assertIsDisplayed()
+    }
+
+    private fun failureShown() = compose.onAllNodesWithText(failure, substring = true).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun aMissingFolderErrorClearsWhenAnotherFolderIsPicked() {
+        failFirstStart(listOf(machine("box", "Box")))
         compose.onAllNodesWithText("/repo")[0].performClick()
         compose.waitForIdle()
-        assertEquals(0, compose.onAllNodesWithText("is not on this machine", substring = true).fetchSemanticsNodes().size)
+        assertEquals(false, failureShown())
+    }
+
+    @Test
+    fun aMissingFolderErrorClearsWhenAnotherMachineIsPicked() {
+        failFirstStart(listOf(machine("box", "Box"), machine("box2", "Second box")))
+        compose.onNodeWithText("Second box").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("/gone")[0].assertIsDisplayed()
+        assertEquals(false, failureShown())
+    }
+
+    @Test
+    fun aMissingFolderErrorSurvivesRotation() {
+        val restoration = StateRestorationTester(compose)
+        failFirstStart(listOf(machine("box", "Box")), restoration)
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        assertEquals(true, failureShown())
     }
 }

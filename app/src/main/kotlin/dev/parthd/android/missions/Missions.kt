@@ -53,7 +53,7 @@ data class MissionRow(
     val sessionId: String,
     val machineId: String,
     val machineName: String,
-    /** [UNTITLED_MISSION] when neither the mission nor the session has a title, as desktop shows it. */
+    /** "Mission" when neither the mission nor the session has a title, as desktop shows it. */
     val title: String,
     val state: MissionState,
     /** The last segment of the working directory. */
@@ -68,6 +68,8 @@ data class MissionRow(
     val elapsedMs: Long?,
     /** When the list was fetched, so a running mission's listed time can keep counting. */
     val fetchedAtMs: Long? = null,
+    /** Neither the mission nor the session has a title, so [title] is the placeholder. */
+    val untitled: Boolean = false,
 )
 
 /** Desktop's Mission Control filters. Running is every state but Paused and Completed. */
@@ -112,11 +114,12 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
     .map { session ->
         val mission = session.mission
         val cwd = mission?.workingDirectory ?: session.cwd
+        val title = (mission?.title ?: session.title)?.let(::decodeEntities)?.takeIf { it.isNotBlank() }
         MissionRow(
             sessionId = session.sessionId,
             machineId = machineId,
             machineName = machineName,
-            title = (mission?.title ?: session.title)?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: UNTITLED_MISSION,
+            title = title ?: "Mission",
             state = mission?.state ?: MissionState.Unknown,
             repository = cwd?.let(::lastSegment),
             completedFeatures = mission?.completedFeatures ?: 0,
@@ -125,6 +128,7 @@ fun missionRows(machineId: String, machineName: String, sessions: List<Available
             updatedAt = session.updatedAt,
             elapsedMs = mission?.elapsedMs,
             fetchedAtMs = fetchedAtMs,
+            untitled = title == null,
         )
     }
 
@@ -144,8 +148,6 @@ fun decodeEntities(text: String): String = ENTITY.replace(text) { match ->
         }
     }
 }
-
-const val UNTITLED_MISSION = "Mission"
 
 fun lastSegment(path: String): String = path.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\').ifEmpty { path }
 

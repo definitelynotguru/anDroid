@@ -678,7 +678,7 @@ private fun LegacyToggle(open: Boolean, count: Int, onToggle: () -> Unit) = Basi
 @Composable
 private fun LegacyConfirmation(name: String, replacement: String, onKeep: () -> Unit, onSwitch: () -> Unit, onCancel: () -> Unit) {
     val colors = FactoryTheme.colors
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         BasicText(stringResource(R.string.model_legacy_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
         BasicText(stringResource(R.string.model_legacy_body, name), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {

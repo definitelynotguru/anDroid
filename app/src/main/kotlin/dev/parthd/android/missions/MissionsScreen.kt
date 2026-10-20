@@ -20,9 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +52,7 @@ fun MissionsScreen(
     canStart: Boolean,
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
+    entry: Int = 0,
 ) {
     val colors = FactoryTheme.colors
     var filter by rememberSaveable { mutableStateOf(MissionFilter.All) }
@@ -79,8 +80,8 @@ fun MissionsScreen(
                 FilterChip(text, chip == filter) { filter = chip }
             }
         }
-        // Not saved, so coming back to Mission Control starts at the newest mission.
-        val list = remember { LazyListState() }
+        // Kept through rotation and a mission's detail, but a new [entry] starts at the newest mission.
+        val list = key(entry) { rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
                 when (state) {
