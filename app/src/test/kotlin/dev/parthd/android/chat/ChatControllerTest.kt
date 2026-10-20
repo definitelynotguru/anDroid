@@ -1425,6 +1425,19 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aFileTheBudgetDropsKeepsItsPlaceInTheNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val bytes = ByteArray(MAX_ATTACHMENT_BYTES.toInt())
+        val pdfs = List(2) { PickedFile("p$it.pdf", "application/pdf", bytes.size.toLong()) { bytes } }
+        chat.attach(pdfs + PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) })
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(Skipped(listOf(SkippedFile("p1.pdf", SkipReason.OverBudget), SkippedFile("a.zip", SkipReason.Unsupported))), draft.skipped)
+        chat.close()
+    }
+
+    @Test
     fun aLargeFileOfUnknownSizeDoesNotTakeASmallFilesSlot() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyChat(daemon)

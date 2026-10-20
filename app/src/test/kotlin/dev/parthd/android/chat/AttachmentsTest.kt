@@ -89,6 +89,13 @@ class AttachmentsTest {
         assertEquals(Skipped("a.zip", SkipReason.Unsupported), admission.skipped)
     }
 
+    @Test
+    fun aHugeFileOnAFullDraftIsTooLargeNotOverTheLimit() {
+        val admission = admit(MAX_ATTACHMENTS, listOf(picked("big.pdf", "application/pdf", MAX_ATTACHMENT_BYTES + 1)))
+        assertEquals(emptyList<PickedFile>(), admission.accepted.map { it.first })
+        assertEquals(Skipped("big.pdf", SkipReason.TooLarge), admission.skipped)
+    }
+
     private fun photo(width: Int, height: Int): ByteArray {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         Canvas(bitmap).drawRect(0f, 0f, width.toFloat(), height.toFloat(), Paint().apply { shader = LinearGradient(0f, 0f, width.toFloat(), height.toFloat(), Color.RED, Color.BLUE, Shader.TileMode.CLAMP) })
@@ -299,6 +306,7 @@ class AttachmentsTest {
         assertEquals("Skipped scan.pdf, over the 12 MB message limit", skippedText(resources, Skipped("scan.pdf", SkipReason.OverBudget)))
         assertEquals("Skipped p11.jpg, over the limit of 10", skippedText(resources, Skipped("p11.jpg", SkipReason.OverLimit)))
         assertEquals("Skipped a file, unsupported format", skippedText(resources, Skipped(null, SkipReason.Unsupported)))
+        assertEquals("Skipped a file, unsupported format", skippedText(resources, Skipped(" ", SkipReason.Unsupported)))
     }
 
     @Test
