@@ -673,8 +673,10 @@ class ChatController(
     }
 
     private var owed: MissionSettings?
-        get() = owedMissionSettings(machineId, sessionId)
-        set(value) = oweMissionSettings(machineId, sessionId, value)
+        get() = owedMissionSettings(connections, machineId, sessionId)
+        set(value) {
+            oweMissionSettings(connections, machineId, sessionId, value)
+        }
 
     /**
      * Tries [values] [PUT_BACK_TRIES] times. One the connection cut off stays [owed] for the next
