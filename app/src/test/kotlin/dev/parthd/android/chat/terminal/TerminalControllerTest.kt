@@ -1,0 +1,235 @@
+package dev.parthd.android.chat.terminal
+
+import android.os.Looper
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.protocol.DaemonConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+
+/** The Terminal tab's controller against a scripted daemon, with Termux's emulator on the main looper. */
+@RunWith(RobolectricTestRunner::class)
+class TerminalControllerTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val daemons = DaemonHarness(ApprovalsBroker())
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        daemons.close()
+    }
+
+    @Test
+    fun aNewTerminalStartsAtTheViewSizeAndShowsTheDaemonsOutput() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+
+        val create = awaitCall(daemon, CREATE)
+        assertEquals(tab.id, create.string("terminalId"))
+        assertEquals("80", create.string("cols"))
+        assertEquals("24", create.string("rows"))
+
+        // The frames droid 0.235.0 sent for `echo hi` (live-session.jsonl).
+        daemon.notify(data(tab.id, "echo hi\\r\\n"))
+        daemon.notify(data(tab.id, "[parthd@cachyos repo]$ echo hi\\r\\nhi\\r\\n[parthd@cachyos repo]$ "))
+        awaitScreen(tab.session.emulator) { it.startsWith("echo hi\n[parthd@cachyos repo]$ echo hi\nhi\n[parthd@cachyos repo]$") }
+    }
+
+    @Test
+    fun keystrokesGoOutInOrderAndACharacterSplitAcrossWritesArrivesWhole() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val session = terminals.state.value.tabs.single().session
+        session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        val e = "é".toByteArray(Charsets.UTF_8)
+        session.write("ls\r")
+        session.write(e, 0, 1)
+        session.write(e, 1, 1)
+        session.write("\u0003")
+
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(daemon).joinToString("") != "ls\ré\u0003") {
+            check(System.nanoTime() < deadline) { "writes were ${writes(daemon)}" }
+            Thread.sleep(10)
+        }
+        assertFalse(writes(daemon).any { '\uFFFD' in it })
+    }
+
+    @Test
+    fun aTerminalThatExitsShowsAsExited() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        daemon.notify("""{"type":"daemon.terminal_exit","terminalId":"${tab.id}","exitCode":0}""")
+        runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
+        awaitScreen(tab.session.emulator) { "[Process completed]" in it }
+        assertFalse(tab.session.isRunning)
+    }
+
+    @Test
+    fun aRefusedCreateSaysWhyAndEnds() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":false,"error":"No PTY left"}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+
+        runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
+        awaitScreen(tab.session.emulator) { "[No PTY left]" in it }
+    }
+
+    @Test
+    fun terminalsAlreadyRunningOpenAsTabsAndDrawTheDaemonsScreen() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
+        val (terminals, _) = open(daemon)
+        val tab = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }.tabs.single()
+        assertEquals("t-desk", tab.id)
+        assertEquals(1, tab.number)
+
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitScreen(tab.session.emulator) { it == "desktop prompt$" }
+        val resize = awaitCall(daemon, RESIZE)
+        assertEquals("t-desk", resize.string("terminalId"))
+    }
+
+    @Test
+    fun afterAReconnectARunningTerminalIsRedrawnAndAMissingOneEnds() {
+        val first = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, ready) = open(first)
+        terminals.create()
+        terminals.create()
+        val (kept, gone) = terminals.state.value.tabs
+        kept.session.updateSize(80, 24, 10, 20)
+        gone.session.updateSize(80, 24, 10, 20)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (first.calls.count { it.first == CREATE } < 2) {
+            check(System.nanoTime() < deadline) { "both terminals were not created" }
+            Thread.sleep(10)
+        }
+        first.notify(data(kept.id, "output from before the drop"))
+        awaitScreen(kept.session.emulator) { "output from before the drop" in it }
+
+        val second = ScriptedDaemon("[]", answers = mapOf(LIST to listed(kept.id, "the daemon's copy$ ")))
+        ready.value = runBlocking { daemons.connect(second) }
+
+        awaitScreen(kept.session.emulator) { it == "the daemon's copy$" }
+        runBlocking { terminals.state.awaitValue { state -> state.tabs.first { it.id == gone.id }.exited } }
+        assertFalse(terminals.state.value.tabs.first { it.id == kept.id }.exited)
+    }
+
+    @Test
+    fun aClosedTerminalStaysClosedWhenItsOutputTrailsTheClose() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        terminals.close(tab.id)
+        assertEquals(tab.id, awaitCall(daemon, CLOSE).string("terminalId"))
+        daemon.notify(data(tab.id, "exit\\r\\n"))
+        daemon.notify("""{"type":"daemon.terminal_data","terminalId":"another","data":"x"}""")
+        val withNew = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }
+        assertEquals(listOf("another"), withNew.tabs.map { it.id })
+    }
+
+    @Test
+    fun nothingIsAskedOfTheDaemonUntilTheTabOpens() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        Thread.sleep(300)
+        assertTrue(daemon.calls.none { it.first.contains("terminal") })
+
+        terminals.show()
+        awaitCall(daemon, LIST)
+    }
+
+    private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<DaemonConnection?>> {
+        val connection = runBlocking { daemons.connect(daemon) }
+        val current = MutableStateFlow<DaemonConnection?>(connection)
+        val terminals = TerminalController(SESSION, current, current, scope)
+        terminals.show()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        return terminals to current
+    }
+
+    private fun awaitCall(daemon: ScriptedDaemon, method: String): JsonObject {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            daemon.calls.lastOrNull { it.first == method }?.let { return it.second }
+            check(System.nanoTime() < deadline) { "no $method; calls were ${daemon.calls.map { it.first }}" }
+            Thread.sleep(10)
+        }
+    }
+
+    /** Runs the main looper, where the emulator takes output, until the screen's text matches. */
+    private fun awaitScreen(emulator: () -> com.termux.terminal.TerminalEmulator?, matches: (String) -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        var text = ""
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            text = emulator()?.screen?.transcriptText?.trim().orEmpty()
+            if (matches(text)) return
+            check(System.nanoTime() < deadline) { "screen was <$text>" }
+            Thread.sleep(10)
+        }
+    }
+
+    private fun awaitScreen(emulator: com.termux.terminal.TerminalEmulator?, matches: (String) -> Boolean) = awaitScreen({ emulator }, matches)
+
+    private fun writes(daemon: ScriptedDaemon) = daemon.calls.filter { it.first == WRITE }.map { it.second.string("data") }
+
+    private fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
+
+    private suspend fun <T> kotlinx.coroutines.flow.StateFlow<T>.awaitValue(predicate: (T) -> Boolean): T {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            value.takeIf(predicate)?.let { return it }
+            check(System.nanoTime() < deadline) { "state was $value" }
+            Thread.sleep(10)
+        }
+    }
+
+    private companion object {
+        const val LIST = "daemon.list_terminals"
+        const val CREATE = "daemon.create_terminal"
+        const val WRITE = "daemon.write_terminal_data"
+        const val RESIZE = "daemon.resize_terminal"
+        const val CLOSE = "daemon.close_terminal"
+
+        fun data(id: String, text: String) = """{"type":"daemon.terminal_data","terminalId":"$id","data":"$text"}"""
+
+        fun listed(id: String, screen: String) =
+            """{"terminals":[{"id":"$id","cols":80,"rows":24,"state":{"serialized":"$screen","plainText":"$screen","cols":80,"rows":24}}]}"""
+    }
+}

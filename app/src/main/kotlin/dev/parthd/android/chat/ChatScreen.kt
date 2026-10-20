@@ -57,6 +57,7 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.diff.diffStat
+import dev.parthd.android.chat.terminal.TerminalPane
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
@@ -140,6 +141,10 @@ fun ChatScreen(
                     onOpenMenu = { gitMenu = true },
                     modifier = Modifier.weight(1f),
                 )
+                return@Column
+            }
+            if (tab == ChatTab.Terminal) {
+                TerminalPane(controller.terminals, Modifier.fillMaxWidth().weight(1f))
                 return@Column
             }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
@@ -300,9 +305,9 @@ fun ChatScreen(
     }
 }
 
-internal enum class ChatTab { Chat, Changes }
+internal enum class ChatTab { Chat, Changes, Terminal }
 
-/** Chat and Changes, with the uncommitted totals beside Changes once known. */
+/** Chat, Changes, and Terminal, with the uncommitted totals beside Changes once known. */
 @Composable
 internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -> Unit) {
     val colors = FactoryTheme.colors
@@ -325,7 +330,13 @@ internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) 
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BasicText(
-                        stringResource(if (tab == ChatTab.Chat) R.string.chat_tab_chat else R.string.chat_tab_changes),
+                        stringResource(
+                            when (tab) {
+                                ChatTab.Chat -> R.string.chat_tab_chat
+                                ChatTab.Changes -> R.string.chat_tab_changes
+                                ChatTab.Terminal -> R.string.chat_tab_terminal
+                            },
+                        ),
                         style = FactoryTheme.type.ui.copy(color = if (active) colors.textPrimary else colors.textSecondary),
                     )
                     if (tab == ChatTab.Changes && diff != null && diff.unstagedFiles.isNotEmpty()) {

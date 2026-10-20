@@ -262,6 +262,12 @@
 
     <string name="chat_tab_chat">Chat</string>
     <string name="chat_tab_changes">Changes</string>
+    <string name="chat_tab_terminal">Terminal</string>
+    <string name="terminal_tab">Terminal %1$d</string>
+    <string name="terminal_exited">(exited)</string>
+    <string name="terminal_create">Create new terminal</string>
+    <string name="terminal_close">Close Terminal %1$d</string>
+    <string name="terminal_list_failed">Could not list terminals: %1$s</string>
     <string name="git_action_commit">Commit</string>
     <string name="git_action_commit_and_push">Commit and push</string>
     <string name="git_action_push">Push</string>

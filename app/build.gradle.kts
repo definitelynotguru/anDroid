@@ -65,6 +65,7 @@ dependencies {
     implementation(libs.highlights)
     implementation(libs.jlatexmath)
     implementation(project(":protocol"))
+    implementation(project(":terminal"))
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
