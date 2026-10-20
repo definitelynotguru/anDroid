@@ -207,8 +207,21 @@ class AttachmentsTest {
     }
 
     @Test
+    fun aFileNameCountsAgainstTheFrame() {
+        val name = "n".repeat(1_000_000)
+        assertEquals(4L + name.length, wireBytes(Attachment.Document("d", name, DocumentKind.Pdf, ByteArray(3))))
+    }
+
+    @Test
+    fun aTextFileCountsTheReplacementsItsInvalidBytesBecome() {
+        val invalid = ByteArray(4) { 0xFF.toByte() }
+        val sent = fileSources(listOf(Attachment.Document("t", "t", DocumentKind.Text, invalid))).single() as dev.parthd.protocol.FileSource.Text
+        assertEquals(sent.data.toByteArray().size.toLong() + 1, wireBytes(Attachment.Document("t", "t", DocumentKind.Text, invalid)))
+    }
+
+    @Test
     fun aTextFileCountsItsEscapes() {
-        assertEquals(6L, wireBytes(Attachment.Document("t", "t.txt", DocumentKind.Text, "a\n\"b".toByteArray())))
+        assertEquals(6L + "t.txt".length, wireBytes(Attachment.Document("t", "t.txt", DocumentKind.Text, "a\n\"b".toByteArray())))
         assertEquals(8L, wireBytes(Attachment.Image("i", ByteArray(4), 1, 1, ByteArray(0))))
     }
 

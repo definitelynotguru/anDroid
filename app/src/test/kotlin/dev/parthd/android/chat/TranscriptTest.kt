@@ -252,6 +252,18 @@ class TranscriptTest {
     }
 
     @Test
+    fun aDocumentBlockWithANameButNoDataShowsNothing() {
+        val message = FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[{"type":"document","source":{"name":"a.pdf"}}]}""") as JsonObject
+        assertEquals(emptyList<TranscriptItem>(), messageItems(message, "u1"))
+    }
+
+    @Test
+    fun anImageBlockWithEmptyDataShowsNothing() {
+        val message = FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[{"type":"image","source":{"type":"base64","data":"","mediaType":"image/jpeg"}}]}""") as JsonObject
+        assertEquals(emptyList<TranscriptItem>(), messageItems(message, "u1"))
+    }
+
+    @Test
     fun onlyAUserOnlyMarkerBecomesAGitActionRow() {
         val marker = "<factory-git-action>\ncommit\n</factory-git-action>"
         assertEquals(emptyList<TranscriptItem>(), transcriptOf(listOf(user(marker, "llm_only"))))
