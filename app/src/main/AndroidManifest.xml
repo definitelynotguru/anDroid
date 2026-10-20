@@ -8,6 +8,10 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
+    <!-- SessionsService holds the daemon connections open in the background while a session works or waits. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- The composer's mic hands dictation to the system recognizer, which API 30+ hides without this. -->
     <queries>
@@ -36,6 +40,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".notify.SessionsService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the connections to the user's coding agents open so it can show their approval requests and finished turns." />
+        </service>
+        <receiver
+            android:name=".notify.AlertActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

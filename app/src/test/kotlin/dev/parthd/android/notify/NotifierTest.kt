@@ -1,0 +1,220 @@
+package dev.parthd.android.notify
+
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.sessions.ProjectGroup
+import dev.parthd.android.sessions.SessionStatus
+import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.SessionsState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+class NotifierTest {
+    private val context = ApplicationProvider.getApplicationContext<Application>()
+    private val manager = context.getSystemService(NotificationManager::class.java)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+    private val sessions = MutableStateFlow<SessionsState>(SessionsState.Loaded(emptyList()))
+    private val foreground = MutableStateFlow(false)
+    private val loads = mutableListOf<Pair<String, String>>()
+    private val service = RecordingService()
+    private var now = 0L
+
+    private val notifier = Notifier(
+        context = context,
+        scope = scope,
+        sessions = sessions,
+        broker = broker,
+        foreground = foreground,
+        signedIn = MutableStateFlow(true),
+        loadSession = { machineId, sessionId -> loads += machineId to sessionId },
+        clock = { now },
+        service = service,
+        stopGraceMillis = 200,
+    )
+
+    @Before
+    fun grant() {
+        shadowOf(context).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        daemons.close()
+    }
+
+    @Test
+    fun aPermissionInTheBackgroundPostsApproveAndDenyAndApproveAnswersThatRequest() {
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+
+        val posted = awaitNotification(Notifier.INPUT_ID)
+        assertEquals("Droid needs input", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals(listOf("Deny", "Approve"), posted.actions.map { it.title.toString() })
+
+        val approve = shadowOf(posted.actions[1].actionIntent).savedIntent
+        notifier.handle(approve)
+        val response = daemon.responses.poll(5, TimeUnit.SECONDS)!!
+        assertEquals("req-1", response.getValue("id").jsonPrimitive.content)
+        assertEquals("proceed_once", response.getValue("result").jsonObject.getValue("selectedOption").jsonPrimitive.content)
+        idle()
+        assertTrue(active(Notifier.INPUT_ID).isEmpty())
+    }
+
+    @Test
+    fun eachRequestGetsItsOwnButtonsSoAnOldButtonCannotAnswerANewRequest() {
+        val daemon = ScriptedDaemon("[]")
+        val connection = runBlocking { daemons.connect(daemon) }
+        // MachinesRepository does this for every connection it opens.
+        broker.follow(scope, "box", connection)
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+        val first = awaitNotification(Notifier.INPUT_ID)
+        val oldDeny = shadowOf(first.actions[0].actionIntent).savedIntent
+
+        // Answered on desktop: the daemon says so, and the next request comes in.
+        daemon.notify("""{"type":"permission_resolved","requestId":"req-1","selectedOption":"proceed_once"}""")
+        daemon.request("req-2", "daemon.request_permission", EXEC)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.tag } != listOf("box/req-2")) {
+            check(System.nanoTime() < deadline) { "notifications were ${active(Notifier.INPUT_ID).map { it.tag }}" }
+            idle()
+            Thread.sleep(10)
+        }
+
+        notifier.handle(oldDeny)
+        assertNull(daemon.responses.poll(300, TimeUnit.MILLISECONDS))
+        assertEquals(listOf("box/req-2"), active(Notifier.INPUT_ID).map { it.tag })
+    }
+
+    @Test
+    fun nothingIsPostedWhileTheAppIsInFrontAndGoingBackPostsIt() {
+        foreground.value = true
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+        runBlocking { broker.pending.awaitNonEmpty() }
+        idle()
+        assertTrue(active(Notifier.INPUT_ID).isEmpty())
+
+        foreground.value = false
+        awaitNotification(Notifier.INPUT_ID)
+    }
+
+    @Test
+    fun aSessionWaitingInTheBackgroundWithoutItsRequestIsLoadedOnce() {
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        idle()
+        assertEquals(listOf("box" to SESSION), loads)
+        sessions.value = loaded(SessionStatus.WaitingForYou, title = "Renamed")
+        idle()
+        assertEquals(1, loads.size)
+    }
+
+    @Test
+    fun aLongTurnThatEndsInTheBackgroundIsReported() {
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        now = 61_000
+        sessions.value = loaded(SessionStatus.Idle)
+        val finished = awaitNotification(Notifier.FINISHED_ID)
+        assertEquals("Droid finished", finished.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Fix the build", finished.extras.getString(Notification.EXTRA_TEXT))
+    }
+
+    @Test
+    fun theServiceStartsInFrontWhileWorkRunsAndStopsAfterTheGracePeriod() {
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        assertEquals(emptyList<String>(), service.calls)
+
+        foreground.value = true
+        idle()
+        assertEquals(listOf("start"), service.calls)
+
+        // Idle and back to work inside the grace period keeps one service.
+        sessions.value = loaded(SessionStatus.Idle)
+        idle()
+        sessions.value = loaded(SessionStatus.Working)
+        idleFor(300)
+        assertEquals(listOf("start"), service.calls)
+
+        sessions.value = loaded(SessionStatus.Idle)
+        idleFor(100)
+        assertEquals(listOf("start"), service.calls)
+        idleFor(150)
+        assertEquals(listOf("start", "stop"), service.calls)
+    }
+
+    private class RecordingService : Notifier.ServiceControl {
+        val calls = mutableListOf<String>()
+
+        override fun start() {
+            calls += "start"
+        }
+
+        override fun stop() {
+            calls += "stop"
+        }
+    }
+
+    private fun loaded(status: SessionStatus, title: String = "Fix the build") = SessionsState.Loaded(
+        listOf(ProjectGroup("box", null, "/repo", "repo", listOf(SessionSummary(SESSION, "box", title, status, "/repo", 0)))),
+    )
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    /** Main-thread delays run on Robolectric's clock, which only moves when told. */
+    private fun idleFor(millis: Long) = shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(millis))
+
+    private fun active(id: Int) = shadowOf(manager).activeNotifications.filter { it.id == id }
+
+    private fun awaitNotification(id: Int): Notification {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            idle()
+            active(id).firstOrNull()?.let { return it.notification }
+            check(System.nanoTime() < deadline) { "no notification $id" }
+            Thread.sleep(10)
+        }
+    }
+
+    private suspend fun <T> kotlinx.coroutines.flow.StateFlow<List<T>>.awaitNonEmpty() =
+        kotlinx.coroutines.withTimeout(5_000) { first { it.isNotEmpty() } }
+
+    private companion object {
+        const val EXEC = """{"sessionId":"$SESSION","toolUses":[{"toolUse":{"id":"t1","name":"Execute","input":{"command":"ls"}},"confirmationType":"exec"}],
+            "options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}"""
+    }
+}

@@ -64,9 +64,9 @@ interface ServerRequestBroker {
 }
 
 /**
- * The machine list and one [DaemonConnection] per machine, open while the app is in the
- * foreground and signed in. [scope] must run on a single thread: the plain mutable fields
- * ([jobs], [foreground], [signedIn], [session]) are confined to it. The StateFlows are
+ * The machine list and one [DaemonConnection] per machine, open while signed in and either in the
+ * foreground or held by the background service. [scope] must run on a single thread: the plain
+ * mutable fields ([jobs], [foreground], [held], [signedIn], [session]) are confined to it. The StateFlows are
  * thread-safe, so any thread may read them, and [dismissNotice] may clear the notice from any
  * thread.
  */
@@ -91,6 +91,7 @@ class MachinesRepository(
     private val waking = MutableStateFlow<Set<String>>(emptySet())
     private val jobs = mutableMapOf<String, Job>()
     private var foreground = false
+    private var held = false
     private var signedIn = false
 
     /**
@@ -135,7 +136,8 @@ class MachinesRepository(
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    private val live get() = foreground && signedIn
+    /** Open while the app is in front, or while [setHeld] keeps them open in the background. */
+    private val live get() = (foreground || held) && signedIn
 
     fun prefsFor(machineId: String): MachinePrefs = prefs.value[machineId] ?: MachinePrefs()
 
@@ -157,6 +159,14 @@ class MachinesRepository(
     fun setForeground(value: Boolean) {
         scope.launch {
             foreground = value
+            sync()
+        }
+    }
+
+    /** The background service holds the connections open so approvals and finished turns still arrive. */
+    fun setHeld(value: Boolean) {
+        scope.launch {
+            held = value
             sync()
         }
     }

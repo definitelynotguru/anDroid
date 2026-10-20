@@ -1,0 +1,91 @@
+package dev.parthd.android.notify
+
+import dev.parthd.android.chat.PendingRequest
+import dev.parthd.android.sessions.SessionStatus
+import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.PermissionRequest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class AlertsTest {
+    @Test
+    fun approveIsProceedOnceEvenWhenBroaderOptionsAreOffered() {
+        val request = permission("exec", options = """[{"label":"Yes, allow","value":"proceed_once"},{"label":"Always","value":"proceed_always"},{"label":"No","value":"cancel"}]""")
+        assertEquals("proceed_once", approveOption(request))
+        assertEquals("cancel", denyOption(request))
+    }
+
+    @Test
+    fun noApproveWithoutProceedOnce() {
+        assertNull(approveOption(permission("exec", options = """[{"label":"Always","value":"proceed_always"},{"label":"No","value":"cancel"}]""")))
+    }
+
+    @Test
+    fun requestsThatMustBeReadFirstOnlyOfferDeny() {
+        for (type in listOf("exit_spec_mode", "propose_mission", "start_mission_run", "droid_shield_violation")) {
+            val request = permission(type)
+            assertNull(type, approveOption(request))
+            assertEquals(type, "cancel", denyOption(request))
+        }
+    }
+
+    @Test
+    fun aScriptThatBundlesASpecApprovalOnlyOffersDeny() {
+        val request = decode(
+            """{"sessionId":"s1","requestId":"r1","toolUses":[{"toolUse":{"id":"t1","name":"Script","input":{}},"confirmationType":"script",
+                "details":{"type":"script","calls":[
+                    {"toolName":"Execute","toolInput":{"command":"ls"},"confirmation":{"type":"exec","command":"ls"}},
+                    {"toolName":"ExitSpecMode","toolInput":{},"confirmation":{"type":"exit_spec_mode","plan":"Do it"}}]}}],
+                "options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}""",
+        )
+        assertNull(approveOption(request))
+    }
+
+    @Test
+    fun theAlertNamesTheFirstToolAndCountsTheRest() {
+        val request = decode(
+            """{"sessionId":"s1","requestId":"r1","toolUses":[
+                {"toolUse":{"id":"t1","name":"Execute","input":{"command":"rm -rf build","summary":"Clean the build"}},"confirmationType":"exec"},
+                {"toolUse":{"id":"t2","name":"Edit","input":{"file_path":"a.kt"}},"confirmationType":"edit"}],
+                "options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}""",
+        )
+        val alert = inputAlert(PendingRequest.Permission("box", request), "Fix the build")
+        assertEquals("Clean the build: rm -rf build (+1 more)", alert.text)
+        assertEquals("Fix the build", alert.sessionTitle)
+        assertEquals("box/r1", alert.tag)
+    }
+
+    @Test
+    fun aTurnShorterThanAMinuteIsNotReported() {
+        val watch = TurnWatch()
+        assertEquals(emptyList<SessionSummary>(), watch.update(listOf(session(SessionStatus.Working)), 0))
+        assertEquals(emptyList<SessionSummary>(), watch.update(listOf(session(SessionStatus.Idle)), 59_999))
+    }
+
+    @Test
+    fun aTurnOfAMinuteOrMoreIsReportedOnce() {
+        val watch = TurnWatch()
+        watch.update(listOf(session(SessionStatus.Working)), 0)
+        watch.update(listOf(session(SessionStatus.WaitingForYou)), 30_000)
+        assertEquals(listOf("s1"), watch.update(listOf(session(SessionStatus.Idle)), 60_000).map { it.id })
+        assertEquals(emptyList<SessionSummary>(), watch.update(listOf(session(SessionStatus.Idle)), 120_000))
+    }
+
+    @Test
+    fun aSessionThatLeavesTheListDoesNotFinishWhenItComesBack() {
+        val watch = TurnWatch()
+        watch.update(listOf(session(SessionStatus.Working)), 0)
+        watch.update(emptyList(), 30_000)
+        assertEquals(emptyList<SessionSummary>(), watch.update(listOf(session(SessionStatus.Idle)), 90_000))
+    }
+
+    private fun session(status: SessionStatus) = SessionSummary("s1", "box", "Fix the build", status, "/repo", 0)
+
+    private fun permission(type: String, options: String = """[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]""") = decode(
+        """{"sessionId":"s1","requestId":"r1","toolUses":[{"toolUse":{"id":"t1","name":"Execute","input":{"command":"ls"}},"confirmationType":"$type"}],"options":$options}""",
+    )
+
+    private fun decode(json: String): PermissionRequest = FrameCodec.json.decodeFromString(PermissionRequest.serializer(), json)
+}

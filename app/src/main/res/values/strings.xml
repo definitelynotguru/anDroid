@@ -27,6 +27,22 @@
         <item quantity="one">%1$d message queued</item>
         <item quantity="other">%1$d messages queued</item>
     </plurals>
+    <string name="notify_needs_input">Droid needs input</string>
+    <string name="notify_finished">Droid finished</string>
+    <string name="notify_approve">Approve</string>
+    <string name="notify_deny">Deny</string>
+    <string name="notify_channel_input">Droid needs input</string>
+    <string name="notify_channel_finished">Droid finished</string>
+    <string name="notify_channel_sessions">Running sessions</string>
+    <string name="notify_ongoing_connected">Connected to your machines</string>
+    <plurals name="notify_ongoing_working">
+        <item quantity="one">%1$d session working</item>
+        <item quantity="other">%1$d sessions working</item>
+    </plurals>
+    <plurals name="notify_ongoing_waiting">
+        <item quantity="one">%1$d waiting for you</item>
+        <item quantity="other">%1$d waiting for you</item>
+    </plurals>
     <string name="chat_status_thinking">Droid is thinking…</string>
     <string name="chat_status_streaming">Droid is streaming…</string>
     <string name="chat_status_waiting">Waiting for your input…</string>
