@@ -208,8 +208,26 @@ class ChatTranscriptTest {
         }
     }
 
-    /** A chat on m1, listed with [pdfField], with report.pdf attached and a question typed. */
-    private fun withPdfAttached(pdfField: String, check: (ScriptedDaemon) -> Unit) {
+    @Test
+    fun aTextFileOnAModelThatCannotReadPdfsSends() {
+        withPdfAttached(""","supportsPDFs":false""", PickedFile("notes.txt", "text/plain", 5) { "notes".toByteArray() }) { daemon ->
+            compose.onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            compose.waitUntil(5_000) { daemon.calls.any { it.first == "daemon.add_user_message" } }
+        }
+    }
+
+    @Test
+    fun aLongDraftAndNoImagesOutrankNoPdfs() {
+        assertEquals(SendBlock.TooLong, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, tooLong = true, noPdfs = true))
+        assertEquals(SendBlock.NoImageSupport, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, noImages = true, noPdfs = true))
+    }
+
+    /** A chat on m1, listed with [pdfField], with [file] attached and a question typed. */
+    private fun withPdfAttached(
+        pdfField: String,
+        file: PickedFile = PickedFile("report.pdf", "application/pdf", 8) { "%PDF-1.1".toByteArray() },
+        check: (ScriptedDaemon) -> Unit,
+    ) {
         val broker = ApprovalsBroker()
         DaemonHarness(broker).use { daemons ->
             val models = """{"models":[{"id":"m1","displayName":"GLM-5.3-Flash","supportedReasoningEfforts":["low","high"]$pdfField}]}"""
@@ -218,7 +236,7 @@ class ChatTranscriptTest {
             runBlocking { controller.status.await { it == ChatStatus.Ready } }
             runBlocking { controller.models.await { it.isNotEmpty() } }
             compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
-            controller.attach(listOf(PickedFile("report.pdf", "application/pdf", 8) { "%PDF-1.1".toByteArray() }))
+            controller.attach(listOf(file))
             compose.waitUntil(5_000) { controller.draft.value.items.size == 1 && controller.draft.value.pending == 0 }
             compose.onNode(hasSetTextAction()).performTextReplacement("What is the title of the attached PDF?")
             compose.waitForIdle()
