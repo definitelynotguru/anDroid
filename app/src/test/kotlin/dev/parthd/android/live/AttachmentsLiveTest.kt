@@ -190,9 +190,10 @@ class AttachmentsLiveTest {
 
     /**
      * droid 0.244 still accepts a message after `close_session` or `archive_session` (measured), and
-     * drops a frame of 16 MiB or more with the connection. Picks stay under that budget, so the lane
-     * adds an oversized file past it to get the one refusal the daemon gives a ready session. The
- * restored draft drops that file as too large and keeps the picks.
+     * drops a frame of 16 MiB or more with the connection. The composer holds a draft that would not
+     * fit, so the lane takes the draft itself and sends it through the controller with an oversized
+     * file, the one refusal the daemon gives a ready session. The restored draft drops that file as
+     * too large and keeps the picks, and the composer gets the text back.
      */
     @Test
     fun lane07ARefusedSendPutsTheTextAndTheAttachmentsBack() {
@@ -204,9 +205,9 @@ class AttachmentsLiveTest {
         live.screenshot(compose, "attach-refused", prepare = {
             ready(chat)
             attach(chat, picked("halves.jpg", "image/jpeg", photo(Color.RED, Color.BLUE)), picked(TEXT_NAME, "text/plain", "kept".toByteArray()))
-            chat.addAttachments(listOf(oversized))
-            type(text)
-            send()
+            val taken = chat.draft.value.items
+            taken.forEach { chat.removeAttachment(it.id) }
+            check(chat.send(text, taken + oversized)) { "the send did not go out" }
             waitUntil(TURN_MS) { chat.draft.value.items.size == 2 && composerText() == text }
             waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         }) { ChatScreen(chat, "Live attach", onBack = {}) }

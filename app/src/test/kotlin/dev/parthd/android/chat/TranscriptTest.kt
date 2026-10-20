@@ -258,6 +258,14 @@ class TranscriptTest {
     }
 
     @Test
+    fun anEmptyTextFileStaysAfterItsEcho() {
+        val message = FrameCodec.json.parseToJsonElement(
+            """{"id":"u1","role":"user","content":[{"type":"document","source":{"type":"text","mediaType":"text/plain","data":"","name":"notes.txt"}}]}""",
+        ) as JsonObject
+        assertEquals(listOf(UserMessage("u1", "", files = listOf(MessageFile("notes.txt", "text/plain")))), messageItems(message, "u1"))
+    }
+
+    @Test
     fun anImageBlockWithEmptyDataShowsNothing() {
         val message = FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[{"type":"image","source":{"type":"base64","data":"","mediaType":"image/jpeg"}}]}""") as JsonObject
         assertEquals(emptyList<TranscriptItem>(), messageItems(message, "u1"))
