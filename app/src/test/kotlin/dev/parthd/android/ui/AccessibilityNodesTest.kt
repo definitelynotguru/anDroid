@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import dev.parthd.android.chat.Attachment
 import dev.parthd.android.chat.AttachmentDraft
 import dev.parthd.android.chat.AttachmentStrip
@@ -105,6 +106,9 @@ class AccessibilityNodesTest {
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup), useUnmergedTree = true).assertCountEquals(1)
         compose.onNodeWithText("All (0)").assertIsSelected()
         compose.onNodeWithText("Running (0)").assertIsNotSelected()
+        compose.onNodeWithText("Running (0)").performClick()
+        compose.onNodeWithText("Running (0)").assertIsSelected()
+        compose.onNodeWithText("All (0)").assertIsNotSelected()
     }
 
     private fun nodeInfo(id: Int): AccessibilityNodeInfo {

@@ -471,10 +471,18 @@ class ComposerChipsTest {
         var removed: String? = null
         val draft = AttachmentDraft(listOf(Attachment.Document("d", "notes.txt", DocumentKind.Text, byteArrayOf())), Skipped("big.pdf", SkipReason.TooLarge))
         compose.setContent { FactoryTheme { AttachmentStrip(draft, noImagesModel = null) { removed = it } } }
+        compose.onNodeWithText("1 attached").assertIsDisplayed()
         compose.onNodeWithText("notes.txt").assertIsDisplayed()
         compose.onNodeWithText("Skipped big.pdf, over 5 MB").assertIsDisplayed()
         compose.onNodeWithContentDescription("Remove file notes.txt").performClick()
         assertEquals("d", removed)
+    }
+
+    @Test
+    fun aStripWithOnlyASkipNoticeHasNoCount() {
+        compose.setContent { FactoryTheme { AttachmentStrip(AttachmentDraft(skipped = Skipped("a.zip", SkipReason.Unsupported)), noImagesModel = null) {} } }
+        compose.onNodeWithText("Skipped a.zip, unsupported format").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("attached", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test

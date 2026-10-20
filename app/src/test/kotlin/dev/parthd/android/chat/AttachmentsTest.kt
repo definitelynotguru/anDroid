@@ -319,6 +319,22 @@ class AttachmentsTest {
     }
 
     @Test
+    fun aNameIsCutOnlyPastTwentyFourCharacters() {
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        assertEquals("Skipped abcdefghijklmnopqrst.pdf, over 5 MB", skippedText(resources, Skipped("abcdefghijklmnopqrst.pdf", SkipReason.TooLarge)))
+        assertEquals("Skipped abcdefghijklmn…qrstu.pdf, over 5 MB", skippedText(resources, Skipped("abcdefghijklmnopqrstu.pdf", SkipReason.TooLarge)))
+    }
+
+    @Test
+    fun anEleventhFileOverTheBudgetTooIsOverTheLimit() {
+        val small = List(MAX_ATTACHMENTS) { Attachment.Document("d$it", "d$it.txt", DocumentKind.Text, byteArrayOf(1)) }
+        val huge = Attachment.Document("h", "huge.pdf", DocumentKind.Pdf, ByteArray(MAX_MESSAGE_ATTACHMENT_BYTES.toInt()))
+        val (kept, skipped) = fitted(small + huge)
+        assertEquals(small, kept)
+        assertEquals(Skipped("huge.pdf", SkipReason.OverLimit), skipped)
+    }
+
+    @Test
     fun aLongSkippedNameIsCutInTheMiddle() {
         val resources = ApplicationProvider.getApplicationContext<Context>().resources
         assertEquals(
