@@ -41,6 +41,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -111,6 +112,7 @@ fun ChatScreen(
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     var gitMenu by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
     val activity = LocalActivity.current
     // A rotation stops and disposes the screen and then restores the same tab, so it keeps Changes shown.
     LifecycleStartEffect(tab) {
@@ -241,6 +243,8 @@ fun ChatScreen(
                     },
                     noImagesModel = noImagesModel,
                     hasAttachments = attached.items.isNotEmpty(),
+                    // Read later off the main thread, as the attach button's picks are.
+                    onPasteImages = { uris -> controller.attachLater { uris.map { context.picked(it) } } },
                 )
                 Spacer(Modifier.height(4.dp))
             }

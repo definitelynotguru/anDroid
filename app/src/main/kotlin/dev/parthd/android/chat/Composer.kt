@@ -2,16 +2,22 @@ package dev.parthd.android.chat
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -102,7 +108,8 @@ enum class ComposerPicker { Model, Autonomy, Mode, Skills, Mcp }
  * Desktop's composer: bordered segments for the status line, the input, and the controls, joined
  * without double borders. [controls] fill the controls row, wrapping onto a second line when they do not fit. [answer], set
  * while a permission or question waits on the user, takes the input's place and hides Send and
- * the mic.
+ * the mic. [onPasteImages], when set, takes pictures pasted into the input: from the keyboard's
+ * clipboard strip, a long-press Paste, or a keyboard's image picker.
  */
 @Composable
 internal fun Composer(
@@ -120,6 +127,7 @@ internal fun Composer(
     attachments: (@Composable () -> Unit)? = null,
     noImagesModel: String? = null,
     hasAttachments: Boolean = false,
+    onPasteImages: ((List<Uri>) -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
@@ -138,7 +146,7 @@ internal fun Composer(
             attachments()
             SegmentDivider()
         }
-        if (answer != null) answer() else InputSegment(draft, placeholder(prompt))
+        if (answer != null) answer() else InputSegment(draft, placeholder(prompt), onPasteImages)
         SegmentDivider()
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -176,13 +184,26 @@ private fun placeholder(prompt: ComposerPrompt) = stringResource(
 )
 
 /** Grows with the text up to desktop's 250, then scrolls inside. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun InputSegment(draft: TextFieldState, placeholder: String) {
+private fun InputSegment(draft: TextFieldState, placeholder: String, onPasteImages: ((List<Uri>) -> Unit)?) {
     val colors = FactoryTheme.colors
     val style = FactoryTheme.type.body.copy(color = colors.textPrimary)
+    val receiver = if (onPasteImages == null) {
+        Modifier
+    } else {
+        Modifier.contentReceiver { content ->
+            if (!content.hasMediaType(MediaType.Image)) return@contentReceiver content
+            val uris = mutableListOf<Uri>()
+            // Text in the same paste still types; only the pictures are taken.
+            val rest = content.consume { item -> item.uri?.also { uris += it } != null }
+            if (uris.isNotEmpty()) onPasteImages(uris)
+            rest
+        }
+    }
     BasicTextField(
         state = draft,
-        modifier = Modifier.fillMaxWidth().heightIn(min = 43.dp, max = 250.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 43.dp, max = 250.dp).then(receiver),
         textStyle = style,
         lineLimits = TextFieldLineLimits.MultiLine(),
         cursorBrush = SolidColor(colors.accentFill),
