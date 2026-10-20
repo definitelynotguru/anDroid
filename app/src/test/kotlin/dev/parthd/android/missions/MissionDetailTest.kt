@@ -545,6 +545,49 @@ class MissionDetailTest {
     }
 
     @Test
+    fun readsRefusedBeforeTheLoadGoOnUntilItFindsNoSessionThenStop() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
+        val release = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> release.takeIf { method == LOAD } }
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        daemon.awaitCalls(UPDATE, 2)
+        // A session whose load has not landed is refused the same way, so the refusal decides nothing.
+        assertEquals(null, controls.settings.value.gone)
+
+        release.countDown()
+        assertEquals("Session not found: $SESSION", controls.settings.await { it.gone != null }.gone)
+        val reads = daemon.calls.count { it.first == UPDATE }
+        delay(4_500)
+        assertEquals(reads, daemon.calls.count { it.first == UPDATE })
+        assertEquals(false, controls.change(MissionSettings(skipScrutiny = true)))
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aRetriedLoadThatFindsTheSessionStartsReadingAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        chat.status.await { it is ChatStatus.Failed }
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.gone != null }
+        assertEquals(0, daemon.calls.count { it.first == UPDATE })
+
+        daemon.errors = emptyMap()
+        daemon.echoOnRead(SESSION_VALUES)
+        chat.retry()
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = false), controls.settings.await { it.fromSession }.settings)
+        assertEquals(null, controls.settings.value.gone)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
     fun aChangeAfterAFailedLoadStillGoesOut() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", failLoads = 1, mission = memory)
@@ -1311,6 +1354,12 @@ class MissionDetailTest {
     }
 
     private fun echo(values: String) = """{"type":"settings_updated","settings":{"missionSettings":$values}}"""
+
+    /** What droid 0.245.0 answers for a session whose files are gone, before and after its load. */
+    private val goneErrors = mapOf(
+        LOAD to """{"code":-32004,"message":"Session not found: $SESSION"}""",
+        UPDATE to """{"code":-32603,"message":"No active session found for ID"}""",
+    )
 
     /** Echoes [values] before answering the first settings update, as the daemon echoes before it answers. */
     private fun ScriptedDaemon.echoOnRead(values: String) {

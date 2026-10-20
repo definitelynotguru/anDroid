@@ -8,10 +8,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -35,6 +39,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -171,6 +178,51 @@ class ChatTranscriptTest {
 
             restoration.emulateSavedInstanceStateRestore()
             compose.onNodeWithText(COMPRESSED).assertDoesNotExist()
+            controller.close()
+        }
+    }
+
+    @Test
+    fun aPdfOnAModelThatCannotReadPdfsDimsSendWithTheReason() = sendIsHeldForAPdf(""","supportsPDFs":false""")
+
+    @Test
+    fun aPdfOnAModelThatLeavesOutPdfSupportDimsSendAsTheDaemonSkipsIt() = sendIsHeldForAPdf("")
+
+    private fun sendIsHeldForAPdf(pdfField: String) = withPdfAttached(pdfField) { daemon ->
+        val reason = "GLM-5.3-Flash can't read PDFs. Remove them or pick another model."
+        compose.onNodeWithText(reason).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Send") and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, reason)).assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Send").performClick()
+        compose.waitForIdle()
+        assertEquals(0, daemon.calls.count { it.first == "daemon.add_user_message" })
+    }
+
+    @Test
+    fun aPdfOnAModelThatReadsPdfsSends() {
+        withPdfAttached(""","supportsPDFs":true""") { daemon ->
+            assertEquals(0, compose.onAllNodesWithText("GLM-5.3-Flash can't read PDFs. Remove them or pick another model.").fetchSemanticsNodes().size)
+            compose.onNodeWithContentDescription("Send").assertIsEnabled().performClick()
+            compose.waitUntil(5_000) { daemon.calls.any { it.first == "daemon.add_user_message" } }
+            val files = daemon.calls.first { it.first == "daemon.add_user_message" }.second.getValue("files").jsonArray
+            assertEquals("application/pdf", files.single().jsonObject.getValue("mediaType").jsonPrimitive.content)
+        }
+    }
+
+    /** A chat on m1, listed with [pdfField], with report.pdf attached and a question typed. */
+    private fun withPdfAttached(pdfField: String, check: (ScriptedDaemon) -> Unit) {
+        val broker = ApprovalsBroker()
+        DaemonHarness(broker).use { daemons ->
+            val models = """{"models":[{"id":"m1","displayName":"GLM-5.3-Flash","supportedReasoningEfforts":["low","high"]$pdfField}]}"""
+            val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.list_models" to models))
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), syntheticCredentials, broker, scope)
+            runBlocking { controller.status.await { it == ChatStatus.Ready } }
+            runBlocking { controller.models.await { it.isNotEmpty() } }
+            compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+            controller.attach(listOf(PickedFile("report.pdf", "application/pdf", 8) { "%PDF-1.1".toByteArray() }))
+            compose.waitUntil(5_000) { controller.draft.value.items.size == 1 && controller.draft.value.pending == 0 }
+            compose.onNode(hasSetTextAction()).performTextReplacement("What is the title of the attached PDF?")
+            compose.waitForIdle()
+            check(daemon)
             controller.close()
         }
     }

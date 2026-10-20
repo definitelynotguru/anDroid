@@ -49,6 +49,8 @@ data class MissionSettingsState(
     val fromSession: Boolean = false,
     /** Why the load's put back never landed, while the session runs on the user's defaults. Cleared by the next change. */
     val notRestored: String? = null,
+    /** Why the session cannot load, once its load found no such session on the machine. The sheet shows it in place of the settings. */
+    val gone: String? = null,
 )
 
 /**
