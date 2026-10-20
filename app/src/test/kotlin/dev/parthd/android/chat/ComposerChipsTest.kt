@@ -575,4 +575,11 @@ class ComposerChipsTest {
     fun aMessageTooLongForOneFrameCannotBeSent() {
         assertEquals(SendBlock.TooLong, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, tooLong = true))
     }
+
+    @Test
+    fun aPickBeingReadOutranksALongDraftWhichOutranksNoImages() {
+        assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, attaching = true, tooLong = true, noImages = true))
+        assertEquals(SendBlock.TooLong, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, tooLong = true, noImages = true))
+        assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, attaching = true, noImages = true))
+    }
 }

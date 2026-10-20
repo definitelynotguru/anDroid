@@ -1514,6 +1514,30 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aPickThatFailsLeavesLaterPicksWorking() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attachLater { error("the provider failed") }
+        chat.attach(listOf(PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
+
+        val draft = chat.draft.await { it.pending == 0 && it.items.size == 1 }
+        assertEquals(listOf("n.txt"), draft.items.map { (it as Attachment.Document).name })
+        chat.close()
+    }
+
+    @Test
+    fun aFileLabelledAPhotoThatIsNotOneIsSkippedAsUnsupported() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attach(listOf(PickedFile("evil.pdf", "image/jpeg", 8) { "%PDF-1.1".toByteArray() }))
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(emptyList<Attachment>(), draft.items)
+        assertEquals(Skipped(unsupported = 1), draft.skipped)
+        chat.close()
+    }
+
+    @Test
     fun aRefusedSendBringsBackItsSkipNotice() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         val chat = readyChat(daemon)

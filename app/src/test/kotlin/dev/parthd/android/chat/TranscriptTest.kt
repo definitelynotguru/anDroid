@@ -272,6 +272,17 @@ class TranscriptTest {
     }
 
     @Test
+    fun anImageBlockWithNoSourceOrNoDataShowsNothingAndOneWithNoTypeIsAJpeg() {
+        fun items(content: String) = messageItems(FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[$content]}""") as JsonObject, "u1")
+        assertEquals(emptyList<TranscriptItem>(), items("""{"type":"image"}"""))
+        assertEquals(emptyList<TranscriptItem>(), items("""{"type":"image","source":{"type":"base64","mediaType":"image/png"}}"""))
+        assertEquals(
+            listOf(UserMessage("u1", "", images = listOf(MessageImage("AAAA", "image/jpeg")))),
+            items("""{"type":"image","source":{"type":"base64","data":"AAAA"}}"""),
+        )
+    }
+
+    @Test
     fun onlyAUserOnlyMarkerBecomesAGitActionRow() {
         val marker = "<factory-git-action>\ncommit\n</factory-git-action>"
         assertEquals(emptyList<TranscriptItem>(), transcriptOf(listOf(user(marker, "llm_only"))))

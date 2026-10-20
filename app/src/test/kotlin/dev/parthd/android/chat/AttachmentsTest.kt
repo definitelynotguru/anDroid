@@ -159,6 +159,72 @@ class AttachmentsTest {
         assertTrue("the bottom is still red", !isRed(out.getPixel(240, 630)))
     }
 
+    private fun upright(orientation: Int): Bitmap {
+        val encoded = checkNotNull(encodeImage(tagged(orientation)))
+        return BitmapFactory.decodeByteArray(encoded.jpeg, 0, encoded.jpeg.size)
+    }
+
+    @Test
+    fun everyTurnAndFlipComesOutUpright() {
+        upright(ExifInterface.ORIENTATION_ROTATE_90).let {
+            assertEquals(480 to 640, it.width to it.height)
+            assertTrue("90: the top is not red", isRed(it.getPixel(240, 10)) && !isRed(it.getPixel(240, 630)))
+        }
+        upright(ExifInterface.ORIENTATION_ROTATE_270).let {
+            assertEquals(480 to 640, it.width to it.height)
+            assertTrue("270: the bottom is not red", isRed(it.getPixel(240, 630)) && !isRed(it.getPixel(240, 10)))
+        }
+        upright(ExifInterface.ORIENTATION_TRANSVERSE).let {
+            assertEquals(480 to 640, it.width to it.height)
+            assertTrue("transverse: the bottom is not red", isRed(it.getPixel(240, 630)) && !isRed(it.getPixel(240, 10)))
+        }
+        upright(ExifInterface.ORIENTATION_ROTATE_180).let {
+            assertEquals(640 to 480, it.width to it.height)
+            assertTrue("180: the right is not red", isRed(it.getPixel(630, 240)) && !isRed(it.getPixel(10, 240)))
+        }
+        upright(ExifInterface.ORIENTATION_FLIP_VERTICAL).let {
+            assertEquals(640 to 480, it.width to it.height)
+            assertTrue("flip vertical: the left is not red", isRed(it.getPixel(10, 240)) && !isRed(it.getPixel(630, 240)))
+        }
+    }
+
+    @Test
+    fun anImageTooThinToScaleKeepsOnePixel() {
+        val encoded = checkNotNull(encodeImage(photo(4100, 1))) { "the photo did not encode" }
+        assertEquals(2048 to 1, encoded.width to encoded.height)
+        assertEquals(192 to 1, bounds(encoded.thumbnail))
+    }
+
+    @Test
+    fun aProviderThatNeverEndsIsReadOnlyOnePastTheLimit() {
+        val endless = object : java.io.InputStream() {
+            override fun read() = 0
+            override fun read(b: ByteArray, off: Int, len: Int) = len
+        }
+        assertEquals(MAX_ATTACHMENT_BYTES + 1, readPicked(endless).size.toLong())
+    }
+
+    @Test
+    fun aDraftThatJustFitsEncodesUnderTheFrameLimit() {
+        val draft = listOf(
+            Attachment.Document("p", "p.pdf", DocumentKind.Pdf, ByteArray(MAX_ATTACHMENT_BYTES.toInt())),
+            Attachment.Document("t", "t\"q.txt", DocumentKind.Text, "\"\n".repeat(512 * 1024).toByteArray()),
+            Attachment.Image("i", ByteArray(1000), 1, 1, ByteArray(0)),
+        )
+        assertEquals(draft, fitted(draft).first)
+        val bytes = draft.sumOf(::wireBytes)
+        var low = 0
+        var high = MAX_FRAME_BYTES.toInt()
+        while (low < high) {
+            val mid = (low + high + 1) / 2
+            if (fitsFrame("x".repeat(mid), bytes)) low = mid else high = mid - 1
+        }
+        assertTrue(!fitsFrame("x".repeat(low + 1), draft))
+        val params = AddUserMessageParams("s", "x".repeat(low), images = imageSources(draft), files = fileSources(draft))
+        val frame = Json.encodeToString(AddUserMessageParams.serializer(), params).toByteArray().size
+        assertTrue("the frame is $frame bytes", frame <= MAX_FRAME_BYTES)
+    }
+
     @Test
     fun bytesThatAreNotAnImageEncodeToNothing() {        assertEquals(null, encodeImage("not an image".toByteArray()))
     }
