@@ -32,6 +32,13 @@ internal fun missionSettingsLost(connection: DaemonConnection, sessionId: String
     losses.getOrPut(connection) { mutableMapOf() }.getOrPut(sessionId) { MutableStateFlow(null) }
 }
 
+private val gone = WeakHashMap<DaemonConnection, MutableMap<String, MutableStateFlow<String?>>>()
+
+/** Why [sessionId]'s last load on [connection] found no such session on the machine, and null once a load lands. */
+internal fun sessionGone(connection: DaemonConnection, sessionId: String): MutableStateFlow<String?> = synchronized(gone) {
+    gone.getOrPut(connection) { mutableMapOf() }.getOrPut(sessionId) { MutableStateFlow(null) }
+}
+
 // Kept per connections graph, then by machine and session, rather than by ChatController, so a chat
 // closed while values are owed leaves them for the next one, and separate graphs, as each test builds, never share them.
 private val owed = WeakHashMap<StateFlow<*>, MutableMap<Pair<String, String>, MissionSettings>>()

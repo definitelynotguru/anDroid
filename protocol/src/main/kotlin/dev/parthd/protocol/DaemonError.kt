@@ -19,6 +19,9 @@ class DaemonError(
         const val INTERNAL_ERROR = -32603
         const val AUTHENTICATION_ERROR = -32001
 
+        /** What load_session answers for a session the machine no longer has. */
+        const val ENTITY_NOT_FOUND = -32004
+
         /** A write whose `baseFingerprint` no longer matches the file on disk. */
         const val CONFLICT = -32006
     }
