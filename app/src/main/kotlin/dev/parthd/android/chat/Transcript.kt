@@ -154,11 +154,11 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
             val action = if (message.string("visibility") == "user_only" && text.size == 1) parseGitActionMarker(joined) else null
             val images = blocks.filter { it.string("type") == "image" }.mapNotNull { block ->
                 val source = block["source"] as? JsonObject ?: return@mapNotNull null
-                MessageImage(source.string("data") ?: return@mapNotNull null, source.string("mediaType") ?: "image/jpeg")
+                MessageImage(source.string("data")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null, source.string("mediaType") ?: "image/jpeg")
             }
             val files = blocks.filter { it.string("type") == "document" }.mapNotNull { block ->
                 val source = block["source"] as? JsonObject ?: return@mapNotNull null
-                if (source.string("name") == null && source.string("mediaType") == null && source.string("data") == null) return@mapNotNull null
+                if (source.string("data").isNullOrEmpty()) return@mapNotNull null
                 MessageFile(source.string("name")?.takeIf { it.isNotBlank() }, source.string("mediaType"))
             }
             when {

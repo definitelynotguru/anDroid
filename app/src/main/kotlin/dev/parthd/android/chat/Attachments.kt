@@ -27,28 +27,20 @@ const val MAX_FRAME_BYTES = 15L * 1024 * 1024
 /** A message's attachments stay under this, so a pick never fills the frame on its own and leaves room for the text. */
 const val MAX_MESSAGE_ATTACHMENT_BYTES = 12L * 1024 * 1024
 
-/** Room for the request envelope, the session id, and the file names around the payloads. */
+/** Room for the request envelope and the session id around the payloads. */
 private const val FRAME_ENVELOPE_BYTES = 64L * 1024
 
 /** What [attachment] adds to the `add_user_message` frame. */
 internal fun wireBytes(attachment: Attachment): Long = when (attachment) {
     is Attachment.Image -> base64Length(attachment.jpeg.size)
-    is Attachment.Document -> when (attachment.kind) {
+    is Attachment.Document -> jsonStringLength(attachment.name) + when (attachment.kind) {
         DocumentKind.Pdf -> base64Length(attachment.data.size)
-        DocumentKind.Text -> jsonStringLength(attachment.data)
+        // Invalid UTF-8 bytes go out as three-byte replacement characters, so the decoded text is what counts.
+        DocumentKind.Text -> jsonStringLength(attachment.data.decodeToString())
     }
 }
 
 private fun base64Length(bytes: Int) = 4L * ((bytes + 2) / 3)
-
-private fun jsonStringLength(bytes: ByteArray): Long = bytes.sumOf { byte ->
-    val c = byte.toInt() and 0xff
-    when {
-        c == '"'.code || c == '\\'.code || c == '\n'.code || c == '\r'.code || c == '\t'.code || c == 8 || c == 12 -> 2L
-        c < 0x20 -> 6L
-        else -> 1L
-    }
-}
 
 /** Whether [text] and [attachments] fit one `add_user_message` frame. */
 internal fun fitsFrame(text: CharSequence, attachments: List<Attachment>): Boolean = fitsFrame(text, attachments.sumOf(::wireBytes))
