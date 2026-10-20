@@ -1079,8 +1079,41 @@ class MissionDetailTest {
     }
 
     @Test
-    fun aChangeAnsweredAfterANewConnectionsLoadStartsStillReachesItsPutBack() = runBlocking {
+    fun aChangeQueuedBehindALoadThatClosesSurvivesTheReopen() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        val released = CountDownLatch(1)
+        daemon.holdLoadAfterItsEcho(memory, released)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        val first = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        daemon.awaitCalls(LOAD, 1)
+        controls.settings.await { it.fromSession }
+
+        // Queued behind the load's turn, then the chat closes before the load answers.
+        assertEquals(true, controls.change(MissionSettings(skipUserTesting = true)))
+        first.close()
+        delay(300)
+        released.countDown()
+        withTimeout(5_000) { while (controls.busy) delay(10) }
+        val wanted = JsonObject(json(DEFAULTS) + json("""{"skipUserTesting":true}"""))
+        assertEquals(wanted, memory.values)
+
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        withTimeout(10_000) { while (memory.loads < 2) delay(10) }
+        withTimeoutOrNull(5_000) { while (daemon.sentSettings().count { it == wanted } < 1) delay(10) }
+        delay(300)
+
+        assertEquals(wanted, memory.values)
+        assertEquals(null, owedMissionSettings(connections, "box", SESSION))
+        assertEquals(settingsOf(memory.values), controls.settings.value.settings)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aChangeAnsweredAfterANewConnectionsLoadStartsStillReachesItsPutBack() = runBlocking {        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         daemon.refusePutBacks(1)
         val first = daemons.connect(daemon)
@@ -1098,8 +1131,9 @@ class MissionDetailTest {
         // The daemon applies the change at once, but its answer reaches the old connection only once released.
         val patch = json("""{"skipUserTesting":true}""")
         val answered = CountDownLatch(1)
+        var expired = false
         daemon.answerFor = { method, params ->
-            if (method == UPDATE && params["missionSettings"]?.jsonObject == patch) answered.await(5, TimeUnit.SECONDS)
+            if (method == UPDATE && params["missionSettings"]?.jsonObject == patch && !answered.await(10, TimeUnit.SECONDS)) expired = true
             null
         }
         assertEquals(true, controls.change(MissionSettings(skipUserTesting = true)))
@@ -1116,6 +1150,7 @@ class MissionDetailTest {
         withTimeoutOrNull(5_000) { while (memory.values != wanted) delay(10) }
         delay(300)
 
+        assertEquals(false, expired)
         assertEquals(wanted, memory.values)
         assertEquals(null, owedMissionSettings(connections, "box", SESSION))
         assertEquals(settingsOf(memory.values), controls.settings.value.settings)
