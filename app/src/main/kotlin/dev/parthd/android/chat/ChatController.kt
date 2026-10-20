@@ -174,7 +174,17 @@ class ChatController(
     private val picks = Channel<() -> List<PickedFile>>(Channel.UNLIMITED)
 
     init {
-        scope.launch(attachContext) { for (resolve in picks) take(resolve) }
+        scope.launch(attachContext) {
+            for (resolve in picks) {
+                try {
+                    take(resolve)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "attachment pick failed", error = e)
+                }
+            }
+        }
     }
 
     /** Encodes [picked] off the main thread and adds what passes to [draft]. Picks are taken in order. */
@@ -210,7 +220,12 @@ class ChatController(
                 }
                 val id = UUID.randomUUID().toString()
                 val attachment = when (kind) {
-                    PickedKind.Image -> encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
+                    PickedKind.Image -> try {
+                        encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
+                    } catch (e: Exception) {
+                        debug.record(Category.Sessions, "attachment encode failed", error = e)
+                        null
+                    }
                     PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
                     PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
                 }

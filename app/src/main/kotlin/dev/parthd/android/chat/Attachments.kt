@@ -178,7 +178,7 @@ private fun scaleToFit(bitmap: Bitmap, edge: Int): Bitmap {
     val long = max(bitmap.width, bitmap.height)
     if (long <= edge) return bitmap
     val scale = edge.toFloat() / long
-    return bitmap.scale((bitmap.width * scale).roundToInt(), (bitmap.height * scale).roundToInt())
+    return bitmap.scale((bitmap.width * scale).roundToInt().coerceAtLeast(1), (bitmap.height * scale).roundToInt().coerceAtLeast(1))
 }
 
 private fun orientation(bytes: ByteArray): Int = runCatching {
