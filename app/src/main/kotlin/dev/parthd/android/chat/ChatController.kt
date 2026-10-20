@@ -250,12 +250,15 @@ class ChatController(
         if (items.size == draft.items.size) draft else draft.copy(items = items, skipped = null)
     }
 
-    /** A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest. */
+    /**
+     * A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest.
+     * The notice stays in pick order, since it names its first file.
+     */
     private fun restore(attachments: List<Attachment>, skipped: Skipped? = null) {
         if (attachments.isEmpty() && skipped == null) return
         _draft.update { draft ->
             val (kept, over) = fitted(attachments + draft.items.filterNot { it in attachments })
-            val notice = listOfNotNull(draft.skipped, skipped).fold(over, Skipped::plus)
+            val notice = listOfNotNull(skipped, draft.skipped, over).reduce(Skipped::plus)
             draft.copy(items = kept, skipped = notice.takeUnless { it.none })
         }
     }
