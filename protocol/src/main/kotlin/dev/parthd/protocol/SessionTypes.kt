@@ -1,5 +1,6 @@
 package dev.parthd.protocol
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
@@ -289,7 +290,27 @@ data class AddUserMessageParams(
     val skipAgentLoop: Boolean? = null,
     /** `user_only` shows it without sending it to the model; `llm_only` the reverse. */
     val visibility: String? = null,
+    /** Dropped by droid 0.244 when [skipAgentLoop] is set, as are [files]. */
+    val images: List<ImageSource>? = null,
+    val files: List<FileSource>? = null,
 )
+
+/** [mediaType] is `image/jpeg`, `image/png`, `image/gif`, or `image/webp`. */
+@Serializable
+data class ImageSource(val data: String, val mediaType: String = "image/jpeg", val type: String = "base64")
+
+@Serializable
+sealed interface FileSource {
+    val name: String?
+
+    @Serializable
+    @SerialName("base64")
+    data class Pdf(val data: String, override val name: String? = null, val mediaType: String = "application/pdf") : FileSource
+
+    @Serializable
+    @SerialName("text")
+    data class Text(val data: String, override val name: String? = null, val mediaType: String = "text/plain") : FileSource
+}
 
 @Serializable
 data class SessionIdParams(val sessionId: String)

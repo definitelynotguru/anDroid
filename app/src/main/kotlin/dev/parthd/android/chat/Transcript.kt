@@ -17,7 +17,13 @@ sealed interface TranscriptItem {
     val key: String
 
     /** [pending] while the daemon has not echoed it back yet. */
-    data class UserMessage(override val key: String, val text: String, val pending: Boolean = false) : TranscriptItem
+    data class UserMessage(
+        override val key: String,
+        val text: String,
+        val pending: Boolean = false,
+        val images: List<MessageImage> = emptyList(),
+        val files: List<MessageFile> = emptyList(),
+    ) : TranscriptItem
 
     data class AssistantText(override val key: String, val messageId: String, val text: String, val streaming: Boolean) : TranscriptItem
 
@@ -56,6 +62,12 @@ sealed interface TranscriptItem {
 
     data class Error(override val key: String, val message: String) : TranscriptItem
 }
+
+/** An `image` block of a user message; [data] is base64. */
+data class MessageImage(val data: String, val mediaType: String)
+
+/** A `document` block of a user message. */
+data class MessageFile(val name: String?, val mediaType: String?)
 
 internal fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 
@@ -140,7 +152,21 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
             val joined = text.joinToString("\n\n").trim()
             // Only the app records user_only messages, so typed or pasted marker text stays a plain message.
             val action = if (message.string("visibility") == "user_only" && text.size == 1) parseGitActionMarker(joined) else null
-            if (text.isEmpty()) emptyList() else listOf(action?.let { TranscriptItem.GitActionRow(id, it) } ?: TranscriptItem.UserMessage(id, joined))
+            val images = blocks.filter { it.string("type") == "image" }.mapNotNull { block ->
+                val source = block["source"] as? JsonObject ?: return@mapNotNull null
+                MessageImage(source.string("data")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null, source.string("mediaType") ?: "image/jpeg")
+            }
+            val files = blocks.filter { it.string("type") == "document" }.mapNotNull { block ->
+                val source = block["source"] as? JsonObject ?: return@mapNotNull null
+                // An empty text file is sent as "", so only a missing payload drops the block.
+                if (source.string("data") == null) return@mapNotNull null
+                MessageFile(source.string("name")?.takeIf { it.isNotBlank() }, source.string("mediaType"))
+            }
+            when {
+                action != null -> listOf(TranscriptItem.GitActionRow(id, action))
+                text.isEmpty() && images.isEmpty() && files.isEmpty() -> emptyList()
+                else -> listOf(TranscriptItem.UserMessage(id, joined, images = images, files = files))
+            }
         }
         "assistant" -> blocks.mapIndexedNotNull { index, block ->
             fun text(name: String) = block.string(name)?.let { if (streaming) it else it.trim() }?.takeIf { it.isNotEmpty() }

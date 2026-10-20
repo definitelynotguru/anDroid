@@ -170,17 +170,19 @@ private fun UserMessage(item: TranscriptItem.UserMessage) {
             layout(constraints.maxWidth, placeable.height) { placeable.place(-bleed.roundToPx(), 0) }
         },
     ) {
-        Markdown(
-            text = item.text,
-            style = FactoryTheme.type.body.copy(color = colors.textPrimary),
-            modifier = Modifier
+        Column(
+            Modifier
                 .fillMaxWidth()
                 .alpha(if (item.pending) 0.6f else 1f)
                 .background(bubble, shape)
                 .border(1.dp, lerp(bubble, colors.textPrimary, 0.08f), shape)
                 .combinedClickable(onClick = {}, onLongClick = { menu = true })
                 .padding(horizontal = 12.dp, vertical = 8.dp),
-        )
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (item.images.isNotEmpty() || item.files.isNotEmpty()) MessageAttachments(item.images, item.files)
+            if (item.text.isNotEmpty()) Markdown(item.text, FactoryTheme.type.body.copy(color = colors.textPrimary))
+        }
         if (menu) {
             Popup(
                 alignment = Alignment.TopEnd,

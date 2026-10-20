@@ -5,6 +5,9 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
+import java.util.Base64
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +31,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.serialization.json.jsonArray
 
 class ChatControllerTest {
     private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -1272,5 +1276,279 @@ class ChatControllerTest {
     private companion object {        val HUNK_DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",
             "unstagedDiff":"diff --git a/a.kt b/a.kt\n--- a/a.kt\n+++ b/a.kt\n@@ -1 +1 @@\n-old\n+new\n",
             "unstagedFiles":[{"path":"a.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""
+    }
+
+    private fun image(id: String, vararg bytes: Byte) = Attachment.Image(id, bytes, 2048, 1536, byteArrayOf(9))
+
+    private fun text(id: String, name: String, body: String) = Attachment.Document(id, name, DocumentKind.Text, body.toByteArray())
+
+    private fun pdf(id: String, name: String) = Attachment.Document(id, name, DocumentKind.Pdf, "%PDF-1.1".toByteArray())
+
+    @Test
+    fun aSendWithAttachmentsCarriesThemAndShowsThem() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+
+        assertTrue(chat.send("Look", listOf(image("i1", 1, 2, 3), text("t1", "notes.txt", "hello"), pdf("p1", "report.pdf"))))
+        val params = daemon.call("daemon.add_user_message")
+        val encoded = Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3))
+        assertEquals("""[{"data":"$encoded","mediaType":"image/jpeg","type":"base64"}]""", params.getValue("images").toString())
+        val pdfData = Base64.getEncoder().encodeToString("%PDF-1.1".toByteArray())
+        assertEquals(
+            """[{"type":"text","data":"hello","name":"notes.txt","mediaType":"text/plain"},{"type":"base64","data":"$pdfData","name":"report.pdf","mediaType":"application/pdf"}]""",
+            params.getValue("files").toString(),
+        )
+        assertEquals(null, params["skipAgentLoop"])
+        val shown = chat.state.value.items.filterIsInstance<TranscriptItem.UserMessage>().single()
+        assertEquals(listOf(MessageImage(encoded, "image/jpeg")), shown.images)
+        assertEquals(listOf(MessageFile("notes.txt", "text/plain"), MessageFile("report.pdf", "application/pdf")), shown.files)
+        chat.close()
+    }
+
+    @Test
+    fun aPhotoWithoutTextStillSends() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        chat.addAttachments(listOf(image("i1", 7)))
+
+        assertEquals(Submitted.Sent, chat.submit("  "))
+        val params = daemon.call("daemon.add_user_message")
+        assertEquals("", params.getValue("text").jsonPrimitive.content)
+        assertEquals(1, params.getValue("images").jsonArray.size)
+        assertEquals(AttachmentDraft(), chat.draft.value)
+        chat.close()
+    }
+
+    @Test
+    fun aSubmitTakesTheDraftsAttachmentsAndClearsThem() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        chat.addAttachments(listOf(image("i1", 1), image("i2", 2), image("i3", 3)))
+        chat.removeAttachment("i2")
+
+        assertEquals(Submitted.Sent, chat.submit("Two of three"))
+        val images = daemon.call("daemon.add_user_message").getValue("images").jsonArray.map { it.jsonObject.getValue("data").jsonPrimitive.content }
+        assertEquals(listOf(byteArrayOf(1), byteArrayOf(3)).map { Base64.getEncoder().encodeToString(it) }, images)
+        assertEquals(emptyList<Attachment>(), chat.draft.value.items)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedSendRestoresTheTextAndTheAttachments() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val held = listOf(image("i1", 1), text("t1", "notes.txt", "hello"))
+        chat.addAttachments(held)
+
+        assertEquals(Submitted.Sent, chat.submit("Hello"))
+        assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
+        val restored = chat.draft.await { it.items.isNotEmpty() }
+        assertEquals(held, restored.items)
+        chat.close()
+    }
+
+    @Test
+    fun aCommandLeavesTheAttachmentsInTheDraft() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val held = listOf(text("t1", "notes.txt", "hello"))
+        chat.addAttachments(held)
+
+        assertEquals(Submitted.OpenContext, chat.submit("/context"))
+        assertEquals(held, chat.draft.value.items)
+        chat.close()
+    }
+
+    @Test
+    fun anUnreadableFileSkipsOnlyItself() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val unreadable = PickedFile("gone.txt", "text/plain", null) { error("the provider failed") }
+        val big = PickedFile("big.txt", "text/plain", null) { ByteArray((MAX_ATTACHMENT_BYTES + 1).toInt()) }
+        val report = PickedFile("report.pdf", "application/pdf", 8) { "%PDF-1.1".toByteArray() }
+        chat.attach(listOf(unreadable, big, report))
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(listOf("report.pdf"), draft.items.map { (it as Attachment.Document).name })
+        assertEquals(Skipped(unsupported = 1, tooLarge = 1), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aSendWaitsForAPickStillBeingRead() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val release = CountDownLatch(1)
+        chat.attach(listOf(PickedFile("report.pdf", "application/pdf", 8) { release.await(5, TimeUnit.SECONDS); "%PDF-1.1".toByteArray() }))
+
+        assertEquals(1, chat.draft.value.pending)
+        assertEquals(Submitted.NotSent, chat.submit("Describe this"))
+        release.countDown()
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
+        assertEquals(Submitted.Sent, chat.submit("Describe this"))
+        assertEquals(1, daemon.call("daemon.add_user_message").getValue("files").jsonArray.size)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusalPutsBackNoMoreThanTheCap() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val refused = List(10) { text("r$it", "r$it.txt", "refused") }
+        chat.addAttachments(List(10) { text("n$it", "n$it.txt", "newer") })
+
+        assertTrue(chat.send("Ten", refused))
+        val draft = chat.draft.await { it.skipped != null }
+        assertEquals(refused, draft.items)
+        assertEquals(Skipped(overLimit = 10), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aPickPastTheFrameBudgetIsSkippedAsTooLarge() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val bytes = ByteArray(MAX_ATTACHMENT_BYTES.toInt())
+        chat.attach(List(3) { PickedFile("p$it.pdf", "application/pdf", bytes.size.toLong()) { bytes } })
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(listOf("p0.pdf"), draft.items.map { (it as Attachment.Document).name })
+        assertEquals(Skipped(tooLarge = 2), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aLargeFileOfUnknownSizeDoesNotTakeASmallFilesSlot() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val big = List(MAX_ATTACHMENTS) { PickedFile("big$it.pdf", "application/pdf", null) { ByteArray((MAX_ATTACHMENT_BYTES + 1).toInt()) } }
+        val small = PickedFile("small.pdf", "application/pdf", null) { "%PDF-1.1".toByteArray() }
+        chat.attach(big + small)
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(listOf("small.pdf"), draft.items.map { (it as Attachment.Document).name })
+        assertEquals(Skipped(tooLarge = MAX_ATTACHMENTS), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aLongPromptThatWouldOverflowTheFrameIsNotSent() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val held = List(2) { Attachment.Document("p$it", "p$it.pdf", DocumentKind.Pdf, ByteArray(4 * 1024 * 1024)) }
+        chat.addAttachments(held)
+
+        assertEquals(Submitted.NotSent, chat.submit("x".repeat(5 * 1024 * 1024)))
+        assertEquals(held, chat.draft.value.items)
+        assertTrue(daemon.calls.none { it.first == "daemon.add_user_message" })
+        chat.close()
+    }
+
+    @Test
+    fun aRefusalKeepsWhatTheDraftAlreadySkipped() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        val newer = List(MAX_ATTACHMENTS) { PickedFile("n$it.txt", "text/plain", 5) { "newer".toByteArray() } }
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }) + newer)
+        chat.draft.await { it.pending == 0 && it.items.size == MAX_ATTACHMENTS }
+
+        assertTrue(chat.send("One more", listOf(text("r", "r.txt", "refused"))))
+        val draft = chat.draft.await { it.skipped?.overLimit == 1 }
+        assertEquals(Skipped(unsupported = 1, overLimit = 1), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun removingAnAttachmentKeepsWhatThePickSkipped() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }, PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
+        val draft = chat.draft.await { it.pending == 0 && it.items.size == 1 }
+
+        chat.removeAttachment(draft.items.single().id)
+        assertEquals(AttachmentDraft(skipped = Skipped(unsupported = 1)), chat.draft.value)
+        chat.close()
+    }
+
+    @Test
+    fun aPicksDetailsAreLookedUpOffTheCallersThread() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val caller = Thread.currentThread()
+        var resolvedOn: Thread? = null
+        chat.attachLater {
+            resolvedOn = Thread.currentThread()
+            listOf(PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() })
+        }
+
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
+        assertTrue("resolved on ${resolvedOn?.name}", resolvedOn != null && resolvedOn !== caller)
+        chat.close()
+    }
+
+    @Test
+    fun picksJoinTheDraftInTheOrderTheyWereMade() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        // Runs the newest dispatched work first, the order a pool may start two quick picks in.
+        val queued = ArrayDeque<Runnable>()
+        val newestFirst = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = synchronized(queued) { queued.addLast(block) }
+        }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope, attachContext = newestFirst)
+        chat.attach(listOf(PickedFile("first.txt", "text/plain", 1) { "1".toByteArray() }))
+        chat.attach(listOf(PickedFile("second.txt", "text/plain", 1) { "2".toByteArray() }))
+
+        while (true) (synchronized(queued) { queued.removeLastOrNull() } ?: break).run()
+        val draft = chat.draft.await { it.pending == 0 }
+        assertEquals(listOf("first.txt", "second.txt"), draft.items.map { (it as Attachment.Document).name })
+        chat.close()
+    }
+
+    @Test
+    fun aPickThatFailsLeavesLaterPicksWorking() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attachLater { error("the provider failed") }
+        chat.attach(listOf(PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
+
+        val draft = chat.draft.await { it.pending == 0 && it.items.size == 1 }
+        assertEquals(listOf("n.txt"), draft.items.map { (it as Attachment.Document).name })
+        chat.close()
+    }
+
+    @Test
+    fun aFileLabelledAPhotoThatIsNotOneIsSkippedAsUnsupported() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attach(listOf(PickedFile("evil.pdf", "image/jpeg", 8) { "%PDF-1.1".toByteArray() }))
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(emptyList<Attachment>(), draft.items)
+        assertEquals(Skipped(unsupported = 1), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aRefusedSendBringsBackItsSkipNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }, PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
+        chat.draft.await { it.pending == 0 && it.items.size == 1 }
+
+        assertEquals(Submitted.Sent, chat.submit("Hello"))
+        assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
+        val restored = chat.draft.await { it.items.isNotEmpty() }
+        assertEquals(Skipped(unsupported = 1), restored.skipped)
+        chat.close()
     }
 }

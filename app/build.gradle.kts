@@ -55,6 +55,7 @@ dependencies {
     implementation(libs.lifecycle.runtime.compose)
     implementation(libs.lifecycle.process)
     implementation(libs.browser)
+    implementation(libs.exifinterface)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.commonmark)
     implementation(libs.commonmark.tables)

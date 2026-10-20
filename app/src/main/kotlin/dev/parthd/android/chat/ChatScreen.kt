@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -86,6 +88,7 @@ fun ChatScreen(
     val fileMatches by controller.mentions.matches.collectAsStateWithLifecycle()
     val compaction by controller.compaction.collectAsStateWithLifecycle()
     val contextUsage by controller.context.collectAsStateWithLifecycle()
+    val attached by controller.draft.collectAsStateWithLifecycle()
     var contextOpen by rememberSaveable { mutableStateOf(false) }
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     var exitingQuestion by rememberSaveable { mutableStateOf<String?>(null) }
@@ -166,13 +169,26 @@ fun ChatScreen(
                     SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first)
                     MentionMenu(draft, fileMatches, controller.mentions::query)
                 }
+                val noImagesModel = state.settings?.modelId
+                    ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
+                    ?.let { modelLabel(it, models) }
+                val attachmentBytes = remember(attached.items) { attached.items.sumOf(::wireBytes) }
                 Composer(
                     draft = draft,
                     prompt = composerPrompt(ready, state.items.isEmpty(), state.working, pendingPermission, pendingQuestion),
                     status = if (compaction == Compaction.Running) StatusMode.Compacting else statusMode(state.workingState, pendingPermission || pendingQuestion),
                     queued = state.queued.size,
                     working = state.working,
-                    block = sendBlock(ready, draft.text.isNotBlank(), pendingPermission, pendingQuestion),
+                    block = sendBlock(
+                        ready,
+                        draft.text.isNotBlank(),
+                        pendingPermission,
+                        pendingQuestion,
+                        hasAttachments = attached.items.isNotEmpty(),
+                        noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
+                        attaching = attached.pending > 0,
+                        tooLong = !fitsFrame(draft.text, attachmentBytes),
+                    ),
                     onSend = {
                         val text = draft.text.toString()
                         when (controller.submit(text)) {
@@ -187,6 +203,7 @@ fun ChatScreen(
                     },
                     onStop = controller::stop,
                     controls = {
+                        AttachButton(controller::attachLater)
                         val settings = state.settings
                         if (settings != null) {
                             SettingsChips(
@@ -217,6 +234,13 @@ fun ChatScreen(
                         }
                         else -> null
                     },
+                    attachments = if (attached.items.isEmpty() && attached.skipped == null) {
+                        null
+                    } else {
+                        { AttachmentStrip(attached, noImagesModel, controller::removeAttachment) }
+                    },
+                    noImagesModel = noImagesModel,
+                    hasAttachments = attached.items.isNotEmpty(),
                 )
                 Spacer(Modifier.height(4.dp))
             }
@@ -482,24 +506,32 @@ internal fun formatDuration(ms: Long): String {
     }
 }
 
+/** Queued photos scroll inside this, so the transcript keeps its room. */
+internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp
+
 @Composable
-private fun QueuedStrip(queued: List<QueuedMessage>) {
+internal fun QueuedStrip(queued: List<QueuedMessage>) {
     val colors = FactoryTheme.colors
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = QUEUED_STRIP_MAX_HEIGHT)
             .background(colors.surface, FactoryTheme.shapes.surface)
             .border(1.dp, colors.borderOuter, FactoryTheme.shapes.surface)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         queued.forEach {
-            BasicText(
-                it.text,
-                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (it.images.isNotEmpty() || it.files.isNotEmpty()) MessageAttachments(it.images, it.files)
+            if (it.text.isNotEmpty()) {
+                BasicText(
+                    it.text,
+                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

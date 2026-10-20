@@ -194,13 +194,26 @@ internal fun composerPrompt(ready: Boolean, empty: Boolean, working: Boolean, pe
 }
 
 /** Why Send is dimmed, or null when it can send. */
-enum class SendBlock { NotReady, PendingPermission, PendingQuestion, Empty }
+enum class SendBlock { NotReady, PendingPermission, PendingQuestion, Empty, NoImageSupport, Attaching, TooLong }
 
-internal fun sendBlock(ready: Boolean, hasText: Boolean, pendingPermission: Boolean, pendingQuestion: Boolean): SendBlock? = when {
+/** [noImages] when an image is attached and the model cannot read images; [tooLong] when the message would not fit one frame. */
+internal fun sendBlock(
+    ready: Boolean,
+    hasText: Boolean,
+    pendingPermission: Boolean,
+    pendingQuestion: Boolean,
+    hasAttachments: Boolean = false,
+    noImages: Boolean = false,
+    attaching: Boolean = false,
+    tooLong: Boolean = false,
+): SendBlock? = when {
     !ready -> SendBlock.NotReady
     pendingPermission -> SendBlock.PendingPermission
     pendingQuestion -> SendBlock.PendingQuestion
-    !hasText -> SendBlock.Empty
+    attaching -> SendBlock.Attaching
+    !hasText && !hasAttachments -> SendBlock.Empty
+    tooLong -> SendBlock.TooLong
+    noImages -> SendBlock.NoImageSupport
     else -> null
 }
 

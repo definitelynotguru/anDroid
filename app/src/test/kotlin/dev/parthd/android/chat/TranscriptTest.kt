@@ -192,14 +192,17 @@ class TranscriptTest {
     }
 
     @Test
-    fun anImagePathReminderBlockIsDroppedAndTheTypedTextStays() {
+    fun anImagePathReminderBlockIsDroppedAndThePhotoAndTextStay() {
         val message = FrameCodec.json.parseToJsonElement(
             """{"id":"u1","role":"user","content":[
               {"type":"image","source":{"type":"base64","mediaType":"image/png","data":"iVBO"}},
               {"type":"text","text":"<system-reminder>Attached image local file paths:\n- Image 1: /home/me/.factory/temp/images/a.png\n</system-reminder>"},
               {"type":"text","text":"What is in this picture?"}]}""",
         ) as JsonObject
-        assertEquals(listOf(UserMessage("u1", "What is in this picture?")), transcriptOf(listOf(message)))
+        assertEquals(
+            listOf(UserMessage("u1", "What is in this picture?", images = listOf(MessageImage("iVBO", "image/png")))),
+            transcriptOf(listOf(message)),
+        )
     }
 
     @Test
@@ -220,6 +223,63 @@ class TranscriptTest {
                "queuedMessages":[{"id":"q1","content":[{"type":"text","text":"<system-reminder>x</system-reminder>"},{"type":"text","text":"Then lint"}]}]}""",
         )
         assertEquals(listOf(QueuedMessage("q1", "Then lint")), initialState(result).queued)
+    }
+
+    @Test
+    fun aQueuedPhotoKeepsItsThumbnail() {
+        val result = load(
+            """{"session":{"messages":[]},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"streaming_assistant_message",
+               "queuedMessages":[{"id":"q1","content":[{"type":"image","source":{"type":"base64","data":"/9j/4AAQ","mediaType":"image/jpeg"}},{"type":"document","source":{"type":"text","mediaType":"text/plain","data":"hi","name":"n.txt"}}]}]}""",
+        )
+        assertEquals(
+            listOf(QueuedMessage("q1", "", listOf(MessageImage("/9j/4AAQ", "image/jpeg")), listOf(MessageFile("n.txt", "text/plain")))),
+            initialState(result).queued,
+        )
+    }
+
+    @Test
+    fun aDocumentBlockWithNoSourceShowsNothing() {
+        val message = FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[{"type":"document"}]}""") as JsonObject
+        assertEquals(emptyList<TranscriptItem>(), messageItems(message, "u1"))
+    }
+
+    @Test
+    fun aDocumentBlockWithAnEmptySourceShowsNothing() {
+        val message = FrameCodec.json.parseToJsonElement(
+            """{"id":"u1","role":"user","content":[{"type":"document","source":{}},{"type":"document","source":{"type":"text"}}]}""",
+        ) as JsonObject
+        assertEquals(emptyList<TranscriptItem>(), messageItems(message, "u1"))
+    }
+
+    @Test
+    fun aDocumentBlockWithANameButNoDataShowsNothing() {
+        val message = FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[{"type":"document","source":{"name":"a.pdf"}}]}""") as JsonObject
+        assertEquals(emptyList<TranscriptItem>(), messageItems(message, "u1"))
+    }
+
+    @Test
+    fun anEmptyTextFileStaysAfterItsEcho() {
+        val message = FrameCodec.json.parseToJsonElement(
+            """{"id":"u1","role":"user","content":[{"type":"document","source":{"type":"text","mediaType":"text/plain","data":"","name":"notes.txt"}}]}""",
+        ) as JsonObject
+        assertEquals(listOf(UserMessage("u1", "", files = listOf(MessageFile("notes.txt", "text/plain")))), messageItems(message, "u1"))
+    }
+
+    @Test
+    fun anImageBlockWithEmptyDataShowsNothing() {
+        val message = FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[{"type":"image","source":{"type":"base64","data":"","mediaType":"image/jpeg"}}]}""") as JsonObject
+        assertEquals(emptyList<TranscriptItem>(), messageItems(message, "u1"))
+    }
+
+    @Test
+    fun anImageBlockWithNoSourceOrNoDataShowsNothingAndOneWithNoTypeIsAJpeg() {
+        fun items(content: String) = messageItems(FrameCodec.json.parseToJsonElement("""{"id":"u1","role":"user","content":[$content]}""") as JsonObject, "u1")
+        assertEquals(emptyList<TranscriptItem>(), items("""{"type":"image"}"""))
+        assertEquals(emptyList<TranscriptItem>(), items("""{"type":"image","source":{"type":"base64","mediaType":"image/png"}}"""))
+        assertEquals(
+            listOf(UserMessage("u1", "", images = listOf(MessageImage("AAAA", "image/jpeg")))),
+            items("""{"type":"image","source":{"type":"base64","data":"AAAA"}}"""),
+        )
     }
 
     @Test
@@ -244,5 +304,40 @@ class TranscriptTest {
         assertEquals(TranscriptItem.GitActionRow("g1", GitAction.CommitAndPush, running = true), markRunningGitAction(items, working = true).single())
         val later = items + UserMessage("u2", "Thanks")
         assertEquals(later, markRunningGitAction(later, working = true))
+    }
+
+    @Test
+    fun aStoredMessageWithAPhotoAndTwoFilesKeepsThemAndHidesTheDaemonsPathNote() {
+        // The shape droid 0.244 stored for the attachment probe, with the data cut short.
+        val message = FrameCodec.json.parseToJsonElement(
+            """
+            {"id":"u1","role":"user","content":[
+              {"type":"image","source":{"type":"base64","data":"/9j/4AAQ","mediaType":"image/jpeg"}},
+              {"type":"document","source":{"type":"base64","mediaType":"application/pdf","data":"JVBERi0x","name":"probe.pdf","path":"/home/u/.factory/sessions/s/attachments/1.pdf"}},
+              {"type":"document","source":{"type":"text","mediaType":"text/plain","data":"hello from a text file","name":"notes.txt"}},
+              {"type":"document","source":{"type":"text","mediaType":"text/plain","data":"no name"}},
+              {"type":"text","text":"<system-reminder>Attached image local file paths:\n- Image 1: /tmp/1.jpeg</system-reminder>"},
+              {"type":"text","text":"Name the colors"}]}
+            """.trimIndent(),
+        ) as JsonObject
+        assertEquals(
+            listOf(
+                UserMessage(
+                    "u1",
+                    "Name the colors",
+                    images = listOf(MessageImage("/9j/4AAQ", "image/jpeg")),
+                    files = listOf(MessageFile("probe.pdf", "application/pdf"), MessageFile("notes.txt", "text/plain"), MessageFile(null, "text/plain")),
+                ),
+            ),
+            messageItems(message, "#0"),
+        )
+    }
+
+    @Test
+    fun aMessageOfOnlyAPhotoIsStillShown() {
+        val message = FrameCodec.json.parseToJsonElement(
+            """{"id":"u2","role":"user","content":[{"type":"image","source":{"type":"base64","data":"/9j/","mediaType":"image/png"}}]}""",
+        ) as JsonObject
+        assertEquals(listOf(UserMessage("u2", "", images = listOf(MessageImage("/9j/", "image/png")))), messageItems(message, "#0"))
     }
 }

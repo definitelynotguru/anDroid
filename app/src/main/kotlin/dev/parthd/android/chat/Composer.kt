@@ -117,6 +117,9 @@ internal fun Composer(
     controls: @Composable RowScope.() -> Unit,
     rotatePhrases: Boolean = true,
     answer: (@Composable () -> Unit)? = null,
+    attachments: (@Composable () -> Unit)? = null,
+    noImagesModel: String? = null,
+    hasAttachments: Boolean = false,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
@@ -129,6 +132,10 @@ internal fun Composer(
     ) {
         if (status != StatusMode.Idle || queued > 0) {
             StatusLine(status, queued, rotatePhrases)
+            SegmentDivider()
+        }
+        if (answer == null && attachments != null) {
+            attachments()
             SegmentDivider()
         }
         if (answer != null) answer() else InputSegment(draft, placeholder(prompt))
@@ -148,7 +155,7 @@ internal fun Composer(
                 VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
             }
             if (working) StopButton(onStop)
-            if (answer == null && (!working || draft.text.isNotBlank())) SendButton(block, onSend)
+            if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) SendButton(block, noImagesModel, onSend)
         }
     }
 }
@@ -233,7 +240,7 @@ private fun StatusLine(mode: StatusMode, queued: Int, rotate: Boolean) {
 
 /** 24dp accent square with chevron-up; dimmed to half with the reason read out when it cannot send. */
 @Composable
-private fun SendButton(block: SendBlock?, onSend: () -> Unit) {
+private fun SendButton(block: SendBlock?, noImagesModel: String?, onSend: () -> Unit) {
     val colors = FactoryTheme.colors
     val label = stringResource(R.string.chat_send)
     val reason = when (block) {
@@ -241,6 +248,9 @@ private fun SendButton(block: SendBlock?, onSend: () -> Unit) {
         SendBlock.PendingPermission -> stringResource(R.string.chat_send_pending_permission)
         SendBlock.PendingQuestion -> stringResource(R.string.chat_placeholder_questionnaire)
         SendBlock.Empty -> stringResource(R.string.chat_send_empty)
+        SendBlock.NoImageSupport -> stringResource(R.string.attach_no_images, noImagesModel.orEmpty())
+        SendBlock.Attaching -> stringResource(R.string.attach_adding)
+        SendBlock.TooLong -> stringResource(R.string.attach_too_long)
         null -> null
     }
     Box(

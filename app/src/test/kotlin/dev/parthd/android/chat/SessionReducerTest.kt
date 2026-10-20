@@ -143,6 +143,14 @@ class SessionReducerTest {
     }
 
     @Test
+    fun aMessageQueuedWithAttachmentsKeepsThem() {
+        val images = listOf(MessageImage("/9j/4AAQ", "image/jpeg"))
+        val files = listOf(MessageFile("a.pdf", "application/pdf"))
+        val queued = sent(SessionState(workingState = "thinking"), "m-3", "", images, files)
+        assertEquals(listOf(QueuedMessage("m-3", "", images, files)), queued.queued)
+    }
+
+    @Test
     fun aMessageSentWhileWorkingQueuesUntilTheDaemonEchoesIt() {
         val working = SessionState(workingState = "thinking")
         val queued = sent(working, "m-2", "And then this")

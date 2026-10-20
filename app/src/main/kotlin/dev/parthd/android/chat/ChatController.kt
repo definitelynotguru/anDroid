@@ -34,10 +34,12 @@ import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
 import dev.parthd.protocol.UpdateSessionDefaultsParams
 import dev.parthd.protocol.UpdateSessionSettingsParams
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +55,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -98,6 +101,7 @@ class ChatController(
     private val debug: DebugLog = DebugLog.None,
     private val messageLimit: Int = MESSAGE_LIMIT,
     private val legacy: LegacyOverrides = LegacyOverrides(parent, debug),
+    private val attachContext: CoroutineContext = Dispatchers.Default,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -160,6 +164,94 @@ class ChatController(
     val unsentTexts: Flow<String> = _unsentTexts.receiveAsFlow()
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
+
+    private val _draft = MutableStateFlow(AttachmentDraft())
+
+    /** What the composer will send with the next message. It lives here so a rotation keeps it. */
+    val draft: StateFlow<AttachmentDraft> = _draft.asStateFlow()
+
+    // One consumer takes picks in the order they were made. A coroutine per pick would race for the draft.
+    private val picks = Channel<() -> List<PickedFile>>(Channel.UNLIMITED)
+
+    init {
+        scope.launch(attachContext) {
+            for (resolve in picks) {
+                try {
+                    take(resolve)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "attachment pick failed", error = e)
+                }
+            }
+        }
+    }
+
+    /** Encodes [picked] off the main thread and adds what passes to [draft]. Picks are taken in order. */
+    fun attach(picked: List<PickedFile>) = attachLater { picked }
+
+    /** As [attach], but [resolve] runs off the main thread too, since a slow provider's metadata query would block it. */
+    fun attachLater(resolve: () -> List<PickedFile>) {
+        _draft.update { it.copy(pending = it.pending + 1) }
+        picks.trySend(resolve)
+    }
+
+    private fun take(resolve: () -> List<PickedFile>) {
+        val added = mutableListOf<Attachment>()
+        var skipped = Skipped()
+        try {
+            // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
+            for (file in resolve()) {
+                val admission = admit(_draft.value.items.size + added.size, listOf(file))
+                skipped += admission.skipped
+                val kind = admission.accepted.singleOrNull()?.second ?: continue
+                val bytes = try {
+                    file.read()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "attachment read failed", error = e)
+                    skipped += Skipped(unsupported = 1)
+                    continue
+                }
+                if (bytes.size > MAX_ATTACHMENT_BYTES) {
+                    skipped += Skipped(tooLarge = 1)
+                    continue
+                }
+                val id = UUID.randomUUID().toString()
+                val attachment = when (kind) {
+                    PickedKind.Image -> try {
+                        encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
+                    } catch (e: Exception) {
+                        debug.record(Category.Sessions, "attachment encode failed", error = e)
+                        null
+                    }
+                    PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
+                    PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
+                }
+                if (attachment == null) skipped += Skipped(unsupported = 1) else added += attachment
+            }
+        } finally {
+            _draft.update {
+                val (kept, over) = fitted(it.items + added)
+                it.copy(items = kept, skipped = (skipped + over).takeUnless { s -> s.none }, pending = it.pending - 1)
+            }
+        }
+    }
+
+    fun addAttachments(attachments: List<Attachment>) = _draft.update { it.copy(items = it.items + attachments) }
+
+    fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }) }
+
+    /** A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest. */
+    private fun restore(attachments: List<Attachment>, skipped: Skipped? = null) {
+        if (attachments.isEmpty() && skipped == null) return
+        _draft.update { draft ->
+            val (kept, over) = fitted(attachments + draft.items.filterNot { it in attachments })
+            val notice = listOfNotNull(draft.skipped, skipped).fold(over, Skipped::plus)
+            draft.copy(items = kept, skipped = notice.takeUnless { it.none })
+        }
+    }
 
     private val _missingFolder = MutableStateFlow<String?>(null)
 
@@ -235,7 +327,7 @@ class ChatController(
      * machine resolves custom commands and skills itself.
      */
     fun submit(text: String): Submitted {
-        val call = builtInCall(text) ?: return if (send(text)) Submitted.Sent else Submitted.NotSent
+        val call = builtInCall(text) ?: return sendDraft(text)
         if (_status.value != ChatStatus.Ready) return Submitted.NotSent
         when (call.action) {
             BuiltInAction.Compress -> if (!compress(call.args)) return Submitted.NotSent
@@ -250,6 +342,27 @@ class ChatController(
             BuiltInAction.Fork -> fork()
         }
         return Submitted.Sent
+    }
+
+    /**
+     * The draft leaves before the send goes out, so a quick refusal puts it back rather than racing the clear.
+     * A message too long for one frame stays, as the daemon would drop the connection with it.
+     */
+    private fun sendDraft(text: String): Submitted {
+        var held = false
+        val taken = _draft.getAndUpdate {
+            held = it.pending > 0 || !fitsFrame(text, it.items)
+            if (held) it else AttachmentDraft()
+        }
+        if (held) return Submitted.NotSent
+        val attachments = taken.items
+        val sent = send(text, attachments) { message, _ ->
+            _unsentTexts.trySend(message)
+            restore(attachments, taken.skipped)
+        }
+        if (sent) return Submitted.Sent
+        restore(attachments, taken.skipped)
+        return Submitted.NotSent
     }
 
     /** False while an earlier `/compress` runs or its count has not been shown yet. */
@@ -300,20 +413,27 @@ class ChatController(
         }
     }
 
-    /** False, changing nothing, unless the session is [ChatStatus.Ready] and [text] is not blank. */
-    fun send(text: String): Boolean = send(text) { _, _ -> _unsentTexts.trySend(text.trim()) }
+    /** False, changing nothing, unless the session is [ChatStatus.Ready] and there is text or an attachment. */
+    fun send(text: String, attachments: List<Attachment> = emptyList()): Boolean = send(text, attachments) { _, _ ->
+        _unsentTexts.trySend(text.trim())
+        restore(attachments)
+    }
 
     /** As [send], but a refusal goes to [onRefused] with the daemon's reason instead of back to the composer. */
-    fun send(text: String, onRefused: (text: String, reason: String) -> Unit): Boolean {
+    fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean {
         val message = text.trim()
-        if (message.isEmpty() || _status.value != ChatStatus.Ready) return false
+        if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
         val id = UUID.randomUUID().toString()
-        session.update { sent(it, id, message) }
+        val images = imageSources(attachments)
+        val files = fileSources(attachments)
+        val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
+        session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles) }
+        val params = AddUserMessageParams(sessionId, message, messageId = id, images = images.ifEmpty { null }, files = files.ifEmpty { null })
         scope.launch {
             var reason: String? = null
             val delivered = failInto(id, keep = true) {
                 try {
-                    connection().call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, message, messageId = id))
+                    connection().call(DaemonMethods.AddUserMessage, params)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

@@ -11,7 +11,7 @@ import dev.parthd.protocol.WorkerState
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-data class QueuedMessage(val id: String, val text: String)
+data class QueuedMessage(val id: String, val text: String, val images: List<MessageImage> = emptyList(), val files: List<MessageFile> = emptyList())
 
 /**
  * One session as the chat shows it. [items] is the flat transcript; [transcript] folds explore
@@ -59,19 +59,26 @@ fun initialState(load: LoadSessionResult): SessionState {
 private fun queuedOf(message: JsonObject): QueuedMessage? {
     val id = message.string("id") ?: message.string("messageId") ?: return null
     val asUser = JsonObject(message + ("role" to JsonPrimitive("user")) - "visibility")
-    val text = message.string("text") ?: (messageItems(asUser, id).firstOrNull() as? TranscriptItem.UserMessage)?.text ?: return null
-    return QueuedMessage(id, text)
+    val shown = messageItems(asUser, id).firstOrNull() as? TranscriptItem.UserMessage
+    val text = message.string("text") ?: shown?.text ?: return null
+    return QueuedMessage(id, text, shown?.images.orEmpty(), shown?.files.orEmpty())
 }
 
 /**
  * The phone sent [text] as message [id]. While idle it shows at once as a pending bubble; during a
  * turn the daemon queues it, so it waits in [SessionState.queued] until the daemon echoes it.
  */
-fun sent(state: SessionState, id: String, text: String): SessionState =
+fun sent(
+    state: SessionState,
+    id: String,
+    text: String,
+    images: List<MessageImage> = emptyList(),
+    files: List<MessageFile> = emptyList(),
+): SessionState =
     if (state.working) {
-        state.copy(queued = state.queued + QueuedMessage(id, text))
+        state.copy(queued = state.queued + QueuedMessage(id, text, images, files))
     } else {
-        state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true))
+        state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true, images = images, files = files))
     }
 
 /** `add_user_message` failed for message [id]. A reload may have shown its error already. */
