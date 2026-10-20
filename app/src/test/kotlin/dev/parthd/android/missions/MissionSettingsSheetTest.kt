@@ -41,4 +41,15 @@ class MissionSettingsSheetTest {
         low[0].performClick()
         assertEquals(MissionSettings(workerReasoningEffort = "low"), change)
     }
+
+    @Test
+    fun theOpenModelListMarksTheCurrentModelInAGroup() {
+        val two = models + ModelInfo("m2", "Model Two", "Two", "anthropic", listOf("low"), "low")
+        val settings = MissionSettings(workerModel = "m1", validationWorkerModel = "m2")
+        compose.setContent { FactoryTheme { MissionSettingsSheet(true, MissionSettingsState(settings, fromSession = true), two, {}, {}) } }
+        compose.onAllNodesWithText("One")[0].performClick()
+        compose.onAllNodesWithText("One")[1].assertIsSelected()
+        compose.onAllNodesWithText("Two")[0].assertIsNotSelected()
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup), useUnmergedTree = true).assertCountEquals(3)
+    }
 }
