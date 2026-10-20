@@ -84,7 +84,8 @@ sealed interface ChatStatus {
 
     data object Ready : ChatStatus
 
-    data class Failed(val message: String) : ChatStatus
+    /** [gone] when the machine has no such session, so loading it again cannot work. */
+    data class Failed(val message: String, val gone: Boolean = false) : ChatStatus
 }
 
 /**
@@ -629,7 +630,9 @@ class ChatController(
             throw e
         } catch (e: Exception) {
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            _status.value = ChatStatus.Failed(describe(e))
+            val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
+            sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
+            _status.value = ChatStatus.Failed(describe(e), gone)
             collector.cancel()
             outcome.complete(null)
             return@coroutineScope
@@ -640,6 +643,7 @@ class ChatController(
             session.value = initialState(loaded).let { it.copy(items = it.items + failedSends.value, mcpServers = session.value.mcpServers) }
             showSettings()
         }
+        sessionGone(connection, sessionId).value = null
         _status.value = ChatStatus.Ready
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)

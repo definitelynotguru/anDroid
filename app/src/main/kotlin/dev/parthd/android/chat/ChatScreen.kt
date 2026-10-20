@@ -172,6 +172,9 @@ fun ChatScreen(
                 val noImagesModel = state.settings?.modelId
                     ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
                     ?.let { modelLabel(it, models) }
+                val noPdfsModel = state.settings?.modelId
+                    ?.takeIf { id -> models.any { it.id == id && !it.supportsPDFs } }
+                    ?.let { modelLabel(it, models) }
                 val attachmentBytes = remember(attached.items) { attached.items.sumOf(::wireBytes) }
                 Composer(
                     draft = draft,
@@ -188,6 +191,7 @@ fun ChatScreen(
                         noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
                         attaching = attached.pending > 0,
                         tooLong = !fitsFrame(draft.text, attachmentBytes),
+                        noPdfs = noPdfsModel != null && attached.items.any(::isPdf),
                     ),
                     onSend = {
                         val text = draft.text.toString()
@@ -237,10 +241,11 @@ fun ChatScreen(
                     attachments = if (attached.items.isEmpty() && attached.skipped == null) {
                         null
                     } else {
-                        { AttachmentStrip(attached, noImagesModel, controller::removeAttachment) }
+                        { AttachmentStrip(attached, noImagesModel, noPdfsModel, controller::removeAttachment) }
                     },
                     noImagesModel = noImagesModel,
                     hasAttachments = attached.items.isNotEmpty(),
+                    noPdfsModel = noPdfsModel,
                 )
                 Spacer(Modifier.height(4.dp))
             }

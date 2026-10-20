@@ -148,6 +148,7 @@ fun MissionContent(
     val workers = mission?.let(::workerRows).orEmpty()
     val waiting = workers.count { waitOf(it.sessionId) != null }
     val ready = status == ChatStatus.Ready
+    val gone = (status as? ChatStatus.Failed)?.gone == true
     // The orchestrator can run for a while before it reports a new state, so a sent resume holds until it does.
     var resumedAt by rememberSaveable { mutableStateOf<String?>(null) }
     var resumeError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -169,6 +170,7 @@ fun MissionContent(
             MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
                 if (controls != null) SettingsButton { settingsOpen = true }
                 when {
+                    gone -> {}
                     canPause(missionState) -> FactoryButton(stringResource(R.string.mission_pause), onPause, style = ButtonStyle.Secondary, enabled = ready)
                     resuming -> FactoryButton(stringResource(R.string.mission_resuming), {}, enabled = false)
                     canResume(missionState) -> FactoryButton(
@@ -188,6 +190,7 @@ fun MissionContent(
                 }
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (gone) BasicText(stringResource(R.string.mission_gone), style = FactoryTheme.type.caption.copy(color = colors.errorText))
                 missingFolder?.let {
                     BasicText(stringResource(R.string.mission_folder_gone, it), style = FactoryTheme.type.caption.copy(color = colors.errorText))
                 }

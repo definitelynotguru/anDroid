@@ -28,4 +28,5 @@
     <string name="attach_too_long">Too long to send. Shorten the message or remove attachments.</string>
     <!-- Ours, from the plan. -->
     <string name="attach_no_images">%s can\'t read images. Remove them or pick another model.</string>
+    <string name="attach_no_pdfs">%s can\'t read PDFs. Remove them or pick another model.</string>
 </resources>

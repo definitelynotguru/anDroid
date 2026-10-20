@@ -120,6 +120,7 @@ internal fun Composer(
     attachments: (@Composable () -> Unit)? = null,
     noImagesModel: String? = null,
     hasAttachments: Boolean = false,
+    noPdfsModel: String? = null,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
@@ -155,7 +156,7 @@ internal fun Composer(
                 VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
             }
             if (working) StopButton(onStop)
-            if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) SendButton(block, noImagesModel, onSend)
+            if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) SendButton(block, noImagesModel, noPdfsModel, onSend)
         }
     }
 }
@@ -240,7 +241,7 @@ private fun StatusLine(mode: StatusMode, queued: Int, rotate: Boolean) {
 
 /** 24dp accent square with chevron-up; dimmed to half with the reason read out when it cannot send. */
 @Composable
-private fun SendButton(block: SendBlock?, noImagesModel: String?, onSend: () -> Unit) {
+private fun SendButton(block: SendBlock?, noImagesModel: String?, noPdfsModel: String?, onSend: () -> Unit) {
     val colors = FactoryTheme.colors
     val label = stringResource(R.string.chat_send)
     val reason = when (block) {
@@ -249,6 +250,7 @@ private fun SendButton(block: SendBlock?, noImagesModel: String?, onSend: () -> 
         SendBlock.PendingQuestion -> stringResource(R.string.chat_placeholder_questionnaire)
         SendBlock.Empty -> stringResource(R.string.chat_send_empty)
         SendBlock.NoImageSupport -> stringResource(R.string.attach_no_images, noImagesModel.orEmpty())
+        SendBlock.NoPdfSupport -> stringResource(R.string.attach_no_pdfs, noPdfsModel.orEmpty())
         SendBlock.Attaching -> stringResource(R.string.attach_adding)
         SendBlock.TooLong -> stringResource(R.string.attach_too_long)
         null -> null

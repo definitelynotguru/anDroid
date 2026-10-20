@@ -130,9 +130,11 @@ class AttachmentsLiveTest {
             waitForReply(chat)
         }) { ChatScreen(chat, "Live attach", onBack = {}) }
         val mediaType = storedUserBlocks(live, id).firstOrNull { it.type() == "document" }?.source()?.get("mediaType")?.jsonPrimitive?.content
-        println("LIVE lane 3 storedMediaType=$mediaType chip=${count(PDF_NAME)} reply=${replies(chat).last()}")
+        val reply = replies(chat).last()
+        println("LIVE lane 3 storedMediaType=$mediaType chip=${count(PDF_NAME)} reply=$reply")
         assertEquals("application/pdf", mediaType)
         assertTrue("no chip names $PDF_NAME", count(PDF_NAME) > 0)
+        assertTrue("the reply was $reply", reply.contains("Pelican report", ignoreCase = true))
     }
 
     @Test
@@ -304,6 +306,32 @@ class AttachmentsLiveTest {
         assertEquals(2, chat.draft.value.items.size)
     }
 
+    /** The daemon hands a model without PDF support a placeholder, so the composer holds the PDF back. */
+    @Test
+    fun lane11SendDimsForAPdfOnAModelThatCannotReadPdfs() {
+        val live = live()
+        val id = live.newSession("anDroid live attach no pdfs").sessionId
+        val chat = live.chat(id)
+        var reason = ""
+        live.screenshot(compose, "attach-no-pdfs", prepare = {
+            ready(chat)
+            waitUntil(LOAD_MS) { chat.models.value.any { it.id == NO_PDFS_MODEL } && chat.state.value.settings != null }
+            val model = chat.models.value.first { it.id == NO_PDFS_MODEL }
+            check(!model.supportsPDFs) { "$NO_PDFS_MODEL now reads PDFs" }
+            chat.setModel(model)
+            waitUntil(LOAD_MS) { chat.state.value.settings?.modelId == NO_PDFS_MODEL }
+            reason = "${modelLabel(NO_PDFS_MODEL, chat.models.value)} can't read PDFs. Remove them or pick another model."
+            attach(chat, picked(PDF_NAME, "application/pdf", pdf("Pelican report")))
+            type("What is the title of the attached PDF?")
+        }) { ChatScreen(chat, "Live attach", onBack = {}) }
+        println("LIVE lane 11 model=${chat.state.value.settings?.modelId} pdfFalse=${chat.models.value.filter { !it.supportsPDFs }.map { it.id }} reason=$reason shown=${count(reason)}")
+        assertEquals(1, count(reason))
+        compose.onNode(hasContentDescription("Send") and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, reason)).assertIsNotEnabled()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        assertEquals("a message went out", 0, storedUserBlocks(live, id).size)
+    }
+
     private fun picked(name: String, type: String, bytes: ByteArray) = PickedFile(name, type, bytes.size.toLong()) { bytes }
 
     private fun ComposeContentTestRule.attach(chat: ChatController, vararg files: PickedFile) {
@@ -351,6 +379,7 @@ class AttachmentsLiveTest {
     private companion object {
         const val COLORS_QUESTION = "The attached image has a top half and a bottom half. Name the color of each half in one word each."
         const val NO_IMAGES_MODEL = "glm-5.3"
+        const val NO_PDFS_MODEL = "glm-5.3-flash"
         const val TEXT_NAME = "secret.txt"
         const val SECRET_WORD = "pelican"
         const val PDF_NAME = "pelican-report.pdf"

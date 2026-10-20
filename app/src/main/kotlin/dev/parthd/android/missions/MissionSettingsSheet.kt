@@ -63,13 +63,15 @@ fun MissionSettingsSheet(
             BasicText(stringResource(R.string.mission_settings), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             val settings = state.settings
             val editable = state.fromSession
-            if (!editable) {
+            if (state.gone != null) {
+                BasicText(stringResource(R.string.mission_settings_gone, state.gone).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            } else if (!editable) {
                 Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Spinner()
                     BasicText(stringResource(R.string.mission_settings_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 }
             }
-            if (settings != null) {
+            if (settings != null && state.gone == null) {
                 for (role in MissionRole.entries) {
                     val modelId = if (role == MissionRole.Worker) settings.workerModel else settings.validationWorkerModel
                     val effort = if (role == MissionRole.Worker) settings.workerReasoningEffort else settings.validationWorkerReasoningEffort

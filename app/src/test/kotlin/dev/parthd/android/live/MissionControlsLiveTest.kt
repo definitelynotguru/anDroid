@@ -33,11 +33,13 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.chat.modelLabel
+import dev.parthd.android.debug.RecordingDebugLog
 import dev.parthd.android.missions.MISSION_RESUME_TEXT
 import dev.parthd.android.missions.MISSION_TAG
 import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.android.missions.MissionControls
 import dev.parthd.android.missions.MissionRole
+import dev.parthd.android.missions.MissionRow
 import dev.parthd.android.missions.MissionScreen
 import dev.parthd.android.missions.ROLE_ORCHESTRATOR
 import dev.parthd.android.missions.WorkerRow
@@ -60,6 +62,7 @@ import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.LoadSessionParams
 import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSettings
+import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
@@ -517,6 +520,54 @@ class MissionControlsLiveTest {
         Thread.sleep(1_000)
     }
 
+    /**
+     * A mission whose session files are gone, as the tester's was. Its load answers -32004, and the
+     * sheet's read answers -32603 as it does for any session not loaded yet, so only the load can end the reads.
+     */
+    @Test
+    fun aMissionWhoseSessionIsGoneSaysSoAndItsSheetStopsReading() {
+        val live = live()
+        val scope = scope()
+        val id = orchestrator(live, "anDroid live mission gone", archive = false)
+        cleanups += { if (sessionFiles(id).isNotEmpty()) archiveAll(live, id) }
+        live.raw("daemon.close_session", buildJsonObject { put("sessionId", id) })
+        val files = sessionFiles(id)
+        assertEquals("the session's files are $files", setOf("$id.jsonl", "$id.settings.json"), files.map { it.name }.toSet())
+        files.forEach { check(it.delete()) { "could not delete $it" } }
+        val debug = RecordingDebugLog()
+        val chat = live.chat(id)
+        val controls = MissionControls(LIVE_MACHINE, id, live.connections, scope, debug)
+        val listed = MissionRow(id, LIVE_MACHINE, "Live", "Live mission gone", MissionState.Paused, live.folder.name, 1, 2, 0, 0, elapsedMs = null)
+        show { MissionScreen(chat, listed, "Live mission gone", { null }, {}, {}, controls) }
+        compose.waitUntil(LOAD_MS) { chat.status.value is ChatStatus.Failed }
+        println("LIVE lane 11 status=${chat.status.value}")
+        assertEquals(ChatStatus.Failed("Session not found: $id", gone = true), chat.status.value)
+        assertEquals(1, count("This mission's session is gone from its machine, so it cannot resume."))
+        assertEquals(0, compose.onAllNodesWithText("Resume").fetchSemanticsNodes().size)
+        capture(live, "mission-gone", 11)
+
+        compose.onNodeWithContentDescription("Mission settings").performClick()
+        compose.waitUntil(CHANGE_MS) { count("Could not load this mission's settings. Session not found: $id") > 0 }
+        assertEquals(0, count("Loading mission settings"))
+        assertEquals(0, count("Skip scrutiny"))
+        capture(live, "mission-gone-settings", 11)
+        // The sheet follows on the main looper, which a sleeping test thread holds, so a follower off it is timed too.
+        val follower = scope.launch { controls.followSettings() }
+        Thread.sleep(5_000)
+        follower.cancel()
+        val reads = debug.messages().count { it == "mission settings read failed" }
+        val refusal = runCatching {
+            runBlocking { live.connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(id, missionSettings = MissionSettings())) }
+        }.exceptionOrNull()
+        println("LIVE lane 11 readsIn5s=$reads gone=${controls.settings.value.gone} readRefusal=${refusal?.message}")
+        assertEquals(0, reads)
+        assertEquals("No active session found for ID", refusal?.message)
+    }
+
+    /** The session's log and settings, which droid keeps under ~/.factory/sessions in a folder named for the session's cwd. */
+    private fun sessionFiles(id: String): List<File> =
+        File(System.getProperty("user.home"), ".factory/sessions").walk().maxDepth(2).filter { it.isFile && it.name.startsWith(id) }.toList()
+
     /** One composition per lane, so a lane can capture several moments; [dark] switches the theme in place. */
     private fun show(content: @Composable () -> Unit) {
         // The library's init provider does not run under Robolectric.
@@ -580,7 +631,7 @@ class MissionControlsLiveTest {
 
     private fun scope() = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope -> cleanups += { scope.cancel() } }
 
-    private fun orchestrator(live: LiveDaemon, title: String, autonomy: String = "off"): String {
+    private fun orchestrator(live: LiveDaemon, title: String, autonomy: String = "off", archive: Boolean = true): String {
         val id = UUID.randomUUID().toString()
         val result = runBlocking {
             live.connection.call(
@@ -599,7 +650,7 @@ class MissionControlsLiveTest {
                 ),
             )
         }
-        cleanups += { archiveAll(live, id) }
+        if (archive) cleanups += { archiveAll(live, id) }
         assertEquals(MODE_MISSION, result.settings.interactionMode)
         return id
     }

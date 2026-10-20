@@ -60,7 +60,7 @@ import java.util.Base64
 
 /** The composer's attachments above the input, then what the last pick skipped and why Send is dimmed. */
 @Composable
-internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, onRemove: (String) -> Unit) {
+internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, noPdfsModel: String? = null, onRemove: (String) -> Unit) {
     val colors = FactoryTheme.colors
     val caption = FactoryTheme.type.caption
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -88,6 +88,9 @@ internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, onR
         }
         if (noImagesModel != null && draft.items.any { it is Attachment.Image }) {
             BasicText(stringResource(R.string.attach_no_images, noImagesModel), style = caption.copy(color = colors.errorText))
+        }
+        if (noPdfsModel != null && draft.items.any(::isPdf)) {
+            BasicText(stringResource(R.string.attach_no_pdfs, noPdfsModel), style = caption.copy(color = colors.errorText))
         }
     }
 }

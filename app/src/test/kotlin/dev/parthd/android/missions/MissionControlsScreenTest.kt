@@ -243,6 +243,33 @@ class MissionControlsScreenTest {
         assertEquals("none", sent.getValue("workerReasoningEffort").jsonPrimitive.content)
     }
 
+    @Test
+    fun aMissionWhoseSessionIsGoneSaysSoAndItsSheetShowsWhyWithoutReading() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""",
+            errors = mapOf(
+                "daemon.load_session" to """{"code":-32004,"message":"Session not found: $SESSION"}""",
+                UPDATE to """{"code":-32603,"message":"No active session found for ID"}""",
+            ),
+        )
+        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Paused, "shop", 1, 2, 0, 0, elapsedMs = null)
+        compose.setContent { FactoryTheme { Box(Modifier.size(400.dp, 800.dp)) { MissionScreen(chat, listed, "Checkout", { null }, {}, {}, controls) } } }
+        compose.waitUntil(5_000) { chat.status.value is ChatStatus.Failed }
+        compose.onNodeWithText("This mission's session is gone from its machine, so it cannot resume.").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Resume").fetchSemanticsNodes().size)
+
+        compose.onNodeWithContentDescription("Mission settings").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Could not load this mission's settings. Session not found: $SESSION").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, compose.onAllNodesWithText("Loading mission settings", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Skip scrutiny", useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(0, daemon.sent(UPDATE).size)
+        chat.close()
+    }
+
     private companion object {
         const val KILL = "daemon.kill_worker_session"
         const val UPDATE = "daemon.update_session_settings"

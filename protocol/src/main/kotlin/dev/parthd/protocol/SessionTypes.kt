@@ -97,6 +97,8 @@ data class ModelInfo(
     val tokenMultiplier: Double? = null,
     val promoLabel: String? = null,
     val noImageSupport: Boolean = false,
+    /** The daemon reads a PDF only when this is true. Custom models leave it out and never read one. */
+    val supportsPDFs: Boolean = false,
 )
 
 @Serializable
