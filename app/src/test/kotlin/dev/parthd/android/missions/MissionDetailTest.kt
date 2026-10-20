@@ -10,6 +10,7 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionState
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.missionSettingsTurn
+import dev.parthd.android.chat.owedMissionSettings
 import dev.parthd.android.chat.reduce
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.ConnectionState
@@ -1078,8 +1079,53 @@ class MissionDetailTest {
     }
 
     @Test
-    fun aGiveUpAfterAReconnectShowsTheDefaultsThatReconnectReads() = runBlocking {
+    fun aChangeAnsweredAfterANewConnectionsLoadStartsStillReachesItsPutBack() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
+        daemon.refusePutBacks(1)
+        val first = daemons.connect(daemon)
+        val connections = MutableStateFlow(mapOf("box" to first))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        daemon.awaitCalls(UPDATE, 1)
+        val firstChat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        controls.settings.await { it.fromSession }
+        withTimeout(5_000) { while (daemon.sentSettings().none { it.isNotEmpty() }) delay(10) }
+        firstChat.close()
+        delay(ChatController.PUT_BACK_RETRY + 300.milliseconds)
+        assertEquals(json(SESSION_VALUES), owedMissionSettings(connections, "box", SESSION)?.let { FrameCodec.json.encodeToJsonElement(MissionSettings.serializer(), it) })
+
+        // The daemon applies the change at once, but its answer reaches the old connection only once released.
+        val patch = json("""{"skipUserTesting":true}""")
+        val answered = CountDownLatch(1)
+        daemon.answerFor = { method, params ->
+            if (method == UPDATE && params["missionSettings"]?.jsonObject == patch) answered.await(5, TimeUnit.SECONDS)
+            null
+        }
+        assertEquals(true, controls.change(MissionSettings(skipUserTesting = true)))
+        withTimeout(5_000) { while (memory.values != JsonObject(json(DEFAULTS) + patch)) delay(10) }
+
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        // Long enough for the new connection's load and put back to go out, unless they wait for the change.
+        withTimeoutOrNull(3_000) { while (daemon.sentSettings().count { it == json(SESSION_VALUES) } < 2) delay(10) }
+        answered.countDown()
+        withTimeout(5_000) { while (controls.busy) delay(10) }
+        withTimeout(10_000) { while (memory.loads < 2) delay(10) }
+        val wanted = JsonObject(json(SESSION_VALUES) + patch)
+        withTimeoutOrNull(5_000) { while (memory.values != wanted) delay(10) }
+        delay(300)
+
+        assertEquals(wanted, memory.values)
+        assertEquals(null, owedMissionSettings(connections, "box", SESSION))
+        assertEquals(settingsOf(memory.values), controls.settings.value.settings)
+        following.cancel()
+        chat.close()
+        first.close()
+    }
+
+    @Test
+    fun aGiveUpAfterAReconnectShowsTheDefaultsThatReconnectReads() = runBlocking {        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
         val connection = daemons.connect(daemon, sockets = 2)
         val connections = whileReady(connection)
