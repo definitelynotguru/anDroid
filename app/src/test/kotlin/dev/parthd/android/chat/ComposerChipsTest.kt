@@ -525,6 +525,25 @@ class ComposerChipsTest {
         assertClose(tile, endAfter)
     }
 
+    @Test
+    fun aStripThatFitsDoesNotFade() {
+        var tile = Color.Unspecified
+        compose.setContent {
+            FactoryTheme {
+                tile = FactoryTheme.colors.borderInner
+                Box(Modifier.width(360.dp).background(FactoryTheme.colors.surface)) { AttachmentStrip(AttachmentDraft(listOf(shot("a"))), noImagesModel = null) {} }
+            }
+        }
+        val bitmap = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)).captureToImage().asAndroidBitmap()
+        assertClose(tile, Color(bitmap.getPixel(1, bitmap.height / 2)))
+    }
+
+    @Test
+    fun anEmptySkipListShowsNoNotice() {
+        compose.setContent { FactoryTheme { AttachmentStrip(AttachmentDraft(skipped = Skipped(emptyList())), noImagesModel = null) {} } }
+        assertEquals(0, compose.onAllNodesWithText("Skipped", substring = true).fetchSemanticsNodes().size)
+    }
+
     private fun assertClose(expected: Color, actual: Color) {
         val close = listOf(expected.red - actual.red, expected.green - actual.green, expected.blue - actual.blue).all { kotlin.math.abs(it) < 0.06f }
         assertTrue("expected $expected but was $actual", close)
