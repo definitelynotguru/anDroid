@@ -63,7 +63,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -171,7 +170,12 @@ class ChatController(
     /** What the composer will send with the next message. It lives here so a rotation keeps it. */
     val draft: StateFlow<AttachmentDraft> = _draft.asStateFlow()
 
-    private val attaching = Mutex()
+    // One consumer takes picks in the order they were made. A coroutine per pick would race for the draft.
+    private val picks = Channel<() -> List<PickedFile>>(Channel.UNLIMITED)
+
+    init {
+        scope.launch(attachContext) { for (resolve in picks) take(resolve) }
+    }
 
     /** Encodes [picked] off the main thread and adds what passes to [draft]. Picks are taken in order. */
     fun attach(picked: List<PickedFile>) = attachLater { picked }
@@ -179,43 +183,43 @@ class ChatController(
     /** As [attach], but [resolve] runs off the main thread too, since a slow provider's metadata query would block it. */
     fun attachLater(resolve: () -> List<PickedFile>) {
         _draft.update { it.copy(pending = it.pending + 1) }
-        scope.launch(attachContext) {
-            attaching.withLock {
-                val added = mutableListOf<Attachment>()
-                var skipped = Skipped()
-                try {
-                    // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
-                    for (file in resolve()) {
-                        val admission = admit(_draft.value.items.size + added.size, listOf(file))
-                        skipped += admission.skipped
-                        val kind = admission.accepted.singleOrNull()?.second ?: continue
-                        val bytes = try {
-                            file.read()
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            debug.record(Category.Sessions, "attachment read failed", error = e)
-                            skipped += Skipped(unsupported = 1)
-                            continue
-                        }
-                        if (bytes.size > MAX_ATTACHMENT_BYTES) {
-                            skipped += Skipped(tooLarge = 1)
-                            continue
-                        }
-                        val id = UUID.randomUUID().toString()
-                        val attachment = when (kind) {
-                            PickedKind.Image -> encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
-                            PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
-                            PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
-                        }
-                        if (attachment == null) skipped += Skipped(unsupported = 1) else added += attachment
-                    }
-                } finally {
-                    _draft.update {
-                        val (kept, over) = fitted(it.items + added)
-                        it.copy(items = kept, skipped = (skipped + over).takeUnless { s -> s.none }, pending = it.pending - 1)
-                    }
+        picks.trySend(resolve)
+    }
+
+    private fun take(resolve: () -> List<PickedFile>) {
+        val added = mutableListOf<Attachment>()
+        var skipped = Skipped()
+        try {
+            // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
+            for (file in resolve()) {
+                val admission = admit(_draft.value.items.size + added.size, listOf(file))
+                skipped += admission.skipped
+                val kind = admission.accepted.singleOrNull()?.second ?: continue
+                val bytes = try {
+                    file.read()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "attachment read failed", error = e)
+                    skipped += Skipped(unsupported = 1)
+                    continue
                 }
+                if (bytes.size > MAX_ATTACHMENT_BYTES) {
+                    skipped += Skipped(tooLarge = 1)
+                    continue
+                }
+                val id = UUID.randomUUID().toString()
+                val attachment = when (kind) {
+                    PickedKind.Image -> encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
+                    PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
+                    PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
+                }
+                if (attachment == null) skipped += Skipped(unsupported = 1) else added += attachment
+            }
+        } finally {
+            _draft.update {
+                val (kept, over) = fitted(it.items + added)
+                it.copy(items = kept, skipped = (skipped + over).takeUnless { s -> s.none }, pending = it.pending - 1)
             }
         }
     }
@@ -224,12 +228,13 @@ class ChatController(
 
     fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }) }
 
-    /** A refused send's attachments go back in front of any picked since, and the limits drop the newest. */
-    private fun restore(attachments: List<Attachment>) {
-        if (attachments.isEmpty()) return
+    /** A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest. */
+    private fun restore(attachments: List<Attachment>, skipped: Skipped? = null) {
+        if (attachments.isEmpty() && skipped == null) return
         _draft.update { draft ->
             val (kept, over) = fitted(attachments + draft.items.filterNot { it in attachments })
-            draft.copy(items = kept, skipped = if (over.none) draft.skipped else (draft.skipped ?: Skipped()) + over)
+            val notice = listOfNotNull(draft.skipped, skipped).fold(over, Skipped::plus)
+            draft.copy(items = kept, skipped = notice.takeUnless { it.none })
         }
     }
 
@@ -336,8 +341,12 @@ class ChatController(
         }
         if (held) return Submitted.NotSent
         val attachments = taken.items
-        if (send(text, attachments)) return Submitted.Sent
-        restore(attachments)
+        val sent = send(text, attachments) { message, _ ->
+            _unsentTexts.trySend(message)
+            restore(attachments, taken.skipped)
+        }
+        if (sent) return Submitted.Sent
+        restore(attachments, taken.skipped)
         return Submitted.NotSent
     }
 
