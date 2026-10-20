@@ -194,11 +194,12 @@ private fun RemoveButton(label: String, onRemove: () -> Unit, modifier: Modifier
 }
 
 @Composable
-private fun FileChip(name: String, modifier: Modifier = Modifier.heightIn(min = 32.dp), onRemove: (() -> Unit)?) {
+private fun FileChip(name: String, modifier: Modifier = Modifier, onRemove: (() -> Unit)?) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
     Row(
         modifier
+            .heightIn(min = 32.dp)
             .semantics(mergeDescendants = true) {}
             .background(colors.surface, shape)
             .border(1.dp, colors.borderInner, shape)
