@@ -382,9 +382,11 @@ private val PLACEHOLDER_TITLES = setOf("new session", "untitled")
 internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<TranscriptItem>, cwd: String? = null): String? {
     val firstMessage = items.firstNotNullOfOrNull { item -> (item as? TranscriptItem.UserMessage)?.text?.lineSequence()?.firstOrNull { it.isNotBlank() } }
     val folder = cwd?.takeIf { firstMessage == null }?.let(::lastSegment)
-    return sequenceOf(sessionTitle, listTitle, firstMessage, folder)
+    return sequenceOf(sessionTitle, listTitle, firstMessage)
         .mapNotNull { it?.trim() }
         .firstOrNull { it.isNotEmpty() && it.lowercase() !in PLACEHOLDER_TITLES }
+        // A folder's name is real even when it reads like a placeholder.
+        ?: folder?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 @Composable
