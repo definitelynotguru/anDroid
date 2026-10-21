@@ -79,6 +79,20 @@ class ComposerPolishTest {
     }
 
     @Test
+    fun theSlashMenuKeepsItsPlaceWhenSkillsArriveForTheSameQuery() {
+        // "/skill" leaves only the skills, so the top of the list is /skill01.
+        val draft = TextFieldState("/skill")
+        var listed by mutableStateOf(skills)
+        compose.setContent { FactoryTheme { Column { SlashMenu(draft, emptyList(), listed) } } }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        assertEquals(0, compose.onAllNodesWithText("/skill01").fetchSemanticsNodes().size)
+        listed = skills + SkillInfo("skill41", "Skill number 41")
+        compose.waitForIdle()
+        compose.onNode(hasScrollToIndexAction()).assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("/skill01").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun theMentionMenuScrollsBackToTheTopWhenTheQueryChanges() {
         val files = (1..20).map { "src/file%02d.kt".format(it) }
         val draft = TextFieldState("@")
@@ -161,6 +175,9 @@ class ComposerPolishTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("@")
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("No messages yet").fetchSemanticsNodes().size)
+        compose.onNode(hasSetTextAction()).performTextReplacement("plain text")
+        compose.waitForIdle()
+        compose.onNodeWithText("No messages yet").assertIsDisplayed()
     }
 
     @Test
