@@ -2,11 +2,15 @@ package dev.parthd.android.chat
 
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
@@ -78,6 +82,26 @@ class ModelSheetPolishTest {
         assertEquals(0, compose.onAllNodesWithText("This model is no longer the latest version").fetchSemanticsNodes().size)
         compose.onNodeWithText("Search Models").assertIsDisplayed()
         compose.onNodeWithText("Opus 5").assertIsDisplayed()
+        assertEquals(emptyList<String>(), picks)
+    }
+
+    @Test
+    fun cancelStaysReachableOnASupersededPromptTallerThanTheSheet() {
+        val long = "Opus 5" + " with a very long name".repeat(40)
+        val tall = opus5.copy(displayName = long, shortDisplayName = long)
+        val picks = mutableListOf<String>()
+        compose.setContent {
+            FactoryTheme {
+                Column(Modifier.heightIn(max = 300.dp)) {
+                    PickerContent(ComposerPicker.Model, SessionSettings(sonnet55.id, "high"), listOf(sonnet55, opus55, tall), emptyList(), emptyList(), { picks += "pick ${it.id}" }, {}, {}, onKeepLegacy = { picks += "keep ${it.id}" })
+                }
+            }
+        }
+        compose.onNodeWithText("Show legacy models (1)").performScrollTo().performClick()
+        compose.onNodeWithText(long).performScrollTo().performClick()
+        compose.onNodeWithText("This model is no longer the latest version").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(0, compose.onAllNodesWithText("This model is no longer the latest version").fetchSemanticsNodes().size)
         assertEquals(emptyList<String>(), picks)
     }
 
