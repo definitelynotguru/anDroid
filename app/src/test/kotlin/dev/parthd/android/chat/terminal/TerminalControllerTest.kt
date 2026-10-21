@@ -200,6 +200,113 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun aTabClosedWhileItsCreateIsInFlightClosesThePtyOnceItExists() {
+        val created = java.util.concurrent.CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        daemon.deferUntil = { method, _ -> created.takeIf { method == CREATE } }
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        val screen = terminals.show(tab.id)
+        awaitCall(daemon, CREATE)
+
+        terminals.close(tab.id)
+        assertTrue(screen.closed)
+        Thread.sleep(200)
+        assertTrue(daemon.calls.none { it.first == CLOSE })
+        created.countDown()
+        assertEquals(tab.id, awaitCall(daemon, CLOSE).string("terminalId"))
+        screen.transport.sendResize(40, 30, 400, 600)
+        Thread.sleep(200)
+        assertEquals(1, daemon.calls.count { it.first == CLOSE })
+        assertTrue(daemon.calls.none { it.first == RESIZE })
+    }
+
+    @Test
+    fun aRefusedListStopsTheSpinnerAndSaysWhy() {
+        val daemon = ScriptedDaemon("[]", failing = setOf(LIST))
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        terminals.show()
+        val state = runBlocking { terminals.state.awaitValue { !it.loading } }
+        assertEquals("$LIST refused", state.error)
+    }
+
+    @Test
+    fun anotherSessionsTerminalFramesReachNoTab() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        val screen = terminals.show(tab.id)
+        awaitCall(daemon, CREATE)
+
+        fun foreign(notification: String) = checkNotNull(daemon.socket).send(
+            """{"jsonrpc":"2.0","type":"notification","method":"daemon.session_notification","params":{"sessionId":"other","notification":$notification}}""",
+        )
+        foreign(data(tab.id, "from another session"))
+        foreign(data("t-other", "x"))
+        foreign("""{"type":"daemon.terminal_exit","terminalId":"${tab.id}","exitCode":0}""")
+        daemon.notify(data(tab.id, "mine"))
+        awaitScreen(screen) { it == "mine" }
+        assertEquals(listOf(tab.id), terminals.state.value.tabs.map { it.id })
+        assertFalse(terminals.state.value.tabs.single().exited)
+        assertEquals(null, screen.exitCode)
+    }
+
+    @Test
+    fun closingAnExitedTabAsksTheDaemonNothing() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        terminals.show(tab.id)
+        awaitCall(daemon, CREATE)
+        daemon.notify("""{"type":"daemon.terminal_exit","terminalId":"${tab.id}","exitCode":0}""")
+        runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
+
+        terminals.close(tab.id)
+        assertEquals(emptyList<TerminalTab>(), terminals.state.value.tabs)
+        Thread.sleep(200)
+        assertTrue(daemon.calls.none { it.first == CLOSE })
+    }
+
+    @Test
+    fun anExistingTerminalKeepsAResizeMadeWhileItsScreenLoads() {
+        val fetch = java.util.concurrent.CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
+        val (terminals, _) = open(daemon)
+        runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }
+        daemon.deferUntil = { method, _ -> fetch.takeIf { method == LIST } }
+
+        val screen = terminals.show("t-desk")
+        Thread.sleep(200)
+        screen.transport.sendResize(40, 30, 400, 600)
+        fetch.countDown()
+        awaitScreen(screen) { it == RESET + "desktop prompt$ " }
+        Thread.sleep(300)
+        val last = daemon.calls.last { it.first == RESIZE }.second
+        assertEquals("40", last.string("cols"))
+        assertEquals("30", last.string("rows"))
+    }
+
+    @Test
+    fun outputAfterAClosedTabReachesNoFreedScreen() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":false,"error":"No PTY left"}"""))
+        daemon.deferUntil = { method, _ -> java.util.concurrent.CountDownLatch(1).also { latch -> Thread { Thread.sleep(300); latch.countDown() }.start() }.takeIf { method == CREATE } }
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        val screen = terminals.show(tab.id)
+        awaitCall(daemon, CREATE)
+
+        terminals.close(tab.id)
+        Thread.sleep(600)
+        assertEquals("", screen.text)
+        assertEquals(null, screen.exitCode)
+    }
+
+    @Test
     fun nothingIsAskedOfTheDaemonUntilTheTabOpens() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
         val connection = runBlocking { daemons.connect(daemon) }
