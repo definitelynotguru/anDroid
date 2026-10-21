@@ -201,12 +201,17 @@ class ChatController(
 
     private fun take(resolve: () -> List<PickedFile>) {
         val added = mutableListOf<Attachment>()
-        var skipped = Skipped()
+        // Pick positions, so a file the message limits drop at the end still takes its place in the notice.
+        val addedAt = mutableListOf<Int>()
+        val skips = mutableListOf<IndexedValue<SkippedFile>>()
         try {
             // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
-            for (file in resolve()) {
+            for ((index, file) in resolve().withIndex()) {
+                fun skip(reason: SkipReason) {
+                    skips += IndexedValue(index, SkippedFile(file.name, reason))
+                }
                 val admission = admit(_draft.value.items.size + added.size, listOf(file))
-                skipped += admission.skipped
+                admission.skipped.files.forEach { skip(it.reason) }
                 val kind = admission.accepted.singleOrNull()?.second ?: continue
                 val bytes = try {
                     file.read()
@@ -214,17 +219,17 @@ class ChatController(
                     throw e
                 } catch (e: Exception) {
                     debug.record(Category.Sessions, "attachment read failed", error = e)
-                    skipped += Skipped(unsupported = 1)
+                    skip(SkipReason.Unsupported)
                     continue
                 }
                 if (bytes.size > MAX_ATTACHMENT_BYTES) {
-                    skipped += Skipped(tooLarge = 1)
+                    skip(SkipReason.TooLarge)
                     continue
                 }
                 val id = UUID.randomUUID().toString()
                 val attachment = when (kind) {
                     PickedKind.Image -> try {
-                        encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
+                        encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail, file.name) }
                     } catch (e: Exception) {
                         debug.record(Category.Sessions, "attachment encode failed", error = e)
                         null
@@ -232,26 +237,42 @@ class ChatController(
                     PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
                     PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
                 }
-                if (attachment == null) skipped += Skipped(unsupported = 1) else added += attachment
+                if (attachment == null) {
+                    skip(SkipReason.Unsupported)
+                } else {
+                    added += attachment
+                    addedAt += index
+                }
             }
         } finally {
             _draft.update {
-                val (kept, over) = fitted(it.items + added)
-                it.copy(items = kept, skipped = (skipped + over).takeUnless { s -> s.none }, pending = it.pending - 1)
+                val all = it.items + added
+                val (kept, over) = fitted(all)
+                val dropped = all.filterNot { item -> item in kept }
+                val limited = dropped.zip(over.files) { item, file -> IndexedValue(addedAt.getOrElse(added.indexOf(item)) { -1 }, file) }
+                val skipped = Skipped((skips + limited).sortedBy { s -> s.index }.map { s -> s.value })
+                it.copy(items = kept, skipped = skipped.takeUnless { s -> s.none }, pending = it.pending - 1)
             }
         }
     }
 
-    fun addAttachments(attachments: List<Attachment>) = _draft.update { it.copy(items = it.items + attachments) }
+    /** A change to the attachments clears the skip notice, which spoke of the set before it. */
+    fun addAttachments(attachments: List<Attachment>) = _draft.update { it.copy(items = it.items + attachments, skipped = null) }
 
-    fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }) }
+    fun removeAttachment(id: String) = _draft.update { draft ->
+        val items = draft.items.filterNot { it.id == id }
+        if (items.size == draft.items.size) draft else draft.copy(items = items, skipped = null)
+    }
 
-    /** A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest. */
+    /**
+     * A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest.
+     * The notice stays in pick order, since it names its first file.
+     */
     private fun restore(attachments: List<Attachment>, skipped: Skipped? = null) {
         if (attachments.isEmpty() && skipped == null) return
         _draft.update { draft ->
             val (kept, over) = fitted(attachments + draft.items.filterNot { it in attachments })
-            val notice = listOfNotNull(draft.skipped, skipped).fold(over, Skipped::plus)
+            val notice = listOfNotNull(skipped, draft.skipped, over).reduce(Skipped::plus)
             draft.copy(items = kept, skipped = notice.takeUnless { it.none })
         }
     }
