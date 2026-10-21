@@ -199,6 +199,9 @@ class TerminalController(
             .onUnmappableCharacter(CodingErrorAction.REPLACE)
         private val chars = CharBuffer.allocate(4096)
 
+        /** The start of a character the last piece ended inside, kept for the next one. */
+        private var carry = ByteArray(0)
+
         override fun start(columns: Int, rows: Int, sink: RemoteIO.Sink) {
             this.sink = sink
             scope.launch {
@@ -227,12 +230,20 @@ class TerminalController(
             }
         }
 
-        // The writer thread hands over UTF-8 in 4 KiB pieces, which can split a character.
+        // The writer thread hands over UTF-8 in 4 KiB pieces, which can split a character. The
+        // decoder leaves a split character's first bytes unread, so they wait here for the next piece.
         override fun write(data: ByteArray, offset: Int, count: Int) {
             val text = synchronized(decoder) {
-                decoder.decode(ByteBuffer.wrap(data, offset, count), chars, false)
-                chars.flip()
-                chars.toString().also { chars.clear() }
+                val input = if (carry.isEmpty()) ByteBuffer.wrap(data, offset, count) else ByteBuffer.wrap(carry + data.copyOfRange(offset, offset + count))
+                val out = StringBuilder()
+                do {
+                    val result = decoder.decode(input, chars, false)
+                    chars.flip()
+                    out.append(chars)
+                    chars.clear()
+                } while (result.isOverflow)
+                carry = ByteArray(input.remaining()).also { input.get(it) }
+                out.toString()
             }
             if (text.isNotEmpty()) writes.trySend(text)
         }

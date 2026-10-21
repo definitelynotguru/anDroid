@@ -68,9 +68,12 @@ class TerminalControllerTest {
         session.write(e, 0, 1)
         session.write(e, 1, 1)
         session.write("\u0003")
+        // 3-byte characters past the writer's 4 KiB pieces, so a piece ends inside one.
+        val paste = "€".repeat(5_000)
+        session.write(paste)
 
         val deadline = System.nanoTime() + 5_000_000_000
-        while (writes(daemon).joinToString("") != "ls\ré\u0003") {
+        while (writes(daemon).joinToString("") != "ls\ré\u0003$paste") {
             check(System.nanoTime() < deadline) { "writes were ${writes(daemon)}" }
             Thread.sleep(10)
         }
