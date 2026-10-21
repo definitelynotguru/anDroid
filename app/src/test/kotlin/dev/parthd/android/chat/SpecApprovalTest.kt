@@ -2,6 +2,7 @@ package dev.parthd.android.chat
 
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -165,5 +166,41 @@ class SpecApprovalTest {
         tap("Confirm")
         tap("Confirm")
         assertEquals(listOf(PermissionAnswer("proceed_once")), answers)
+    }
+
+    @Test
+    fun offlineTheBarSendsNothing() {
+        compose.setContent { FactoryTheme { PermissionPrompt(spec("proceed_once", "cancel"), 1, 1, online = false) { answers += it } } }
+        tap("Approve Spec")
+        tap("Keep iterating")
+        assertEquals(0, compose.onAllNodesWithText("Proceed with Spec").fetchSemanticsNodes().size)
+        assertEquals(emptyList<PermissionAnswer>(), answers)
+    }
+
+    @Test
+    fun anOpenApprovalKeepsItsPlaceAndLevelAcrossRecreation() {
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            FactoryTheme { PermissionPrompt(spec(*droid0245, handoff = true), 1, 1, online = true, newChatAllowed = true) { answers += it } }
+        }
+        tap("Approve Spec")
+        tap("New chat")
+        tap("Auto (High)")
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        compose.onNodeWithText("Proceed with Spec in a new chat").assertExists()
+        compose.onNodeWithText("Auto (High)").assertIsSelected()
+        tap("Confirm")
+        assertEquals(listOf(PermissionAnswer("proceed_new_session_high", clientStartsHandoffSession = true)), answers)
+    }
+
+    @Test
+    fun aSpecWithoutApproveValuesShowsTheNumberedListAndAnswersOnce() {
+        show(spec("proceed_edit", "proceed_always", "cancel"))
+        assertEquals(0, compose.onAllNodesWithText("Approve Spec").fetchSemanticsNodes().size)
+        tap("Proceed always")
+        tap("Cancel")
+        assertEquals(listOf(PermissionAnswer("proceed_always")), answers)
     }
 }
