@@ -57,6 +57,7 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.diff.diffStat
+import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
@@ -127,7 +128,7 @@ fun ChatScreen(
 
     Box(Modifier.fillMaxSize().background(colors.page)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (!embedded) TopBar(headerTitle(state.title, fallbackTitle, state.items), state.workingState, onBack)
+            if (!embedded) TopBar(headerTitle(state.title, fallbackTitle, state.items, state.cwd), state.workingState, onBack)
             StatusBanner(status, onRetry = controller::retry)
             if (!embedded) Tabs(tab, changes, onSelect = { tab = it })
             if (tab == ChatTab.Changes) {
@@ -145,7 +146,9 @@ fun ChatScreen(
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 val transcript = state.transcript
                 // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
-                if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working) {
+                // A popup grows the composer up into this box, so the line would peek out above it.
+                val popupOpen = draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
+                if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working && !popupOpen) {
                     BasicText(
                         stringResource(R.string.chat_empty),
                         Modifier.align(Alignment.Center),
@@ -251,7 +254,7 @@ fun ChatScreen(
             }
         }
         val shown = picker
-        BottomSheet(shown != null && state.settings != null, onDismiss = { picker = null }) {
+        BottomSheet(shown != null && state.settings != null, onDismiss = { picker = null }, scrollable = pickerScrolls(shown)) {
             if (shown != null) {
                 PickerContent(
                     picker = shown,
@@ -373,14 +376,17 @@ private val PLACEHOLDER_TITLES = setOf("new session", "untitled")
 
 /**
  * The session's own title once it is real, else the session list's, else the first line of the
- * first user message, so a new session's header does not wait for a reload. Null shows the
- * pending title.
+ * first user message with text, so a new session's header does not wait for a reload. A session with no
+ * message text yet shows its folder's name. Null shows the pending title.
  */
-internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<TranscriptItem>): String? {
-    val firstMessage = items.firstNotNullOfOrNull { it as? TranscriptItem.UserMessage }?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }
+internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<TranscriptItem>, cwd: String? = null): String? {
+    val firstMessage = items.firstNotNullOfOrNull { item -> (item as? TranscriptItem.UserMessage)?.text?.lineSequence()?.firstOrNull { it.isNotBlank() } }
+    val folder = cwd?.takeIf { firstMessage == null }?.let(::lastSegment)
     return sequenceOf(sessionTitle, listTitle, firstMessage)
         .mapNotNull { it?.trim() }
         .firstOrNull { it.isNotEmpty() && it.lowercase() !in PLACEHOLDER_TITLES }
+        // A folder's name is real even when it reads like a placeholder.
+        ?: folder?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 @Composable

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -38,6 +39,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -547,6 +549,9 @@ private fun providerLabel(group: ProviderGroup) = stringResource(
     },
 )
 
+/** The model sheet scrolls its own list under a pinned search, so its sheet must not scroll too. */
+internal fun pickerScrolls(picker: ComposerPicker?) = picker != ComposerPicker.Model
+
 /** The body of a picker sheet, shared by the chat and the new-session sheet. */
 @Composable
 internal fun ColumnScope.PickerContent(
@@ -613,12 +618,17 @@ private fun ColumnScope.ModelPicker(
     val replacement = confirming?.let { groups.replacements[it] }
     if (legacy != null && replacement != null) {
         BackHandler { confirming = null }
-        LegacyConfirmation(modelLabel(legacy.id, models), modelLabel(replacement.id, models), { onKeepLegacy(legacy) }, { onPick(replacement) })
+        LegacyConfirmation(
+            modelLabel(legacy.id, models),
+            modelLabel(replacement.id, models),
+            onKeep = { onKeepLegacy(legacy) },
+            onSwitch = { onPick(replacement) },
+            onCancel = { confirming = null },
+        )
         return
     }
     SectionLabel(stringResource(R.string.chat_model), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp))
     FactoryTextField(query, stringResource(R.string.model_search), Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-    if (models.isEmpty()) Empty(stringResource(R.string.chat_models_empty))
     fun pick(model: ModelInfo) {
         if (model.id in groups.replacements && model.id !in legacyOverrides) confirming = model.id else onPick(model)
     }
@@ -626,28 +636,31 @@ private fun ColumnScope.ModelPicker(
     @Composable
     fun row(model: ModelInfo) = ModelRow(model, model.id == selected, if (model.id == selected) Modifier.bringIntoViewRequester(selectedRow) else Modifier) { pick(model) }
     val text = query.text.toString()
-    if (text.isNotBlank()) {
-        val matches = groups.all.filter { matchesModel(text, it) }
-        if (matches.isEmpty()) Empty(stringResource(R.string.model_no_match, text.trim()))
-        matches.forEach { row(it) }
-        return
+    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (models.isEmpty()) Empty(stringResource(R.string.chat_models_empty))
+        if (text.isNotBlank()) {
+            val matches = groups.all.filter { matchesModel(text, it) }
+            if (matches.isEmpty()) Empty(stringResource(R.string.model_no_match, text.trim()))
+            matches.forEach { row(it) }
+            return@Column
+        }
+        groups.top.forEach { row(it) }
+        if (groups.top.isNotEmpty() && groups.providers.isNotEmpty()) Spacer(Modifier.height(8.dp))
+        groups.providers.forEach { (group, inGroup) ->
+            GroupHeader(providerLabel(group))
+            inGroup.forEach { row(it) }
+        }
+        if (groups.custom.isNotEmpty()) {
+            GroupHeader(stringResource(R.string.model_custom))
+            groups.custom.forEach { row(it) }
+        }
+        if (groups.legacy.isNotEmpty()) {
+            GroupHeader(stringResource(R.string.model_legacy))
+            LegacyToggle(legacyOpen, groups.legacy.size) { legacyToggled = !legacyOpen }
+            if (legacyOpen) groups.legacy.forEach { row(it) }
+        }
+        Spacer(Modifier.height(8.dp))
     }
-    groups.top.forEach { row(it) }
-    if (groups.top.isNotEmpty() && groups.providers.isNotEmpty()) Spacer(Modifier.height(8.dp))
-    groups.providers.forEach { (group, inGroup) ->
-        GroupHeader(providerLabel(group))
-        inGroup.forEach { row(it) }
-    }
-    if (groups.custom.isNotEmpty()) {
-        GroupHeader(stringResource(R.string.model_custom))
-        groups.custom.forEach { row(it) }
-    }
-    if (groups.legacy.isNotEmpty()) {
-        GroupHeader(stringResource(R.string.model_legacy))
-        LegacyToggle(legacyOpen, groups.legacy.size) { legacyToggled = !legacyOpen }
-        if (legacyOpen) groups.legacy.forEach { row(it) }
-    }
-    Spacer(Modifier.height(8.dp))
 }
 
 @Composable
@@ -663,12 +676,13 @@ private fun LegacyToggle(open: Boolean, count: Int, onToggle: () -> Unit) = Basi
 )
 
 @Composable
-private fun LegacyConfirmation(name: String, replacement: String, onKeep: () -> Unit, onSwitch: () -> Unit) {
+private fun LegacyConfirmation(name: String, replacement: String, onKeep: () -> Unit, onSwitch: () -> Unit, onCancel: () -> Unit) {
     val colors = FactoryTheme.colors
-    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         BasicText(stringResource(R.string.model_legacy_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
         BasicText(stringResource(R.string.model_legacy_body, name), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            FactoryButton(stringResource(R.string.cancel), onCancel, style = ButtonStyle.Text)
             FactoryButton(stringResource(R.string.model_legacy_keep), onKeep, style = ButtonStyle.Secondary)
             FactoryButton(stringResource(R.string.model_legacy_switch, replacement), onSwitch)
         }
@@ -713,6 +727,8 @@ private fun ModelRow(model: ModelInfo, selected: Boolean, modifier: Modifier, on
         val trailing = if (isRouter(model)) stringResource(R.string.effort_dynamic) else multiplierText(model)
         // Tertiary measures under 3:1 on the light sheet.
         trailing?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 1) }
+        // Custom models come with no multiplier, so the tag says the gap is meant.
+        if (trailing == null && model.isCustom) CustomTag()
         Box(Modifier.width(16.dp)) {
             if (selected) Check()
         }
@@ -730,6 +746,20 @@ private fun NewBadge() {
             .border(1.dp, accent.copy(alpha = 0.3f), shape)
             .padding(horizontal = 4.dp, vertical = 1.dp),
         style = FactoryTheme.type.caption.copy(fontSize = 10.sp, color = FactoryTheme.colors.accentText),
+        maxLines = 1,
+    )
+}
+
+@Composable
+private fun CustomTag() {
+    val colors = FactoryTheme.colors
+    val shape = FactoryTheme.shapes.control
+    BasicText(
+        stringResource(R.string.model_custom_tag),
+        Modifier
+            .border(1.dp, colors.borderInner, shape)
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+        style = FactoryTheme.type.caption.copy(fontSize = 10.sp, color = colors.textSecondary),
         maxLines = 1,
     )
 }
