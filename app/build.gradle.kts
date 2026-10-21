@@ -14,9 +14,9 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
-        // libghostty ships its VT core as a native library per ABI. Phones and Apple Silicon emulators
-        // are arm64, and each other ABI would add about 2 MB.
-        ndk { abiFilters += "arm64-v8a" }
+        // libghostty ships its VT core as a native library per ABI, about 2 MB each. arm64 covers phones
+        // and Apple Silicon emulators; x86_64 covers ChromeOS and Intel emulators, which lint requires.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
     buildTypes {
