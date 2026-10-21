@@ -103,22 +103,23 @@ class MainActivity : ComponentActivity() {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
                             val session = openSession
-                            when (missionLanding(newMission, missionFrom, session)) {
-                                MissionLanding.ListOnly -> {
-                                    app.missions.refresh()
-                                    return@LaunchedEffect
-                                }
+                            val landing = missionLanding(newMission, missionFrom, session)
+                            when (landing) {
+                                MissionLanding.ListOnly -> app.missions.refresh()
                                 MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
                                     app.chats.close(s.machineId, s.sessionId)
                                     openSession = null
                                 }
                                 MissionLanding.Open -> Unit
                             }
-                            newMission = false
-                            missionFrom = null
-                            missionsEntry++
-                            missionsOpen = true
-                            openMission = OpenSession(it.machineId, it.sessionId, "")
+                            if (landing != MissionLanding.ListOnly) {
+                                newMission = false
+                                missionFrom = null
+                            }
+                            val nav = MissionsNav(missionsOpen, missionsEntry, openMission).landed(landing, OpenSession(it.machineId, it.sessionId, ""))
+                            missionsOpen = nav.open
+                            missionsEntry = nav.entry
+                            openMission = nav.mission
                         }
                     }
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
@@ -369,4 +370,13 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
+}
+
+/** Mission Control's place on screen: whether it is open, its entry count, and the mission open over it. */
+internal data class MissionsNav(val open: Boolean, val entry: Int, val mission: OpenSession?)
+
+/** Mission Control once [created] lands. */
+internal fun MissionsNav.landed(landing: MissionLanding, created: OpenSession): MissionsNav = when (landing) {
+    MissionLanding.ListOnly -> this
+    MissionLanding.Open, MissionLanding.OpenAndCloseOrigin -> MissionsNav(open = true, entry = entry + 1, mission = created)
 }
