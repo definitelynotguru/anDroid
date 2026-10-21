@@ -375,8 +375,8 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
 /** Mission Control's place on screen: whether it is open, its entry count, and the mission open over it. */
 internal data class MissionsNav(val open: Boolean, val entry: Int, val mission: OpenSession?)
 
-/** Mission Control once [created] lands. */
+/** Mission Control once [created] lands. Each landing is a new entry, so the list starts at the newest mission, this one. */
 internal fun MissionsNav.landed(landing: MissionLanding, created: OpenSession): MissionsNav = when (landing) {
-    MissionLanding.ListOnly -> this
+    MissionLanding.ListOnly -> copy(entry = entry + 1)
     MissionLanding.Open, MissionLanding.OpenAndCloseOrigin -> MissionsNav(open = true, entry = entry + 1, mission = created)
 }
