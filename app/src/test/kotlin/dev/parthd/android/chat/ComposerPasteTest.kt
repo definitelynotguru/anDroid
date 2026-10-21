@@ -50,6 +50,49 @@ class ComposerPasteTest {
         assertEquals("run the tests", draft.text.toString())
     }
 
+    @Test
+    fun aPasteWithTextAndAPictureSplitsBetweenTheDraftAndAttachments() {
+        show()
+        val shot = Uri.parse("content://media/external/images/media/42")
+        val data = ClipData(ClipDescription("Mixed", arrayOf("text/plain", "image/png")), ClipData.Item("run the tests"))
+        data.addItem(ClipData.Item(shot))
+        clip(data)
+
+        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
+        compose.waitForIdle()
+
+        assertEquals(listOf(shot), pasted)
+        assertEquals("run the tests", draft.text.toString())
+    }
+
+    @Test
+    fun everyPastedPictureArrivesInOrder() {
+        show()
+        val first = Uri.parse("content://media/external/images/media/1")
+        val second = Uri.parse("content://media/external/images/media/2")
+        val data = ClipData(ClipDescription("Two", arrayOf("image/png")), ClipData.Item(first))
+        data.addItem(ClipData.Item(second))
+        clip(data)
+
+        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
+        compose.waitForIdle()
+
+        assertEquals(listOf(first, second), pasted)
+        assertEquals("", draft.text.toString())
+    }
+
+    @Test
+    fun anImagePasteWithoutAUriAttachesNothingAndKeepsItsText() {
+        show()
+        clip(ClipData(ClipDescription("No uri", arrayOf("image/png")), ClipData.Item("alt text")))
+
+        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
+        compose.waitForIdle()
+
+        assertEquals(emptyList<Uri>(), pasted)
+        assertEquals("alt text", draft.text.toString())
+    }
+
     private fun show() {
         compose.setContent {
             FactoryTheme {
