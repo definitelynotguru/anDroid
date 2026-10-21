@@ -45,11 +45,12 @@ class HomeScreenTest {
     private var logOuts = 0
     private var refreshes = 0
     private val opened = mutableListOf<String>()
+    private var inboxOpens = 0
 
     private fun session(id: String, title: String, updatedAt: Long) =
         SessionSummary(id, "box", title, SessionStatus.Idle, "/work/app", updatedAt)
 
-    private fun showHome(sessions: SessionsState = SessionsState.Loading, updatedAt: Long? = null) = compose.setContent {
+    private fun showHome(sessions: SessionsState = SessionsState.Loading, updatedAt: Long? = null, inboxCount: Int = 0) = compose.setContent {
         FactoryTheme {
             Box(Modifier.size(400.dp, 800.dp)) {
                 HomeScreen(
@@ -72,9 +73,26 @@ class HomeScreenTest {
                     onNewSession = {},
                     sessionsUpdatedAt = updatedAt,
                     onRefresh = { refreshes++ },
+                    inboxCount = inboxCount,
+                    onInbox = { inboxOpens++ },
                 )
             }
         }
+    }
+
+    @Test
+    fun theInboxRowCountsWaitingRequestsAndOpensTheInbox() {
+        showHome(inboxCount = 2)
+        compose.onNodeWithText("2 waiting").assertIsDisplayed()
+        compose.onNodeWithText("Inbox").performClick()
+        assertEquals(1, inboxOpens)
+    }
+
+    @Test
+    fun anEmptyInboxShowsNoCount() {
+        showHome()
+        compose.onNodeWithText("Inbox").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("waiting", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test

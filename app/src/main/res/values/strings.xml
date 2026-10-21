@@ -220,6 +220,15 @@
     <string name="home_machines_empty" tools:ignore="TypographyDashes">No machines yet. Run droid daemon --remote-access on a computer, or turn on Remote Access in the Factory App.</string>
     <string name="retry">Retry</string>
 
+    <string name="inbox_title">Inbox</string>
+    <string name="inbox_empty_title">Nothing needs you</string>
+    <string name="inbox_empty_body">Permissions and questions from your sessions on every machine show up here.</string>
+    <string name="inbox_open_session">Open session</string>
+    <plurals name="home_inbox_waiting">
+        <item quantity="one">%1$d waiting</item>
+        <item quantity="other">%1$d waiting</item>
+    </plurals>
+
     <string name="export_logs">Export logs</string>
     <string name="exporting">Exporting logs</string>
     <string name="export_saved">Saved to Download/anDroid/%1$s</string>

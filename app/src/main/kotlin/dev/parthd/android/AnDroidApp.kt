@@ -59,6 +59,8 @@ class AnDroidApp : Application() {
         private set
     lateinit var folders: FolderChecks
         private set
+    lateinit var approvals: ApprovalsBroker
+        private set
 
     /** Lives here, not in the Activity, so an export survives rotation and Log out. */
     lateinit var exporter: LogExporter
@@ -90,7 +92,7 @@ class AnDroidApp : Application() {
             scope = appScope,
             debug = debug,
         )
-        val approvals = ApprovalsBroker()
+        approvals = ApprovalsBroker()
         machines = MachinesRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             client = client,
