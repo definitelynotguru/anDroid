@@ -4,7 +4,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -94,6 +96,25 @@ class AllSessionsScreenTest {
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()
         assertEquals(before, asked.size)
+    }
+
+    @Test
+    fun recreationKeepsTheQueryAndDoesNotClearTheResults() {
+        val asked = mutableListOf<String>()
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            FactoryTheme { AllSessionsScreen(sessions, emptyList(), SearchState.Done("flaky", emptyList(), emptySet()), { query, _ -> asked += query }, {}, { _, _, _ -> }) }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("flaky")
+        compose.waitUntil(3_000) { "flaky" in asked }
+        val before = asked.size
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertTextEquals("flaky")
+        // An empty query would clear the results the screen came back to.
+        assertEquals(false, asked.drop(before).any { it.isEmpty() })
     }
 
     @Test
