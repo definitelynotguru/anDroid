@@ -10,6 +10,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.SearchMatch
 import dev.parthd.android.sessions.SearchState
 import dev.parthd.android.sessions.SessionStatus
@@ -71,6 +76,24 @@ class AllSessionsScreenTest {
         state = SearchState.Done("flaky", listOf(SearchMatch("cachyos", "s1", "Fix CI", 1_000, "why is it flaky")), emptySet())
         compose.onNodeWithText("why is it flaky").performClick()
         assertEquals(listOf("s1"), opened)
+    }
+
+    @Test
+    fun aMachineChipScopesTheSearchAndAStatusChipAsksNothing() {
+        val asked = mutableListOf<Pair<String, Set<String>?>>()
+        val machines = listOf("cachyos", "aevum").map { MachineUi(Machine(it, it, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online) }
+        compose.setContent { FactoryTheme { AllSessionsScreen(sessions, machines, SearchState.Idle, { query, scope -> asked += query to scope }, {}, { _, _, _ -> }) } }
+        compose.onNode(hasSetTextAction()).performTextInput("flaky")
+        compose.waitUntil(3_000) { asked.any { it.first == "flaky" } }
+
+        compose.onNodeWithText("aevum").performClick()
+        compose.waitUntil(3_000) { asked.last() == ("flaky" to setOf("aevum")) }
+        val before = asked.size
+        // The chip row comes before the list, whose Working session also reads "Working".
+        compose.onAllNodesWithText("Working")[0].performClick()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertEquals(before, asked.size)
     }
 
     @Test

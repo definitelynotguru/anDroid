@@ -11,6 +11,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -73,6 +74,45 @@ class SessionSearchTest {
 
         assertEquals(0, cachyos.calls.count { it.first == SEARCH })
         assertEquals(1, aevum.calls.count { it.first == SEARCH })
+    }
+
+    @Test
+    fun aSlowAnswerToAnOlderQueryNeverReplacesTheNewerOne() = runBlocking {
+        val slow = java.util.concurrent.CountDownLatch(1)
+        cachyos.deferUntil = { _, params -> slow.takeIf { params["query"]?.toString() == "\"flak\"" } }
+        val search = search("cachyos" to cachyos)
+        search.search("flak")
+        withTimeout(5_000) { while (cachyos.calls.none { it.first == SEARCH }) delay(10) }
+        search.search("flaky")
+        val done = search.state.await { it is SearchState.Done } as SearchState.Done
+        assertEquals("flaky", done.query)
+        slow.countDown()
+        delay(300)
+        assertEquals("flaky", (search.state.value as SearchState.Done).query)
+    }
+
+    @Test
+    fun aMatchWithoutATimeSortsLast() = runBlocking {
+        val noTime = ScriptedDaemon(
+            "[]",
+            answers = mapOf(SEARCH to """{"query":"flaky","sessions":[{"sessionId":"s0","title":"Undated","hits":[]},{"sessionId":"s5","title":"Dated","updatedAt":5,"hits":[]}]}"""),
+        )
+        val search = search("cachyos" to noTime)
+        search.search("flaky")
+        val done = search.state.await { it is SearchState.Done } as SearchState.Done
+        assertEquals(listOf("s5", "s0"), done.matches.map { it.sessionId })
+        assertEquals(null, done.matches.last().snippet)
+    }
+
+    @Test
+    fun theSameQueryOnOtherMachinesAsksAgain() = runBlocking {
+        val search = search("cachyos" to cachyos, "aevum" to aevum)
+        search.search("flaky", setOf("aevum"))
+        search.state.await { it is SearchState.Done }
+        search.search("flaky", null)
+        val done = search.state.await { it is SearchState.Done && it.matches.size == 3 } as SearchState.Done
+        assertEquals(setOf("cachyos", "aevum"), done.matches.map { it.machineId }.toSet())
+        assertEquals(1, cachyos.calls.count { it.first == SEARCH })
     }
 
     @Test

@@ -52,6 +52,10 @@ class SessionSearch(
     val state: StateFlow<SearchState> = _state.asStateFlow()
 
     private var running: Job? = null
+    private val lock = Any()
+
+    /** Counts the searches started. An answer lands only while its search is the latest one. Guarded by [lock]. */
+    private var generation = 0L
 
     /** The query and machines of the search shown now, so coming back to the screen does not ask again. */
     private var asked: Pair<String, Set<String>?>? = null
@@ -62,25 +66,32 @@ class SessionSearch(
         if (_state.value != SearchState.Idle && asked == (text to machineIds)) return
         running?.cancel()
         if (text.isEmpty()) {
-            asked = null
-            _state.value = SearchState.Idle
+            clear()
             return
         }
         asked = text to machineIds
-        _state.value = SearchState.Searching(text)
+        val mine = synchronized(lock) {
+            _state.value = SearchState.Searching(text)
+            ++generation
+        }
         running = scope.launch {
             val targets = connections.value.filterKeys { machineIds == null || it in machineIds }
             val answers = targets.map { (machineId, connection) -> async { machineId to searchOne(machineId, connection, text) } }.awaitAll()
             val matches = answers.flatMap { (_, found) -> found.orEmpty() }
                 .sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
-            _state.value = SearchState.Done(text, matches, answers.filter { it.second == null }.mapTo(HashSet()) { it.first })
+            val done = SearchState.Done(text, matches, answers.filter { it.second == null }.mapTo(HashSet()) { it.first })
+            // A cancel cannot stop an answer that is already past awaitAll, so the newer query is checked here.
+            synchronized(lock) { if (generation == mine) _state.value = done }
         }
     }
 
     fun clear() {
         running?.cancel()
         asked = null
-        _state.value = SearchState.Idle
+        synchronized(lock) {
+            generation++
+            _state.value = SearchState.Idle
+        }
     }
 
     private suspend fun searchOne(machineId: String, connection: DaemonConnection, text: String): List<SearchMatch>? = try {
