@@ -163,7 +163,7 @@ class MissionControlPolishTest {
         chat.close()
     }
 
-    private fun showMission(listed: MissionRow, load: String? = null) {
+    private fun showMission(listed: MissionRow, load: String? = null, fallbackTitle: String? = null) {
         val daemon = if (load == null) ScriptedDaemon("[]") else ScriptedDaemon("[]", answers = mapOf("daemon.load_session" to load))
         val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
@@ -172,7 +172,7 @@ class MissionControlPolishTest {
         runBlocking { chat.state.await { it.settings != null } }
         compose.setContent {
             FactoryTheme {
-                Box(Modifier.size(400.dp, 800.dp)) { MissionScreen(chat, listed.copy(sessionId = SESSION), null, { null }, {}, {}, controls) }
+                Box(Modifier.size(400.dp, 800.dp)) { MissionScreen(chat, listed.copy(sessionId = SESSION), fallbackTitle, { null }, {}, {}, controls) }
             }
         }
         compose.waitForIdle()
@@ -196,5 +196,13 @@ class MissionControlPolishTest {
         val load = """{"session":{"messages":[]},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}}"""
         showMission(row(1, title = "Mission").copy(untitled = true), load)
         compose.onNodeWithText("Mission").assertIsDisplayed()
+    }
+
+    @Test
+    fun anUntitledMissionWithOnlyAFallbackReadsTheFallback() {
+        val load = """{"session":{"messages":[]},"settings":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low"}}"""
+        showMission(row(1, title = "Mission").copy(untitled = true), load, fallbackTitle = "Pocket Ledger")
+        compose.onNodeWithText("Pocket Ledger").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Mission").fetchSemanticsNodes().size)
     }
 }
