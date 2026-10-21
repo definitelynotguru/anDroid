@@ -131,6 +131,8 @@
     <string name="plan_progress">%1$d/%2$d</string>
     <string name="plan_expanded">Expanded</string>
     <string name="plan_collapsed">Collapsed</string>
+    <string name="plan_expand">Show every step</string>
+    <string name="plan_collapse">Show only the current step</string>
     <string name="chat_connecting">Waiting for the machine to connect</string>
     <string name="chat_loading">Loading session</string>
     <string name="chat_loading_slow">Still loading. Long sessions can take a minute the first time.</string>

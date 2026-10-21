@@ -75,6 +75,33 @@ class PlanStripTest {
     }
 
     @Test
+    fun theStepInProgressWinsOverAnEarlierOpenStep() {
+        val plan = listOf(PlanStep("Read", "pending"), PlanStep("Fix", "in_progress"), PlanStep("Test", "pending"))
+        assertEquals("Fix", currentStep(plan).content)
+    }
+
+    @Test
+    fun aCancelledTodoWriteStillCountsButAFailedOneDoesNot() {
+        var state = reduce(SessionState(), call("t1", todos("Old" to "pending")))
+        state = reduce(state, call("t2", todos("New" to "pending")))
+        // An interrupted turn marks the call Cancelled; its list is still the latest the droid wrote.
+        state = reduce(state, SessionEvent.AgentTurnCompleted("s1", reason = "cancelled"))
+        assertEquals(listOf("New"), state.plan?.map { it.content })
+        state = reduce(state, call("t3", todos("Broken" to "pending")))
+        state = reduce(state, SessionEvent.ToolResult("s1", messageId = "m3", toolUseId = "t3", content = JsonPrimitive("bad"), isError = true))
+        assertEquals(listOf("New"), state.plan?.map { it.content })
+    }
+
+    @Test
+    fun anEmptyTodoWriteClearsThePlan() {
+        var state = reduce(SessionState(), call("t1", todos("Read" to "pending")))
+        state = reduce(state, call("t2", todos()))
+        assertEquals(emptyList<PlanStep>(), state.plan)
+        assertFalse(showsPlan(state.plan, working = true))
+        assertEquals(emptyList<PlanStep>(), planOf("TodoWrite", todos("  " to "pending")))
+    }
+
+    @Test
     fun collapsedItNamesTheStepInProgressAndATapListsThemAll() {
         val plan = listOf(PlanStep("Read the code", "completed"), PlanStep("Fix the bug", "in_progress"), PlanStep("Add a test", "pending"))
         compose.setContent { FactoryTheme { PlanStrip(plan) } }

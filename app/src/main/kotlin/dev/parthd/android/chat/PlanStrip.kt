@@ -51,6 +51,7 @@ internal fun PlanStrip(plan: List<PlanStep>) {
     var open by rememberSaveable { mutableStateOf(false) }
     val done = plan.count { it.done }
     val stateText = stringResource(if (open) R.string.plan_expanded else R.string.plan_collapsed)
+    val action = stringResource(if (open) R.string.plan_collapse else R.string.plan_expand)
     Column(
         Modifier
             .fillMaxWidth()
@@ -61,7 +62,7 @@ internal fun PlanStrip(plan: List<PlanStep>) {
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clickable(role = Role.Button) { open = !open }
+                .clickable(role = Role.Button, onClickLabel = action) { open = !open }
                 .semantics { stateDescription = stateText }
                 .padding(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
