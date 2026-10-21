@@ -58,6 +58,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -424,7 +426,12 @@ class ChatController(
     }
 
     /** The machine's droid version from `daemon.connection_status`, null until it arrives. */
-    fun daemonVersion(): String? = connections.value[machineId]?.connectionStatus?.value?.droidCLIVersion
+    val daemonVersion: StateFlow<String?> = connections
+        .map { it[machineId] }
+        .distinctUntilChanged()
+        .flatMapLatest { it?.connectionStatus ?: flowOf(null) }
+        .map { it?.droidCLIVersion }
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Called once the screen has shown [done], so a recreated screen does not show it again. */
     fun acknowledgeCompaction(done: Compaction.Done) {

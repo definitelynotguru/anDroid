@@ -97,6 +97,7 @@ fun ChatScreen(
     val fileMatches by controller.mentions.matches.collectAsStateWithLifecycle()
     val compaction by controller.compaction.collectAsStateWithLifecycle()
     val contextUsage by controller.context.collectAsStateWithLifecycle()
+    val daemonVersion by controller.daemonVersion.collectAsStateWithLifecycle()
     val attached by controller.draft.collectAsStateWithLifecycle()
     var contextOpen by rememberSaveable { mutableStateOf(false) }
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
@@ -332,7 +333,7 @@ fun ChatScreen(
                         sessionId = controller.sessionId,
                         machine = machineName,
                         directory = state.cwd,
-                        daemonVersion = controller.daemonVersion(),
+                        daemonVersion = daemonVersion,
                         model = state.settings?.modelId?.let { id -> models.firstOrNull { it.id == id }?.displayName ?: id },
                     ),
                     onContextUsage = {

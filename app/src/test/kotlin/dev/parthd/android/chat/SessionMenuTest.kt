@@ -4,6 +4,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -79,6 +80,47 @@ class SessionMenuTest {
         assertNull(sessionActionBlocked(SessionAction.CopyId, ready = false, cwd = null))
         assertEquals(R.string.session_no_directory, sessionActionBlocked(SessionAction.CopyDirectory, ready = true, cwd = null))
         assertNull(sessionActionBlocked(SessionAction.CopyDirectory, ready = true, cwd = "/repo"))
+        assertEquals(R.string.session_action_not_ready, sessionActionBlocked(SessionAction.Fork, ready = false, cwd = "/repo"))
+        assertEquals(R.string.session_no_directory, sessionActionBlocked(SessionAction.CopyDirectory, ready = true, cwd = "  "))
+        assertNull(sessionActionBlocked(SessionAction.Details, ready = false, cwd = null))
+    }
+
+    @Test
+    fun renameStaysDimForABlankTitleOrTheSameTitleWithSpaces() {
+        val field = TextFieldState("Fix the build")
+        compose.setContent { FactoryTheme { Column { RenameSession(field, current = "Fix the build", onSave = {}, onCancel = {}) } } }
+        compose.onNode(hasSetTextAction()).performTextReplacement("   ")
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("  Fix the build  ")
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+    }
+
+    @Test
+    fun renameAnUntitledSessionSavesAnyTitle() {
+        val saved = mutableListOf<String>()
+        val field = TextFieldState("")
+        compose.setContent { FactoryTheme { Column { RenameSession(field, current = null, onSave = { saved += it }, onCancel = {}) } } }
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("First title")
+        compose.onNodeWithText("Save").assertIsEnabled().performClick()
+        assertEquals(listOf("First title"), saved)
+    }
+
+    @Test
+    fun blankFactsReadUnknown() {
+        compose.setContent {
+            FactoryTheme { Column { SessionDetails(SessionFacts(SESSION, machine = " ", directory = "", daemonVersion = null, model = "  "), onContextUsage = {}) } }
+        }
+        assertEquals(4, compose.onAllNodesWithText("Unknown").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun theDaemonVersionFollowsConnectionStatus() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = ready(daemon)
+        assertNull(chat.daemonVersion.value)
+        checkNotNull(daemon.socket).send("""{"jsonrpc":"2.0","type":"notification","method":"daemon.connection_status","params":{"droidCLIVersion":"0.245.0"}}""")
+        assertEquals("0.245.0", chat.daemonVersion.await { it != null })
     }
 
     @Test
