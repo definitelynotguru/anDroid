@@ -19,7 +19,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.TextRange
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -129,6 +131,12 @@ class ComposerPolishTest {
     }
 
     @Test
+    fun aFolderNamedLikeAPlaceholderStillTitlesTheSession() {
+        assertEquals("untitled", headerTitle(null, null, emptyList(), "/home/me/untitled"))
+        assertEquals("New Session", headerTitle("New Session", null, emptyList(), "/home/me/New Session"))
+    }
+
+    @Test
     fun onlyTheModelPickerStopsTheSheetScrolling() {
         assertEquals(listOf(ComposerPicker.Model), ComposerPicker.entries.filterNot(::pickerScrolls))
         assertTrue(pickerScrolls(null))
@@ -176,6 +184,17 @@ class ComposerPolishTest {
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("No messages yet").fetchSemanticsNodes().size)
         compose.onNode(hasSetTextAction()).performTextReplacement("plain text")
+        compose.waitForIdle()
+        compose.onNodeWithText("No messages yet").assertIsDisplayed()
+    }
+
+    @Test
+    fun noMessagesYetStaysWhileASlashIsSelectedRatherThanTyped() {
+        openChat(ScriptedDaemon("[]"))
+        compose.onNode(hasSetTextAction()).performTextReplacement("/re")
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("No messages yet").fetchSemanticsNodes().size)
+        compose.onNode(hasSetTextAction()).performTextInputSelection(TextRange(1, 3))
         compose.waitForIdle()
         compose.onNodeWithText("No messages yet").assertIsDisplayed()
     }
