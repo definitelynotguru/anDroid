@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +84,12 @@ fun MissionsScreen(
         }
         // Kept through rotation and a mission's detail, but a new entry or filter starts at the newest mission.
         val list = key(entry, filter) { rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
+        val newest = (state as? MissionsState.Loaded)?.missions?.firstOrNull { filter.matches(it.state) }?.let(::rowKey)
+        // Keyed rows anchor on the old first row, so a newer mission would land offscreen above a list sitting at its top.
+        DisposableEffect(list, newest) {
+            if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+            onDispose {}
+        }
         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
             LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
                 when (state) {
@@ -104,7 +111,7 @@ fun MissionsScreen(
                                 Empty(filter.empty, if (filter == MissionFilter.All) stringResource(R.string.missions_empty_body) else null)
                             }
                         }
-                        items(shown, key = { "${it.machineId} ${it.sessionId}" }) { MissionListRow(it, now, onClick = { onMission(it) }) }
+                        items(shown, key = ::rowKey) { MissionListRow(it, now, onClick = { onMission(it) }) }
                     }
                 }
             }
@@ -117,6 +124,8 @@ fun MissionsScreen(
         )
     }
 }
+
+private fun rowKey(row: MissionRow) = "${row.machineId} ${row.sessionId}"
 
 @Composable
 private fun Empty(title: String?, body: String?) {
