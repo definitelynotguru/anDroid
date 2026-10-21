@@ -46,6 +46,8 @@ sealed interface TranscriptItem {
         val messageId: String? = null,
         /** What an Edit, MultiEdit, Create, or ApplyPatch call changes, for the inline diff card. */
         val diff: List<FileDiff> = emptyList(),
+        /** A TodoWrite call's list, for the plan strip above the composer. Null for any other tool. */
+        val plan: List<PlanStep>? = null,
     ) : TranscriptItem
 
     /** Consecutive Read, Grep, Glob, and LS runs, shown as one row. */
@@ -89,8 +91,32 @@ fun resultText(content: JsonElement?): String? {
 
 fun toolRun(id: String, name: String, input: JsonObject, status: ToolStatus, messageId: String? = null): TranscriptItem.ToolRun {
     val display = toolDisplay(name)
-    return TranscriptItem.ToolRun(id, name, display.title, display.header(input), status, messageId = messageId, diff = toolDiff(name, input))
+    return TranscriptItem.ToolRun(id, name, display.title, display.header(input), status, messageId = messageId, diff = toolDiff(name, input), plan = planOf(name, input))
 }
+
+/** One TodoWrite entry. [status] is `pending`, `in_progress`, or `completed`. */
+data class PlanStep(val content: String, val status: String) {
+    val done: Boolean get() = status == COMPLETED
+    val active: Boolean get() = status == IN_PROGRESS
+
+    companion object {
+        const val COMPLETED = "completed"
+        const val IN_PROGRESS = "in_progress"
+    }
+}
+
+/** TodoWrite's `todos[]`, each with `content` and `status`. An entry without content is dropped. */
+internal fun planOf(name: String, input: JsonObject): List<PlanStep>? {
+    if (name != TODO_WRITE) return null
+    val todos = input["todos"] as? JsonArray ?: return null
+    return todos.mapNotNull { entry ->
+        val todo = entry as? JsonObject ?: return@mapNotNull null
+        val content = todo.string("content")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        PlanStep(content, todo.string("status") ?: "pending")
+    }
+}
+
+private const val TODO_WRITE = "TodoWrite"
 
 private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
 

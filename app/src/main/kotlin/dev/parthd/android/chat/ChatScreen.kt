@@ -159,6 +159,7 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).widthIn(max = ColumnWidth).align(Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                state.plan?.takeIf { showsPlan(it, state.working) }?.let { PlanStrip(it) }
                 if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
                 val ready = status == ChatStatus.Ready
                 val pendingPermission = state.pendingPermissions.isNotEmpty()
