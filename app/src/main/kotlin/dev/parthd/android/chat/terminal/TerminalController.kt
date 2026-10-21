@@ -18,6 +18,7 @@ import dev.parthd.protocol.WriteTerminalDataParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -178,7 +179,7 @@ class TerminalController(
             val info = byId[remote.id]
             when {
                 info != null -> if (reconnected) remote.redraw(info)
-                remote.created -> remote.closed(-1)
+                remote.isCreated -> remote.closed(-1)
             }
         }
         _state.update { it.copy(loading = false, error = null) }
@@ -188,9 +189,16 @@ class TerminalController(
     private inner class DaemonTerminal(val id: String, private val existing: Boolean) : RemoteIO {
         @Volatile private var sink: RemoteIO.Sink? = null
 
-        /** True once the daemon has the PTY: created here, or listed by the daemon. */
-        @Volatile var created = existing
-            private set
+        /** True once the daemon has the PTY: created here, or listed by the daemon. Guarded by `this`. */
+        private var created = existing
+
+        /** The tab closed. A create still in flight then closes the PTY it made. Guarded by `this`. */
+        private var stopped = false
+
+        /** The PTY's writer and resize loop, cancelled when the tab closes. */
+        @Volatile private var job: Job? = null
+
+        val isCreated: Boolean get() = synchronized(this) { created }
 
         private val writes = Channel<String>(Channel.UNLIMITED)
         private val sizes = MutableStateFlow<Pair<Int, Int>?>(null)
@@ -204,13 +212,14 @@ class TerminalController(
 
         override fun start(columns: Int, rows: Int, sink: RemoteIO.Sink) {
             this.sink = sink
-            scope.launch {
+            job = scope.launch {
                 if (existing) {
                     // Desktop or an earlier visit made it, so its screen so far comes from the daemon.
                     val info = call("list_terminals") { connection().call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)) }
                         ?.terminals?.firstOrNull { it.id == id }
                     if (info == null) closed(-1) else redraw(info)
-                    sizes.value = columns to rows
+                    // A resize during the fetch is newer than the size the start was called with.
+                    sizes.compareAndSet(null, columns to rows)
                 } else {
                     val result = call("create_terminal") {
                         connection().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows))
@@ -221,7 +230,14 @@ class TerminalController(
                         closed(-1)
                         return@launch
                     }
-                    created = true
+                    val orphaned = synchronized(this@DaemonTerminal) {
+                        created = true
+                        stopped
+                    }
+                    if (orphaned) {
+                        closeRemote()
+                        return@launch
+                    }
                 }
                 launch { for (text in writes) call("write_terminal_data") { connection().call(DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text)) } }
                 sizes.filterNotNull().collect { (cols, rows) ->
@@ -256,7 +272,17 @@ class TerminalController(
 
         fun stop() {
             writes.close()
-            if (!created) return
+            val made = synchronized(this) {
+                stopped = true
+                created
+            }
+            // Before the create answers, the start closes the PTY itself once it exists.
+            if (!made) return
+            job?.cancel()
+            closeRemote()
+        }
+
+        private fun closeRemote() {
             scope.launch { call("close_terminal") { connection().call(DaemonMethods.CloseTerminal, TerminalParams(sessionId, id)) } }
         }
 

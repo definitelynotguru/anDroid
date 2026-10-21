@@ -30,13 +30,15 @@ internal object TerminalPalette {
 
     /**
      * Termux keeps one scheme for the process, so the theme is applied there, then each emulator
-     * resets its colors from it. Main thread only.
+     * resets its colors from it. That happens only when the theme changes, since a reset also drops
+     * colors a program set with OSC 4, 10, or 11; a new emulator copies the scheme when it starts.
+     * Main thread only. Returns true when it changed the theme.
      */
-    fun apply(dark: Boolean, background: String, sessions: List<TerminalSession>) {
-        if (applied != dark to background) {
-            TerminalColors.COLOR_SCHEME.updateWith(properties(dark, background))
-            applied = dark to background
-        }
+    fun apply(dark: Boolean, background: String, sessions: List<TerminalSession>): Boolean {
+        if (applied == dark to background) return false
+        TerminalColors.COLOR_SCHEME.updateWith(properties(dark, background))
+        applied = dark to background
         sessions.forEach { it.emulator?.mColors?.reset() }
+        return true
     }
 }
