@@ -34,6 +34,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.debug.export.ExportIntents
+import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.HomeScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineStatus
@@ -82,6 +83,9 @@ class MainActivity : ComponentActivity() {
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
                     var missionsOpen by rememberSaveable { mutableStateOf(false) }
+                    // Kept under an open session, so Back from a session opened here returns to the list.
+                    var allSessionsOpen by rememberSaveable { mutableStateOf(false) }
+                    val search by app.search.state.collectAsStateWithLifecycle()
                     // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
                     var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     var newMission by rememberSaveable { mutableStateOf(false) }
@@ -223,6 +227,20 @@ class MainActivity : ComponentActivity() {
                             )
                             newMissionSheet(null, null)
                         }
+                    } else if (allSessionsOpen) saved.SaveableStateProvider("all sessions") {
+                        val leave = {
+                            app.search.clear()
+                            allSessionsOpen = false
+                        }
+                        BackHandler(onBack = leave)
+                        AllSessionsScreen(
+                            sessions = loadedSessions,
+                            machines = machines,
+                            search = search,
+                            onSearch = app.search::search,
+                            onBack = leave,
+                            onOpen = { machineId, sessionId, title -> openSession = OpenSession(machineId, sessionId, title) },
+                        )
                     } else saved.SaveableStateProvider("home") {
                         Box {
                             HomeScreen(
@@ -278,6 +296,7 @@ class MainActivity : ComponentActivity() {
                                     app.sessions.refresh()
                                 },
                                 onMissions = { missionsOpen = true },
+                                onAllSessions = { allSessionsOpen = true },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(

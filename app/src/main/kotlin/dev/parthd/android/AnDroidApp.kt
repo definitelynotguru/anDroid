@@ -29,6 +29,7 @@ import dev.parthd.android.machines.MachinePrefsStore
 import dev.parthd.android.machines.MachinesRepository
 import dev.parthd.android.missions.MissionCreator
 import dev.parthd.android.missions.MissionsRepository
+import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CoroutineScope
@@ -58,6 +59,8 @@ class AnDroidApp : Application() {
     lateinit var newMission: MissionCreator
         private set
     lateinit var folders: FolderChecks
+        private set
+    lateinit var search: SessionSearch
         private set
 
     /** Lives here, not in the Activity, so an export survives rotation and Log out. */
@@ -104,6 +107,11 @@ class AnDroidApp : Application() {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             connections = machines.readyConnections,
             machineNames = machineNames,
+            debug = debug,
+        )
+        search = SessionSearch(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            connections = machines.readyConnections,
             debug = debug,
         )
         missions = MissionsRepository(

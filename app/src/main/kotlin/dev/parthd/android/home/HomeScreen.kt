@@ -81,6 +81,7 @@ fun HomeScreen(
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     onMissions: () -> Unit = {},
+    onAllSessions: () -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     var confirmLogOut by rememberSaveable { mutableStateOf(false) }
@@ -214,6 +215,7 @@ fun HomeScreen(
                         // The text button's inner padding is pulled into the end margin, so its label lines up with the ages.
                         Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             SectionLabel(stringResource(R.string.home_projects), Modifier.weight(1f))
+                            FactoryButton(stringResource(R.string.home_all_sessions), onAllSessions, Modifier.offset(x = 12.dp), style = ButtonStyle.Text)
                             FactoryButton(stringResource(R.string.missions), onMissions, Modifier.offset(x = 12.dp), style = ButtonStyle.Text)
                         }
                     }
@@ -341,7 +343,7 @@ private fun ProjectRow(group: ProjectGroup) {
 }
 
 @Composable
-private fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () -> Unit, indent: Boolean = true) {
+internal fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () -> Unit, indent: Boolean = true) {
     val colors = FactoryTheme.colors
     Row(
         modifier = Modifier

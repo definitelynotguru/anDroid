@@ -11,6 +11,18 @@
     <string name="home_show_more">Show more</string>
     <string name="session_status_working">Working</string>
     <string name="session_status_waiting">Waiting for you</string>
+    <string name="session_status_idle">Idle</string>
+    <string name="home_all_sessions">All sessions</string>
+    <string name="all_sessions_title">All Sessions</string>
+    <string name="all_sessions_search">Search sessions</string>
+    <string name="all_sessions_machine">Machine</string>
+    <string name="all_sessions_status">Status</string>
+    <string name="all_sessions_all">All</string>
+    <string name="all_sessions_empty">No sessions match these filters.</string>
+    <string name="all_sessions_searching">Searching sessions</string>
+    <string name="all_sessions_search_failed">Search did not answer on %1$s.</string>
+    <string name="all_sessions_no_matches">No sessions mention \"%1$s\".</string>
+    <string name="all_sessions_untitled">Untitled</string>
 
     <string name="chat_empty">No messages yet</string>
     <string name="chat_placeholder_new">What would you like to work on?</string>
