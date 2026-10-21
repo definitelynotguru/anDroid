@@ -58,7 +58,7 @@ class InboxScreenTest {
     }
 
     @Test
-    fun everyRequestShowsUnderItsSessionAndMachineAndAnswersInPlace() {
+    fun everyRequestShowsUnderItsSessionAndMachineAndAPermissionAnswersInPlace() {
         show(listOf(permission, question))
         compose.onNodeWithText("Fix the flaky build").assertIsDisplayed()
         compose.onNodeWithText("CachyOS desktop").assertIsDisplayed()
@@ -67,10 +67,13 @@ class InboxScreenTest {
 
         compose.onNodeWithText("Yes, allow").performClick()
         assertEquals(listOf("r1" to PermissionAnswer("proceed_once")), permissionAnswers)
+    }
 
+    @Test
+    fun aQuestionAnswersInPlace() {
+        show(listOf(question))
         compose.onNodeWithText("Blue").performClick()
-        assertEquals(listOf("q1"), questionAnswers.map { it.first })
-        assertEquals(false, questionAnswers.single().second.cancelled)
+        assertEquals(listOf("q1" to AskUserAnswer(listOf(AskUserAnswer.Answer(1, "Pick a color", "Blue")))), questionAnswers)
     }
 
     @Test
