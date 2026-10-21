@@ -172,6 +172,11 @@ class MainActivity : ComponentActivity() {
                                         close()
                                         openSession = OpenSession(current.machineId, forked, "")
                                     },
+                                    machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
+                                    onArchived = {
+                                        close()
+                                        app.sessions.refresh()
+                                    },
                                 )
                                 val from = missionFrom
                                 if (from != null && from.sessionId == current.sessionId) {

@@ -11,6 +11,7 @@ import dev.parthd.android.machines.folderExists
 import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
+import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.CompactSessionParams
 import dev.parthd.protocol.ConnectionState
@@ -155,8 +156,13 @@ class ChatController(
 
     private val _forks = Channel<String>(Channel.UNLIMITED)
 
-    /** The id of each session `/fork` made, for the screen to open. */
+    /** The id of each session `/fork` or the session menu's Fork made, for the screen to open. */
     val forks: Flow<String> = _forks.receiveAsFlow()
+
+    private val _archived = Channel<Unit>(Channel.UNLIMITED)
+
+    /** One item when the daemon archived this session, for the screen to close. */
+    val archived: Flow<Unit> = _archived.receiveAsFlow()
 
     val legacyOverrides: StateFlow<List<String>> =
         legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
@@ -384,7 +390,8 @@ class ChatController(
         return true
     }
 
-    private fun rename(title: String) {
+    /** `daemon.rename_session`. A refusal shows as an error row in the transcript. */
+    fun rename(title: String) {
         scope.launch {
             failInto("rename/${UUID.randomUUID()}", keep = true) {
                 val renamed = connection().call(DaemonMethods.RenameSession, RenameSessionParams(sessionId, title)).success
@@ -394,13 +401,30 @@ class ChatController(
         }
     }
 
-    private fun fork() {
+    fun fork() {
         scope.launch {
             failInto("fork/${UUID.randomUUID()}", keep = true) {
                 _forks.send(connection().call(DaemonMethods.ForkSession, ForkSessionParams(sessionId)).newSessionId)
             }
         }
     }
+
+    /**
+     * `daemon.archive_session` without `force`, so the daemon refuses a session whose turn is still
+     * running, and the refusal shows in the transcript.
+     */
+    fun archive() {
+        scope.launch {
+            failInto("archive/${UUID.randomUUID()}", keep = true) {
+                val result = connection().call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId))
+                if (!result.success) throw IllegalStateException(FAILED_TO_ARCHIVE)
+                _archived.send(Unit)
+            }
+        }
+    }
+
+    /** The machine's droid version from `daemon.connection_status`, null until it arrives. */
+    fun daemonVersion(): String? = connections.value[machineId]?.connectionStatus?.value?.droidCLIVersion
 
     /** Called once the screen has shown [done], so a recreated screen does not show it again. */
     fun acknowledgeCompaction(done: Compaction.Done) {
@@ -735,6 +759,7 @@ class ChatController(
         const val TURN_START_TIMEOUT_MS = 10_000L
         const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
         const val FAILED_TO_RENAME = "Failed to rename session"
+        const val FAILED_TO_ARCHIVE = "Failed to archive session"
     }
 }
 
