@@ -313,7 +313,7 @@ Desktop features not in anDroid v1: Software Factory, Automations, Customize (sk
 - "Droid finished" with the session title, for a turn this phone saw last at least 60 s. Shorter turns are left out, since a notification for every quick reply is noise.
 - Tapping a notification opens its session.
 - The app asks for the notification permission once, the first time a signed-in Home shows. Refused, the app works and stays silent in the background.
-- Desktop's two sounds are not shipped yet. The channels use Android's default sound, and users can change it in Android settings.
+- Sounds are desktop's defaults: "Droid needs input" plays its "Acknowledge tone" (`fx-ack01`) and "Droid finished" its "Soft chime" (`fx-ok01`), copied from Factory Desktop 0.191.0 and re-encoded to Ogg Vorbis in `res/raw`. A channel keeps the sound it was made with, so a change in Android settings wins.
 
 ### Libraries
 

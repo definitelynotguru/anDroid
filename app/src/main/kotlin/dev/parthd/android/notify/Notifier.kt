@@ -5,9 +5,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import androidx.core.net.toUri
@@ -236,12 +238,21 @@ class Notifier(
         .setAutoCancel(true)
         .build()
 
+    /**
+     * Desktop's default sounds: its "Acknowledge tone" (`fx-ack01`) when a session waits for input and
+     * its "Soft chime" (`fx-ok01`) when one completes. A channel keeps the sound it was made with, so
+     * a user's change in Android settings wins over these.
+     */
     private fun createChannels() {
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_INPUT, context.getString(R.string.notify_channel_input), NotificationManager.IMPORTANCE_HIGH),
+            NotificationChannel(CHANNEL_INPUT, context.getString(R.string.notify_channel_input), NotificationManager.IMPORTANCE_HIGH).apply {
+                setSound(sound(R.raw.fx_ack01), SOUND_ATTRIBUTES)
+            },
         )
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_FINISHED, context.getString(R.string.notify_channel_finished), NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(CHANNEL_FINISHED, context.getString(R.string.notify_channel_finished), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                setSound(sound(R.raw.fx_ok01), SOUND_ATTRIBUTES)
+            },
         )
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL_SESSIONS, context.getString(R.string.notify_channel_sessions), NotificationManager.IMPORTANCE_LOW).apply {
@@ -249,6 +260,8 @@ class Notifier(
             },
         )
     }
+
+    private fun sound(raw: Int): Uri = "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/$raw".toUri()
 
     companion object {
         const val CHANNEL_INPUT = "needs_input"
@@ -262,6 +275,10 @@ class Notifier(
         const val EXTRA_SESSION = "dev.parthd.android.SESSION"
         const val EXTRA_REQUEST = "dev.parthd.android.REQUEST"
         const val EXTRA_OPTION = "dev.parthd.android.OPTION"
+        private val SOUND_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
         private const val UNTITLED = "Untitled"
 
         /** Opens the app on a session; an open app gets it in onNewIntent. */

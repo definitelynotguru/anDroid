@@ -72,6 +72,13 @@ class NotifierTest {
     }
 
     @Test
+    fun waitingPlaysDesktopsAcknowledgeToneAndFinishingItsSoftChime() {
+        fun soundOf(channel: String) = manager.getNotificationChannel(channel).sound.toString()
+        assertEquals("android.resource://${context.packageName}/${dev.parthd.android.R.raw.fx_ack01}", soundOf(Notifier.CHANNEL_INPUT))
+        assertEquals("android.resource://${context.packageName}/${dev.parthd.android.R.raw.fx_ok01}", soundOf(Notifier.CHANNEL_FINISHED))
+    }
+
+    @Test
     fun aPermissionInTheBackgroundPostsApproveAndDenyAndApproveAnswersThatRequest() {
         val daemon = ScriptedDaemon("[]")
         runBlocking { daemons.connect(daemon) }
