@@ -60,7 +60,7 @@ class TerminalControllerTest {
     }
 
     @Test
-    fun keystrokesGoOutInOrderAndACharacterSplitAcrossWritesArrivesWhole() {
+    fun keystrokesGoOutInOrderAndNeitherASplitCharacterNorALongPasteLosesAnything() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         val (terminals, _) = open(daemon)
         terminals.create()
@@ -72,9 +72,12 @@ class TerminalControllerTest {
         screen.transport.sendInput(byteArrayOf(e[0]))
         screen.transport.sendInput(byteArrayOf(e[1]))
         screen.transport.sendInput("\u0003".toByteArray())
+        // Longer than the decoder's 4,096-character buffer.
+        val paste = "é".repeat(5_000)
+        screen.transport.sendInput(paste.toByteArray(Charsets.UTF_8))
 
         val deadline = System.nanoTime() + 5_000_000_000
-        while (writes(daemon).joinToString("") != "ls\ré\u0003") {
+        while (writes(daemon).joinToString("") != "ls\ré\u0003$paste") {
             check(System.nanoTime() < deadline) { "writes were ${writes(daemon)}" }
             Thread.sleep(10)
         }

@@ -227,6 +227,9 @@ class TerminalController(
             .onUnmappableCharacter(CodingErrorAction.REPLACE)
         private val chars = CharBuffer.allocate(4096)
 
+        /** The start of a character the last piece ended inside, kept for the next one. */
+        private var carry = ByteArray(0)
+
         fun attach(open: (GhosttyTerminalSession.Transport) -> TerminalScreen): TerminalScreen {
             screen?.let { return it }
             return open(this).also { made ->
@@ -270,12 +273,19 @@ class TerminalController(
         }
 
         // Keys come from the main thread and terminal replies from the output thread, both already
-        // UTF-8. A piece can end inside a character, so the decoder keeps its state between them.
+        // UTF-8. A piece can end inside a character, so its first bytes wait for the next piece.
         override fun sendInput(data: ByteArray) {
             val text = synchronized(decoder) {
-                decoder.decode(ByteBuffer.wrap(data), chars, false)
-                chars.flip()
-                chars.toString().also { chars.clear() }
+                val input = ByteBuffer.wrap(if (carry.isEmpty()) data else carry + data)
+                val out = StringBuilder()
+                do {
+                    val result = decoder.decode(input, chars, false)
+                    chars.flip()
+                    out.append(chars)
+                    chars.clear()
+                } while (result.isOverflow)
+                carry = ByteArray(input.remaining()).also { input.get(it) }
+                out.toString()
             }
             if (text.isNotEmpty()) writes.trySend(text)
         }
