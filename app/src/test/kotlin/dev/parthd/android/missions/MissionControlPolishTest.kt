@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,7 +62,7 @@ class MissionControlPolishTest {
     private fun row(n: Int, title: String = "Mission %02d".format(n)) =
         MissionRow("o$n", "box", "Workstation", title, MissionState.Running, "shop", 0, 0, 1_000L - n, 0, null)
 
-    private val missions = MissionsState.Loaded((1..30).map { row(it) })
+    private var missions by mutableStateOf<MissionsState>(MissionsState.Loaded((1..30).map { row(it) }))
     private var shown by mutableStateOf(true)
     private var entry by mutableIntStateOf(0)
 
@@ -98,6 +99,28 @@ class MissionControlPolishTest {
         openMissionControl()
         leaveAndReturn(reopened = true)
         compose.onNodeWithText("Mission 01").assertIsDisplayed()
+    }
+
+    @Test
+    fun aMissionListedAfterTheResetShowsAtTheTop() {
+        openMissionControl()
+        entry++
+        compose.waitForIdle()
+        compose.onNodeWithText("Mission 01").assertIsDisplayed()
+        missions = MissionsState.Loaded(listOf(row(0, title = "Just started")) + (1..30).map { row(it) })
+        compose.waitForIdle()
+        val started = compose.onNodeWithText("Just started").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val next = compose.onNodeWithText("Mission 01").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(started.top < next.top)
+    }
+
+    @Test
+    fun aNewerMissionLeavesAScrolledListInPlace() {
+        openMissionControl()
+        missions = MissionsState.Loaded(listOf(row(0, title = "Just started")) + (1..30).map { row(it) })
+        compose.waitForIdle()
+        compose.onNodeWithText("Mission 30").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Just started").fetchSemanticsNodes().size)
     }
 
     @Test
