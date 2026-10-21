@@ -14,6 +14,9 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        // libghostty ships its VT core as a native library per ABI. Phones and Apple Silicon emulators
+        // are arm64, and each other ABI would add about 2 MB.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     buildTypes {
@@ -65,7 +68,7 @@ dependencies {
     implementation(libs.highlights)
     implementation(libs.jlatexmath)
     implementation(project(":protocol"))
-    implementation(project(":terminal"))
+    implementation(libs.libghostty.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

@@ -1,10 +1,8 @@
 package dev.parthd.android.chat.terminal
 
-import android.content.ClipData
-import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Typeface
 import android.view.KeyEvent
-import android.view.MotionEvent
-import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,10 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -40,7 +37,6 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -52,14 +48,15 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.termux.terminal.TerminalSession
-import com.termux.view.TerminalView
-import com.termux.view.TerminalViewClient
 import dev.parthd.android.R
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
+import io.github.sagernet.libghostty.GhosttyExtraKeysState
+import io.github.sagernet.libghostty.GhosttyTerminalSession
+import io.github.sagernet.libghostty.GhosttyTerminalView
+import io.github.sagernet.libghostty.GhosttyUiHandler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -69,10 +66,11 @@ fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) 
     val state by controller.state.collectAsStateWithLifecycle()
     val colors = FactoryTheme.colors
     LaunchedEffect(controller) { controller.show() }
-    // Ctrl is one-shot, as on Termux's extra keys: it applies to the next key, then lets go.
-    var ctrl by rememberSaveable { mutableStateOf(false) }
+    // Ctrl applies to the next key, typed or from this row, then lets go. A double tap holds it.
+    val keys = remember { GhosttyExtraKeysState() }
+    val ctrl by keys.ctrl.collectAsStateWithLifecycle()
     // The view the extra keys type into. Not state: nothing redraws when it changes.
-    val viewRef = remember { arrayOfNulls<TerminalView>(1) }
+    val viewRef = remember { arrayOfNulls<GhosttyTerminalView>(1) }
     Column(modifier.background(colors.page)) {
         TerminalTabs(state, onSelect = controller::select, onClose = controller::close, onCreate = controller::create)
         val selected = state.tabs.firstOrNull { it.id == state.selected }
@@ -93,20 +91,19 @@ fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) 
             }
         } else {
             TerminalSurface(
-                session = selected.session,
-                all = state.tabs.map { it.session },
-                client = controller.client,
-                ctrl = { ctrl.also { ctrl = false } },
+                controller = controller,
+                id = selected.id,
+                keys = keys,
                 ref = viewRef,
                 // The inset shows the page color, which is also the terminal's background.
                 modifier = Modifier.fillMaxWidth().weight(1f).padding(start = 8.dp, end = 8.dp, top = 6.dp),
             )
             ExtraKeys(
-                ctrl = ctrl,
+                ctrl = ctrl != GhosttyExtraKeysState.StickyState.INACTIVE,
                 enabled = !selected.exited,
-                onCtrl = { ctrl = !ctrl },
-                onKey = { code -> viewRef[0]?.onKeyDown(code, KeyEvent(KeyEvent.ACTION_DOWN, code)) },
-                onChar = { char -> viewRef[0]?.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_SOFT_KEYBOARD, char.code, false, false) },
+                onCtrl = keys::toggleCtrl,
+                onKey = { code -> viewRef[0]?.sendKey(code) },
+                onChar = { char -> viewRef[0]?.sendText(char.toString()) },
             )
         }
     }
@@ -166,83 +163,70 @@ private fun TerminalTabs(state: TerminalsState, onSelect: (String) -> Unit, onCl
 
 @Composable
 private fun TerminalSurface(
-    session: TerminalSession,
-    all: List<TerminalSession>,
-    client: TerminalClient,
-    ctrl: () -> Boolean,
-    ref: Array<TerminalView?>,
+    controller: TerminalController,
+    id: String,
+    keys: GhosttyExtraKeysState,
+    ref: Array<GhosttyTerminalView?>,
     modifier: Modifier,
 ) {
     val colors = FactoryTheme.colors
-    val density = LocalDensity.current
-    val readCtrl by rememberUpdatedState(ctrl)
-    var fontSp by rememberSaveable { mutableStateOf(DEFAULT_FONT_SP) }
-    val background = String.format("#%06x", colors.page.toArgb() and 0xffffff)
-    // Before the view lays out, so a new emulator starts in the theme's colors.
-    TerminalPalette.apply(colors.isDark, background, all)
-    val surface: () -> TerminalView? = { ref[0] }
+    val context = LocalContext.current
+    val screen = remember(controller, id) { controller.attach(id) { transport -> GhosttyScreen(context.applicationContext, transport) } }
+    val session = screen?.session ?: return
+    var fontSp by rememberSaveable { mutableFloatStateOf(DEFAULT_FONT_SP) }
+    val page = colors.page.toArgb()
+    LaunchedEffect(session, colors.isDark, page) {
+        session.setTheme(TerminalPalette.theme(colors.isDark, page))
+        session.setColorScheme(colors.isDark)
+    }
+    val typeface = remember(context) { ResourcesCompat.getFont(context, R.font.geist_mono_regular) ?: Typeface.MONOSPACE }
     AndroidView(
         modifier = modifier,
-        factory = { context ->
-            TerminalView(context, null).apply {
+        factory = { viewContext ->
+            GhosttyTerminalView(viewContext).apply {
                 ref[0] = this
-                isFocusable = true
-                isFocusableInTouchMode = true
-                setTextSize(with(density) { fontSp.sp.roundToPx() })
-                ResourcesCompat.getFont(context, R.font.geist_mono_regular)?.let(::setTypeface)
-                setTerminalViewClient(object : TerminalViewClient {
-                    override fun onScale(scale: Float): Float {
-                        if (scale in 0.9f..1.1f) return scale
-                        fontSp = (fontSp + if (scale > 1f) 1 else -1).coerceIn(MIN_FONT_SP, MAX_FONT_SP)
-                        setTextSize(with(density) { fontSp.sp.roundToPx() })
-                        return 1f
+                fontSizeRangeSp = MIN_FONT_SP..MAX_FONT_SP
+                fontSizeSp = fontSp
+                this.typeface = typeface
+                extraKeysState = keys
+                uiHandler = PasteWithoutAsking
+                listener = object : GhosttyTerminalView.Listener {
+                    override fun onFontSizeChanged(view: GhosttyTerminalView, fontSizeSp: Float) {
+                        fontSp = fontSizeSp
                     }
-
-                    override fun onSingleTapUp(e: MotionEvent) {
-                        requestFocus()
-                        context.getSystemService(InputMethodManager::class.java).showSoftInput(this@apply, 0)
-                    }
-
-                    override fun shouldBackButtonBeMappedToEscape() = false
-                    override fun shouldEnforceCharBasedInput() = false
-                    override fun isTerminalViewSelected() = true
-                    override fun copyModeChanged(copyMode: Boolean) = Unit
-                    override fun onKeyDown(keyCode: Int, e: KeyEvent, session: TerminalSession) = false
-                    override fun onKeyUp(keyCode: Int, e: KeyEvent) = false
-                    override fun onLongPress(event: MotionEvent) = false
-                    override fun readControlKey() = readCtrl()
-                    override fun readAltKey() = false
-                    override fun readShiftKey() = false
-                    override fun readFnKey() = false
-                    override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession) = false
-                })
+                }
             }
         },
-        update = { view ->
-            view.attachSession(session)
-            view.onScreenUpdated()
+        update = { view -> view.session = session },
+        onRelease = { view ->
+            view.session = null
+            if (ref[0] === view) ref[0] = null
         },
     )
-    val context = LocalContext.current
-    DisposableEffect(client, session) {
-        client.onChanged = { changed -> surface()?.takeIf { it.currentSession === changed }?.onScreenUpdated() }
-        client.onFinished = { finished -> surface()?.takeIf { it.currentSession === finished }?.invalidate() }
-        client.onCopy = { text ->
-            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("terminal", text))
-        }
-        client.onPaste = {
-            val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
-            val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-            if (!text.isNullOrEmpty()) session.emulator?.paste(text)
-        }
-        onDispose {
-            client.onChanged = null
-            client.onFinished = null
-            client.onCopy = null
-            client.onPaste = null
-        }
+}
+
+/** libghostty's emulator for one tab, with desktop's 50,000-line scrollback. */
+private class GhosttyScreen(context: Context, transport: GhosttyTerminalSession.Transport) : TerminalScreen {
+    override val session = GhosttyTerminalSession(context, GhosttyTerminalSession.Options(maxScrollbackLines = SCROLLBACK_LINES))
+        .also { it.transport = transport }
+
+    override fun feed(data: ByteArray) = session.feedOutput(data)
+
+    override fun finish(exitCode: Int) = session.finish(exitCode)
+
+    override fun close() {
+        // Dropped first, so the session's close does not ask the daemon to stop the PTY again.
+        session.transport = null
+        session.close()
     }
-    DisposableEffect(Unit) { onDispose { ref[0] = null } }
+}
+
+/**
+ * libghostty asks before a paste it calls unsafe, such as one with a line break, and its default
+ * drops the paste. Termux and desktop's xterm paste without asking.
+ */
+private object PasteWithoutAsking : GhosttyUiHandler {
+    override fun confirmUnsafePaste(context: Context, paste: () -> Unit) = paste()
 }
 
 private sealed interface ExtraKey {
@@ -352,8 +336,9 @@ private fun Key(label: String, active: Boolean, enabled: Boolean, repeats: Boole
     }
 }
 
-private const val DEFAULT_FONT_SP = 12
-private const val MIN_FONT_SP = 8
-private const val MAX_FONT_SP = 24
+private const val DEFAULT_FONT_SP = 12f
+private const val MIN_FONT_SP = 8f
+private const val MAX_FONT_SP = 24f
+private const val SCROLLBACK_LINES = 50_000L
 private const val REPEAT_DELAY_MS = 400L
 private const val REPEAT_INTERVAL_MS = 50L

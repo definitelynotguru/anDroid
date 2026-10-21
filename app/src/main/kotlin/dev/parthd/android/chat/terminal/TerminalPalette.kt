@@ -1,8 +1,6 @@
 package dev.parthd.android.chat.terminal
 
-import com.termux.terminal.TerminalColors
-import com.termux.terminal.TerminalSession
-import java.util.Properties
+import io.github.sagernet.libghostty.GhosttyTheme
 
 /**
  * Desktop's xterm palettes (`T7s` dark and `k7s` light in Factory Desktop 0.191.0), ANSI 0 to 15.
@@ -10,35 +8,27 @@ import java.util.Properties
  */
 internal object TerminalPalette {
     private val DARK_ANSI = listOf(
-        "#282523", "#d9363e", "#5b8e63", "#e3992a", "#378bc8", "#d56a26", "#50acf2", "#f2f0f0",
-        "#59514d", "#e54048", "#6fab78", "#f0a330", "#50acf2", "#f27b2f", "#50acf2", "#f2f0f0",
+        0x282523, 0xd9363e, 0x5b8e63, 0xe3992a, 0x378bc8, 0xd56a26, 0x50acf2, 0xf2f0f0,
+        0x59514d, 0xe54048, 0x6fab78, 0xf0a330, 0x50acf2, 0xf27b2f, 0x50acf2, 0xf2f0f0,
     )
     private val LIGHT_ANSI = listOf(
-        "#282523", "#c43037", "#4a7450", "#b1761e", "#157ac6", "#bc4b00", "#157ac6", "#736864",
-        "#59514d", "#d9363e", "#5b8e63", "#e3992a", "#378bc8", "#ee6018", "#378bc8", "#000000",
+        0x282523, 0xc43037, 0x4a7450, 0xb1761e, 0x157ac6, 0xbc4b00, 0x157ac6, 0x736864,
+        0x59514d, 0xd9363e, 0x5b8e63, 0xe3992a, 0x378bc8, 0xee6018, 0x378bc8, 0x000000,
     )
 
-    fun properties(dark: Boolean, background: String): Properties = Properties().apply {
-        (if (dark) DARK_ANSI else LIGHT_ANSI).forEachIndexed { index, color -> setProperty("color$index", color) }
-        setProperty("background", background)
-        val foreground = if (dark) "#f2f0f0" else "#000000"
-        setProperty("foreground", foreground)
-        setProperty("cursor", foreground)
+    /** [background] is ARGB. Colors 16 to 255 keep libghostty's xterm defaults. */
+    fun theme(dark: Boolean, background: Int): GhosttyTheme {
+        val foreground = opaque(if (dark) 0xf2f0f0 else 0x000000)
+        val ansi = (if (dark) DARK_ANSI else LIGHT_ANSI).map(::opaque)
+        return GhosttyTheme(
+            foreground = foreground,
+            background = background,
+            cursorColor = foreground,
+            selectionBackground = opaque(if (dark) 0x59514d else 0xc8c5c2),
+            selectionForeground = null,
+            palette = ansi + List(256 - ansi.size) { null },
+        )
     }
 
-    private var applied: Pair<Boolean, String>? = null
-
-    /**
-     * Termux keeps one scheme for the process, so the theme is applied there, then each emulator
-     * resets its colors from it. That happens only when the theme changes, since a reset also drops
-     * colors a program set with OSC 4, 10, or 11; a new emulator copies the scheme when it starts.
-     * Main thread only. Returns true when it changed the theme.
-     */
-    fun apply(dark: Boolean, background: String, sessions: List<TerminalSession>): Boolean {
-        if (applied == dark to background) return false
-        TerminalColors.COLOR_SCHEME.updateWith(properties(dark, background))
-        applied = dark to background
-        sessions.forEach { it.emulator?.mColors?.reset() }
-        return true
-    }
+    private fun opaque(rgb: Int): Int = rgb or 0xff000000.toInt()
 }

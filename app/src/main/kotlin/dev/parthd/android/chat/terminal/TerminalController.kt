@@ -1,8 +1,5 @@
 package dev.parthd.android.chat.terminal
 
-import com.termux.terminal.RemoteIO
-import com.termux.terminal.TerminalSession
-import com.termux.terminal.TerminalSessionClient
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -15,6 +12,7 @@ import dev.parthd.protocol.SessionIdParams
 import dev.parthd.protocol.TerminalInfo
 import dev.parthd.protocol.TerminalParams
 import dev.parthd.protocol.WriteTerminalDataParams
+import io.github.sagernet.libghostty.GhosttyTerminalSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,7 +27,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
@@ -39,12 +36,11 @@ import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.UUID
 
-/** One terminal tab. [session] keeps the screen and scrollback while no view shows it. */
+/** One terminal tab. Its screen lives in the controller, so switching tabs keeps the scrollback. */
 data class TerminalTab(
     val id: String,
     /** "Terminal 1", "Terminal 2", in the order this phone first saw them. */
     val number: Int,
-    val session: TerminalSession,
     val exited: Boolean = false,
 )
 
@@ -56,11 +52,30 @@ data class TerminalsState(
     val error: String? = null,
 )
 
+/** What a terminal's output draws into: libghostty's emulator on a phone. */
+interface TerminalScreen {
+    /** The emulator a view shows. Null where libghostty's native library does not load, as in unit tests. */
+    val session: GhosttyTerminalSession?
+
+    /** Output from the PTY. Any thread. */
+    fun feed(data: ByteArray)
+
+    /** The PTY ended. [exitCode] is -1 when unknown. */
+    fun finish(exitCode: Int)
+
+    /** Frees the emulator. It no longer calls its transport. */
+    fun close()
+}
+
 /**
  * The session's terminals. Each is a PTY on the machine, created with `daemon.create_terminal` and
- * shown by Termux's emulator through a [RemoteIO]. Output arrives as `daemon.terminal_data` on the
- * session's connection. Nothing is asked of the daemon until [show] first opens the tab, so a chat
- * that never opens it costs no calls.
+ * drawn by libghostty through a [GhosttyTerminalSession.Transport]. Output arrives as
+ * `daemon.terminal_data` on the session's connection. Nothing is asked of the daemon until [show]
+ * first opens the tab, so a chat that never opens it costs no calls.
+ *
+ * A tab's screen is made the first time a view shows it ([attach]), and its PTY starts at that
+ * view's size. A terminal that started elsewhere draws the daemon's serialized screen then, so
+ * output before the first showing is not kept.
  *
  * After a reconnect each running terminal is redrawn from `daemon.list_terminals`' serialized
  * screen, since output sent while the phone was away is gone. A terminal missing from that list
@@ -77,9 +92,6 @@ class TerminalController(
 ) {
     private val _state = MutableStateFlow(TerminalsState())
     val state: StateFlow<TerminalsState> = _state.asStateFlow()
-
-    /** Routes session callbacks to the view showing the selected terminal, if any. */
-    val client = TerminalClient()
 
     private val remotes = mutableMapOf<String, DaemonTerminal>()
     private val lock = Any()
@@ -108,6 +120,10 @@ class TerminalController(
                 .filterNotNull()
                 .collect { connection -> sync(connection) }
         }
+        // The emulators hold native memory, which only close() frees.
+        scope.coroutineContext[Job]?.invokeOnCompletion {
+            synchronized(lock) { remotes.values.toList() }.forEach { it.release() }
+        }
     }
 
     /** The Terminal tab is on screen. The first call lists the terminals already running. */
@@ -125,6 +141,12 @@ class TerminalController(
         _state.update { it.copy(selected = id, error = null) }
     }
 
+    /**
+     * The screen for tab [id], made with [open] the first time a view shows it. [open] gets the
+     * transport the emulator talks to; its first resize starts the PTY. Main thread.
+     */
+    fun attach(id: String, open: (GhosttyTerminalSession.Transport) -> TerminalScreen): TerminalScreen? = remote(id)?.attach(open)
+
     /** Stops the PTY and drops the tab. An exited terminal just goes. */
     fun close(id: String) {
         val tab = _state.value.tabs.firstOrNull { it.id == id } ?: return
@@ -133,6 +155,7 @@ class TerminalController(
             remotes.remove(id)
         }
         if (!tab.exited) remote?.stop()
+        remote?.release()
         _state.update { state ->
             val tabs = state.tabs.filterNot { it.id == id }
             val selected = if (state.selected == id) tabs.lastOrNull()?.id else state.selected
@@ -152,7 +175,7 @@ class TerminalController(
         remotes[id]?.let { return it }
         val remote = DaemonTerminal(id, existing)
         remotes[id] = remote
-        val tab = TerminalTab(id, ++counter, TerminalSession(remote, TRANSCRIPT_ROWS, client))
+        val tab = TerminalTab(id, ++counter)
         _state.update { it.copy(tabs = it.tabs + tab, selected = it.selected ?: id) }
         remote
     }
@@ -179,27 +202,24 @@ class TerminalController(
             val info = byId[remote.id]
             when {
                 info != null -> if (reconnected) remote.redraw(info)
-                remote.isCreated -> remote.closed(-1)
+                remote.created -> remote.closed(-1)
             }
         }
         _state.update { it.copy(loading = false, error = null) }
     }
 
-    /** One daemon PTY as Termux's emulator sees it. */
-    private inner class DaemonTerminal(val id: String, private val existing: Boolean) : RemoteIO {
-        @Volatile private var sink: RemoteIO.Sink? = null
+    /** One daemon PTY as libghostty's emulator sees it. */
+    private inner class DaemonTerminal(val id: String, private val existing: Boolean) : GhosttyTerminalSession.Transport {
+        @Volatile private var screen: TerminalScreen? = null
 
-        /** True once the daemon has the PTY: created here, or listed by the daemon. Guarded by `this`. */
-        private var created = existing
+        /** True once the daemon has the PTY: created here, or listed by the daemon. */
+        @Volatile var created = existing
+            private set
 
-        /** The tab closed. A create still in flight then closes the PTY it made. Guarded by `this`. */
-        private var stopped = false
+        /** Set once the PTY ended, so a screen made afterwards shows it as ended. */
+        @Volatile private var exitCode: Int? = null
 
-        /** The PTY's writer and resize loop, cancelled when the tab closes. */
-        @Volatile private var job: Job? = null
-
-        val isCreated: Boolean get() = synchronized(this) { created }
-
+        private var started = false
         private val writes = Channel<String>(Channel.UNLIMITED)
         private val sizes = MutableStateFlow<Pair<Int, Int>?>(null)
         private val decoder = Charsets.UTF_8.newDecoder()
@@ -207,19 +227,29 @@ class TerminalController(
             .onUnmappableCharacter(CodingErrorAction.REPLACE)
         private val chars = CharBuffer.allocate(4096)
 
-        /** The start of a character the last piece ended inside, kept for the next one. */
-        private var carry = ByteArray(0)
+        fun attach(open: (GhosttyTerminalSession.Transport) -> TerminalScreen): TerminalScreen {
+            screen?.let { return it }
+            return open(this).also { made ->
+                screen = made
+                exitCode?.let(made::finish)
+            }
+        }
 
-        override fun start(columns: Int, rows: Int, sink: RemoteIO.Sink) {
-            this.sink = sink
-            job = scope.launch {
+        /** The emulator's size on each layout. The first one starts the PTY. */
+        override fun sendResize(columns: Int, rows: Int, widthPixels: Int, heightPixels: Int) {
+            if (started) {
+                sizes.value = columns to rows
+                return
+            }
+            started = true
+            if (exitCode != null) return
+            scope.launch {
                 if (existing) {
                     // Desktop or an earlier visit made it, so its screen so far comes from the daemon.
                     val info = call("list_terminals") { connection().call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)) }
                         ?.terminals?.firstOrNull { it.id == id }
                     if (info == null) closed(-1) else redraw(info)
-                    // A resize during the fetch is newer than the size the start was called with.
-                    sizes.compareAndSet(null, columns to rows)
+                    sizes.value = columns to rows
                 } else {
                     val result = call("create_terminal") {
                         connection().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows))
@@ -230,14 +260,7 @@ class TerminalController(
                         closed(-1)
                         return@launch
                     }
-                    val orphaned = synchronized(this@DaemonTerminal) {
-                        created = true
-                        stopped
-                    }
-                    if (orphaned) {
-                        closeRemote()
-                        return@launch
-                    }
+                    created = true
                 }
                 launch { for (text in writes) call("write_terminal_data") { connection().call(DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text)) } }
                 sizes.filterNotNull().collect { (cols, rows) ->
@@ -246,60 +269,43 @@ class TerminalController(
             }
         }
 
-        // The writer thread hands over UTF-8 in 4 KiB pieces, which can split a character. The
-        // decoder leaves a split character's first bytes unread, so they wait here for the next piece.
-        override fun write(data: ByteArray, offset: Int, count: Int) {
+        // Keys come from the main thread and terminal replies from the output thread, both already
+        // UTF-8. A piece can end inside a character, so the decoder keeps its state between them.
+        override fun sendInput(data: ByteArray) {
             val text = synchronized(decoder) {
-                val input = if (carry.isEmpty()) ByteBuffer.wrap(data, offset, count) else ByteBuffer.wrap(carry + data.copyOfRange(offset, offset + count))
-                val out = StringBuilder()
-                do {
-                    val result = decoder.decode(input, chars, false)
-                    chars.flip()
-                    out.append(chars)
-                    chars.clear()
-                } while (result.isOverflow)
-                carry = ByteArray(input.remaining()).also { input.get(it) }
-                out.toString()
+                decoder.decode(ByteBuffer.wrap(data), chars, false)
+                chars.flip()
+                chars.toString().also { chars.clear() }
             }
             if (text.isNotEmpty()) writes.trySend(text)
-        }
-
-        override fun resize(columns: Int, rows: Int) {
-            sizes.value = columns to rows
         }
 
         override fun close() = stop()
 
         fun stop() {
             writes.close()
-            val made = synchronized(this) {
-                stopped = true
-                created
-            }
-            // Before the create answers, the start closes the PTY itself once it exists.
-            if (!made) return
-            job?.cancel()
-            closeRemote()
-        }
-
-        private fun closeRemote() {
+            if (!created) return
             scope.launch { call("close_terminal") { connection().call(DaemonMethods.CloseTerminal, TerminalParams(sessionId, id)) } }
         }
 
+        fun release() {
+            screen?.close()
+        }
+
         fun output(text: String) {
-            val bytes = text.toByteArray(Charsets.UTF_8)
-            sink?.onOutput(bytes, 0, bytes.size)
+            screen?.feed(text.toByteArray(Charsets.UTF_8))
         }
 
         /** Replaces the screen with the daemon's copy: reset, clear the scrollback and screen, then draw. */
         fun redraw(info: TerminalInfo) {
-            val screen = info.state?.serialized ?: return
-            output(RESET + screen)
+            val serialized = info.state?.serialized ?: return
+            output(RESET + serialized)
         }
 
         fun closed(exitCode: Int) {
+            this.exitCode = exitCode
             writes.close()
-            sink?.onClosed(exitCode)
+            screen?.finish(exitCode)
             markExited(id)
         }
 
@@ -316,41 +322,6 @@ class TerminalController(
     }
 
     private companion object {
-        /** Desktop's xterm scrollback. */
-        const val TRANSCRIPT_ROWS = 50_000
         const val RESET = "\u001bc\u001b[3J\u001b[H\u001b[2J"
     }
-}
-
-/** Forwards a session's callbacks to the [TerminalView][com.termux.view.TerminalView] showing it. */
-class TerminalClient : TerminalSessionClient {
-    /** Set by the screen while a view shows a session; called on the main thread. */
-    var onChanged: ((TerminalSession) -> Unit)? = null
-    var onFinished: ((TerminalSession) -> Unit)? = null
-    var onCopy: ((String) -> Unit)? = null
-    var onPaste: (() -> Unit)? = null
-
-    override fun onTextChanged(changedSession: TerminalSession) {
-        onChanged?.invoke(changedSession)
-    }
-
-    override fun onTitleChanged(changedSession: TerminalSession) = Unit
-
-    override fun onSessionFinished(finishedSession: TerminalSession) {
-        onFinished?.invoke(finishedSession)
-    }
-
-    override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
-        if (!text.isNullOrEmpty()) onCopy?.invoke(text)
-    }
-
-    override fun onPasteTextFromClipboard(session: TerminalSession?) {
-        onPaste?.invoke()
-    }
-
-    override fun onBell(session: TerminalSession) = Unit
-
-    override fun onColorsChanged(session: TerminalSession) = Unit
-
-    override fun onTerminalCursorStateChange(state: Boolean) = Unit
 }

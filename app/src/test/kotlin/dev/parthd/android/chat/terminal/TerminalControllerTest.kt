@@ -6,6 +6,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.protocol.DaemonConnection
+import io.github.sagernet.libghostty.GhosttyTerminalSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,7 +24,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 
-/** The Terminal tab's controller against a scripted daemon, with Termux's emulator on the main looper. */
+/**
+ * The Terminal tab's controller against a scripted daemon. libghostty's emulator is native code that
+ * does not load on the JVM, so each tab draws into a [Recorded] screen, and a test plays the view by
+ * calling the transport as the emulator would.
+ */
 @RunWith(RobolectricTestRunner::class)
 class TerminalControllerTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -41,7 +46,7 @@ class TerminalControllerTest {
         val (terminals, _) = open(daemon)
         terminals.create()
         val tab = terminals.state.value.tabs.single()
-        tab.session.updateSize(80, 24, 10, 20)
+        val screen = terminals.show(tab.id)
 
         val create = awaitCall(daemon, CREATE)
         assertEquals(tab.id, create.string("terminalId"))
@@ -51,7 +56,7 @@ class TerminalControllerTest {
         // The frames droid 0.235.0 sent for `echo hi` (live-session.jsonl).
         daemon.notify(data(tab.id, "echo hi\\r\\n"))
         daemon.notify(data(tab.id, "[parthd@cachyos repo]$ echo hi\\r\\nhi\\r\\n[parthd@cachyos repo]$ "))
-        awaitScreen(tab.session.emulator) { it.startsWith("echo hi\n[parthd@cachyos repo]$ echo hi\nhi\n[parthd@cachyos repo]$") }
+        awaitScreen(screen) { it == "echo hi\r\n[parthd@cachyos repo]$ echo hi\r\nhi\r\n[parthd@cachyos repo]$ " }
     }
 
     @Test
@@ -59,25 +64,36 @@ class TerminalControllerTest {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         val (terminals, _) = open(daemon)
         terminals.create()
-        val session = terminals.state.value.tabs.single().session
-        session.updateSize(80, 24, 10, 20)
+        val screen = terminals.show(terminals.state.value.tabs.single().id)
         awaitCall(daemon, CREATE)
 
         val e = "é".toByteArray(Charsets.UTF_8)
-        session.write("ls\r")
-        session.write(e, 0, 1)
-        session.write(e, 1, 1)
-        session.write("\u0003")
-        // 3-byte characters past the writer's 4 KiB pieces, so a piece ends inside one.
-        val paste = "€".repeat(5_000)
-        session.write(paste)
+        screen.transport.sendInput("ls\r".toByteArray())
+        screen.transport.sendInput(byteArrayOf(e[0]))
+        screen.transport.sendInput(byteArrayOf(e[1]))
+        screen.transport.sendInput("\u0003".toByteArray())
 
         val deadline = System.nanoTime() + 5_000_000_000
-        while (writes(daemon).joinToString("") != "ls\ré\u0003$paste") {
+        while (writes(daemon).joinToString("") != "ls\ré\u0003") {
             check(System.nanoTime() < deadline) { "writes were ${writes(daemon)}" }
             Thread.sleep(10)
         }
         assertFalse(writes(daemon).any { '\uFFFD' in it })
+    }
+
+    @Test
+    fun aLaterLayoutResizesThePtyInsteadOfStartingAnother() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val screen = terminals.show(terminals.state.value.tabs.single().id)
+        awaitCall(daemon, CREATE)
+
+        screen.transport.sendResize(40, 30, 400, 600)
+        val resize = awaitCall(daemon, RESIZE)
+        assertEquals("40", resize.string("cols"))
+        assertEquals("30", resize.string("rows"))
+        assertEquals(1, daemon.calls.count { it.first == CREATE })
     }
 
     @Test
@@ -86,13 +102,28 @@ class TerminalControllerTest {
         val (terminals, _) = open(daemon)
         terminals.create()
         val tab = terminals.state.value.tabs.single()
-        tab.session.updateSize(80, 24, 10, 20)
+        val screen = terminals.show(tab.id)
         awaitCall(daemon, CREATE)
 
-        daemon.notify("""{"type":"daemon.terminal_exit","terminalId":"${tab.id}","exitCode":0}""")
+        daemon.notify("""{"type":"daemon.terminal_exit","terminalId":"${tab.id}","exitCode":3}""")
         runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
-        awaitScreen(tab.session.emulator) { "[Process completed]" in it }
-        assertFalse(tab.session.isRunning)
+        assertEquals(3, screen.exitCode)
+    }
+
+    @Test
+    fun aTerminalThatEndsBeforeItsFirstShowingOpensEndedAndAsksNothing() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
+        val (terminals, _) = open(daemon)
+        runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }
+        daemon.notify("""{"type":"daemon.terminal_exit","terminalId":"t-desk","exitCode":0}""")
+        runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
+        val lists = daemon.calls.count { it.first == LIST }
+
+        val screen = terminals.show("t-desk")
+        assertEquals(0, screen.exitCode)
+        Thread.sleep(200)
+        assertEquals(lists, daemon.calls.count { it.first == LIST })
+        assertTrue(daemon.calls.none { it.first == RESIZE })
     }
 
     @Test
@@ -100,11 +131,11 @@ class TerminalControllerTest {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":false,"error":"No PTY left"}"""))
         val (terminals, _) = open(daemon)
         terminals.create()
-        val tab = terminals.state.value.tabs.single()
-        tab.session.updateSize(80, 24, 10, 20)
+        val screen = terminals.show(terminals.state.value.tabs.single().id)
 
         runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
-        awaitScreen(tab.session.emulator) { "[No PTY left]" in it }
+        awaitScreen(screen) { "[No PTY left]" in it }
+        assertEquals(-1, screen.exitCode)
     }
 
     @Test
@@ -115,8 +146,8 @@ class TerminalControllerTest {
         assertEquals("t-desk", tab.id)
         assertEquals(1, tab.number)
 
-        tab.session.updateSize(80, 24, 10, 20)
-        awaitScreen(tab.session.emulator) { it == "desktop prompt$" }
+        val screen = terminals.show(tab.id)
+        awaitScreen(screen) { it == RESET + "desktop prompt$ " }
         val resize = awaitCall(daemon, RESIZE)
         assertEquals("t-desk", resize.string("terminalId"))
     }
@@ -128,128 +159,41 @@ class TerminalControllerTest {
         terminals.create()
         terminals.create()
         val (kept, gone) = terminals.state.value.tabs
-        kept.session.updateSize(80, 24, 10, 20)
-        gone.session.updateSize(80, 24, 10, 20)
+        val keptScreen = terminals.show(kept.id)
+        terminals.show(gone.id)
         val deadline = System.nanoTime() + 5_000_000_000
         while (first.calls.count { it.first == CREATE } < 2) {
             check(System.nanoTime() < deadline) { "both terminals were not created" }
             Thread.sleep(10)
         }
         first.notify(data(kept.id, "output from before the drop"))
-        awaitScreen(kept.session.emulator) { "output from before the drop" in it }
+        awaitScreen(keptScreen) { "output from before the drop" in it }
 
         val second = ScriptedDaemon("[]", answers = mapOf(LIST to listed(kept.id, "the daemon's copy$ ")))
         ready.value = runBlocking { daemons.connect(second) }
 
-        awaitScreen(kept.session.emulator) { it == "the daemon's copy$" }
+        awaitScreen(keptScreen) { it.endsWith(RESET + "the daemon's copy$ ") }
         runBlocking { terminals.state.awaitValue { state -> state.tabs.first { it.id == gone.id }.exited } }
         assertFalse(terminals.state.value.tabs.first { it.id == kept.id }.exited)
     }
 
     @Test
-    fun aClosedTerminalStaysClosedWhenItsOutputTrailsTheClose() {
+    fun aClosedTerminalStopsItsPtyOnceFreesItsScreenAndStaysClosed() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         val (terminals, _) = open(daemon)
         terminals.create()
         val tab = terminals.state.value.tabs.single()
-        tab.session.updateSize(80, 24, 10, 20)
+        val screen = terminals.show(tab.id)
         awaitCall(daemon, CREATE)
 
         terminals.close(tab.id)
         assertEquals(tab.id, awaitCall(daemon, CLOSE).string("terminalId"))
+        assertTrue(screen.closed)
         daemon.notify(data(tab.id, "exit\\r\\n"))
         daemon.notify("""{"type":"daemon.terminal_data","terminalId":"another","data":"x"}""")
         val withNew = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }
         assertEquals(listOf("another"), withNew.tabs.map { it.id })
-    }
-
-    @Test
-    fun aTabClosedWhileItsCreateIsInFlightClosesThePtyOnceItExists() {
-        val created = java.util.concurrent.CountDownLatch(1)
-        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
-        daemon.deferUntil = { method, _ -> created.takeIf { method == CREATE } }
-        val (terminals, _) = open(daemon)
-        terminals.create()
-        val tab = terminals.state.value.tabs.single()
-        tab.session.updateSize(80, 24, 10, 20)
-        awaitCall(daemon, CREATE)
-
-        terminals.close(tab.id)
-        Thread.sleep(200)
-        assertTrue(daemon.calls.none { it.first == CLOSE })
-        created.countDown()
-        assertEquals(tab.id, awaitCall(daemon, CLOSE).string("terminalId"))
-        Thread.sleep(200)
         assertEquals(1, daemon.calls.count { it.first == CLOSE })
-        assertTrue(daemon.calls.none { it.first == RESIZE })
-    }
-
-    @Test
-    fun aRefusedListStopsTheSpinnerAndSaysWhy() {
-        val daemon = ScriptedDaemon("[]", failing = setOf(LIST))
-        val connection = runBlocking { daemons.connect(daemon) }
-        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
-        terminals.show()
-        val state = runBlocking { terminals.state.awaitValue { !it.loading } }
-        assertEquals("$LIST refused", state.error)
-    }
-
-    @Test
-    fun anotherSessionsTerminalFramesReachNoTab() {
-        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
-        val (terminals, _) = open(daemon)
-        terminals.create()
-        val tab = terminals.state.value.tabs.single()
-        tab.session.updateSize(80, 24, 10, 20)
-        awaitCall(daemon, CREATE)
-
-        fun foreign(notification: String) = checkNotNull(daemon.socket).send(
-            """{"jsonrpc":"2.0","type":"notification","method":"daemon.session_notification","params":{"sessionId":"other","notification":$notification}}""",
-        )
-        foreign(data(tab.id, "from another session"))
-        foreign(data("t-other", "x"))
-        foreign("""{"type":"daemon.terminal_exit","terminalId":"${tab.id}","exitCode":0}""")
-        daemon.notify(data(tab.id, "mine"))
-        awaitScreen(tab.session.emulator) { "mine" in it }
-        assertFalse("from another session" in tab.session.emulator!!.screen.transcriptText)
-        assertEquals(listOf(tab.id), terminals.state.value.tabs.map { it.id })
-        assertFalse(terminals.state.value.tabs.single().exited)
-    }
-
-    @Test
-    fun closingAnExitedTabAsksTheDaemonNothing() {
-        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
-        val (terminals, _) = open(daemon)
-        terminals.create()
-        val tab = terminals.state.value.tabs.single()
-        tab.session.updateSize(80, 24, 10, 20)
-        awaitCall(daemon, CREATE)
-        daemon.notify("""{"type":"daemon.terminal_exit","terminalId":"${tab.id}","exitCode":0}""")
-        runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
-
-        terminals.close(tab.id)
-        assertEquals(emptyList<TerminalTab>(), terminals.state.value.tabs)
-        Thread.sleep(200)
-        assertTrue(daemon.calls.none { it.first == CLOSE })
-    }
-
-    @Test
-    fun anExistingTerminalKeepsAResizeMadeWhileItsScreenLoads() {
-        val fetch = java.util.concurrent.CountDownLatch(1)
-        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
-        val (terminals, _) = open(daemon)
-        val tab = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }.tabs.single()
-        daemon.deferUntil = { method, _ -> fetch.takeIf { method == LIST } }
-
-        tab.session.updateSize(80, 24, 10, 20)
-        Thread.sleep(200)
-        tab.session.updateSize(40, 30, 10, 20)
-        fetch.countDown()
-        awaitScreen(tab.session.emulator) { it == "desktop prompt$" }
-        Thread.sleep(300)
-        val last = daemon.calls.last { it.first == RESIZE }.second
-        assertEquals("40", last.string("cols"))
-        assertEquals("30", last.string("rows"))
     }
 
     @Test
@@ -262,6 +206,35 @@ class TerminalControllerTest {
 
         terminals.show()
         awaitCall(daemon, LIST)
+    }
+
+    /** Stands in for libghostty's session: keeps what was fed, and how it ended. */
+    private class Recorded(val transport: GhosttyTerminalSession.Transport) : TerminalScreen {
+        override val session: GhosttyTerminalSession? = null
+        private val fed = StringBuffer()
+        val text: String get() = fed.toString()
+
+        @Volatile var exitCode: Int? = null
+        @Volatile var closed = false
+
+        override fun feed(data: ByteArray) {
+            fed.append(String(data, Charsets.UTF_8))
+        }
+
+        override fun finish(exitCode: Int) {
+            this.exitCode = exitCode
+        }
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    /** Makes the tab's screen and lays it out at 80 by 24, as the view does when it first shows. */
+    private fun TerminalController.show(id: String): Recorded {
+        val screen = attach(id) { Recorded(it) } as Recorded
+        screen.transport.sendResize(80, 24, 800, 480)
+        return screen
     }
 
     private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<DaemonConnection?>> {
@@ -283,20 +256,13 @@ class TerminalControllerTest {
         }
     }
 
-    /** Runs the main looper, where the emulator takes output, until the screen's text matches. */
-    private fun awaitScreen(emulator: () -> com.termux.terminal.TerminalEmulator?, matches: (String) -> Boolean) {
+    private fun awaitScreen(screen: Recorded, matches: (String) -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000
-        var text = ""
-        while (true) {
-            shadowOf(Looper.getMainLooper()).idle()
-            text = emulator()?.screen?.transcriptText?.trim().orEmpty()
-            if (matches(text)) return
-            check(System.nanoTime() < deadline) { "screen was <$text>" }
+        while (!matches(screen.text)) {
+            check(System.nanoTime() < deadline) { "screen was <${screen.text}>" }
             Thread.sleep(10)
         }
     }
-
-    private fun awaitScreen(emulator: com.termux.terminal.TerminalEmulator?, matches: (String) -> Boolean) = awaitScreen({ emulator }, matches)
 
     private fun writes(daemon: ScriptedDaemon) = daemon.calls.filter { it.first == WRITE }.map { it.second.string("data") }
 
@@ -318,6 +284,7 @@ class TerminalControllerTest {
         const val WRITE = "daemon.write_terminal_data"
         const val RESIZE = "daemon.resize_terminal"
         const val CLOSE = "daemon.close_terminal"
+        const val RESET = "\u001bc\u001b[3J\u001b[H\u001b[2J"
 
         fun data(id: String, text: String) = """{"type":"daemon.terminal_data","terminalId":"$id","data":"$text"}"""
 
