@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -85,7 +86,12 @@ fun InboxScreen(
                 }
             }
         }
-        val question = exiting?.let { (machineId, requestId) -> pending.firstOrNull { it.machineId == machineId && it.requestId == requestId } }
+        val question = exiting
+            ?.let { (machineId, requestId) -> pending.firstOrNull { it.machineId == machineId && it.requestId == requestId } }
+            ?.takeIf { online(it.machineId) }
+        // A question answered elsewhere, or whose machine went offline, closes the sheet for good, as in
+        // the chat, so a later request with the same ids cannot reopen it.
+        LaunchedEffect(exiting, question) { if (exiting != null && question == null) exiting = null }
         AskUserExitSheet(
             visible = question != null,
             onStay = { exiting = null },

@@ -1,5 +1,8 @@
 package dev.parthd.android.inbox
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -42,19 +45,85 @@ class InboxScreenTest {
     private val questionAnswers = mutableListOf<Pair<String, AskUserAnswer>>()
     private val opened = mutableListOf<String>()
 
-    private fun show(pending: List<PendingRequest>, online: Set<String> = setOf("cachyos", "aevum")) = compose.setContent {
-        FactoryTheme {
-            InboxScreen(
-                pending = pending,
-                titleOf = { mapOf("s1" to "Fix the flaky build", "s2" to "Pick a theme")[it.sessionId] },
-                machineNameOf = { mapOf("cachyos" to "CachyOS desktop", "aevum" to "Aevum")[it] },
-                online = { it in online },
-                onBack = {},
-                onOpen = { opened += it.sessionId },
-                onAnswerPermission = { request, answer -> permissionAnswers += request.requestId to answer },
-                onAnswerQuestion = { request, answer -> questionAnswers += request.requestId to answer },
-            )
+    private var shown by mutableStateOf<List<PendingRequest>>(emptyList())
+    private var reachable by mutableStateOf(setOf("cachyos", "aevum"))
+    private var titles = mapOf("s1" to "Fix the flaky build", "s2" to "Pick a theme")
+    private var names = mapOf("cachyos" to "CachyOS desktop", "aevum" to "Aevum")
+
+    private fun show(pending: List<PendingRequest>, online: Set<String> = setOf("cachyos", "aevum")) {
+        shown = pending
+        reachable = online
+        compose.setContent {
+            FactoryTheme {
+                InboxScreen(
+                    pending = shown,
+                    titleOf = { titles[it.sessionId] },
+                    machineNameOf = { names[it] },
+                    online = { it in reachable },
+                    onBack = {},
+                    onOpen = { opened += it.sessionId },
+                    onAnswerPermission = { request, answer -> permissionAnswers += request.requestId to answer },
+                    onAnswerQuestion = { request, answer -> questionAnswers += request.requestId to answer },
+                )
+            }
         }
+    }
+
+    @Test
+    fun anOfflineQuestionCannotBeAnswered() {
+        show(listOf(question), online = emptySet())
+        compose.onNodeWithText("Blue").performClick()
+        assertEquals(emptyList<Pair<String, AskUserAnswer>>(), questionAnswers)
+    }
+
+    @Test
+    fun aQuestionAnsweredElsewhereClosesItsExitSheetForGood() {
+        show(listOf(question))
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Abort Message").assertIsDisplayed()
+
+        shown = emptyList()
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
+
+        // The same ids again must not reopen the sheet without a Cancel tap.
+        shown = listOf(question)
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
+        assertEquals(emptyList<Pair<String, AskUserAnswer>>(), questionAnswers)
+    }
+
+    @Test
+    fun aMachineGoingOfflineClosesTheExitSheetAndSendsNothing() {
+        show(listOf(question))
+        compose.onNodeWithText("Cancel").performClick()
+        reachable = emptySet()
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
+        reachable = setOf("aevum")
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
+        assertEquals(emptyList<Pair<String, AskUserAnswer>>(), questionAnswers)
+    }
+
+    @Test
+    fun anUnknownSessionReadsGeneratingTitleAndAnUnknownMachineShowsNoName() {
+        titles = emptyMap()
+        names = emptyMap()
+        show(listOf(permission))
+        compose.onNodeWithText("Generating title...").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("CachyOS desktop").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Yes, allow").assertIsDisplayed()
+    }
+
+    @Test
+    fun requestsKeepArrivalOrderAndTheSameIdOnTwoMachinesShowsTwice() {
+        val onAevum = PendingRequest.Permission("aevum", permission.request.copy(sessionId = "s2"))
+        show(listOf(permission, onAevum))
+        val rows = compose.onAllNodesWithText("Open session").fetchSemanticsNodes()
+        assertEquals(2, rows.size)
+        compose.onAllNodesWithText("Open session")[1].performClick()
+        assertEquals(listOf("s2"), opened)
     }
 
     @Test
