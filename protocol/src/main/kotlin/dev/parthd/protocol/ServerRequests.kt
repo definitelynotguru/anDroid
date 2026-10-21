@@ -57,6 +57,13 @@ data class ConfirmationDetails(
     val patchContent: String? = null,
     /** The spec mode plan, for `exit_spec_mode`. */
     val plan: String? = null,
+    /**
+     * `exit_spec_mode` only: the daemon can create a fresh session for the approved spec and leave
+     * starting it to the client. droid 0.245.0 always sets it.
+     */
+    val supportsClientStartedHandoff: Boolean? = null,
+    /** `exit_spec_mode` only: how much context a fresh session saves, as a percentage. */
+    val contextSavingsPercent: Double? = null,
     val title: String? = null,
     val toolName: String? = null,
     val serverName: String? = null,
@@ -84,6 +91,13 @@ data class PermissionAnswer(
     val comment: String? = null,
     /** Required by the daemon when [selectedOption] is `proceed_edit`. */
     val editedSpecContent: String? = null,
+    /**
+     * With a `proceed_new_session*` option: the daemon creates the new session and announces it with
+     * `spec_handoff_session_created`, and this client loads it and sends its first message.
+     */
+    val clientStartsHandoffSession: Boolean? = null,
+    /** Echoed in `spec_handoff_session_created`, so the client knows the session is the one it asked for. */
+    val specHandoffId: String? = null,
 )
 
 /** `daemon.ask_user`, the AskUser questionnaire. */
@@ -126,6 +140,8 @@ internal data class PermissionResponse(
     val selectedOption: String,
     val comment: String? = null,
     val editedSpecContent: String? = null,
+    val clientStartsHandoffSession: Boolean? = null,
+    val specHandoffId: String? = null,
 )
 
 @Serializable

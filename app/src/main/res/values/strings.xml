@@ -167,6 +167,14 @@
     <string name="chat_spec_approve">Approve Spec</string>
     <string name="chat_spec_keep_iterating">Keep iterating</string>
     <string name="chat_spec_proceed">Proceed with Spec</string>
+    <string name="chat_spec_proceed_new_chat">Proceed with Spec in a new chat</string>
+    <string name="chat_spec_continue_in">Continue in</string>
+    <string name="chat_spec_this_chat">This chat</string>
+    <string name="chat_spec_this_chat_description">Keep the current conversation</string>
+    <string name="chat_spec_new_chat">New chat</string>
+    <string name="chat_spec_new_chat_description">Start fresh with only the approved spec</string>
+    <string name="chat_spec_context_savings">(%1$d%% context savings)</string>
+    <string name="chat_spec_starting_new_chat">Starting new chat…</string>
     <string name="chat_spec_autonomy">Autonomy level</string>
     <string name="chat_spec_auto_off">Auto (Off)</string>
     <string name="chat_spec_auto_low">Auto (Low)</string>

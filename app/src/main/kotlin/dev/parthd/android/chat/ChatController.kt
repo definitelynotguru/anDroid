@@ -158,6 +158,16 @@ class ChatController(
     /** The id of each session `/fork` made, for the screen to open. */
     val forks: Flow<String> = _forks.receiveAsFlow()
 
+    private val _handoffs = Channel<SpecHandoff>(Channel.UNLIMITED)
+
+    /** Each session the daemon made for a spec approved in a new chat, for the screen to open. */
+    val handoffs: Flow<SpecHandoff> = _handoffs.receiveAsFlow()
+
+    private val _startingNewChat = MutableStateFlow<String?>(null)
+
+    /** True from a spec approved in a new chat until the daemon names the new session. */
+    val startingNewChat: StateFlow<Boolean> = _startingNewChat.map { it != null }.stateIn(scope, SharingStarted.Eagerly, false)
+
     val legacyOverrides: StateFlow<List<String>> =
         legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -505,7 +515,40 @@ class ChatController(
     /** [MODE_NORMAL] or [MODE_SPEC]. */
     fun setInteractionMode(mode: String) = updateSettings(UpdateSessionSettingsParams(sessionId, interactionMode = mode))
 
-    fun answer(requestId: String, answer: PermissionAnswer) = broker.answer(machineId, requestId, answer)
+    /**
+     * An answer that asks the daemon for a new session carries a fresh `specHandoffId`, which the
+     * daemon echoes in `spec_handoff_session_created`, so the session it names is the one this
+     * phone asked for.
+     */
+    fun answer(requestId: String, answer: PermissionAnswer): Boolean {
+        if (answer.clientStartsHandoffSession != true) return broker.answer(machineId, requestId, answer)
+        val handoffId = UUID.randomUUID().toString()
+        _startingNewChat.value = handoffId
+        return broker.answer(machineId, requestId, answer.copy(specHandoffId = handoffId)).also { sent ->
+            if (!sent) _startingNewChat.compareAndSet(handoffId, null)
+        }
+    }
+
+    /**
+     * Sends [text] once the session has loaded, for the first message of a session a spec handoff
+     * made. A refusal puts it back in the composer, as any send does.
+     */
+    fun sendWhenReady(text: String) {
+        scope.launch {
+            _status.first { it == ChatStatus.Ready }
+            send(text)
+        }
+    }
+
+    /**
+     * The daemon made the new session. Desktop starts it only when the id is the one it sent, and
+     * otherwise just opens it; a handoff this phone did not ask for is left to the client that did.
+     */
+    private fun handedOff(event: SessionEvent.SpecHandoffSessionCreated) {
+        val asked = _startingNewChat.value ?: return
+        _startingNewChat.value = null
+        _handoffs.trySend(SpecHandoff(event.newSessionId, event.initialPrompt.takeIf { event.specHandoffId == asked }))
+    }
 
     fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(machineId, requestId, answer)
 
@@ -673,7 +716,11 @@ class ChatController(
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
         outcome.complete(LoadOutcome(dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null, echoed = missionSettings))
         for (event in events) {
-            if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
+            when (event) {
+                is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
+                is SessionEvent.SpecHandoffSessionCreated -> handedOff(event)
+                else -> session.update { reduce(it, event) }
+            }
         }
     }
 
@@ -835,6 +882,12 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
         state.value = State(clearedAt = mark())
     }
 }
+
+/**
+ * A session the daemon made for a spec approved in a new chat. [firstMessage] is the prompt the
+ * phone sends to start it, or null when another client asked for it and starts it.
+ */
+data class SpecHandoff(val sessionId: String, val firstMessage: String?)
 
 /** What a new session on a machine starts with, and the models it can pick from. */
 data class SessionDefaults(val settings: SessionSettings, val models: List<ModelInfo>)

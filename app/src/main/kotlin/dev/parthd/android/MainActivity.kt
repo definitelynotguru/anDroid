@@ -172,6 +172,12 @@ class MainActivity : ComponentActivity() {
                                         close()
                                         openSession = OpenSession(current.machineId, forked, "")
                                     },
+                                    onSpecHandoff = { handoff ->
+                                        close()
+                                        // The chat screen reuses this controller, which sends the first message once the session loads.
+                                        handoff.firstMessage?.let { app.chats.open(current.machineId, handoff.sessionId).sendWhenReady(it) }
+                                        openSession = OpenSession(current.machineId, handoff.sessionId, "")
+                                    },
                                 )
                                 val from = missionFrom
                                 if (from != null && from.sessionId == current.sessionId) {
