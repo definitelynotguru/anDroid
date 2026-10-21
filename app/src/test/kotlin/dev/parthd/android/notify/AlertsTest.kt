@@ -3,6 +3,8 @@ package dev.parthd.android.notify
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.protocol.AskUserQuestion
+import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.PermissionRequest
 import org.junit.Assert.assertEquals
@@ -24,7 +26,7 @@ class AlertsTest {
 
     @Test
     fun requestsThatMustBeReadFirstOnlyOfferDeny() {
-        for (type in listOf("exit_spec_mode", "propose_mission", "start_mission_run", "droid_shield_violation")) {
+        for (type in listOf("exit_spec_mode", "propose_mission", "start_mission_run", "recommend_mission", "droid_shield_violation")) {
             val request = permission(type)
             assertNull(type, approveOption(request))
             assertEquals(type, "cancel", denyOption(request))
@@ -41,6 +43,16 @@ class AlertsTest {
                 "options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}""",
         )
         assertNull(approveOption(request))
+    }
+
+    @Test
+    fun aQuestionShowsItsFirstQuestionWithNoButtons() {
+        val question = AskUserRequest("s1", "q1", "tool-1", listOf(AskUserQuestion(1, "Color", "Pick a color", listOf("Red")), AskUserQuestion(2, "Name", "Name it", emptyList())))
+        val alert = inputAlert(PendingRequest.Question("box", question), "Fix the build")
+        assertEquals("Pick a color", alert.text)
+        assertNull(alert.approve)
+        assertNull(alert.deny)
+        assertEquals("", inputAlert(PendingRequest.Question("box", question.copy(questions = emptyList())), "Fix the build").text)
     }
 
     @Test

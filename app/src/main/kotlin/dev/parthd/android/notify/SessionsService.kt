@@ -48,7 +48,9 @@ class SessionsService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
-        (application as AnDroidApp).machines.setHeld(false)
+        val app = application as AnDroidApp
+        app.machines.setHeld(false)
+        app.notifier.serviceEnded()
         super.onDestroy()
     }
 

@@ -43,6 +43,7 @@ class NotifierTest {
     private val daemons = DaemonHarness(broker)
     private val sessions = MutableStateFlow<SessionsState>(SessionsState.Loaded(emptyList()))
     private val foreground = MutableStateFlow(false)
+    private val signedIn = MutableStateFlow(true)
     private val loads = mutableListOf<Pair<String, String>>()
     private val service = RecordingService()
     private var now = 0L
@@ -53,7 +54,7 @@ class NotifierTest {
         sessions = sessions,
         broker = broker,
         foreground = foreground,
-        signedIn = MutableStateFlow(true),
+        signedIn = signedIn,
         loadSession = { machineId, sessionId -> loads += machineId to sessionId },
         clock = { now },
         service = service,
@@ -158,6 +159,57 @@ class NotifierTest {
         val finished = awaitNotification(Notifier.FINISHED_ID)
         assertEquals("Droid finished", finished.extras.getString(Notification.EXTRA_TITLE))
         assertEquals("Fix the build", finished.extras.getString(Notification.EXTRA_TEXT))
+    }
+
+    @Test
+    fun signingOutClearsEveryAlertStopsTheServiceAndLoadsAWaitingSessionAgainAfterSignIn() {
+        foreground.value = true
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        foreground.value = false
+        now = 61_000
+        sessions.value = loaded(SessionStatus.Idle)
+        awaitNotification(Notifier.FINISHED_ID)
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        idle()
+        assertEquals(listOf("box" to SESSION), loads)
+
+        signedIn.value = false
+        idle()
+        assertTrue(active(Notifier.FINISHED_ID).isEmpty())
+        assertEquals(listOf("start", "stop"), service.calls)
+
+        signedIn.value = true
+        idle()
+        assertEquals(listOf("box" to SESSION, "box" to SESSION), loads)
+    }
+
+    @Test
+    fun aFinishedAlertClearsWhenTheAppComesBack() {
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        now = 61_000
+        sessions.value = loaded(SessionStatus.Idle)
+        awaitNotification(Notifier.FINISHED_ID)
+
+        foreground.value = true
+        idle()
+        assertTrue(active(Notifier.FINISHED_ID).isEmpty())
+    }
+
+    @Test
+    fun aServiceTheSystemEndedStartsAgainOnTheNextReturnToTheApp() {
+        foreground.value = true
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        foreground.value = false
+        idle()
+        assertEquals(listOf("start"), service.calls)
+
+        notifier.serviceEnded()
+        foreground.value = true
+        idle()
+        assertEquals(listOf("start", "start"), service.calls)
     }
 
     @Test

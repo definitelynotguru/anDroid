@@ -94,6 +94,9 @@ class Notifier(
 
     private var running = false
     private val posted = mutableSetOf<String>()
+
+    /** Tags of the "Droid finished" notifications in the shade, cleared with the input ones. */
+    private val finishedPosted = mutableSetOf<String>()
     private val loading = mutableSetOf<Pair<String, String>>()
     private val turns = TurnWatch()
 
@@ -133,6 +136,16 @@ class Notifier(
         service.start()
     }
 
+    /**
+     * The service ended, whether this asked it to or the system ended it. Android forbids starting it
+     * again from the background, so the next return to the app starts it if work still needs it.
+     */
+    fun serviceEnded() = synchronized(this) {
+        if (!running) return
+        running = false
+        debug.record(Category.Lifecycle, "sessions service ended")
+    }
+
     private fun stop() = synchronized(this) {
         if (!running) return
         running = false
@@ -148,6 +161,7 @@ class Notifier(
         val finished = turns.update(now.sessions, clock())
         if (!now.signedIn) {
             cancelAll()
+            loading.clear()
             return
         }
         if (now.foreground) {
@@ -165,7 +179,10 @@ class Notifier(
             if (alert.tag in posted) continue
             if (post(alert.tag, INPUT_ID, inputNotification(alert))) posted += alert.tag
         }
-        for (session in finished) post("${session.machineId}/${session.id}", FINISHED_ID, finishedNotification(session))
+        for (session in finished) {
+            val tag = "${session.machineId}/${session.id}"
+            if (post(tag, FINISHED_ID, finishedNotification(session))) finishedPosted += tag
+        }
         // A session waiting with no request here was not loaded on this connection; loading it brings the request.
         val waiting = now.sessions.filter { it.status == SessionStatus.WaitingForYou }.map { it.machineId to it.id }.toSet()
         loading.retainAll(waiting)
@@ -197,6 +214,8 @@ class Notifier(
     private fun cancelAll() {
         for (tag in posted) manager.cancel(tag, INPUT_ID)
         posted.clear()
+        for (tag in finishedPosted) manager.cancel(tag, FINISHED_ID)
+        finishedPosted.clear()
     }
 
     private fun post(tag: String, id: Int, notification: Notification): Boolean {
