@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -109,9 +110,13 @@ class TerminalController(
     /** One `daemon.list_terminals` at a time, so each holds the output alone while it waits for its mark. */
     private val listing = Mutex()
 
+    /** The connection whose events reach [inbox], once they do. */
+    private val reading = MutableStateFlow<DaemonConnection?>(null)
+
     init {
         scope.launch {
-            connections.flatMapLatest { it?.events ?: emptyFlow() }.collect { if (it.sessionId == sessionId) inbox.send(it) }
+            connections.flatMapLatest { connection -> connection?.events?.onSubscription { reading.value = connection } ?: emptyFlow() }
+                .collect { if (it.sessionId == sessionId) inbox.send(it) }
         }
         scope.launch { readInbox() }
         scope.launch {
@@ -233,6 +238,8 @@ class TerminalController(
      * read before the answer is already in its screens, and output read after it lands on top.
      */
     private suspend fun listInOrder(connection: DaemonConnection, draw: (List<TerminalInfo>) -> Unit) = listing.withLock {
+        // A mark published before its connection's events are read is lost, so the list waits for the reading.
+        withTimeoutOrNull(MARK_WAIT_MS) { reading.first { it === connection } }
         val list = Listing(draw)
         inbox.send(Listing.Begin(list))
         try {
