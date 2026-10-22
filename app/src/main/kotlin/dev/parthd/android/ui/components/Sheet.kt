@@ -41,9 +41,12 @@ import dev.parthd.android.ui.theme.FactoryTheme
 /** Desktop's sheet and panel curve, 220ms. */
 private val sheetEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
 
-/** A bottom sheet over a scrim. Tapping the scrim or Back calls [onDismiss]. */
+/**
+ * A bottom sheet over a scrim. Tapping the scrim or Back calls [onDismiss]. Content that scrolls
+ * part of itself, under a pinned header, passes [scrollable] false.
+ */
 @Composable
-fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scrollable: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
     val colors = FactoryTheme.colors
     val shown = remember { MutableTransitionState(false) }
     shown.targetState = visible
@@ -74,7 +77,7 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, content: @Composable Co
                     .border(1.dp, colors.borderOuter, shape)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .verticalScroll(rememberScrollState()),
+                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 content = content,
             )

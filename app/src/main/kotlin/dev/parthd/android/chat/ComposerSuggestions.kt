@@ -1,12 +1,10 @@
 package dev.parthd.android.chat
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
@@ -14,7 +12,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
@@ -126,12 +123,15 @@ internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onQuery: 
     LaunchedEffect(token?.query) { onQuery(token?.query) }
     if (token == null) return
     val current = matches?.takeIf { it.query == token.query }
+    val list = rememberLazyListState()
+    // The last list stays while a search runs, so its answer resets the scroll too.
+    LaunchedEffect(token.query, matches?.files) { list.scrollToItem(0) }
     MenuFrame {
         when {
             current == null || current.searching -> Line(stringResource(R.string.mention_searching))
             current.files.isEmpty() -> Line(stringResource(R.string.mention_empty))
         }
-        LazyColumn(Modifier.heightIn(max = 280.dp)) {
+        LazyColumn(Modifier.heightIn(max = 280.dp), state = list) {
             items(matches?.files.orEmpty(), key = { it }) { path ->
                 PathRow(path) {
                     val (text, cursor) = replaceToken(draft.text.toString(), token, "@$path")
@@ -148,12 +148,7 @@ internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onQuery: 
 @Composable
 private fun PathRow(path: String, onPick: () -> Unit) = BasicText(
     path,
-    Modifier
-        .fillMaxWidth()
-        .heightIn(min = 44.dp)
-        .clickable(role = Role.Button, onClick = onPick)
-        .padding(horizontal = 12.dp)
-        .wrapContentHeight(Alignment.CenterVertically),
+    Modifier.menuRow(onPick).wrapContentHeight(Alignment.CenterVertically),
     style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textPrimary),
     maxLines = 1,
     overflow = TextOverflow.Ellipsis,
