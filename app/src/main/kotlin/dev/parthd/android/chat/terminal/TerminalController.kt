@@ -227,7 +227,11 @@ class TerminalController(
                     // Desktop or an earlier visit made it, so its screen so far comes from the daemon.
                     val info = call("list_terminals") { connection().call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)) }
                         ?.terminals?.firstOrNull { it.id == id }
-                    if (info == null) closed(-1) else redraw(info)
+                    if (info == null) {
+                        closed(-1)
+                        return@launch
+                    }
+                    redraw(info)
                     // A resize during the fetch is newer than the size the start was called with.
                     sizes.compareAndSet(null, columns to rows)
                 } else {
@@ -309,6 +313,7 @@ class TerminalController(
 
         fun closed(exitCode: Int) {
             writes.close()
+            job?.cancel()
             sink?.onClosed(exitCode)
             markExited(id)
         }
