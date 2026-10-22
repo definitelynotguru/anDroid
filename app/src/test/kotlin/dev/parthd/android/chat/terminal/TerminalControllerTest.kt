@@ -327,6 +327,29 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun aTerminalCreatedWhileTheListIsOutIsNotTakenForGone() {
+        val listAnswered = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        daemon.deferUntil = { method, _ -> listAnswered.takeIf { method == LIST } }
+        val connection = runBlocking { daemons.connect(daemon) }
+        val ready = MutableStateFlow<DaemonConnection?>(null)
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), ready, scope)
+        terminals.show()
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+
+        ready.value = connection
+        awaitCall(daemon, CREATE)
+        Thread.sleep(200)
+        listAnswered.countDown()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        Thread.sleep(200)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
     fun nothingIsAskedOfTheDaemonUntilTheTabOpens() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
         val connection = runBlocking { daemons.connect(daemon) }
