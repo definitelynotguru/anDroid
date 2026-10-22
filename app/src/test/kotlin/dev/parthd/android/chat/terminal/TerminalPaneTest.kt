@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -14,6 +15,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +82,42 @@ class TerminalPaneTest {
         assertEquals(emptyList<TerminalTab>(), terminals.state.value.tabs)
     }
 
+    @Test
+    fun anOfflineTerminalSaysSoAndNeverSendsWhatWasTypedOffline() {
+        val first = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(first) }
+        val ready = MutableStateFlow<DaemonConnection?>(connection)
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), ready, scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+        compose.onNodeWithText("Create new terminal").performClick()
+        await(first, "daemon.create_terminal")
+        val tab = terminals.state.value.tabs.single()
+
+        ready.value = null
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(OFFLINE).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Esc").performClick()
+        tab.session.write("typed offline")
+        compose.waitForIdle()
+        Thread.sleep(300)
+        assertEquals("", writes(first))
+
+        val listed = """{"terminals":[{"id":"${tab.id}","cols":80,"rows":24,"state":{"serialized":"$ ","plainText":"$ ","cols":80,"rows":24}}]}"""
+        val second = ScriptedDaemon("[]", answers = mapOf("daemon.list_terminals" to listed))
+        ready.value = runBlocking { daemons.connect(second) }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(OFFLINE).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithContentDescription("Esc").performClick()
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(second) != "\u001b") {
+            compose.waitForIdle()
+            check(System.nanoTime() < deadline) { "writes after the reconnect were <${writes(second)}>" }
+            Thread.sleep(10)
+        }
+        assertEquals("", writes(first))
+    }
+
     private fun writes(daemon: ScriptedDaemon) =
         daemon.calls.filter { it.first == "daemon.write_terminal_data" }.joinToString("") { it.second.getValue("data").jsonPrimitive.content }
 
@@ -91,5 +129,9 @@ class TerminalPaneTest {
             check(System.nanoTime() < deadline) { "no $method; calls were ${daemon.calls.map { it.first }}" }
             Thread.sleep(10)
         }
+    }
+
+    private companion object {
+        const val OFFLINE = "Offline. Reconnect to type."
     }
 }
