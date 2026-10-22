@@ -171,6 +171,8 @@ class TerminalController(
     private suspend fun sync(connection: DaemonConnection) {
         val previous = current.getAndUpdate { connection }
         val reconnected = previous != null && previous !== connection
+        // A PTY created while the list is out may be missing from it, so only older ones can be gone.
+        val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
         val listed = try {
             connection.call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)).terminals
         } catch (e: CancellationException) {
@@ -187,7 +189,7 @@ class TerminalController(
             val info = byId[remote.id]
             when {
                 info != null -> if (reconnected) remote.redraw(info)
-                remote.isCreated -> remote.closed(-1)
+                remote in before -> remote.closed(-1)
             }
         }
         _state.update { it.copy(loading = false, error = null) }
