@@ -370,6 +370,43 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun anExistingTerminalWhoseScreenIsOver64KiBDrawsAllOfIt() {
+        val screen = (1..3_000).joinToString("\\r\\n") { "line $it of a long scrollback" }
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-big", screen)))
+        val (terminals, _) = open(daemon)
+        val tab = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }.tabs.single()
+
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitScreen(tab.session.emulator) { it.endsWith("line 3000 of a long scrollback") }
+        daemon.notify(data(tab.id, "\\r\\nafter$ "))
+        awaitScreen(tab.session.emulator) { it.endsWith("after$") }
+    }
+
+    @Test
+    fun leavingTheChatEndsItsTerminalsOnThePhoneAndLeavesThemOnTheMachine() {
+        val owned = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val connection = runBlocking { daemons.connect(daemon) }
+        val current = MutableStateFlow<DaemonConnection?>(connection)
+        val terminals = TerminalController(SESSION, current, current, owned)
+        terminals.show()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        owned.cancel()
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (tab.session.isRunning) {
+            check(System.nanoTime() < deadline) { "the left chat's terminal session still runs, and its writer thread with it" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertTrue(daemon.calls.none { it.first == CLOSE })
+    }
+
+    @Test
     fun theListWaitsUntilTheConnectionsEventsAreReadSoItsAnswerIsNotHeldBack() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
         val connection = runBlocking { daemons.connect(daemon) }
