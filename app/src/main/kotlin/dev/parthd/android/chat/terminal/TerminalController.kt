@@ -233,8 +233,7 @@ class TerminalController(
                 current.filterNotNull().first()
                 if (existing) {
                     // Desktop or an earlier visit made it, so its screen so far comes from the daemon.
-                    val info = call("list_terminals") { connection().call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)) }
-                        ?.terminals?.firstOrNull { it.id == id }
+                    val info = listed()
                     if (info == null) {
                         closed(-1)
                         return@launch
@@ -325,6 +324,21 @@ class TerminalController(
             job?.cancel()
             sink?.onClosed(exitCode)
             markExited(id)
+        }
+
+        /** The daemon's entry for this PTY, null once it is not listed. A failed fetch waits for the next connection. */
+        private suspend fun listed(): TerminalInfo? {
+            while (true) {
+                val connection = current.filterNotNull().first()
+                try {
+                    return connection.call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)).terminals.firstOrNull { it.id == id }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "list_terminals failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                    current.first { it != null && it !== connection }
+                }
+            }
         }
 
         private fun connection(): DaemonConnection = current.value ?: throw IOException("The machine is not connected.")
