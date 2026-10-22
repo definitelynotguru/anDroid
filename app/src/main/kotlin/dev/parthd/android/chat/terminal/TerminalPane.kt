@@ -180,7 +180,6 @@ private fun TerminalSurface(
     val background = String.format("#%06x", colors.page.toArgb() and 0xffffff)
     // Before the view lays out, so a new emulator starts in the theme's colors.
     TerminalPalette.apply(colors.isDark, background, all)
-    val surface: () -> TerminalView? = { ref[0] }
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -225,8 +224,8 @@ private fun TerminalSurface(
     )
     val context = LocalContext.current
     DisposableEffect(client, session) {
-        client.onChanged = { changed -> surface()?.takeIf { it.currentSession === changed }?.onScreenUpdated() }
-        client.onFinished = { finished -> surface()?.takeIf { it.currentSession === finished }?.invalidate() }
+        client.onChanged = { changed -> ref[0]?.takeIf { it.currentSession === changed }?.onScreenUpdated() }
+        client.onFinished = { finished -> ref[0]?.takeIf { it.currentSession === finished }?.invalidate() }
         client.onCopy = { text ->
             context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("terminal", text))
         }
@@ -257,7 +256,6 @@ private sealed interface ExtraKey {
     }
 }
 
-/** SPEC's row: Esc, Tab, Ctrl, the arrows, then `|`, `~`, and `/`. */
 private val EXTRA_KEYS = listOf(
     ExtraKey.Code("Esc", KeyEvent.KEYCODE_ESCAPE),
     ExtraKey.Code("Tab", KeyEvent.KEYCODE_TAB),
@@ -295,10 +293,7 @@ private fun ExtraKeys(ctrl: Boolean, enabled: Boolean, onCtrl: () -> Unit, onKey
     }
 }
 
-/**
- * One extra key, 48dp tall. Arrows repeat while held, as Gboard's keys do: once at the press, again
- * after 400ms, then every 50ms.
- */
+/** Arrows repeat while held, as Gboard's keys do. */
 @Composable
 private fun Key(label: String, active: Boolean, enabled: Boolean, repeats: Boolean, onPress: () -> Unit, modifier: Modifier) {
     val colors = FactoryTheme.colors

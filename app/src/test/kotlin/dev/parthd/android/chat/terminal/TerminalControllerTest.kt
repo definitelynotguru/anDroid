@@ -1,6 +1,7 @@
 package dev.parthd.android.chat.terminal
 
 import android.os.Looper
+import com.termux.terminal.TerminalEmulator
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.DaemonHarness
@@ -13,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -24,6 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.CountDownLatch
 
 /** The Terminal tab's controller against a scripted daemon, with Termux's emulator on the main looper. */
 @RunWith(RobolectricTestRunner::class)
@@ -167,7 +170,7 @@ class TerminalControllerTest {
 
     @Test
     fun aTabClosedWhileItsCreateIsInFlightClosesThePtyOnceItExists() {
-        val created = java.util.concurrent.CountDownLatch(1)
+        val created = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         daemon.deferUntil = { method, _ -> created.takeIf { method == CREATE } }
         val (terminals, _) = open(daemon)
@@ -237,7 +240,7 @@ class TerminalControllerTest {
 
     @Test
     fun anExistingTerminalKeepsAResizeMadeWhileItsScreenLoads() {
-        val fetch = java.util.concurrent.CountDownLatch(1)
+        val fetch = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
         val (terminals, _) = open(daemon)
         val tab = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }.tabs.single()
@@ -326,7 +329,7 @@ class TerminalControllerTest {
     }
 
     /** Runs the main looper, where the emulator takes output, until the screen's text matches. */
-    private fun awaitScreen(emulator: () -> com.termux.terminal.TerminalEmulator?, matches: (String) -> Boolean) {
+    private fun awaitScreen(emulator: () -> TerminalEmulator?, matches: (String) -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000
         var text = ""
         while (true) {
@@ -338,13 +341,13 @@ class TerminalControllerTest {
         }
     }
 
-    private fun awaitScreen(emulator: com.termux.terminal.TerminalEmulator?, matches: (String) -> Boolean) = awaitScreen({ emulator }, matches)
+    private fun awaitScreen(emulator: TerminalEmulator?, matches: (String) -> Boolean) = awaitScreen({ emulator }, matches)
 
     private fun writes(daemon: ScriptedDaemon) = daemon.calls.filter { it.first == WRITE }.map { it.second.string("data") }
 
     private fun JsonObject.string(key: String) = getValue(key).jsonPrimitive.content
 
-    private suspend fun <T> kotlinx.coroutines.flow.StateFlow<T>.awaitValue(predicate: (T) -> Boolean): T {
+    private suspend fun <T> StateFlow<T>.awaitValue(predicate: (T) -> Boolean): T {
         val deadline = System.nanoTime() + 5_000_000_000
         while (true) {
             shadowOf(Looper.getMainLooper()).idle()

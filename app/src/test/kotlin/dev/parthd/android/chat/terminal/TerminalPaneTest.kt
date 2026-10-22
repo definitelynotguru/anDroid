@@ -20,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -82,7 +83,7 @@ class TerminalPaneTest {
     private fun writes(daemon: ScriptedDaemon) =
         daemon.calls.filter { it.first == "daemon.write_terminal_data" }.joinToString("") { it.second.getValue("data").jsonPrimitive.content }
 
-    private fun await(daemon: ScriptedDaemon, method: String): kotlinx.serialization.json.JsonObject {
+    private fun await(daemon: ScriptedDaemon, method: String): JsonObject {
         val deadline = System.nanoTime() + 5_000_000_000
         while (true) {
             compose.waitForIdle()
