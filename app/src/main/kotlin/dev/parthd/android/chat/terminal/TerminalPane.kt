@@ -101,9 +101,16 @@ fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) 
                 // The inset shows the page color, which is also the terminal's background.
                 modifier = Modifier.fillMaxWidth().weight(1f).padding(start = 8.dp, end = 8.dp, top = 6.dp),
             )
+            if (state.offline) {
+                BasicText(
+                    stringResource(R.string.terminal_offline),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = FactoryTheme.type.caption.copy(color = colors.warningText),
+                )
+            }
             ExtraKeys(
                 ctrl = ctrl,
-                enabled = !selected.exited,
+                enabled = !selected.exited && !state.offline,
                 onCtrl = { ctrl = !ctrl },
                 onKey = { code -> viewRef[0]?.onKeyDown(code, KeyEvent(KeyEvent.ACTION_DOWN, code)) },
                 onChar = { char -> viewRef[0]?.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_SOFT_KEYBOARD, char.code, false, false) },

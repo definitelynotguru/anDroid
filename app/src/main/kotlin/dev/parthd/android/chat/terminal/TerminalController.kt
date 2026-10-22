@@ -57,6 +57,8 @@ data class TerminalsState(
     /** True until the first `daemon.list_terminals` answer after the tab opened. */
     val loading: Boolean = false,
     val error: String? = null,
+    /** The session loaded, then lost its connection. Keys typed now are not sent. */
+    val offline: Boolean = false,
 )
 
 /**
@@ -109,6 +111,9 @@ class TerminalController(
                     else -> Unit
                 }
             }
+        }
+        scope.launch {
+            ready.collect { connection -> if (connection == null && current.value != null) _state.update { it.copy(offline = true) } }
         }
         scope.launch {
             combine(ready.distinctUntilChanged(), opened) { connection, open -> connection.takeIf { open } }
@@ -171,6 +176,7 @@ class TerminalController(
     private suspend fun sync(connection: DaemonConnection) {
         val previous = current.getAndUpdate { connection }
         val reconnected = previous != null && previous !== connection
+        _state.update { it.copy(offline = false) }
         // A PTY created while the list is out may be missing from it, so only older ones can be gone.
         val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
         val listed = try {
@@ -277,7 +283,8 @@ class TerminalController(
                 carry = ByteArray(input.remaining()).also { input.get(it) }
                 out.toString()
             }
-            if (text.isNotEmpty()) writes.trySend(text)
+            // Not kept for later. It would land on whatever screen the reconnect brings back.
+            if (text.isNotEmpty() && !_state.value.offline) writes.trySend(text)
         }
 
         override fun resize(columns: Int, rows: Int) {
