@@ -77,6 +77,8 @@ class TerminalController(
     ready: Flow<DaemonConnection?>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
+    /** The session's folder once loaded. The daemon starts a PTY without one in its own folder. */
+    private val folder: () -> String? = { null },
 ) {
     private val _state = MutableStateFlow(TerminalsState())
     val state: StateFlow<TerminalsState> = _state.asStateFlow()
@@ -230,7 +232,7 @@ class TerminalController(
                     sizes.compareAndSet(null, columns to rows)
                 } else {
                     val result = call("create_terminal") {
-                        connection().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows))
+                        connection().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = folder()))
                     }
                     if (result?.success != true) {
                         val reason = result?.error ?: "The terminal did not start."

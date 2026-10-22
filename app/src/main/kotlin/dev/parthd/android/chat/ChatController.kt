@@ -175,6 +175,7 @@ class ChatController(
         ready = combine(connections.map { it[machineId] }, _status) { connection, status -> connection.takeIf { status == ChatStatus.Ready } },
         scope = scope,
         debug = debug,
+        folder = { state.value.cwd },
     )
 
     private val _draft = MutableStateFlow(AttachmentDraft())
