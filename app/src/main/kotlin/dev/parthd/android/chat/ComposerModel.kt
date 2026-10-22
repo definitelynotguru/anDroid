@@ -194,9 +194,9 @@ internal fun composerPrompt(ready: Boolean, empty: Boolean, working: Boolean, pe
 }
 
 /** Why Send is dimmed, or null when it can send. */
-enum class SendBlock { NotReady, PendingPermission, PendingQuestion, Empty, NoImageSupport, Attaching, TooLong }
+enum class SendBlock { NotReady, PendingPermission, PendingQuestion, Empty, NoImageSupport, NoPdfSupport, Attaching, TooLong }
 
-/** [noImages] when an image is attached and the model cannot read images; [tooLong] when the message would not fit one frame. */
+/** [noImages] when an image is attached and the model cannot read images, [noPdfs] the same for a PDF; [tooLong] when the message would not fit one frame. */
 internal fun sendBlock(
     ready: Boolean,
     hasText: Boolean,
@@ -206,6 +206,7 @@ internal fun sendBlock(
     noImages: Boolean = false,
     attaching: Boolean = false,
     tooLong: Boolean = false,
+    noPdfs: Boolean = false,
 ): SendBlock? = when {
     !ready -> SendBlock.NotReady
     pendingPermission -> SendBlock.PendingPermission
@@ -214,8 +215,11 @@ internal fun sendBlock(
     !hasText && !hasAttachments -> SendBlock.Empty
     tooLong -> SendBlock.TooLong
     noImages -> SendBlock.NoImageSupport
+    noPdfs -> SendBlock.NoPdfSupport
     else -> null
 }
+
+internal fun isPdf(attachment: Attachment) = attachment is Attachment.Document && attachment.kind == DocumentKind.Pdf
 
 /** A refused message goes back above whatever was typed since it was sent. */
 internal fun restoredDraft(current: String, unsent: String): String =

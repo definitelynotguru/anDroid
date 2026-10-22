@@ -14,11 +14,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,6 +54,7 @@ fun MissionsScreen(
     canStart: Boolean,
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
+    entry: Int = 0,
 ) {
     val colors = FactoryTheme.colors
     var filter by rememberSaveable { mutableStateOf(MissionFilter.All) }
@@ -68,7 +73,7 @@ fun MissionsScreen(
         )
         val filtersLabel = stringResource(R.string.missions_filters)
         Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).semantics { contentDescription = filtersLabel },
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).selectableGroup().semantics { contentDescription = filtersLabel },
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             val listed = (state as? MissionsState.Loaded)?.missions
@@ -77,8 +82,16 @@ fun MissionsScreen(
                 FilterChip(text, chip == filter) { filter = chip }
             }
         }
+        // Kept through rotation and a mission's detail, but a new entry or filter starts at the newest mission.
+        val list = key(entry, filter) { rememberSaveable(saver = LazyListState.Saver) { LazyListState() } }
+        val newest = (state as? MissionsState.Loaded)?.missions?.firstOrNull { filter.matches(it.state) }?.let(::rowKey)
+        // Keyed rows anchor on the old first row, so a newer mission would land offscreen above a list sitting at its top.
+        DisposableEffect(list, newest) {
+            if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+            onDispose {}
+        }
         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = list) {
                 when (state) {
                     MissionsState.NoMachine -> item(key = "empty") { Empty(null, stringResource(R.string.missions_no_machine)) }
                     MissionsState.Loading -> item(key = "loading") {
@@ -98,7 +111,7 @@ fun MissionsScreen(
                                 Empty(filter.empty, if (filter == MissionFilter.All) stringResource(R.string.missions_empty_body) else null)
                             }
                         }
-                        items(shown, key = { "${it.machineId} ${it.sessionId}" }) { MissionListRow(it, now, onClick = { onMission(it) }) }
+                        items(shown, key = ::rowKey) { MissionListRow(it, now, onClick = { onMission(it) }) }
                     }
                 }
             }
@@ -111,6 +124,8 @@ fun MissionsScreen(
         )
     }
 }
+
+private fun rowKey(row: MissionRow) = "${row.machineId} ${row.sessionId}"
 
 @Composable
 private fun Empty(title: String?, body: String?) {
