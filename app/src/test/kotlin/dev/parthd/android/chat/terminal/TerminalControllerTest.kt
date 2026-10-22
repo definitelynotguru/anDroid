@@ -2,9 +2,11 @@ package dev.parthd.android.chat.terminal
 
 import android.os.Looper
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -250,6 +252,24 @@ class TerminalControllerTest {
         val last = daemon.calls.last { it.first == RESIZE }.second
         assertEquals("40", last.string("cols"))
         assertEquals("30", last.string("rows"))
+    }
+
+    @Test
+    fun aChatsTerminalStartsInTheSessionsFolder() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            loadExtra = ""","cwd":"/work/repo"""",
+            answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, ApprovalsBroker(), scope)
+        val terminals = chat.terminals
+        terminals.show()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        terminals.create()
+        terminals.state.value.tabs.single().session.updateSize(80, 24, 10, 20)
+
+        assertEquals("/work/repo", awaitCall(daemon, CREATE).string("cwd"))
     }
 
     @Test
