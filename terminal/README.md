@@ -22,6 +22,8 @@ Changes from upstream:
 - When the remote closes, `TerminalSession` first draws output still queued, then prints
   `[Process completed]` or `[Process completed (code N)]`, without upstream's "press Enter" and
   signal wording. Messages that arrive after the close are ignored.
+- `TerminalEmulator` ignores OSC 52, so output from the remote machine cannot set the phone's
+  clipboard. Copying a selection still goes through `onCopyTextToClipboard`.
 - `JNI.java` and the native PTY library (`src/main/jni`) are gone, so the build needs no NDK.
 - The two libraries share one namespace, `com.termux.view`, for the text selection resources.
   The module targets Java 17 instead of 21, for the app's JDK 17 test runner.
