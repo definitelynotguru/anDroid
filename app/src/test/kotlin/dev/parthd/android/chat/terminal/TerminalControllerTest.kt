@@ -351,6 +351,41 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun closingARunningTabEndsItsSessionOnThePhone() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        terminals.close(tab.id)
+        awaitCall(daemon, CLOSE)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (tab.session.isRunning) {
+            check(System.nanoTime() < deadline) { "the closed tab's session still runs, and its writer thread with it" }
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun theListWaitsUntilTheConnectionsEventsAreReadSoItsAnswerIsNotHeldBack() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
+        val connection = runBlocking { daemons.connect(daemon) }
+        val connections = MutableStateFlow<DaemonConnection?>(null)
+        val terminals = TerminalController(SESSION, connections, MutableStateFlow(connection), scope)
+        terminals.show()
+        Thread.sleep(300)
+
+        connections.value = connection
+        val started = System.nanoTime()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        val ms = (System.nanoTime() - started) / 1_000_000
+        assertTrue("the tab loaded ${ms}ms after the events were read", ms < 1_000)
+    }
+
+    @Test
     fun aChatsTerminalStartsInTheSessionsFolder() {
         val daemon = ScriptedDaemon(
             "[]",
