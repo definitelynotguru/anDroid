@@ -24,6 +24,7 @@ public final class TerminalSession extends TerminalOutput {
 
     private static final int MSG_NEW_INPUT = 1;
     private static final int MSG_CLOSED = 4;
+    private static final int OUTPUT_PIECE = 4096;
 
     TerminalEmulator mEmulator;
 
@@ -75,7 +76,12 @@ public final class TerminalSession extends TerminalOutput {
         RemoteIO.Sink sink = new RemoteIO.Sink() {
             @Override
             public void onOutput(byte[] data, int offset, int count) {
-                if (mProcessToTerminalIOQueue.write(data, offset, count)) mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+                // The queue blocks once full and drains only on a posted message, so a write larger than the
+                // queue (a restored scrollback) must post as it goes or it waits forever.
+                for (int end = offset + count; offset < end; offset += OUTPUT_PIECE) {
+                    if (!mProcessToTerminalIOQueue.write(data, offset, Math.min(OUTPUT_PIECE, end - offset))) return;
+                    mMainThreadHandler.sendEmptyMessage(MSG_NEW_INPUT);
+                }
             }
 
             @Override

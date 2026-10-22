@@ -22,6 +22,8 @@ Changes from upstream:
 - When the remote closes, `TerminalSession` first draws output still queued, then prints
   `[Process completed]` or `[Process completed (code N)]`, without upstream's "press Enter" and
   signal wording. Messages that arrive after the close are ignored.
+- The remote's output queue holds 64 KiB, up from 4 KiB, and remote output goes in as 4 KiB pieces
+  with a drain posted after each, so a restored screen larger than the queue cannot block.
 - `TerminalEmulator` ignores OSC 52, so output from the remote machine cannot set the phone's
   clipboard. Copying a selection still goes through `onCopyTextToClipboard`.
 - `JNI.java` and the native PTY library (`src/main/jni`) are gone, so the build needs no NDK.

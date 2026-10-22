@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -126,6 +127,11 @@ class TerminalController(
             combine(ready.distinctUntilChanged(), opened) { connection, open -> connection.takeIf { open } }
                 .filterNotNull()
                 .collect { connection -> sync(connection) }
+        }
+        // Leaving the chat keeps its PTYs on the machine for the next visit, but each session's writer
+        // thread and transcript live on the phone and would otherwise outlive the chat.
+        scope.coroutineContext.job.invokeOnCompletion {
+            synchronized(lock) { remotes.values.toList() }.forEach { it.detach() }
         }
     }
 
@@ -407,6 +413,11 @@ class TerminalController(
             if (!made) return
             job?.cancel()
             closeRemote()
+        }
+
+        fun detach() {
+            writes.close()
+            sink?.onClosed(-1)
         }
 
         private fun closeRemote() {
