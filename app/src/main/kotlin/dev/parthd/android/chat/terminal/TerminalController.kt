@@ -397,6 +397,8 @@ class TerminalController(
 
         fun stop() {
             writes.close()
+            // Ends the session on the phone too, which stops its writer thread and lets the transcript go.
+            sink?.onClosed(-1)
             val made = synchronized(this) {
                 stopped = true
                 created
