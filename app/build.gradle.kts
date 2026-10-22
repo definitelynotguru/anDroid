@@ -21,11 +21,15 @@ android {
     // any machine install over one built on another.
     val sharedKey = providers.gradleProperty("anDroidKeystore").orNull
     if (sharedKey != null) {
+        fun shared(name: String) = providers.gradleProperty(name).orNull
+            ?: error("anDroidKeystore is set, so $name must be set too. See docs/PLAN.md.")
+        val keystore = file(sharedKey)
+        check(keystore.isFile) { "anDroidKeystore points at $keystore, which is not a file. See docs/PLAN.md." }
         signingConfigs.create("shared") {
-            storeFile = file(sharedKey)
-            storePassword = providers.gradleProperty("anDroidKeystorePassword").get()
-            keyAlias = providers.gradleProperty("anDroidKeyAlias").get()
-            keyPassword = providers.gradleProperty("anDroidKeyPassword").get()
+            storeFile = keystore
+            storePassword = shared("anDroidKeystorePassword")
+            keyAlias = shared("anDroidKeyAlias")
+            keyPassword = shared("anDroidKeyPassword")
         }
     }
 
