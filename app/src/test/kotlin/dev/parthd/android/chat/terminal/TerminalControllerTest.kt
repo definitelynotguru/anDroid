@@ -310,6 +310,47 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun outputSentAfterTheReconnectListShowsOnTopOfTheRedraw() {
+        val first = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, connections, ready) = openApart(first)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(first, CREATE)
+
+        val second = ScriptedDaemon("[]", answers = mapOf(LIST to listed(tab.id, "snapshot$ ")))
+        second.afterAnswer = { method -> if (method == LIST) repeat(40) { second.notify(data(tab.id, "\\r\\nafter $it")) } }
+        reconnect(connections, ready, second)
+
+        awaitScreen(tab.session.emulator) { "after 39" in it }
+        val screen = tab.session.emulator!!.screen.transcriptText.trim()
+        assertTrue(screen, screen.startsWith("snapshot$"))
+        assertTrue(screen, (0 until 40).all { "after $it\n" in "$screen\n" })
+    }
+
+    @Test
+    fun aTerminalClosedWhileOfflineIsClosedOnTheMachineAtTheReconnect() {
+        val first = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, connections, ready) = openApart(first)
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(first, CREATE)
+
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        // The socket is gone, so the close never reaches the machine.
+        first.failing = setOf(CLOSE)
+        terminals.close(tab.id)
+        awaitCall(first, CLOSE)
+
+        val second = ScriptedDaemon("[]", answers = mapOf(LIST to listed(tab.id, "$ ")))
+        reconnect(connections, ready, second)
+        assertEquals(tab.id, awaitCall(second, CLOSE).string("terminalId"))
+        assertEquals(emptyList<TerminalTab>(), terminals.state.value.tabs)
+    }
+
+    @Test
     fun aChatsTerminalStartsInTheSessionsFolder() {
         val daemon = ScriptedDaemon(
             "[]",
@@ -391,6 +432,25 @@ class TerminalControllerTest {
         terminals.show()
         runBlocking { terminals.state.awaitValue { !it.loading } }
         return terminals to current
+    }
+
+    /** Like [open], with the connection's events and its readiness apart, as a chat has them. */
+    private fun openApart(daemon: ScriptedDaemon): Triple<TerminalController, MutableStateFlow<DaemonConnection?>, MutableStateFlow<DaemonConnection?>> {
+        val connection = runBlocking { daemons.connect(daemon) }
+        val connections = MutableStateFlow<DaemonConnection?>(connection)
+        val ready = MutableStateFlow<DaemonConnection?>(connection)
+        val terminals = TerminalController(SESSION, connections, ready, scope)
+        terminals.show()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        return Triple(terminals, connections, ready)
+    }
+
+    /** A new connection, then its session load, as a chat sees a reconnect. */
+    private fun reconnect(connections: MutableStateFlow<DaemonConnection?>, ready: MutableStateFlow<DaemonConnection?>, daemon: ScriptedDaemon) {
+        val connection = runBlocking { daemons.connect(daemon) }
+        connections.value = connection
+        Thread.sleep(200)
+        ready.value = connection
     }
 
     private fun awaitCall(daemon: ScriptedDaemon, method: String): JsonObject {

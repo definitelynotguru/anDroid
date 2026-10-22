@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
@@ -89,8 +90,9 @@ class TerminalPaneTest {
             answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
         )
         val connection = runBlocking { daemons.connect(first) }
+        val connections = MutableStateFlow<DaemonConnection?>(connection)
         val ready = MutableStateFlow<DaemonConnection?>(connection)
-        val terminals = TerminalController(SESSION, MutableStateFlow(connection), ready, scope)
+        val terminals = TerminalController(SESSION, connections, ready, scope)
         compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
         compose.onNodeWithText("Create new terminal").performClick()
         await(first, "daemon.create_terminal")
@@ -106,7 +108,7 @@ class TerminalPaneTest {
 
         val listed = """{"terminals":[{"id":"${tab.id}","cols":80,"rows":24,"state":{"serialized":"$ ","plainText":"$ ","cols":80,"rows":24}}]}"""
         val second = ScriptedDaemon("[]", answers = mapOf("daemon.list_terminals" to listed))
-        ready.value = runBlocking { daemons.connect(second) }
+        reconnect(connections, ready, second)
         compose.waitUntil(5_000) { compose.onAllNodesWithText(OFFLINE).fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithContentDescription("Esc").performClick()
         val deadline = System.nanoTime() + 5_000_000_000
@@ -116,6 +118,60 @@ class TerminalPaneTest {
             Thread.sleep(10)
         }
         assertEquals("", writes(first))
+    }
+
+    @Test
+    fun aHeldArrowStopsRepeatingWhenItsKeyLocks() {
+        val first = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(first) }
+        val connections = MutableStateFlow<DaemonConnection?>(connection)
+        val ready = MutableStateFlow<DaemonConnection?>(connection)
+        val terminals = TerminalController(SESSION, connections, ready, scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+        compose.onNodeWithText("Create new terminal").performClick()
+        await(first, "daemon.create_terminal")
+        val tab = terminals.state.value.tabs.single()
+
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription("↑").performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(600)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(first).split("\u001b[A").size - 1 < 3) {
+            compose.mainClock.advanceTimeBy(50)
+            check(System.nanoTime() < deadline) { "the held arrow sent <${writes(first)}>" }
+            Thread.sleep(10)
+        }
+
+        // Offline locks the key under the finger, then the finger lifts.
+        ready.value = null
+        while (compose.onAllNodesWithText(OFFLINE).fetchSemanticsNodes().isEmpty()) {
+            compose.mainClock.advanceTimeBy(16)
+            check(System.nanoTime() < deadline) { "the key did not lock" }
+            Thread.sleep(10)
+        }
+        val sent = writes(first)
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("↑").performTouchInput { up() }
+
+        val listed = """{"terminals":[{"id":"${tab.id}","cols":80,"rows":24,"state":{"serialized":"$ ","plainText":"$ ","cols":80,"rows":24}}]}"""
+        val second = ScriptedDaemon("[]", answers = mapOf("daemon.list_terminals" to listed))
+        reconnect(connections, ready, second)
+        while (terminals.state.value.offline) Thread.sleep(10)
+        compose.mainClock.advanceTimeBy(1_000)
+        Thread.sleep(300)
+        compose.mainClock.advanceTimeBy(100)
+        assertEquals(sent, writes(first))
+        assertEquals("", writes(second))
+    }
+
+    private fun reconnect(connections: MutableStateFlow<DaemonConnection?>, ready: MutableStateFlow<DaemonConnection?>, daemon: ScriptedDaemon) {
+        val connection = runBlocking { daemons.connect(daemon) }
+        connections.value = connection
+        Thread.sleep(200)
+        ready.value = connection
     }
 
     private fun writes(daemon: ScriptedDaemon) =
