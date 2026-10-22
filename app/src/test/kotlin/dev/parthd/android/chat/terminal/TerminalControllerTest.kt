@@ -287,6 +287,29 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun anExistingTerminalWhoseScreenFailsToLoadStaysOpenAndLoadsItOnTheNextConnection() {
+        val first = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
+        val (terminals, ready) = open(first)
+        val tab = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }.tabs.single()
+        first.failing = setOf(LIST)
+
+        tab.session.updateSize(80, 24, 10, 20)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (first.calls.count { it.first == LIST } < 2) {
+            check(System.nanoTime() < deadline) { "the screen was not fetched" }
+            Thread.sleep(10)
+        }
+        Thread.sleep(200)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(terminals.state.value.tabs.single().exited)
+
+        val second = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "the daemon's copy$ ")))
+        ready.value = runBlocking { daemons.connect(second) }
+        awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
     fun aChatsTerminalStartsInTheSessionsFolder() {
         val daemon = ScriptedDaemon(
             "[]",
