@@ -440,7 +440,6 @@ class TerminalController(
         }
 
         private fun connection(): DaemonConnection = current.value ?: throw IOException("The machine is not connected.")
-
     }
 
     private companion object {
