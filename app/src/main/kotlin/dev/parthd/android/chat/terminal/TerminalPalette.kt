@@ -3,6 +3,7 @@ package dev.parthd.android.chat.terminal
 import com.termux.terminal.TerminalColors
 import com.termux.terminal.TerminalSession
 import java.util.Properties
+import java.util.WeakHashMap
 
 /**
  * Desktop's xterm palettes (`T7s` dark and `k7s` light in Factory Desktop 0.191.0), ANSI 0 to 15.
@@ -28,17 +29,27 @@ internal object TerminalPalette {
 
     private var applied: Pair<Boolean, String>? = null
 
+    /** The theme each session last drew in, so one from a chat that was away resets on its return. */
+    private val drawnIn = WeakHashMap<TerminalSession, Pair<Boolean, String>>()
+
     /**
      * Termux keeps one scheme for the process, so the theme is applied there, then each emulator
-     * resets its colors from it. That happens only when the theme changes, since a reset also drops
-     * colors a program set with OSC 4, 10, or 11; a new emulator copies the scheme when it starts.
-     * Main thread only. Returns true when it changed the theme.
+     * resets its colors from it. That happens only when the theme changed since the session last
+     * showed, since a reset also drops colors a program set with OSC 4, 10, or 11. A session seen
+     * for the first time has no emulator yet, and its emulator copies the scheme when it starts.
+     * Main thread only. Returns true when it changed the scheme.
      */
     fun apply(dark: Boolean, background: String, sessions: List<TerminalSession>): Boolean {
-        if (applied == dark to background) return false
-        TerminalColors.COLOR_SCHEME.updateWith(properties(dark, background))
-        applied = dark to background
-        sessions.forEach { it.emulator?.mColors?.reset() }
-        return true
+        val theme = dark to background
+        val changed = applied != theme
+        if (changed) {
+            TerminalColors.COLOR_SCHEME.updateWith(properties(dark, background))
+            applied = theme
+        }
+        sessions.forEach { session ->
+            val before = drawnIn.put(session, theme)
+            if (before != null && before != theme) session.emulator?.mColors?.reset()
+        }
+        return changed
     }
 }
