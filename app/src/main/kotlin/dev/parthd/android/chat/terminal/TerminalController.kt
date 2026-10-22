@@ -28,12 +28,15 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
 import java.nio.charset.CodingErrorAction
@@ -84,7 +87,9 @@ class TerminalController(
     private val remotes = mutableMapOf<String, DaemonTerminal>()
     private val lock = Any()
     private val opened = MutableStateFlow(false)
-    private var current: DaemonConnection? = null
+
+    /** The connection the last `daemon.list_terminals` went out on, null before the session first loads. */
+    private val current = MutableStateFlow<DaemonConnection?>(null)
     private var counter = 0
 
     /** Closed here. Their output and list entries can trail the close, and must not bring the tab back. */
@@ -162,7 +167,8 @@ class TerminalController(
     }
 
     private suspend fun sync(connection: DaemonConnection) {
-        val reconnected = synchronized(lock) { (current != null && current !== connection).also { current = connection } }
+        val previous = current.getAndUpdate { connection }
+        val reconnected = previous != null && previous !== connection
         val listed = try {
             connection.call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)).terminals
         } catch (e: CancellationException) {
@@ -213,6 +219,8 @@ class TerminalController(
         override fun start(columns: Int, rows: Int, sink: RemoteIO.Sink) {
             this.sink = sink
             job = scope.launch {
+                // A tab can lay out before the session loads, and its PTY then waits for the load.
+                current.filterNotNull().first()
                 if (existing) {
                     // Desktop or an earlier visit made it, so its screen so far comes from the daemon.
                     val info = call("list_terminals") { connection().call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)) }
@@ -303,7 +311,7 @@ class TerminalController(
             markExited(id)
         }
 
-        private fun connection(): DaemonConnection = synchronized(lock) { current } ?: throw java.io.IOException("The machine is not connected.")
+        private fun connection(): DaemonConnection = current.value ?: throw IOException("The machine is not connected.")
 
         private suspend fun <T> call(what: String, block: suspend () -> T): T? = try {
             block()
