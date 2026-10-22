@@ -16,6 +16,7 @@ import dev.parthd.protocol.TerminalInfo
 import dev.parthd.protocol.TerminalParams
 import dev.parthd.protocol.WriteTerminalDataParams
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -34,6 +35,9 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
@@ -99,19 +103,17 @@ class TerminalController(
     /** Closed here. Their output and list entries can trail the close, and must not bring the tab back. */
     private val dismissed = mutableSetOf<String>()
 
+    /** The session's events and the list answers, read in one place so a redraw keeps its place among the output. */
+    private val inbox = Channel<Any>(Channel.UNLIMITED)
+
+    /** One `daemon.list_terminals` at a time, so each holds the output alone while it waits for its mark. */
+    private val listing = Mutex()
+
     init {
         scope.launch {
-            connections.flatMapLatest { it?.events ?: emptyFlow() }.collect { event ->
-                when (event) {
-                    is SessionEvent.TerminalData -> if (event.sessionId == sessionId) {
-                        // One started elsewhere after the last list: its start fetches the screen so far.
-                        remote(event.terminalId)?.output(event.data) ?: run { if (opened.value) discover(event.terminalId) }
-                    }
-                    is SessionEvent.TerminalExit -> if (event.sessionId == sessionId) remote(event.terminalId)?.closed(event.exitCode)
-                    else -> Unit
-                }
-            }
+            connections.flatMapLatest { it?.events ?: emptyFlow() }.collect { if (it.sessionId == sessionId) inbox.send(it) }
         }
+        scope.launch { readInbox() }
         scope.launch {
             ready.collect { connection -> if (connection == null && current.value != null) _state.update { it.copy(offline = true) } }
         }
@@ -179,8 +181,19 @@ class TerminalController(
         _state.update { it.copy(offline = false) }
         // A PTY created while the list is out may be missing from it, so only older ones can be gone.
         val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
-        val listed = try {
-            connection.call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)).terminals
+        try {
+            listInOrder(connection) { listed ->
+                val byId = listed.associateBy { it.id }
+                for (info in listed) discover(info.id)
+                val known = synchronized(lock) { remotes.values.toList() }
+                for (remote in known) {
+                    val info = byId[remote.id]
+                    when {
+                        info != null -> if (reconnected) remote.redraw(info)
+                        remote in before -> remote.closed(-1)
+                    }
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -188,17 +201,86 @@ class TerminalController(
             _state.update { it.copy(loading = false, error = describe(e)) }
             return
         }
-        val byId = listed.associateBy { it.id }
-        for (info in listed) discover(info.id)
-        val known = synchronized(lock) { remotes.values.toList() }
-        for (remote in known) {
-            val info = byId[remote.id]
-            when {
-                info != null -> if (reconnected) remote.redraw(info)
-                remote in before -> remote.closed(-1)
+        _state.update { it.copy(loading = false, error = null) }
+    }
+
+    private fun deliver(event: SessionEvent) {
+        when (event) {
+            // One started elsewhere after the last list: its start fetches the screen so far.
+            is SessionEvent.TerminalData -> remote(event.terminalId)?.output(event.data) ?: run { if (opened.value) discover(event.terminalId) }
+            is SessionEvent.TerminalExit -> remote(event.terminalId)?.closed(event.exitCode)
+            else -> Unit
+        }
+    }
+
+    /**
+     * Lists the terminals and runs [draw] with the answer where it arrived among the events. Output
+     * read before the answer is already in its screens, and output read after it lands on top.
+     */
+    private suspend fun listInOrder(connection: DaemonConnection, draw: (List<TerminalInfo>) -> Unit) = listing.withLock {
+        val list = Listing(draw)
+        inbox.send(Listing.Begin(list))
+        try {
+            val marked = connection.callMarked(DaemonMethods.ListTerminals, SessionIdParams(sessionId), sessionId)
+            inbox.send(Listing.Answer(list, marked.requestId, marked.result.terminals))
+            // The mark comes on the events of the connection the list went out on, which may no longer be read.
+            if (withTimeoutOrNull(MARK_WAIT_MS) { list.done.await() } == null) {
+                inbox.send(Listing.End(list))
+                list.done.await()
+            }
+        } catch (e: Throwable) {
+            inbox.trySend(Listing.End(list))
+            throw e
+        }
+    }
+
+    /** Delivers the events, holding them while a list is out until its mark shows where its answer goes. */
+    private suspend fun readInbox() {
+        var open: Listing? = null
+        var answer: Listing.Answer? = null
+        val held = ArrayDeque<SessionEvent>()
+        fun finish(drawn: Listing.Answer?, after: List<SessionEvent>) {
+            drawn?.let { it.list.draw(it.terminals) }
+            after.forEach(::deliver)
+            open?.let { it.done.complete(Unit) }
+            open = null
+            answer = null
+            held.clear()
+        }
+        for (item in inbox) {
+            when (item) {
+                is Listing.Begin -> open = item.list
+                is Listing.Answer -> if (item.list === open) {
+                    val mark = held.indexOfFirst { it is SessionEvent.ResponseMark && it.requestId == item.requestId }
+                    if (mark < 0) {
+                        answer = item
+                    } else {
+                        held.take(mark).forEach(::deliver)
+                        finish(item, held.drop(mark + 1))
+                    }
+                }
+                is Listing.End -> if (item.list === open) finish(answer, held.toList())
+                is SessionEvent -> when {
+                    open == null -> deliver(item)
+                    item is SessionEvent.ResponseMark && item.requestId == answer?.requestId -> {
+                        held.forEach(::deliver)
+                        finish(answer, emptyList())
+                    }
+                    else -> held += item
+                }
             }
         }
-        _state.update { it.copy(loading = false, error = null) }
+    }
+
+    private class Listing(val draw: (List<TerminalInfo>) -> Unit) {
+        val done = CompletableDeferred<Unit>()
+
+        class Begin(val list: Listing)
+
+        class Answer(val list: Listing, val requestId: String, val terminals: List<TerminalInfo>)
+
+        /** The list failed, or its mark is late. What it has is drawn and the held events go through. */
+        class End(val list: Listing)
     }
 
     /** One daemon PTY as Termux's emulator sees it. */
@@ -238,7 +320,6 @@ class TerminalController(
                         closed(-1)
                         return@launch
                     }
-                    redraw(info)
                     // A resize during the fetch is newer than the size the start was called with.
                     sizes.compareAndSet(null, columns to rows)
                 } else {
@@ -326,12 +407,14 @@ class TerminalController(
             markExited(id)
         }
 
-        /** The daemon's entry for this PTY, null once it is not listed. A failed fetch waits for the next connection. */
+        /** Draws the daemon's screen and returns this PTY's entry, null once it is not listed. A failed fetch waits for the next connection. */
         private suspend fun listed(): TerminalInfo? {
             while (true) {
                 val connection = current.filterNotNull().first()
                 try {
-                    return connection.call(DaemonMethods.ListTerminals, SessionIdParams(sessionId)).terminals.firstOrNull { it.id == id }
+                    var info: TerminalInfo? = null
+                    listInOrder(connection) { terminals -> info = terminals.firstOrNull { it.id == id }?.also(::redraw) }
+                    return info
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -357,6 +440,7 @@ class TerminalController(
         /** Desktop's xterm scrollback. */
         const val TRANSCRIPT_ROWS = 50_000
         const val RESET = "\u001bc\u001b[3J\u001b[H\u001b[2J"
+        const val MARK_WAIT_MS = 2_000L
     }
 }
 
