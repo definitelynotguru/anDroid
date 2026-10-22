@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -98,6 +99,34 @@ class TerminalControllerTest {
         runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
         awaitScreen(tab.session.emulator) { "[Process completed]" in it }
         assertFalse(tab.session.isRunning)
+    }
+
+    @Test
+    fun aTerminalThatExitsLeavesNoWorkRunning() {
+        val owned = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+            val connection = runBlocking { daemons.connect(daemon) }
+            val current = MutableStateFlow<DaemonConnection?>(connection)
+            val terminals = TerminalController(SESSION, current, current, owned)
+            terminals.show()
+            runBlocking { terminals.state.awaitValue { !it.loading } }
+            val idle = owned.coroutineContext.job.children.count()
+            terminals.create()
+            val tab = terminals.state.value.tabs.single()
+            tab.session.updateSize(80, 24, 10, 20)
+            awaitCall(daemon, CREATE)
+
+            daemon.notify("""{"type":"daemon.terminal_exit","terminalId":"${tab.id}","exitCode":0}""")
+            runBlocking { terminals.state.awaitValue { it.tabs.single().exited } }
+            val deadline = System.nanoTime() + 2_000_000_000
+            while (owned.coroutineContext.job.children.count() != idle) {
+                check(System.nanoTime() < deadline) { "${owned.coroutineContext.job.children.count() - idle} jobs still run after the exit" }
+                Thread.sleep(10)
+            }
+        } finally {
+            owned.cancel()
+        }
     }
 
     @Test
