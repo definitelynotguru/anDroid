@@ -253,6 +253,28 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun aTerminalCreatedWhileTheSessionLoadsStartsOnceItHasLoaded() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val connection = runBlocking { daemons.connect(daemon) }
+        val ready = MutableStateFlow<DaemonConnection?>(null)
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), ready, scope)
+        terminals.show()
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        Thread.sleep(300)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(terminals.state.value.tabs.single().exited)
+        assertTrue(daemon.calls.none { it.first == CREATE })
+
+        ready.value = connection
+        assertEquals(tab.id, awaitCall(daemon, CREATE).string("terminalId"))
+        daemon.notify(data(tab.id, "prompt$ "))
+        awaitScreen(tab.session.emulator) { it == "prompt$" }
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
     fun nothingIsAskedOfTheDaemonUntilTheTabOpens() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
         val connection = runBlocking { daemons.connect(daemon) }
