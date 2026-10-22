@@ -185,7 +185,9 @@ class TerminalController(
             listInOrder(connection) { listed ->
                 val byId = listed.associateBy { it.id }
                 for (info in listed) discover(info.id)
-                val known = synchronized(lock) { remotes.values.toList() }
+                val (known, leftover) = synchronized(lock) { remotes.values.toList() to listed.map { it.id }.filter { it in dismissed } }
+                // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.
+                for (id in leftover) scope.launch { closeTerminal(id) { connection } }
                 for (remote in known) {
                     val info = byId[remote.id]
                     when {
@@ -202,6 +204,19 @@ class TerminalController(
             return
         }
         _state.update { it.copy(loading = false, error = null) }
+    }
+
+    private suspend fun closeTerminal(id: String, connection: () -> DaemonConnection) {
+        call("close_terminal") { connection().call(DaemonMethods.CloseTerminal, TerminalParams(sessionId, id)) }
+    }
+
+    private suspend fun <T> call(what: String, block: suspend () -> T): T? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+        null
     }
 
     private fun deliver(event: SessionEvent) {
@@ -386,7 +401,7 @@ class TerminalController(
         }
 
         private fun closeRemote() {
-            scope.launch { call("close_terminal") { connection().call(DaemonMethods.CloseTerminal, TerminalParams(sessionId, id)) } }
+            scope.launch { closeTerminal(id, ::connection) }
         }
 
         fun output(text: String) {
@@ -426,14 +441,6 @@ class TerminalController(
 
         private fun connection(): DaemonConnection = current.value ?: throw IOException("The machine is not connected.")
 
-        private suspend fun <T> call(what: String, block: suspend () -> T): T? = try {
-            block()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            debug.record(Category.Sessions, "$what failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            null
-        }
     }
 
     private companion object {
