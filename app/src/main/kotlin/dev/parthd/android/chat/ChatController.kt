@@ -5,6 +5,7 @@ import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
+import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.folderExists
@@ -167,6 +168,15 @@ class ChatController(
     val unsentTexts: Flow<String> = _unsentTexts.receiveAsFlow()
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
+
+    val terminals = TerminalController(
+        sessionId,
+        connections = connections.map { it[machineId] }.distinctUntilChanged(),
+        ready = combine(connections.map { it[machineId] }, _status) { connection, status -> connection.takeIf { status == ChatStatus.Ready } },
+        scope = scope,
+        debug = debug,
+        folder = { state.value.cwd },
+    )
 
     private val _draft = MutableStateFlow(AttachmentDraft())
 

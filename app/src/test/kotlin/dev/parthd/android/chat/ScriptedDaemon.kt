@@ -63,6 +63,10 @@ internal class ScriptedDaemon(
     @Volatile
     var beforeAnswer: (method: String) -> Unit = {}
 
+    /** Runs on the socket thread after [method] is answered, so its frames land after the answer. */
+    @Volatile
+    var afterAnswer: (method: String) -> Unit = {}
+
     /** A latch a request waits for on its own thread before it is handled, so the requests after it are handled first. */
     @Volatile
     var deferUntil: (method: String, params: JsonObject) -> CountDownLatch? = { _, _ -> null }
@@ -133,6 +137,7 @@ internal class ScriptedDaemon(
             else -> "{}"
         }
         webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":$result}""")
+        afterAnswer(method)
         if (method == "daemon.load_session") mission?.drop()
     }
 
