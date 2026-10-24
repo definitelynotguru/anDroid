@@ -181,6 +181,7 @@ internal fun latestPlan(newestFirst: List<JsonObject>, failed: MutableSet<String
     }
     return null
 }
+
 private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
 
 /** Desktop's tags that wrap text the droid adds to a user message for the model alone. */
