@@ -58,7 +58,7 @@ class TerminalPaneTest {
         val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
         compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
 
-        compose.onNodeWithText("Create new terminal").performClick()
+        clickCreate()
         val create = await(daemon, "daemon.create_terminal")
         // A 12sp Geist Mono cell is far narrower than 360dp / 4, so the view, not the minimum, set the size.
         val cols = create.getValue("cols").jsonPrimitive.content.toInt()
@@ -94,7 +94,7 @@ class TerminalPaneTest {
         val ready = MutableStateFlow<DaemonConnection?>(connection)
         val terminals = TerminalController(SESSION, connections, ready, scope)
         compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
-        compose.onNodeWithText("Create new terminal").performClick()
+        clickCreate()
         await(first, "daemon.create_terminal")
         val tab = terminals.state.value.tabs.single()
 
@@ -131,7 +131,7 @@ class TerminalPaneTest {
         val ready = MutableStateFlow<DaemonConnection?>(connection)
         val terminals = TerminalController(SESSION, connections, ready, scope)
         compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
-        compose.onNodeWithText("Create new terminal").performClick()
+        clickCreate()
         await(first, "daemon.create_terminal")
         val tab = terminals.state.value.tabs.single()
 
@@ -172,6 +172,12 @@ class TerminalPaneTest {
         connections.value = connection
         Thread.sleep(200)
         ready.value = connection
+    }
+
+    /** The pane shows "Create new terminal" only after the first `daemon.list_terminals` answer. */
+    private fun clickCreate() {
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Create new terminal").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Create new terminal").performClick()
     }
 
     private fun writes(daemon: ScriptedDaemon) =
