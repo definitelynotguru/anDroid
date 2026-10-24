@@ -106,6 +106,7 @@ class ChatController(
     private val messageLimit: Int = MESSAGE_LIMIT,
     private val legacy: LegacyOverrides = LegacyOverrides(parent, debug),
     private val attachContext: CoroutineContext = Dispatchers.Default,
+    private val onTurnStarted: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -880,6 +881,7 @@ class ChatSessions(
     private val credentials: CredentialSource,
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
+    private val onTurnStarted: () -> Unit = {},
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 

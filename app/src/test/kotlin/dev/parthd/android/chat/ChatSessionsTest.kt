@@ -26,7 +26,8 @@ class ChatSessionsTest {
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
     private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
-    private val sessions = ChatSessions(scope, connections, syntheticCredentials, broker)
+    private var turns = 0
+    private val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, onTurnStarted = { turns++ })
 
     @After
     fun tearDown() {
@@ -167,6 +168,18 @@ class ChatSessionsTest {
         assertEquals("high", sessions.defaults.value.getValue("box").settings.autonomyLevel)
         answer.countDown()
         sessions.defaults.await { it["box"]?.settings?.autonomyLevel == "off" }
+    }
+
+    @Test
+    fun aSendCountsAsATurnStartedBeforeItGoesOut() = runBlocking {
+        connections.value = mapOf("box" to daemons.connect(ScriptedDaemon("[]")))
+        val chat = sessions.open("box", SESSION)
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertFalse(chat.send("   "))
+        assertEquals(0, turns)
+        assertTrue(chat.send("Fix it"))
+        assertEquals(1, turns)
     }
 
     @Test

@@ -61,6 +61,7 @@ class NotifierTest {
         clock = { now },
         service = service,
         stopGraceMillis = 200,
+        localTurnMillis = 300,
     )
 
     @Before
@@ -260,6 +261,42 @@ class NotifierTest {
         idleFor(100)
         assertEquals(listOf("start"), service.calls)
         idleFor(150)
+        assertEquals(listOf("start", "stop"), service.calls)
+    }
+
+    @Test
+    fun aTurnSentJustBeforeLeavingStartsTheServiceAtOnceAndItsLaterRequestPosts() {
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        foreground.value = true
+        sessions.value = loaded(SessionStatus.Idle)
+        idle()
+        assertEquals(emptyList<String>(), service.calls)
+
+        // Sent and left before the next poll of the session list, which still says idle.
+        notifier.turnStarted()
+        assertEquals(listOf("start"), service.calls)
+        foreground.value = false
+        idleFor(250)
+        assertEquals(listOf("start"), service.calls)
+
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+        assertEquals(listOf("Deny", "Approve"), awaitNotification(Notifier.INPUT_ID).actions.map { it.title.toString() })
+        // The request now holds the service, and once it is answered the usual grace period applies.
+        idleFor(400)
+        assertEquals(listOf("start"), service.calls)
+    }
+
+    @Test
+    fun aTurnSentThatTheListNeverShowsStopsTheServiceAfterItsHoldAndTheGracePeriod() {
+        foreground.value = true
+        sessions.value = loaded(SessionStatus.Idle)
+        idle()
+        notifier.turnStarted()
+        foreground.value = false
+        idleFor(250)
+        assertEquals(listOf("start"), service.calls)
+        idleFor(300)
         assertEquals(listOf("start", "stop"), service.calls)
     }
 

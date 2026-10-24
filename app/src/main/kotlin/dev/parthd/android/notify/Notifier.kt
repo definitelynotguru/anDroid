@@ -63,6 +63,7 @@ class Notifier(
     private val clock: () -> Long = System::currentTimeMillis,
     private val service: ServiceControl = ServiceControl.Android(context),
     private val stopGraceMillis: Long = STOP_GRACE_MILLIS,
+    private val localTurnMillis: Long = LOCAL_TURN_MILLIS,
 ) {
     /** Starts and stops [SessionsService]. Tests replace it. */
     interface ServiceControl {
@@ -128,6 +129,8 @@ class Notifier(
     private data class Need(val needed: Boolean, val foreground: Boolean, val signedIn: Boolean)
 
     private data class Snapshot(val sessions: List<SessionSummary>, val pending: List<PendingRequest>, val foreground: Boolean, val signedIn: Boolean)
+
+    fun turnStarted() {}
 
     private fun start() = synchronized(this) {
         if (running) return
@@ -291,6 +294,7 @@ class Notifier(
         const val FINISHED_ID = 2
         const val SERVICE_ID = 3
         const val STOP_GRACE_MILLIS = 30_000L
+        const val LOCAL_TURN_MILLIS = 60_000L
         const val EXTRA_MACHINE = "dev.parthd.android.MACHINE"
         const val EXTRA_SESSION = "dev.parthd.android.SESSION"
         const val EXTRA_REQUEST = "dev.parthd.android.REQUEST"
