@@ -5,6 +5,7 @@ import dev.parthd.android.chat.describe
 import dev.parthd.android.chat.missionSettingsLost
 import dev.parthd.android.chat.missionSettingsSent
 import dev.parthd.android.chat.missionSettingsTurn
+import dev.parthd.android.chat.sessionGone
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonConnection
@@ -49,6 +50,8 @@ data class MissionSettingsState(
     val fromSession: Boolean = false,
     /** Why the load's put back never landed, while the session runs on the user's defaults. Cleared by the next change. */
     val notRestored: String? = null,
+    /** Why the session cannot load, once its load found no such session on the machine. The sheet shows it in place of the settings. */
+    val gone: String? = null,
 )
 
 /**
@@ -90,6 +93,7 @@ class MissionControls(
     private var lossSeen: MissionSettingsLoss? = null
     private var lossAwaitsDefaults = false
     private var notRestored: String? = null
+    private var gone: String? = null
     private val pending = ArrayDeque<MissionSettings>()
     private val sender = Mutex()
 
@@ -140,12 +144,19 @@ class MissionControls(
                         ?.missionSettings?.let { confirm(it, session = false) }
                 }
                 // The echo reaches only connections that loaded the session, so a read sent before this
-                // connection's load_session is refused or answers {} unseen, and is sent again.
-                while (!echoed.isCompleted) {
-                    optional("mission settings read") {
-                        connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
+                // connection's load_session is refused or answers {} unseen, and is sent again. A gone session
+                // is refused the same way, so only the load's own answer ends the reads.
+                sessionGone(connection, orchestratorId).collectLatest { reason ->
+                    synchronized(lock) {
+                        gone = reason
+                        show(refused = _settings.value.refused)
                     }
-                    withTimeoutOrNull(READ_RETRY) { echoed.await() }
+                    while (reason == null && !echoed.isCompleted) {
+                        optional("mission settings read") {
+                            connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
+                        }
+                        withTimeoutOrNull(READ_RETRY) { echoed.await() }
+                    }
                 }
             }
         }
@@ -224,7 +235,7 @@ class MissionControls(
     /** Call with [lock] held. */
     private fun show(refused: String?) {
         val shown = confirmed?.let { pending.fold(it) { settings, patch -> settings.overlaid(patch) } }
-        _settings.value = MissionSettingsState(shown, refused, fromSession, notRestored)
+        _settings.value = MissionSettingsState(shown, refused, fromSession, notRestored, gone)
     }
 
     private suspend fun <T> optional(what: String, block: suspend () -> T): T? = try {

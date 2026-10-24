@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -33,6 +35,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -40,6 +47,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -60,13 +68,16 @@ import java.util.Base64
 
 /** The composer's attachments above the input, then what the last pick skipped and why Send is dimmed. */
 @Composable
-internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, onRemove: (String) -> Unit) {
+internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, noPdfsModel: String? = null, onRemove: (String) -> Unit) {
     val colors = FactoryTheme.colors
     val caption = FactoryTheme.type.caption
     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (draft.items.isNotEmpty()) {
+            val count = draft.items.size
+            BasicText(pluralStringResource(R.plurals.attach_count, count, count), style = caption.copy(color = colors.textSecondary))
+            val scroll = rememberScrollState()
             Row(
-                Modifier.horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().edgeFade(scroll, colors.surface).horizontalScroll(scroll),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -76,9 +87,9 @@ internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, onR
                         is Attachment.Image -> {
                             number++
                             val shown = number
-                            Thumbnail(rememberJpeg(item.thumbnail), shown, 56.dp, onRemove = { onRemove(item.id) })
+                            Thumbnail(rememberJpeg(item.thumbnail), shown, StripItemHeight, onRemove = { onRemove(item.id) })
                         }
-                        is Attachment.Document -> FileChip(item.name, onRemove = { onRemove(item.id) })
+                        is Attachment.Document -> FileChip(item.name, Modifier.height(StripItemHeight), onRemove = { onRemove(item.id) })
                     }
                 }
             }
@@ -89,6 +100,25 @@ internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, onR
         if (noImagesModel != null && draft.items.any { it is Attachment.Image }) {
             BasicText(stringResource(R.string.attach_no_images, noImagesModel), style = caption.copy(color = colors.errorText))
         }
+        if (noPdfsModel != null && draft.items.any(::isPdf)) {
+            BasicText(stringResource(R.string.attach_no_pdfs, noPdfsModel), style = caption.copy(color = colors.errorText))
+        }
+    }
+}
+
+private val StripItemHeight = 56.dp
+private val EdgeFadeWidth = 24.dp
+
+/** Fades into [background] at each edge that has more to scroll, so a strip wider than the phone shows that it scrolls. */
+private fun Modifier.edgeFade(scroll: ScrollState, background: Color) = drawWithContent {
+    drawContent()
+    val fade = EdgeFadeWidth.toPx()
+    if (scroll.canScrollBackward) {
+        drawRect(Brush.horizontalGradient(listOf(background, Color.Transparent), startX = 0f, endX = fade), size = Size(fade, size.height))
+    }
+    if (scroll.canScrollForward) {
+        val start = size.width - fade
+        drawRect(Brush.horizontalGradient(listOf(Color.Transparent, background), startX = start, endX = size.width), Offset(start, 0f), Size(fade, size.height))
     }
 }
 
@@ -164,12 +194,13 @@ private fun RemoveButton(label: String, onRemove: () -> Unit, modifier: Modifier
 }
 
 @Composable
-private fun FileChip(name: String, onRemove: (() -> Unit)?) {
+private fun FileChip(name: String, modifier: Modifier = Modifier, onRemove: (() -> Unit)?) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
     Row(
-        Modifier
+        modifier
             .heightIn(min = 32.dp)
+            .semantics(mergeDescendants = true) {}
             .background(colors.surface, shape)
             .border(1.dp, colors.borderInner, shape)
             .padding(start = 8.dp, end = if (onRemove == null) 8.dp else 0.dp),
