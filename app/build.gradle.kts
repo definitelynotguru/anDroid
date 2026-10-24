@@ -16,13 +16,30 @@ android {
         versionName = "0.1.0"
     }
 
+    // Each machine has its own debug key, and Android refuses to update an app signed with another
+    // key. A shared key named in ~/.gradle/gradle.properties (see docs/PLAN.md) lets an APK built on
+    // any machine install over one built on another.
+    val sharedKey = providers.gradleProperty("anDroidKeystore").orNull
+    if (sharedKey != null) {
+        fun shared(name: String) = providers.gradleProperty(name).orNull
+            ?: error("anDroidKeystore is set, so $name must be set too. See docs/PLAN.md.")
+        val keystore = file(sharedKey)
+        check(keystore.isFile) { "anDroidKeystore points at $keystore, which is not a file. See docs/PLAN.md." }
+        signingConfigs.create("shared") {
+            storeFile = keystore
+            storePassword = shared("anDroidKeystorePassword")
+            keyAlias = shared("anDroidKeyAlias")
+            keyPassword = shared("anDroidKeyPassword")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Until a release key exists, release builds use the local debug key so they install on a phone.
-            signingConfig = signingConfigs.getByName("debug")
+            // Until a release key exists, release builds use the shared key if one is set, else this machine's debug key.
+            signingConfig = signingConfigs.findByName("shared") ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -65,6 +82,7 @@ dependencies {
     implementation(libs.highlights)
     implementation(libs.jlatexmath)
     implementation(project(":protocol"))
+    implementation(project(":terminal"))
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

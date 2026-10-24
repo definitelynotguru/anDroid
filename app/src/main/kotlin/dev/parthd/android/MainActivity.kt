@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -82,6 +83,8 @@ class MainActivity : ComponentActivity() {
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
                     var missionsOpen by rememberSaveable { mutableStateOf(false) }
+                    // Bumped on each opening of Mission Control, so it starts at the newest mission.
+                    var missionsEntry by rememberSaveable { mutableIntStateOf(0) }
                     // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
                     var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     var newMission by rememberSaveable { mutableStateOf(false) }
@@ -100,21 +103,23 @@ class MainActivity : ComponentActivity() {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
                             val session = openSession
-                            when (missionLanding(newMission, missionFrom, session)) {
-                                MissionLanding.ListOnly -> {
-                                    app.missions.refresh()
-                                    return@LaunchedEffect
-                                }
+                            val landing = missionLanding(newMission, missionFrom, session)
+                            when (landing) {
+                                MissionLanding.ListOnly -> app.missions.refresh()
                                 MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
                                     app.chats.close(s.machineId, s.sessionId)
                                     openSession = null
                                 }
                                 MissionLanding.Open -> Unit
                             }
-                            newMission = false
-                            missionFrom = null
-                            missionsOpen = true
-                            openMission = OpenSession(it.machineId, it.sessionId, "")
+                            if (landing != MissionLanding.ListOnly) {
+                                newMission = false
+                                missionFrom = null
+                            }
+                            val nav = MissionsNav(missionsOpen, missionsEntry, openMission).landed(landing, OpenSession(it.machineId, it.sessionId, ""))
+                            missionsOpen = nav.open
+                            missionsEntry = nav.entry
+                            openMission = nav.mission
                         }
                     }
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
@@ -228,6 +233,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 canStart = online.isNotEmpty(),
                                 onRefresh = app.missions::refresh,
+                                entry = missionsEntry,
                             )
                             newMissionSheet(null, null)
                         }
@@ -285,7 +291,10 @@ class MainActivity : ComponentActivity() {
                                     app.machines.refresh()
                                     app.sessions.refresh()
                                 },
-                                onMissions = { missionsOpen = true },
+                                onMissions = {
+                                    missionsEntry++
+                                    missionsOpen = true
+                                },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(
@@ -369,4 +378,13 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
+}
+
+/** Mission Control's place on screen: whether it is open, its entry count, and the mission open over it. */
+internal data class MissionsNav(val open: Boolean, val entry: Int, val mission: OpenSession?)
+
+/** Mission Control once [created] lands. Each landing is a new entry, so the list starts at the newest mission, this one. */
+internal fun MissionsNav.landed(landing: MissionLanding, created: OpenSession): MissionsNav = when (landing) {
+    MissionLanding.ListOnly -> copy(entry = entry + 1)
+    MissionLanding.Open, MissionLanding.OpenAndCloseOrigin -> MissionsNav(open = true, entry = entry + 1, mission = created)
 }

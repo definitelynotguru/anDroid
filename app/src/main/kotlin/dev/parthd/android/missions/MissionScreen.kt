@@ -96,8 +96,8 @@ fun MissionScreen(
     MissionContent(
         orchestratorId = controller.sessionId,
         // The listed row and the fallback are decoded already; decoding them again would turn "&amp;amp;" into "&".
-        title = state.mission?.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: listed?.title
-            ?: state.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: fallbackTitle,
+        title = state.mission?.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: listed?.takeUnless { it.untitled }?.title
+            ?: state.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: fallbackTitle ?: listed?.title,
         mission = state.mission,
         listed = listed,
         status = status,
