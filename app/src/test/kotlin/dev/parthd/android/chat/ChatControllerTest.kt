@@ -823,6 +823,20 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aCompactTakesTheHoldBeforeItsCall() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
+        val holds = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope, onTurnStarted = { holds += daemon.calls.count { it.first == "daemon.compact_session" } })
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertEquals(Submitted.Sent, chat.submit("/compact"))
+        assertEquals(listOf(0), holds.toList())
+        chat.compaction.await { it is Compaction.Done }
+        chat.close()
+    }
+
+    @Test
     fun compressCompactsTheSessionInPlaceWithTheInstructions() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
         val answering = CountDownLatch(1)

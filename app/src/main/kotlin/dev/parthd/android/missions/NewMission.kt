@@ -73,6 +73,7 @@ class MissionCreator(
     private val credentials: CredentialSource,
     private val debug: DebugLog = DebugLog.None,
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    private val onTurnStarted: () -> Unit = {},
 ) {
     private val _state = MutableStateFlow<NewMissionState>(NewMissionState.Idle)
     val state: StateFlow<NewMissionState> = _state.asStateFlow()
