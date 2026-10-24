@@ -191,6 +191,20 @@ class InboxScreenTest {
     }
 
     @Test
+    fun stayClosesTheExitSheetAndKeepsTheQuestion() {
+        show(listOf(question))
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Cancel (Stay)").performClick()
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Pick a color").assertIsDisplayed()
+        assertEquals(emptyList<Pair<PendingRequest, AskUserAnswer>>(), questionAnswers)
+
+        compose.onNodeWithText("Blue").performClick()
+        assertEquals(listOf(question to AskUserAnswer(listOf(AskUserAnswer.Answer(1, "Pick a color", "Blue")))), questionAnswers)
+    }
+
+    @Test
     fun aRequestOnAnOfflineMachineCannotBeAnswered() {
         show(listOf(permission), online = emptySet())
         compose.onNodeWithText("Yes, allow").performClick()
