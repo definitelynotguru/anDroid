@@ -57,6 +57,7 @@ class Notifier(
     private val foreground: StateFlow<Boolean>,
     signedIn: Flow<Boolean>,
     private val loadSession: (machineId: String, sessionId: String) -> Unit,
+    private val releaseSession: (machineId: String, sessionId: String) -> Unit,
     private val debug: DebugLog = DebugLog.None,
     private val clock: () -> Long = System::currentTimeMillis,
     private val service: ServiceControl = ServiceControl.Android(context),

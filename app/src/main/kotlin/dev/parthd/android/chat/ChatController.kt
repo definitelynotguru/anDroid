@@ -938,6 +938,10 @@ class ChatSessions(
 
     fun close(machineId: String, sessionId: String) = synchronized(open) { open.remove(machineId to sessionId) }?.close()
 
+    fun openInBackground(machineId: String, sessionId: String): ChatController = open(machineId, sessionId)
+
+    fun release(machineId: String, sessionId: String) {}
+
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {
         if (_creating.value == NewSessionState.Creating) return

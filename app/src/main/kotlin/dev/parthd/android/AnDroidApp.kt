@@ -173,7 +173,8 @@ class AnDroidApp : Application() {
             broker = approvals,
             foreground = foreground,
             signedIn = auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged(),
-            loadSession = { machineId, sessionId -> chats.open(machineId, sessionId) },
+            loadSession = { machineId, sessionId -> chats.openInBackground(machineId, sessionId) },
+            releaseSession = chats::release,
             debug = debug,
         )
         // In the background the sockets close, unless SessionsService holds them for working or waiting sessions.

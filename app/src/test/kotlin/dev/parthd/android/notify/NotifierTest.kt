@@ -45,6 +45,7 @@ class NotifierTest {
     private val foreground = MutableStateFlow(false)
     private val signedIn = MutableStateFlow(true)
     private val loads = mutableListOf<Pair<String, String>>()
+    private val releases = mutableListOf<Pair<String, String>>()
     private val service = RecordingService()
     private var now = 0L
 
@@ -56,6 +57,7 @@ class NotifierTest {
         foreground = foreground,
         signedIn = signedIn,
         loadSession = { machineId, sessionId -> loads += machineId to sessionId },
+        releaseSession = { machineId, sessionId -> releases += machineId to sessionId },
         clock = { now },
         service = service,
         stopGraceMillis = 200,
@@ -148,6 +150,31 @@ class NotifierTest {
         sessions.value = loaded(SessionStatus.WaitingForYou, title = "Renamed")
         idle()
         assertEquals(1, loads.size)
+    }
+
+    @Test
+    fun aSessionLoadedInTheBackgroundIsReleasedOnceItStopsWaitingTheAppComesBackOrTheUserSignsOut() {
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        idle()
+        assertEquals(listOf("box" to SESSION), loads)
+        assertEquals(emptyList<Pair<String, String>>(), releases)
+
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        assertEquals(listOf("box" to SESSION), releases)
+
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        idle()
+        foreground.value = true
+        idle()
+        assertEquals(listOf("box" to SESSION, "box" to SESSION), releases)
+
+        foreground.value = false
+        idle()
+        signedIn.value = false
+        idle()
+        assertEquals(3, loads.size)
+        assertEquals(listOf("box" to SESSION, "box" to SESSION, "box" to SESSION), releases)
     }
 
     @Test
