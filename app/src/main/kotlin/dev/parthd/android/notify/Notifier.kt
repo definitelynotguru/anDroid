@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -101,17 +102,20 @@ class Notifier(
     private val loading = mutableSetOf<Pair<String, String>>()
     private val turns = TurnWatch()
 
+    /** Turns sent from this phone within [localTurnMillis], which the polled session list may not show yet. */
+    private val sent = MutableStateFlow(0)
+    private val signedInState = signedIn.stateIn(scope, SharingStarted.Eagerly, false)
+
     init {
         createChannels()
-        val signedInState = signedIn.stateIn(scope, SharingStarted.Eagerly, false)
         scope.launch {
             combine(list, broker.pending, foreground, signedInState) { sessions, pending, front, signed -> Snapshot(sessions, pending, front, signed) }
                 .collect { update(it) }
         }
         // On its own collector, so a stop that waits out the grace period never holds up a notification.
         scope.launch {
-            combine(list, broker.pending, foreground, signedInState) { sessions, pending, front, signed ->
-                Need(signed && needsConnection(sessions, pending), front, signed)
+            combine(list, broker.pending, sent, foreground, signedInState) { sessions, pending, sending, front, signed ->
+                Need(signed && (sending > 0 || needsConnection(sessions, pending)), front, signed)
             }.distinctUntilChanged().collectLatest { need ->
                 when {
                     need.needed -> if (need.foreground) start()
@@ -130,7 +134,19 @@ class Notifier(
 
     private data class Snapshot(val sessions: List<SessionSummary>, val pending: List<PendingRequest>, val foreground: Boolean, val signedIn: Boolean)
 
-    fun turnStarted() {}
+    /**
+     * A turn sent from the phone needs the connections before the next poll of the session list
+     * shows it, and the user may leave the app first. So the service starts now, while the app is
+     * in front, and the turn counts as work for [localTurnMillis].
+     */
+    fun turnStarted() {
+        sent.update { it + 1 }
+        if (foreground.value && signedInState.value) start()
+        scope.launch {
+            delay(localTurnMillis)
+            sent.update { it - 1 }
+        }
+    }
 
     private fun start() = synchronized(this) {
         if (running) return

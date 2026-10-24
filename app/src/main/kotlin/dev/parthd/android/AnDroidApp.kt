@@ -135,6 +135,7 @@ class AnDroidApp : Application() {
             credentials = auth,
             broker = approvals,
             debug = debug,
+            onTurnStarted = { notifier.turnStarted() },
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
