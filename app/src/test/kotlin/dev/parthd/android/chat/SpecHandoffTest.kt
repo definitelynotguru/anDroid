@@ -135,4 +135,17 @@ class SpecHandoffTest {
         assertEquals("s-new", sent.getValue("sessionId").jsonPrimitive.content)
         assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)
     }
+
+    @Test
+    fun aNewSessionThatFailsToLoadKeepsTheFirstMessageInItsComposer() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failLoads = 1)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
+        chat.sendWhenReady("Implement the approved spec")
+
+        assertEquals("Implement the approved spec", withTimeout(5_000) { chat.unsentTexts.first() })
+        chat.retry()
+        chat.status.await { it == ChatStatus.Ready }
+        delay(300)
+        assertEquals(0, daemon.calls.count { it.first == "daemon.add_user_message" })
+    }
 }
