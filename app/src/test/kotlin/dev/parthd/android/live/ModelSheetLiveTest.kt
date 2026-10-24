@@ -27,7 +27,7 @@ import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -122,7 +122,7 @@ class ModelSheetLiveTest {
         val badges = compose.onAllNodes(hasText("NEW") and inSheet, useUnmergedTree = true).fetchSemanticsNodes().size
         println("LIVE NEW badges=$badges")
         val first = fresh.first().text("displayName")!!
-        sheet().performScrollToNode(row(first))
+        scrollTo(row(first))
         shot(live, "models-sheet")
         if (System.getenv("LANE_BASELINE") == "trunk") {
             assertEquals(0, badges)
@@ -147,7 +147,7 @@ class ModelSheetLiveTest {
             compose.onNode(row(model.text("displayName")!!) and hasText(expected)).assertExists()
         }
         assertEquals(10, picked.size)
-        sheet().performScrollToNode(row(picked.first().text("displayName")!!))
+        scrollTo(row(picked.first().text("displayName")!!))
         shot(live, "models-multipliers")
     }
 
@@ -162,7 +162,7 @@ class ModelSheetLiveTest {
         show { ChatScreen(chat, "Live models", onBack = {}) }
         openSheet(chat)
         assertEquals(0, compose.onAllNodes(row(legacy.first())).fetchSemanticsNodes().size)
-        sheet().performScrollToNode(hasText("Show legacy models (${legacy.size})"))
+        scrollTo(hasText("Show legacy models (${legacy.size})"))
         shot(live, "models-legacy-collapsed")
         compose.onNode(hasText("Show legacy models (${legacy.size})")).performClick()
         compose.waitForIdle()
@@ -170,7 +170,7 @@ class ModelSheetLiveTest {
         legacy.forEach { name -> assertTrue("$name sits below the Legacy header", top(row(name)) > header) }
         val current = (groups.top + groups.providers.flatMap { it.second }).map(::modelRowLabel)
         current.forEach { name -> assertTrue("$name sits above the Legacy header", top(row(name)) < header) }
-        sheet().performScrollToNode(hasText("Hide legacy models"))
+        scrollTo(hasText("Hide legacy models"))
         shot(live, "models-legacy")
     }
 
@@ -243,7 +243,7 @@ class ModelSheetLiveTest {
 
         openSheet(chat)
         // The sheet opens scrolled to the current legacy model, which leaves this row out of view.
-        sheet().performScrollToNode(row(short(models, OTHER_ID)))
+        scrollTo(row(short(models, OTHER_ID)))
         compose.onNode(row(short(models, OTHER_ID))).performClick()
         compose.waitUntil(LOAD_MS) { chat.state.value.settings?.modelId == OTHER_ID }
         openSheet(chat)
@@ -309,7 +309,7 @@ class ModelSheetLiveTest {
         assertEquals(fresh.size, badges)
         fresh.forEach { compose.onNode(row(it.displayName) and hasText("NEW")).assertExists() }
         compose.onNode(hasText("Legacy") and inSheet, useUnmergedTree = true).assertExists()
-        sheet().performScrollToNode(hasText("Show legacy models (${groups.legacy.size})"))
+        scrollTo(hasText("Show legacy models (${groups.legacy.size})"))
         shot(live, "models-new-session")
     }
 
@@ -337,9 +337,9 @@ class ModelSheetLiveTest {
         val chat = live.chat(live.newSession("anDroid live models light").sessionId)
         show(dark = false) { ChatScreen(chat, "Live models", onBack = {}) }
         openSheet(chat)
-        sheet().performScrollToNode(row(name))
+        scrollTo(row(name))
         // The scroll leaves the row on the window's bottom edge, so this brings it fully into view.
-        sheet().performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 400f) }
+        list().performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 400f) }
         shot(live, "models-light")
         // In the unmerged tree a row's texts are its children, not its own.
         val inRow = hasParent(hasClickAction() and hasAnyChild(hasText(name)))
@@ -384,14 +384,27 @@ class ModelSheetLiveTest {
     }
 
     /**
-     * The sheet is clickable, so the merged tree folds its own texts such as "MODEL" and the group
-     * headers into it, while the unmerged tree keeps them below it. This matches it in either tree.
+     * The sheet is the clickable container that holds the pinned "MODEL" header. The merged tree folds
+     * the header into it and the unmerged tree keeps it below, so this matches it in either tree.
      */
-    private val sheetNode: SemanticsMatcher get() = hasScrollAction() and (hasText("MODEL") or hasAnyDescendant(hasText("MODEL")))
+    private val sheetNode: SemanticsMatcher get() = hasClickAction() and (hasText("MODEL") or hasAnyDescendant(hasText("MODEL")))
 
     private val inSheet: SemanticsMatcher get() = hasAnyAncestor(sheetNode)
 
     private fun sheet(): SemanticsNodeInteraction = compose.onNode(sheetNode)
+
+    /** The rows' own scrolling list, under the pinned header. The merged tree folds it into the sheet. */
+    private fun list(): SemanticsNodeInteraction = compose.onNode(hasScrollAction() and inSheet and hasAnyDescendant(hasClickAction()), useUnmergedTree = true)
+
+    /**
+     * Scrolls the list until [matcher]'s node is in view. The merged tree would measure the view from
+     * the whole sheet, header included, so this scrolls the same node in the unmerged tree instead.
+     */
+    private fun scrollTo(matcher: SemanticsMatcher) {
+        val id = compose.onNode(matcher).fetchSemanticsNode().id
+        compose.onNode(SemanticsMatcher("node $id") { it.id == id }, useUnmergedTree = true).performScrollTo()
+        compose.waitForIdle()
+    }
 
     private fun row(name: String) = hasClickAction() and hasText(name) and inSheet
 
@@ -400,7 +413,7 @@ class ModelSheetLiveTest {
 
     private fun expandLegacy() {
         val toggle = hasText("Show legacy models", substring = true)
-        sheet().performScrollToNode(toggle)
+        scrollTo(toggle)
         compose.onNode(toggle).performClick()
         compose.waitForIdle()
     }
@@ -409,7 +422,7 @@ class ModelSheetLiveTest {
         val models = decoded(opened!!)
         if (compose.onAllNodes(hasText("Hide legacy models")).fetchSemanticsNodes().isEmpty()) expandLegacy()
         val target = row(short(models, LEGACY_ID))
-        sheet().performScrollToNode(target)
+        scrollTo(target)
         compose.onNode(target).performClick()
         compose.waitForIdle()
     }

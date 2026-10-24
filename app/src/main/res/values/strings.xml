@@ -45,6 +45,7 @@
     <string name="model_legacy_body">%1$s has been superseded by a newer version. You can keep using it, or switch now to get the latest improvements.</string>
     <string name="model_legacy_keep">Keep using legacy</string>
     <string name="model_legacy_switch">Switch to latest (%1$s)</string>
+    <string name="model_custom_tag">Custom</string>
     <string name="provider_anthropic">Anthropic</string>
     <string name="provider_openai">OpenAI</string>
     <string name="provider_google">Google</string>
@@ -279,6 +280,13 @@
 
     <string name="chat_tab_chat">Chat</string>
     <string name="chat_tab_changes">Changes</string>
+    <string name="chat_tab_terminal">Terminal</string>
+    <string name="terminal_tab">Terminal %1$d</string>
+    <string name="terminal_exited">(exited)</string>
+    <string name="terminal_create">Create new terminal</string>
+    <string name="terminal_close">Close Terminal %1$d</string>
+    <string name="terminal_list_failed">Could not list terminals: %1$s</string>
+    <string name="terminal_offline">Offline. Reconnect to type.</string>
     <string name="git_action_commit">Commit</string>
     <string name="git_action_commit_and_push">Commit and push</string>
     <string name="git_action_push">Push</string>

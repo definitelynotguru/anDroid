@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -76,7 +77,7 @@ internal fun FeatureProgress(completed: Int, total: Int, modifier: Modifier = Mo
 internal fun FilterChip(text: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.control
-    Box(Modifier.heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.heightIn(min = 48.dp).selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick), contentAlignment = Alignment.Center) {
         BasicText(
             text = text,
             modifier = Modifier

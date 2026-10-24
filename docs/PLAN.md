@@ -16,6 +16,19 @@ Work lands as ten PRs on `definitelynotguru/anDroid`, each stacked on the one be
 
 Protocol tests that need a live daemon run with `-Pdaemon=ws://127.0.0.1:47125` against `droid daemon --port 47125` on cachyos.
 
+Release builds are signed with the building machine's debug key unless a shared key is set. Android only installs an update signed with the same key as the installed app, so an APK built on aevum will not install over one built on cachyos, and uninstalling first deletes the saved sign-in.
+
+The shared key is cachyos's `~/.android/debug.keystore`. Every preview release so far is signed with it (certificate SHA-256 `240c73cf…89c4`), so phones that installed a preview keep updating in place. cachyos needs no setting. On any other machine that builds release APKs, copy that file to `~/.android/anDroid-shared.keystore` and add this to `~/.gradle/gradle.properties`, outside the repo:
+
+```
+anDroidKeystore=/home/you/.android/anDroid-shared.keystore
+anDroidKeystorePassword=android
+anDroidKeyAlias=androiddebugkey
+anDroidKeyPassword=android
+```
+
+`apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk` shows which key signed a build.
+
 ## P1. Scaffold the app and the theme
 
 Build.

@@ -1375,7 +1375,7 @@ class ChatControllerTest {
 
         val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
         assertEquals(listOf("report.pdf"), draft.items.map { (it as Attachment.Document).name })
-        assertEquals(Skipped(unsupported = 1, tooLarge = 1), draft.skipped)
+        assertEquals(Skipped(listOf(SkippedFile("gone.txt", SkipReason.Unsupported), SkippedFile("big.txt", SkipReason.TooLarge))), draft.skipped)
         chat.close()
     }
 
@@ -1407,7 +1407,7 @@ class ChatControllerTest {
         assertTrue(chat.send("Ten", refused))
         val draft = chat.draft.await { it.skipped != null }
         assertEquals(refused, draft.items)
-        assertEquals(Skipped(overLimit = 10), draft.skipped)
+        assertEquals(Skipped(List(10) { SkippedFile("n$it.txt", SkipReason.OverLimit) }), draft.skipped)
         chat.close()
     }
 
@@ -1420,7 +1420,20 @@ class ChatControllerTest {
 
         val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
         assertEquals(listOf("p0.pdf"), draft.items.map { (it as Attachment.Document).name })
-        assertEquals(Skipped(tooLarge = 2), draft.skipped)
+        assertEquals(Skipped(listOf("p1.pdf", "p2.pdf").map { SkippedFile(it, SkipReason.OverBudget) }), draft.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aFileTheBudgetDropsKeepsItsPlaceInTheNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        val bytes = ByteArray(MAX_ATTACHMENT_BYTES.toInt())
+        val pdfs = List(2) { PickedFile("p$it.pdf", "application/pdf", bytes.size.toLong()) { bytes } }
+        chat.attach(pdfs + PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) })
+
+        val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertEquals(Skipped(listOf(SkippedFile("p1.pdf", SkipReason.OverBudget), SkippedFile("a.zip", SkipReason.Unsupported))), draft.skipped)
         chat.close()
     }
 
@@ -1434,7 +1447,7 @@ class ChatControllerTest {
 
         val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
         assertEquals(listOf("small.pdf"), draft.items.map { (it as Attachment.Document).name })
-        assertEquals(Skipped(tooLarge = MAX_ATTACHMENTS), draft.skipped)
+        assertEquals(Skipped(List(MAX_ATTACHMENTS) { SkippedFile("big$it.pdf", SkipReason.TooLarge) }), draft.skipped)
         chat.close()
     }
 
@@ -1462,20 +1475,58 @@ class ChatControllerTest {
         chat.draft.await { it.pending == 0 && it.items.size == MAX_ATTACHMENTS }
 
         assertTrue(chat.send("One more", listOf(text("r", "r.txt", "refused"))))
-        val draft = chat.draft.await { it.skipped?.overLimit == 1 }
-        assertEquals(Skipped(unsupported = 1, overLimit = 1), draft.skipped)
+        val draft = chat.draft.await { it.skipped?.files.orEmpty().any { file -> file.reason == SkipReason.OverLimit } }
+        assertEquals(Skipped(listOf(SkippedFile("a.zip", SkipReason.Unsupported), SkippedFile("n9.txt", SkipReason.OverLimit))), draft.skipped)
         chat.close()
     }
 
     @Test
-    fun removingAnAttachmentKeepsWhatThePickSkipped() = runBlocking {
+    fun removingAnAttachmentClearsTheSkipNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }, PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
+        val draft = chat.draft.await { it.pending == 0 && it.items.size == 1 }
+        assertEquals(Skipped("a.zip", SkipReason.Unsupported), draft.skipped)
+
+        chat.removeAttachment(draft.items.single().id)
+        assertEquals(AttachmentDraft(), chat.draft.value)
+        chat.close()
+    }
+
+    @Test
+    fun removingAnAttachmentThatIsGoneKeepsTheSkipNotice() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyChat(daemon)
         chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }, PickedFile("n.txt", "text/plain", 2) { "hi".toByteArray() }))
         val draft = chat.draft.await { it.pending == 0 && it.items.size == 1 }
 
-        chat.removeAttachment(draft.items.single().id)
-        assertEquals(AttachmentDraft(skipped = Skipped(unsupported = 1)), chat.draft.value)
+        chat.removeAttachment("gone")
+        assertEquals(draft, chat.draft.value)
+        chat.close()
+    }
+
+    @Test
+    fun addingAnAttachmentClearsTheSkipNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }))
+        chat.draft.await { it.pending == 0 && it.skipped != null }
+
+        chat.addAttachments(listOf(text("t1", "notes.txt", "hello")))
+        assertEquals(null, chat.draft.value.skipped)
+        chat.close()
+    }
+
+    @Test
+    fun aSentMessageClearsTheSkipNotice() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = readyChat(daemon)
+        chat.state.await { it.settings != null }
+        chat.attach(listOf(PickedFile("a.zip", "application/zip", 1) { byteArrayOf(0) }))
+        chat.draft.await { it.pending == 0 && it.skipped != null }
+
+        assertEquals(Submitted.Sent, chat.submit("Hello"))
+        assertEquals(AttachmentDraft(), chat.draft.value)
         chat.close()
     }
 
@@ -1533,7 +1584,7 @@ class ChatControllerTest {
 
         val draft = chat.draft.await { it.pending == 0 && it.skipped != null }
         assertEquals(emptyList<Attachment>(), draft.items)
-        assertEquals(Skipped(unsupported = 1), draft.skipped)
+        assertEquals(Skipped("evil.pdf", SkipReason.Unsupported), draft.skipped)
         chat.close()
     }
 
@@ -1548,7 +1599,7 @@ class ChatControllerTest {
         assertEquals(Submitted.Sent, chat.submit("Hello"))
         assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
         val restored = chat.draft.await { it.items.isNotEmpty() }
-        assertEquals(Skipped(unsupported = 1), restored.skipped)
+        assertEquals(Skipped("a.zip", SkipReason.Unsupported), restored.skipped)
         chat.close()
     }
 }
