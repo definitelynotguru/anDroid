@@ -276,6 +276,32 @@ class MachinesRepositoryTest {
     }
 
     @Test
+    fun aWaitingRequestLeavesWithItsConnectionComesBackOnceOnReconnectAndLeavesOnSignOut() = runBlocking {
+        cachyosOnly = true
+        afterAuth = listOf(
+            """{"jsonrpc":"2.0","type":"request","id":"r1","method":"daemon.request_permission","params":{"sessionId":"s1","options":[{"label":"Yes","value":"proceed_once"}]}}""",
+        )
+        val broker = ApprovalsBroker()
+        val repository = repository(MemoryPrefs(), requests = broker)
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+
+        repository.setForeground(false)
+        withTimeout(5_000) { broker.pending.first { it.isEmpty() } }
+
+        repository.setForeground(true)
+        withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
+        delay(300)
+        assertEquals(listOf(CACHYOS to "r1"), broker.pending.value.map { it.machineId to it.requestId })
+
+        repository.setSignedIn(false)
+        withTimeout(5_000) { broker.pending.first { it.isEmpty() } }
+        assertEquals(2, relays.size)
+    }
+
+    @Test
     fun recheckingStopsWhenTheSessionEnds() = runBlocking {
         cachyosOnly = true
         cachyosOffRelay = true

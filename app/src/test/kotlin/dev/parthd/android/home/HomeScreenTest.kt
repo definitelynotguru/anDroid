@@ -3,6 +3,7 @@ package dev.parthd.android.home
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,12 +26,23 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.sessions.ProjectGroup
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.PermissionOption
+import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.SessionEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -50,7 +62,12 @@ class HomeScreenTest {
     private fun session(id: String, title: String, updatedAt: Long) =
         SessionSummary(id, "box", title, SessionStatus.Idle, "/work/app", updatedAt)
 
-    private fun showHome(sessions: SessionsState = SessionsState.Loading, updatedAt: Long? = null, inboxCount: Int = 0) = compose.setContent {
+    private fun showHome(
+        sessions: SessionsState = SessionsState.Loading,
+        updatedAt: Long? = null,
+        inboxCount: Int = 0,
+        inbox: StateFlow<List<PendingRequest>>? = null,
+    ) = compose.setContent {
         FactoryTheme {
             Box(Modifier.size(400.dp, 800.dp)) {
                 HomeScreen(
@@ -73,7 +90,7 @@ class HomeScreenTest {
                     onNewSession = {},
                     sessionsUpdatedAt = updatedAt,
                     onRefresh = { refreshes++ },
-                    inboxCount = inboxCount,
+                    inboxCount = inbox?.collectAsState()?.value?.size ?: inboxCount,
                     onInbox = { inboxOpens++ },
                 )
             }
@@ -86,6 +103,27 @@ class HomeScreenTest {
         compose.onNodeWithText("2 waiting").assertIsDisplayed()
         compose.onNodeWithText("Inbox").performClick()
         assertEquals(1, inboxOpens)
+    }
+
+    @Test
+    fun theInboxCountFollowsWhatTheBrokerHolds() {
+        val broker = ApprovalsBroker()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val request = PermissionRequest("s1", "r1", options = listOf(PermissionOption("Yes, allow", "proceed_once")))
+            scope.async { broker.handlersFor("cachyos").onPermission(request) }
+            val onAevum = scope.async { broker.handlersFor("aevum").onPermission(request) }
+            showHome(inbox = broker.pending)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("2 waiting").fetchSemanticsNodes().isNotEmpty() }
+
+            broker.withdrawResolved("cachyos", SessionEvent.PermissionResolved("s1", "r1", selectedOption = "cancel"))
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("1 waiting").fetchSemanticsNodes().isNotEmpty() }
+
+            onAevum.cancel()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("waiting", substring = true).fetchSemanticsNodes().isEmpty() }
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

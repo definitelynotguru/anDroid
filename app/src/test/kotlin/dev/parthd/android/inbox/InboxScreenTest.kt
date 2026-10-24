@@ -1,13 +1,22 @@
 package dev.parthd.android.inbox
 
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.pressKey
+import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.chat.execute
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -17,11 +26,22 @@ import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.SessionEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 class InboxScreenTest {
@@ -41,8 +61,12 @@ class InboxScreenTest {
         AskUserRequest("s2", "q1", "tool-1", listOf(AskUserQuestion(1, "Color", "Pick a color", listOf("Red", "Blue")))),
     )
 
-    private val permissionAnswers = mutableListOf<Pair<String, PermissionAnswer>>()
-    private val questionAnswers = mutableListOf<Pair<String, AskUserAnswer>>()
+    private val permissionAnswers = mutableListOf<Pair<PendingRequest, PermissionAnswer>>()
+    private val questionAnswers = mutableListOf<Pair<PendingRequest, AskUserAnswer>>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @After
+    fun tearDown() = scope.cancel()
     private val opened = mutableListOf<String>()
 
     private var shown by mutableStateOf<List<PendingRequest>>(emptyList())
@@ -62,8 +86,8 @@ class InboxScreenTest {
                     online = { it in reachable },
                     onBack = {},
                     onOpen = { opened += it.sessionId },
-                    onAnswerPermission = { request, answer -> permissionAnswers += request.requestId to answer },
-                    onAnswerQuestion = { request, answer -> questionAnswers += request.requestId to answer },
+                    onAnswerPermission = { request, answer -> permissionAnswers += request to answer },
+                    onAnswerQuestion = { request, answer -> questionAnswers += request to answer },
                 )
             }
         }
@@ -73,7 +97,7 @@ class InboxScreenTest {
     fun anOfflineQuestionCannotBeAnswered() {
         show(listOf(question), online = emptySet())
         compose.onNodeWithText("Blue").performClick()
-        assertEquals(emptyList<Pair<String, AskUserAnswer>>(), questionAnswers)
+        assertEquals(emptyList<Pair<PendingRequest, AskUserAnswer>>(), questionAnswers)
     }
 
     @Test
@@ -90,7 +114,7 @@ class InboxScreenTest {
         shown = listOf(question)
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
-        assertEquals(emptyList<Pair<String, AskUserAnswer>>(), questionAnswers)
+        assertEquals(emptyList<Pair<PendingRequest, AskUserAnswer>>(), questionAnswers)
     }
 
     @Test
@@ -103,7 +127,7 @@ class InboxScreenTest {
         reachable = setOf("aevum")
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("Abort Message").fetchSemanticsNodes().size)
-        assertEquals(emptyList<Pair<String, AskUserAnswer>>(), questionAnswers)
+        assertEquals(emptyList<Pair<PendingRequest, AskUserAnswer>>(), questionAnswers)
     }
 
     @Test
@@ -117,6 +141,7 @@ class InboxScreenTest {
     }
 
     @Test
+    @Config(qualifiers = TALL)
     fun requestsKeepArrivalOrderAndTheSameIdOnTwoMachinesShowsTwice() {
         val onAevum = PendingRequest.Permission("aevum", permission.request.copy(sessionId = "s2"))
         show(listOf(permission, onAevum))
@@ -124,6 +149,10 @@ class InboxScreenTest {
         assertEquals(2, rows.size)
         compose.onAllNodesWithText("Open session")[1].performClick()
         assertEquals(listOf("s2"), opened)
+
+        compose.onAllNodesWithText("Yes, allow")[1].performClick()
+        assertEquals(listOf(onAevum to PermissionAnswer("proceed_once")), permissionAnswers)
+        assertEquals(listOf("aevum"), permissionAnswers.map { it.first.machineId })
     }
 
     @Test
@@ -135,14 +164,14 @@ class InboxScreenTest {
         compose.onNodeWithText("Aevum").assertIsDisplayed()
 
         compose.onNodeWithText("Yes, allow").performClick()
-        assertEquals(listOf("r1" to PermissionAnswer("proceed_once")), permissionAnswers)
+        assertEquals(listOf(permission to PermissionAnswer("proceed_once")), permissionAnswers)
     }
 
     @Test
     fun aQuestionAnswersInPlace() {
         show(listOf(question))
         compose.onNodeWithText("Blue").performClick()
-        assertEquals(listOf("q1" to AskUserAnswer(listOf(AskUserAnswer.Answer(1, "Pick a color", "Blue")))), questionAnswers)
+        assertEquals(listOf(question to AskUserAnswer(listOf(AskUserAnswer.Answer(1, "Pick a color", "Blue")))), questionAnswers)
     }
 
     @Test
@@ -156,16 +185,72 @@ class InboxScreenTest {
     fun cancellingAQuestionAsksFirstAndAbortSendsTheCancelledAnswer() {
         show(listOf(question))
         compose.onNodeWithText("Cancel").performClick()
-        assertEquals(emptyList<Pair<String, AskUserAnswer>>(), questionAnswers)
+        assertEquals(emptyList<Pair<PendingRequest, AskUserAnswer>>(), questionAnswers)
         compose.onNodeWithText("Abort Message").performClick()
-        assertEquals(listOf("q1" to AskUserAnswer(emptyList(), cancelled = true)), questionAnswers)
+        assertEquals(listOf(question to AskUserAnswer(emptyList(), cancelled = true)), questionAnswers)
     }
 
     @Test
     fun aRequestOnAnOfflineMachineCannotBeAnswered() {
         show(listOf(permission), online = emptySet())
         compose.onNodeWithText("Yes, allow").performClick()
-        assertEquals(emptyList<Pair<String, PermissionAnswer>>(), permissionAnswers)
+        assertEquals(emptyList<Pair<PendingRequest, PermissionAnswer>>(), permissionAnswers)
+    }
+
+    @Test
+    @Config(qualifiers = TALL)
+    fun aPermissionArrivingWhileAnAnswerIsTypedLeavesTheKeyboardInTheField() {
+        show(listOf(question))
+        val field = compose.onNode(hasSetTextAction())
+        field.performTextInput("Green")
+        field.assertIsFocused()
+
+        shown = listOf(question, permission)
+        compose.waitForIdle()
+        compose.onNodeWithText("Yes, allow").assertIsDisplayed()
+        field.assertIsFocused()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        assertEquals(emptyList<Pair<PendingRequest, PermissionAnswer>>(), permissionAnswers)
+    }
+
+    @Test
+    @Config(qualifiers = TALL)
+    fun anAnswerGoesToTheMachineThatAskedAndAWithdrawnRequestLeaves() {
+        val broker = ApprovalsBroker()
+        val onCachyos = scope.async { runCatching { broker.handlersFor("cachyos").onPermission(permission.request) } }
+        compose.waitUntil(WAIT_MS) { broker.pending.value.size == 1 }
+        val onAevum = scope.async { runCatching { broker.handlersFor("aevum").onPermission(permission.request) } }
+        compose.waitUntil(WAIT_MS) { broker.pending.value.size == 2 }
+        compose.setContent {
+            FactoryTheme {
+                val pending by broker.pending.collectAsState()
+                InboxScreen(
+                    pending = pending,
+                    titleOf = { titles[it.sessionId] },
+                    machineNameOf = { names[it] },
+                    online = { true },
+                    onBack = {},
+                    onOpen = {},
+                    onAnswerPermission = { request, answer -> broker.answer(request.machineId, request.requestId, answer) },
+                    onAnswerQuestion = { request, answer -> broker.answer(request.machineId, request.requestId, answer) },
+                )
+            }
+        }
+        compose.onAllNodesWithText("Yes, allow")[1].performClick()
+        assertEquals(PermissionAnswer("proceed_once"), runBlocking { withTimeout(WAIT_MS) { onAevum.await() } }.getOrThrow())
+        compose.waitUntil(WAIT_MS) { compose.onAllNodesWithText("Yes, allow").fetchSemanticsNodes().size == 1 }
+        assertEquals(listOf(PendingRequest.Permission("cachyos", permission.request)), broker.pending.value)
+
+        broker.withdrawResolved("cachyos", SessionEvent.PermissionResolved("s1", "r1", selectedOption = "cancel"))
+        assertTrue(runBlocking { withTimeout(WAIT_MS) { onCachyos.await() } }.isFailure)
+        compose.onNodeWithText("Nothing needs you").assertIsDisplayed()
+    }
+
+    private companion object {
+        const val WAIT_MS = 5_000L
+
+        // Tall enough that a second card's options are on screen, where a tap can land.
+        const val TALL = "w400dp-h1600dp"
     }
 
     @Test
