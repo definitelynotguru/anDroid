@@ -110,6 +110,5 @@ class TurnWatch(private val minTurnMillis: Long = MIN_TURN_MILLIS) {
     }
 }
 
-/** Keep the sockets open while anything could still need the user. */
 fun needsConnection(sessions: List<SessionSummary>, pending: List<PendingRequest>): Boolean =
     pending.isNotEmpty() || sessions.any { it.status != SessionStatus.Idle }

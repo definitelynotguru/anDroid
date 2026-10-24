@@ -96,8 +96,6 @@ class Notifier(
 
     private var running = false
     private val posted = mutableSetOf<String>()
-
-    /** Tags of the "Droid finished" notifications in the shade, cleared with the input ones. */
     private val finishedPosted = mutableSetOf<String>()
     private val loading = mutableSetOf<Pair<String, String>>()
     private val turns = TurnWatch()

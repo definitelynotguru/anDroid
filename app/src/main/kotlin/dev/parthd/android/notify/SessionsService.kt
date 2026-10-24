@@ -1,6 +1,8 @@
 package dev.parthd.android.notify
 
 import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -29,7 +31,7 @@ class SessionsService : Service() {
         app.machines.setHeld(true)
         scope.launch {
             app.notifier.ongoing.collect { counts ->
-                getSystemService(android.app.NotificationManager::class.java).notify(Notifier.SERVICE_ID, ongoing(counts))
+                getSystemService(NotificationManager::class.java).notify(Notifier.SERVICE_ID, ongoing(counts))
             }
         }
     }
@@ -65,11 +67,11 @@ class SessionsService : Service() {
             counts.working > 0 -> resources.getQuantityString(R.plurals.notify_ongoing_working, counts.working, counts.working)
             else -> getString(R.string.notify_ongoing_connected)
         }
-        val open = android.app.PendingIntent.getActivity(
+        val open = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            android.app.PendingIntent.FLAG_IMMUTABLE,
+            PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, Notifier.CHANNEL_SESSIONS)
             .setSmallIcon(R.drawable.ic_bot)
