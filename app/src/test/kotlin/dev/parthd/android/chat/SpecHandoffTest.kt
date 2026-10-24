@@ -16,6 +16,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -115,6 +116,21 @@ class SpecHandoffTest {
 
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) kotlinx.coroutines.delay(10) }
         val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
+        assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun handingOffClosesTheOldChatAndStartsTheNewOneOnce() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker)
+        val old = chats.open("box", SESSION)
+
+        chats.handOff("box", SESSION, SpecHandoff("s-new", "Implement the approved spec"))
+
+        assertNotSame(old, chats.open("box", SESSION))
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) kotlinx.coroutines.delay(10) }
+        val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
+        assertEquals("s-new", sent.getValue("sessionId").jsonPrimitive.content)
         assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)
     }
 }

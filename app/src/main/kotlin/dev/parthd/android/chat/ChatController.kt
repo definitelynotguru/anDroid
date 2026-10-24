@@ -991,6 +991,15 @@ class ChatSessions(
 
     fun close(machineId: String, sessionId: String) = synchronized(open) { open.remove(machineId to sessionId) }?.close()
 
+    /**
+     * Leaves [fromSessionId] for the session its spec handoff made. The chat screen then opens the
+     * same controller, which sends the first message once the session loads.
+     */
+    fun handOff(machineId: String, fromSessionId: String, handoff: SpecHandoff) {
+        close(machineId, fromSessionId)
+        handoff.firstMessage?.let { open(machineId, handoff.sessionId).sendWhenReady(it) }
+    }
+
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {
         if (_creating.value == NewSessionState.Creating) return
