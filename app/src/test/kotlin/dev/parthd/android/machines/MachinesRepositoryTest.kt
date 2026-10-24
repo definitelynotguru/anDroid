@@ -104,6 +104,7 @@ class MachinesRepositoryTest {
     private val directs = ConcurrentLinkedQueue<FakeRelay>()
     private val aevumAttempts = AtomicInteger()
     private val restarts = AtomicInteger()
+    private val activity = ConcurrentLinkedQueue<String>()
 
     @Volatile private var restartCode = 200
     @Volatile private var computersCode = 200
@@ -139,6 +140,10 @@ class MachinesRepositoryTest {
                 "/api/v0/computers/$AEVUM/restart" -> {
                     restarts.incrementAndGet()
                     if (restartCode == 200) json("""{"wasRestarted":true}""") else MockResponse.Builder().code(restartCode).body("unavailable").build()
+                }
+                "/api/v0/computers/$AEVUM/activity", "/api/v0/computers/$CACHYOS/activity" -> {
+                    activity += target.removePrefix("/api/v0/computers/").removeSuffix("/activity")
+                    json("""{"lastActiveAt":1791380050081}""")
                 }
                 else -> {
                     // aevum starts paused: its first relay attempt closes with 4000.
@@ -187,6 +192,7 @@ class MachinesRepositoryTest {
         debug: dev.parthd.android.debug.DebugLog = dev.parthd.android.debug.DebugLog.None,
         recheckInterval: kotlin.time.Duration = MachinesRepository.RECHECK_INTERVAL,
         requests: ServerRequestBroker = ApprovalsBroker(),
+        activityInterval: kotlin.time.Duration = MachinesRepository.ACTIVITY_INTERVAL,
     ): MachinesRepository {
         val client = OkHttpClient()
         return MachinesRepository(
@@ -197,6 +203,7 @@ class MachinesRepositoryTest {
             restFor = { dev.parthd.protocol.FactoryRest(it, client, base) },
             autoDirectTimeout = 500.milliseconds,
             recheckInterval = recheckInterval,
+            activityInterval = activityInterval,
             debug = debug,
             requests = requests,
         ).also { repository = it }
@@ -320,6 +327,42 @@ class MachinesRepositoryTest {
         assertEquals(2, aevumAttempts.get())
         withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
         Unit
+    }
+
+    @Test
+    fun aDroidComputerOnScreenReportsActivityOnlyWhileConnectedAndUntilTheScreenGoes() = runBlocking {
+        val repository = repository(MemoryPrefs(), activityInterval = RECHECK)
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+
+        val stop = repository.keepAwake(AEVUM)
+        // Paused: viewing a session must not keep a computer billed that is not running.
+        delay(3 * RECHECK.inWholeMilliseconds)
+        assertEquals(emptyList<String>(), activity.toList())
+
+        repository.wake(AEVUM)
+        repository.awaitStatus(AEVUM, MachineStatus.Online)
+        withTimeout(5_000) { while (activity.size < 2) delay(10) }
+        stop()
+        val sent = activity.size
+        delay(3 * RECHECK.inWholeMilliseconds)
+        assertEquals(sent, activity.size)
+        assertEquals(setOf(AEVUM), activity.toSet())
+    }
+
+    @Test
+    fun aByomMachineGetsNoActivityCalls() = runBlocking {
+        cachyosOnly = true
+        val repository = repository(MemoryPrefs(), activityInterval = RECHECK)
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+
+        val stop = repository.keepAwake(CACHYOS)
+        delay(3 * RECHECK.inWholeMilliseconds)
+        stop()
+        assertEquals(emptyList<String>(), activity.toList())
     }
 
     @Test
