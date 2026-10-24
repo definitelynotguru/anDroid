@@ -571,7 +571,9 @@ class ChatController(
      */
     fun sendWhenReady(text: String) {
         scope.launch {
-            if (_status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } == ChatStatus.Ready) send(text) else _unsentTexts.trySend(text)
+            val ready = _status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } == ChatStatus.Ready
+            // A reconnect can leave Ready between that check and send's own, and send then refuses silently.
+            if (!ready || !send(text)) _unsentTexts.trySend(text)
         }
     }
 
