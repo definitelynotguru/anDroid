@@ -137,7 +137,9 @@ class PlanStripLiveTest {
 
     private companion object {
         const val TODO_WRITE = "TodoWrite"
-        const val PROMPT = "Call the TodoWrite tool exactly once with three steps: \"Read\" in_progress, \"Fix\" pending, \"Test\" pending. " +
+        // Without the reason, the model has declined a list with no real task behind it.
+        const val PROMPT = "This tests how a todo list displays, so the steps are placeholders with no real work behind them. " +
+            "Call the TodoWrite tool exactly once with three steps: \"Read\" in_progress, \"Fix\" pending, \"Test\" pending. " +
             "Use no other tool. Then reply with only the word done."
         val EXPECTED = listOf(PlanStep("Read", "in_progress"), PlanStep("Fix", "pending"), PlanStep("Test", "pending"))
         const val FILLER = 110
