@@ -161,6 +161,10 @@ class MainActivity : ComponentActivity() {
                         val liveTitle = (sessions as? SessionsState.Loaded)?.groups
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                             ?.title
+                        LifecycleStartEffect(current.machineId) {
+                            val stop = app.machines.keepAwake(current.machineId)
+                            onStopOrDispose { stop() }
+                        }
                         key(current.machineId, current.sessionId) {
                             val controller = app.chats.open(current.machineId, current.sessionId)
                             Box {
@@ -197,7 +201,11 @@ class MainActivity : ComponentActivity() {
                         val listed = (missions as? MissionsState.Loaded)?.missions?.firstOrNull { it.machineId == mission.machineId && it.sessionId == mission.sessionId }
                         LifecycleStartEffect(mission) {
                             val hide = app.missions.show()
-                            onStopOrDispose { hide() }
+                            val stop = app.machines.keepAwake(mission.machineId)
+                            onStopOrDispose {
+                                hide()
+                                stop()
+                            }
                         }
                         key(mission.machineId, mission.sessionId) {
                             MissionScreen(
