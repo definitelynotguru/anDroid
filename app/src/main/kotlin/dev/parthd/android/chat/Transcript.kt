@@ -4,6 +4,8 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.parseGitActionMarker
 import dev.parthd.android.chat.diff.FileDiff
 import dev.parthd.android.chat.diff.toolDiff
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -102,22 +104,83 @@ data class PlanStep(val content: String, val status: String) {
     companion object {
         const val COMPLETED = "completed"
         const val IN_PROGRESS = "in_progress"
+        const val PENDING = "pending"
     }
 }
 
-/** TodoWrite's `todos[]`, each with `content` and `status`. An entry without content is dropped. */
+/** TodoWrite's `todos`, which droid 0.249.0 sends as one string, read as its daemon reads them. */
 internal fun planOf(name: String, input: JsonObject): List<PlanStep>? {
     if (name != TODO_WRITE) return null
-    val todos = input["todos"] as? JsonArray ?: return null
+    return when (val todos = input["todos"]) {
+        is JsonArray -> stepsOf(todos)
+        is JsonPrimitive -> if (todos.isString) stepsOf(todos.content) else null
+        else -> null
+    }
+}
+
+/** An array of lines is read as one string; an entry object without content is dropped. */
+private fun stepsOf(todos: JsonArray): List<PlanStep> {
+    if ((todos.firstOrNull() as? JsonPrimitive)?.isString == true) {
+        return stepsOf(todos.joinToString("\n") { (it as? JsonPrimitive)?.contentOrNull.orEmpty() })
+    }
     return todos.mapNotNull { entry ->
         val todo = entry as? JsonObject ?: return@mapNotNull null
         val content = todo.string("content")?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-        PlanStep(content, todo.string("status") ?: "pending")
+        PlanStep(content, todo.string("status") ?: PlanStep.PENDING)
     }
 }
 
-private const val TODO_WRITE = "TodoWrite"
+/** A string that looks like JSON but does not parse as an array is an empty plan, as the daemon has it. */
+private fun stepsOf(todos: String): List<PlanStep> {
+    val text = todos.trim()
+    val jsonLike = jsonStart.containsMatchIn(text)
+    if (jsonLike || text.startsWith("[")) {
+        val parsed = try {
+            Json.parseToJsonElement(text)
+        } catch (e: SerializationException) {
+            null
+        }
+        if (parsed is JsonArray) return stepsOf(parsed)
+        if (jsonLike) return emptyList()
+    }
+    return text.split(lineBreak).filter { it.isNotBlank() }.map(::stepOf)
+}
 
+private fun stepOf(line: String): PlanStep {
+    val text = line.trim()
+    fun described(content: String) = content.trim().ifEmpty { NO_DESCRIPTION }
+    marked.matchEntire(text)?.let { return PlanStep(described(it.groupValues[2]), it.groupValues[1]) }
+    checked.matchEntire(text)?.let { return PlanStep(described(it.groupValues[1]), PlanStep.COMPLETED) }
+    unchecked.matchEntire(text)?.let { return PlanStep(described(it.groupValues[1]), PlanStep.PENDING) }
+    (numbered.matchEntire(text) ?: bulleted.matchEntire(text))?.let { return PlanStep(it.groupValues[1].trim(), PlanStep.PENDING) }
+    return PlanStep(text, PlanStep.PENDING)
+}
+
+private const val TODO_WRITE = "TodoWrite"
+private const val NO_DESCRIPTION = "(no description)"
+private val jsonStart = Regex("""^(?:\[\s*[{"]|\{\s*["}])""")
+// The daemon also splits on an escaped newline, but only before a numbered step with a marker.
+private val lineBreak = Regex("""\n|\\n(?=[ \t]*\d+[.)][ \t]*\[(?:pending|in_progress|completed)])""")
+private const val LEAD = """(?:\d+[.)]\s*|[-*]\s+)?"""
+private val marked = Regex("""$LEAD\[(completed|in_progress|pending)]\s*(.*)""")
+private val checked = Regex("""$LEAD\[[xX]]\s*(.*)""")
+private val unchecked = Regex("""$LEAD\[\s*]\s*(.*)""")
+private val numbered = Regex("""\d+[.)]\s+(.+)""")
+private val bulleted = Regex("""[-*]\s+(.+)""")
+
+/**
+ * The plan of the latest TodoWrite in [newestFirst] whose call did not fail, as
+ * `daemon.get_session_messages` pages them. [failed] carries failed tool use ids from newer pages.
+ */
+internal fun latestPlan(newestFirst: List<JsonObject>, failed: MutableSet<String>): List<PlanStep>? {
+    for (message in newestFirst) {
+        toolResults(message).forEach { (id, _, error) -> if (error) failed += id }
+        if (message.string("role") != "assistant") continue
+        val runs = messageItems(message, "").filterIsInstance<TranscriptItem.ToolRun>()
+        runs.lastOrNull { it.plan != null && it.key !in failed }?.let { return it.plan }
+    }
+    return null
+}
 private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
 
 /** Desktop's tags that wrap text the droid adds to a user message for the model alone. */

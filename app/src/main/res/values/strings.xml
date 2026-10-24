@@ -150,6 +150,9 @@
     <string name="plan_collapsed">Collapsed</string>
     <string name="plan_expand">Show every step</string>
     <string name="plan_collapse">Show only the current step</string>
+    <string name="plan_step_completed">Completed</string>
+    <string name="plan_step_in_progress">In progress</string>
+    <string name="plan_step_pending">Pending</string>
     <string name="chat_connecting">Waiting for the machine to connect</string>
     <string name="chat_loading">Loading session</string>
     <string name="chat_loading_slow">Still loading. Long sessions can take a minute the first time.</string>

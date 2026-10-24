@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
@@ -98,13 +99,14 @@ internal fun PlanStrip(plan: List<PlanStep>) {
 @Composable
 private fun StepRow(step: PlanStep) {
     val colors = FactoryTheme.colors
-    val (mark, markColor) = when {
-        step.done -> "✓" to colors.textTertiary
-        step.active -> "●" to colors.accentText
-        else -> "○" to colors.textTertiary
+    val (mark, markColor, status) = when {
+        step.done -> Triple("✓", colors.textTertiary, R.string.plan_step_completed)
+        step.active -> Triple("●", colors.accentText, R.string.plan_step_in_progress)
+        else -> Triple("○", colors.textTertiary, R.string.plan_step_pending)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        BasicText(mark, Modifier.widthIn(min = 14.dp), style = FactoryTheme.type.mono.copy(color = markColor))
+    val statusText = stringResource(status)
+    Row(Modifier.semantics(mergeDescendants = true) { stateDescription = statusText }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText(mark, Modifier.widthIn(min = 14.dp).clearAndSetSemantics {}, style = FactoryTheme.type.mono.copy(color = markColor))
         BasicText(
             step.content,
             style = FactoryTheme.type.caption.copy(

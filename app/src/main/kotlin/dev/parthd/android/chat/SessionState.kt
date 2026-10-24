@@ -32,6 +32,8 @@ data class SessionState(
     val mcpServers: List<SessionEvent.McpServer>? = null,
     /** Set on a mission orchestrator, from load_session and then the `mission_*` events. */
     val mission: MissionSnapshot? = null,
+    /** The plan from history older than [items], while [items] hold no TodoWrite that did not fail. */
+    val olderPlan: List<PlanStep>? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items), working)
@@ -40,7 +42,9 @@ data class SessionState(
      * The plan from the session's latest TodoWrite call that did not fail, or null before the first.
      * TodoWrite sends the whole list each time, so the latest call is the current plan.
      */
-    val plan: List<PlanStep>? get() = items.lastOrNull { it is TranscriptItem.ToolRun && it.plan != null && it.status != ToolStatus.Error }
+    val plan: List<PlanStep>? get() = loadedPlan ?: olderPlan
+
+    val loadedPlan: List<PlanStep>? get() = items.lastOrNull { it is TranscriptItem.ToolRun && it.plan != null && it.status != ToolStatus.Error }
         ?.let { (it as TranscriptItem.ToolRun).plan }
 
     companion object {
@@ -112,7 +116,7 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
         if (existing == null) {
             state.copy(items = state.items + run)
         } else {
-            state.mapItem(run.key) { existing.copy(title = run.title, header = run.header, plan = run.plan) }
+            state.mapItem(run.key) { existing.copy(title = run.title, header = run.header, plan = run.plan ?: existing.plan) }
         }
     }
     // A turn-completed event buffered during load_session can belong to an older turn and cancel
