@@ -133,7 +133,7 @@ private fun InboxItem(
         }
         Column(Modifier.fillMaxWidth().border(1.dp, colors.borderInner, FactoryTheme.shapes.control)) {
             when (request) {
-                is PendingRequest.Permission -> PermissionPrompt(request.request, 1, 1, online, onAnswer = onAnswerPermission)
+                is PendingRequest.Permission -> PermissionPrompt(request.request, 1, 1, online, takeFocus = false, onAnswer = onAnswerPermission)
                 is PendingRequest.Question -> AskUserPrompt(request.request, online, onCancel = onCancelQuestion, onAnswer = onAnswerQuestion)
             }
         }

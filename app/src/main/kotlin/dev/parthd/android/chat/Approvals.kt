@@ -304,6 +304,8 @@ internal fun PermissionPrompt(
     online: Boolean,
     /** True where the screen opens the session a spec handoff makes, so "New chat" can be offered. */
     newChatAllowed: Boolean = false,
+    /** False where other inputs share the screen, so an arriving request cannot take their keyboard or their Enter. */
+    takeFocus: Boolean = true,
     onAnswer: (PermissionAnswer) -> Unit,
 ) {
     // Keyed so the next request in the queue starts fresh, even when its options are identical.
@@ -324,7 +326,7 @@ internal fun PermissionPrompt(
             if (offer != null) {
                 SpecApprovalBar(offer, enabled = online && !sent, onAnswer = send)
             } else {
-                PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
+                PermissionOptions(answerableOptions(request), enabled = online && !sent, takeFocus) { send(PermissionAnswer(it.value)) }
                 if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
             }
         }
@@ -422,11 +424,11 @@ private fun EditUnsupportedNote() {
 
 /** Touch picks a row; a hardware keyboard moves the highlight with Up and Down and picks with Enter. */
 @Composable
-private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
+private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, takeFocus: Boolean, onSelect: (PermissionOption) -> Unit) {
     val colors = FactoryTheme.colors
     var highlight by remember(options) { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(focus) { focus.requestFocus() }
+    LaunchedEffect(focus, takeFocus) { if (takeFocus) focus.requestFocus() }
     Column(
         Modifier
             .fillMaxWidth()
