@@ -5,9 +5,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -19,6 +21,7 @@ import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 
 /**
  * A plan whose TodoWrite is older than the 100 messages the chat loads, with a daemon that pages
@@ -61,14 +64,14 @@ class PlanHistoryTest {
         }
     }
 
-    private fun historyDaemon(history: List<JsonObject>, readable: Boolean = true) = ScriptedDaemon("[]").apply {
+    private fun historyDaemon(history: List<JsonObject>, readable: Boolean = true, working: Boolean = false) = ScriptedDaemon("[]").apply {
         if (!readable) errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}""")
         answerFor = { method, params ->
             when (method) {
                 "daemon.load_session" -> {
                     val limit = params["messageLimit"]?.jsonPrimitive?.int ?: history.size
                     val window = history.takeLast(limit)
-                    """{"session":{"messages":${JsonArray(window)},"title":"Long"},"settings":{"modelId":"m1","reasoningEffort":"high"},"hasOlderMessages":${window.size < history.size}}"""
+                    """{"session":{"messages":${JsonArray(window)},"title":"Long"},"settings":{"modelId":"m1","reasoningEffort":"high"},"hasOlderMessages":${window.size < history.size}${if (working) ""","isAgentLoopInProgress":true,"workingState":"executing_tool"""" else ""}}"""
                 }
                 "daemon.get_session_messages" -> {
                     val newestFirst = history.reversed()
@@ -140,6 +143,55 @@ class PlanHistoryTest {
         withTimeout(5_000) { while (second.calls.none { it.first == "daemon.get_session_messages" }) delay(10) }
         delay(200)
         assertEquals(ChatStatus.Ready, chat.status.value)
+        assertEquals(listOf("Read", "Fix", "Test"), chat.state.value.plan?.map { it.content })
+        chat.close()
+    }
+
+    @Test
+    fun anOlderPlanShowsWhenTheLoadedTodoWriteStillRunningFails() = runBlocking {
+        val history = listOf(todoWrite("a0", "t0", *readFixTest), result("r0", "t0")) + filler(150) + todoWrite("a1", "t1", "Broken" to "in_progress")
+        val daemon = historyDaemon(history, working = true)
+        val (_, chat) = open(daemon)
+        assertEquals(listOf("Broken"), chat.state.await { it.plan != null }.plan?.map { it.content })
+
+        daemon.notify("""{"type":"tool_result","messageId":"r1","toolUseId":"t1","content":"bad input","isError":true}""")
+        chat.state.await { state -> state.items.any { it is TranscriptItem.ToolRun && it.key == "t1" && it.status == ToolStatus.Error } }
+        val plan = withTimeoutOrNull(5_000) { chat.state.first { it.plan != null } }?.plan
+        assertEquals(listOf("Read", "Fix", "Test"), plan?.map { it.content })
+        chat.close()
+    }
+
+    @Test
+    fun aLivePlanBeatsAnOlderPlanReadThatAnswersLate() = runBlocking {
+        val history = listOf(todoWrite("a0", "t0", *readFixTest), result("r0", "t0")) + filler(150)
+        val daemon = historyDaemon(history, working = true)
+        val release = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> release.takeIf { method == "daemon.get_session_messages" } }
+        val (_, chat) = open(daemon)
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.get_session_messages" }) delay(10) }
+
+        daemon.notify("""{"type":"tool_call","toolUse":{"id":"t2","name":"TodoWrite","input":{"todos":[{"content":"Live","status":"in_progress"}]}}}""")
+        chat.state.await { it.plan != null }
+        release.countDown()
+        chat.state.await { it.olderPlan != null }
+        assertEquals(listOf("Live"), chat.state.value.plan?.map { it.content })
+        chat.close()
+    }
+
+    @Test
+    fun aReconnectDropsTheOlderPlanReadOfTheConnectionBefore() = runBlocking {
+        val stale = listOf(todoWrite("a0", "t0", "Stale" to "pending"), result("r0", "t0")) + filler(150)
+        val first = historyDaemon(stale)
+        val release = CountDownLatch(1)
+        first.deferUntil = { method, _ -> release.takeIf { method == "daemon.get_session_messages" } }
+        val (connections, chat) = open(first)
+        withTimeout(5_000) { while (first.calls.none { it.first == "daemon.get_session_messages" }) delay(10) }
+
+        val second = historyDaemon(listOf(todoWrite("a0", "t0", *readFixTest), result("r0", "t0")) + filler(150))
+        connections.value = mapOf("box" to daemons.connect(second))
+        assertEquals(listOf("Read", "Fix", "Test"), chat.state.await { it.plan != null }.plan?.map { it.content })
+        release.countDown()
+        delay(300)
         assertEquals(listOf("Read", "Fix", "Test"), chat.state.value.plan?.map { it.content })
         chat.close()
     }
