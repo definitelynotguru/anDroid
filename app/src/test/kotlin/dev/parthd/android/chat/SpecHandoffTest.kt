@@ -1,10 +1,12 @@
 package dev.parthd.android.chat
 
+import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -109,12 +111,12 @@ class SpecHandoffTest {
     @Test
     fun theFirstMessageWaitsForTheLoad() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow<Map<String, dev.parthd.protocol.DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.sendWhenReady("Implement the approved spec")
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) kotlinx.coroutines.delay(10) }
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
         val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
         assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)
     }
@@ -128,7 +130,7 @@ class SpecHandoffTest {
         chats.handOff("box", SESSION, SpecHandoff("s-new", "Implement the approved spec"))
 
         assertNotSame(old, chats.open("box", SESSION))
-        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) kotlinx.coroutines.delay(10) }
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
         val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
         assertEquals("s-new", sent.getValue("sessionId").jsonPrimitive.content)
         assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)

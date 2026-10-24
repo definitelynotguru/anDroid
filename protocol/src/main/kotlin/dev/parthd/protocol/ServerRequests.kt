@@ -59,7 +59,7 @@ data class ConfirmationDetails(
     val plan: String? = null,
     /**
      * `exit_spec_mode` only: the daemon can create a fresh session for the approved spec and leave
-     * starting it to the client. droid 0.245.0 always sets it.
+     * starting it to the client.
      */
     val supportsClientStartedHandoff: Boolean? = null,
     /** `exit_spec_mode` only: how much context a fresh session saves, as a percentage. */
