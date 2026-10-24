@@ -32,7 +32,7 @@ data class SessionState(
     val mcpServers: List<SessionEvent.McpServer>? = null,
     /** Set on a mission orchestrator, from load_session and then the `mission_*` events. */
     val mission: MissionSnapshot? = null,
-    /** The plan from history older than [items], while [items] hold no TodoWrite that did not fail. */
+    /** The plan from history older than [items], while [items] hold no TodoWrite that finished without failing. */
     val olderPlan: List<PlanStep>? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
@@ -44,7 +44,12 @@ data class SessionState(
      */
     val plan: List<PlanStep>? get() = loadedPlan ?: olderPlan
 
-    val loadedPlan: List<PlanStep>? get() = items.lastOrNull { it is TranscriptItem.ToolRun && it.plan != null && it.status != ToolStatus.Error }
+    val loadedPlan: List<PlanStep>? get() = latestPlan { it != ToolStatus.Error }
+
+    /** The plan that stays if every TodoWrite still running fails. */
+    val settledPlan: List<PlanStep>? get() = latestPlan { it == ToolStatus.Done || it == ToolStatus.Cancelled } ?: olderPlan
+
+    private fun latestPlan(counts: (ToolStatus) -> Boolean) = items.lastOrNull { it is TranscriptItem.ToolRun && it.plan != null && counts(it.status) }
         ?.let { (it as TranscriptItem.ToolRun).plan }
 
     companion object {

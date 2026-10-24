@@ -717,13 +717,13 @@ class ChatController(
         }
         val loaded = marked.result
         val fresh = initialState(loaded)
-        val olderPlanNeeded = fresh.loadedPlan == null && loaded.hasOlderMessages
+        val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
             session.value = fresh.copy(
                 items = fresh.items + failedSends.value,
                 mcpServers = session.value.mcpServers,
-                olderPlan = session.value.plan.takeIf { olderPlanNeeded },
+                olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },
             )
             showSettings()
         }
