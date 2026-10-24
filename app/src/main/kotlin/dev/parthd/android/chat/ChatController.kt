@@ -50,9 +50,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -107,6 +110,7 @@ class ChatController(
     private val legacy: LegacyOverrides = LegacyOverrides(parent, debug),
     private val attachContext: CoroutineContext = Dispatchers.Default,
     private val onTurnStarted: () -> Unit = {},
+    private val specHandoffs: SpecHandoffs = SpecHandoffs(),
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -160,6 +164,15 @@ class ChatController(
     /** The id of each session `/fork` made, for the screen to open. */
     val forks: Flow<String> = _forks.receiveAsFlow()
 
+    private val _handoffs = Channel<SpecHandoff>(Channel.UNLIMITED)
+
+    /** Each session the daemon made for a spec approved in a new chat, for the screen to open. */
+    val handoffs: Flow<SpecHandoff> = _handoffs.receiveAsFlow()
+
+    /** True from a spec approved in a new chat until the daemon names the new session. */
+    val startingNewChat: StateFlow<Boolean> =
+        specHandoffs.pending.map { (machineId to sessionId) in it }.stateIn(scope, SharingStarted.Eagerly, false)
+
     val legacyOverrides: StateFlow<List<String>> =
         legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -188,6 +201,9 @@ class ChatController(
     private val picks = Channel<() -> List<PickedFile>>(Channel.UNLIMITED)
 
     init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            specHandoffs.created.collect { (from, handoff) -> if (from == machineId to sessionId) _handoffs.trySend(handoff) }
+        }
         scope.launch(attachContext) {
             for (resolve in picks) {
                 try {
@@ -542,7 +558,30 @@ class ChatController(
     /** [MODE_NORMAL] or [MODE_SPEC]. */
     fun setInteractionMode(mode: String) = updateSettings(UpdateSessionSettingsParams(sessionId, interactionMode = mode))
 
-    fun answer(requestId: String, answer: PermissionAnswer) = broker.answer(machineId, requestId, answer)
+    /**
+     * An answer that asks the daemon for a new session carries a fresh `specHandoffId`, which the
+     * daemon echoes in `spec_handoff_session_created`, so the session it names is the one this
+     * phone asked for.
+     */
+    fun answer(requestId: String, answer: PermissionAnswer): Boolean {
+        if (answer.clientStartsHandoffSession != true) return broker.answer(machineId, requestId, answer)
+        val handoffId = specHandoffs.ask(machineId, sessionId)
+        return broker.answer(machineId, requestId, answer.copy(specHandoffId = handoffId)).also { sent ->
+            if (!sent) specHandoffs.forget(machineId, sessionId, handoffId)
+        }
+    }
+
+    /**
+     * Sends [text] once the session has loaded, for the first message of a session a spec handoff
+     * made. A failed load or a refusal puts it in the composer instead, as any refused send does.
+     */
+    fun sendWhenReady(text: String) {
+        scope.launch {
+            val ready = _status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } == ChatStatus.Ready
+            // A reconnect can leave Ready between that check and send's own, and send then refuses silently.
+            if (!ready || !send(text)) _unsentTexts.trySend(text)
+        }
+    }
 
     fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(machineId, requestId, answer)
 
@@ -702,6 +741,8 @@ class ChatController(
         for (event in events) {
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
             if (event is SessionEvent.McpStatusChanged) mcp = event
+            // The notification is not in the snapshot, so one sent while the session loads still counts.
+            if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
         mcp?.let { status -> session.update { reduce(it, status) } }
@@ -710,7 +751,11 @@ class ChatController(
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
         outcome.complete(LoadOutcome(dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null, echoed = missionSettings))
         for (event in events) {
-            if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
+            when (event) {
+                is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
+                is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
+                else -> session.update { reduce(it, event) }
+            }
         }
     }
 
@@ -873,6 +918,48 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
     }
 }
 
+/**
+ * A session the daemon made for a spec approved in a new chat. [firstMessage] is the prompt the
+ * phone sends to start it, or null when another client asked for it and starts it.
+ */
+data class SpecHandoff(val sessionId: String, val firstMessage: String?)
+
+/**
+ * The spec handoffs this phone asked for, by machine and old session, until the daemon names the new
+ * session. [start] gets each one as it lands, and [created] tells the old chat, if it is still open.
+ */
+class SpecHandoffs(private val start: (machineId: String, SpecHandoff) -> Unit = { _, _ -> }) {
+    private val _pending = MutableStateFlow<Map<Pair<String, String>, String>>(emptyMap())
+
+    /** The `specHandoffId` sent, by machine and old session. */
+    val pending: StateFlow<Map<Pair<String, String>, String>> = _pending.asStateFlow()
+
+    private val _created = MutableSharedFlow<Pair<Pair<String, String>, SpecHandoff>>(extraBufferCapacity = 64)
+
+    /** Each handoff, with the machine and old session it came from. */
+    val created: SharedFlow<Pair<Pair<String, String>, SpecHandoff>> = _created.asSharedFlow()
+
+    /** A fresh `specHandoffId` for an answer from [sessionId] that asks for a new session. */
+    fun ask(machineId: String, sessionId: String): String =
+        UUID.randomUUID().toString().also { id -> _pending.update { it + ((machineId to sessionId) to id) } }
+
+    fun forget(machineId: String, sessionId: String, handoffId: String) =
+        _pending.update { if (it[machineId to sessionId] == handoffId) it - (machineId to sessionId) else it }
+
+    /**
+     * The daemon made the new session. Desktop starts it only when the id is the one it sent, and
+     * otherwise just opens it; a handoff this phone did not ask for is left to the client that did.
+     * The old chat and [ChatSessions] both report the notification, and only the first report counts.
+     */
+    fun report(machineId: String, event: SessionEvent.SpecHandoffSessionCreated) {
+        val from = machineId to event.sessionId
+        val asked = _pending.getAndUpdate { it - from }[from] ?: return
+        val handoff = SpecHandoff(event.newSessionId, event.initialPrompt.takeIf { event.specHandoffId == asked })
+        start(machineId, handoff)
+        _created.tryEmit(from to handoff)
+    }
+}
+
 /** What a new session on a machine starts with, and the models it can pick from. */
 data class SessionDefaults(val settings: SessionSettings, val models: List<ModelInfo>)
 
@@ -900,13 +987,37 @@ class ChatSessions(
 
     val legacy = LegacyOverrides(scope, debug)
 
+    /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
+    private val background = mutableSetOf<Pair<String, String>>()
+
+    // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
+    private val handoffs = SpecHandoffs { machineId, handoff ->
+        handoff.firstMessage?.let { open(machineId, handoff.sessionId).sendWhenReady(it) }
+    }
+
+    private val listening = mutableMapOf<DaemonConnection, Job>()
+
     init {
-        // Signing out drops every connection, and the next user's machines may have other defaults.
         scope.launch {
             connections.collect {
+                // Signing out drops every connection, and the next user's machines may have other defaults.
                 if (it.isEmpty()) {
                     _defaults.value = emptyMap()
                     legacy.clear()
+                }
+                listenForHandoffs(it)
+            }
+        }
+    }
+
+    /** Called only from the one collector of [connections]. A connection that stays keeps its listener. */
+    private fun listenForHandoffs(byMachine: Map<String, DaemonConnection>) {
+        val machineOf = byMachine.entries.associate { (machineId, connection) -> connection to machineId }
+        (listening.keys - machineOf.keys).forEach { listening.remove(it)?.cancel() }
+        for ((connection, machineId) in machineOf) {
+            listening.getOrPut(connection) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    connection.events.collect { if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it) }
                 }
             }
         }
@@ -939,9 +1050,6 @@ class ChatSessions(
         }
     }
 
-    /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
-    private val background = mutableSetOf<Pair<String, String>>()
-
     fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
         background -= machineId to sessionId
         controller(machineId, sessionId)
@@ -964,7 +1072,7 @@ class ChatSessions(
     }?.close()
 
     private fun controller(machineId: String, sessionId: String) =
-        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy, onTurnStarted = onTurnStarted) }
+        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy, onTurnStarted = onTurnStarted, specHandoffs = handoffs) }
 
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {

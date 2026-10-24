@@ -202,6 +202,10 @@ class MainActivity : ComponentActivity() {
                                         close()
                                         openSession = OpenSession(current.machineId, forked, "")
                                     },
+                                    onSpecHandoff = { handoff ->
+                                        app.chats.close(current.machineId, current.sessionId)
+                                        openSession = OpenSession(current.machineId, handoff.sessionId, "")
+                                    },
                                 )
                                 val from = missionFrom
                                 if (from != null && from.sessionId == current.sessionId) {
