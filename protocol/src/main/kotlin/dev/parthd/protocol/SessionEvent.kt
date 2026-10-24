@@ -144,6 +144,18 @@ sealed interface SessionEvent {
         val updateType: String? = null,
     ) : SessionEvent
 
+    /**
+     * `spec_handoff_session_created`, on the session whose spec was approved in a new chat. The daemon
+     * made [newSessionId]; the client loads it and sends [initialPrompt] as its first message.
+     */
+    @Serializable
+    data class SpecHandoffSessionCreated(
+        override val sessionId: String,
+        val newSessionId: String,
+        val initialPrompt: String,
+        val specHandoffId: String? = null,
+    ) : SessionEvent
+
     @Serializable
     data class TokenUsageChanged(
         override val sessionId: String,
@@ -311,6 +323,7 @@ object SessionEventSerializer : JsonContentPolymorphicSerializer<SessionEvent>(S
             "droid_working_state_changed" -> SessionEvent.WorkingStateChanged.serializer()
             "settings_updated" -> SessionEvent.SettingsUpdated.serializer()
             "session_title_updated" -> SessionEvent.TitleUpdated.serializer()
+            "spec_handoff_session_created" -> SessionEvent.SpecHandoffSessionCreated.serializer()
             "session_token_usage_changed" -> SessionEvent.TokenUsageChanged.serializer()
             "mcp_status_changed" -> SessionEvent.McpStatusChanged.serializer()
             "agent_turn_completed" -> SessionEvent.AgentTurnCompleted.serializer()

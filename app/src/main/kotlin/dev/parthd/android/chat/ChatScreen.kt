@@ -79,6 +79,8 @@ fun ChatScreen(
     embedded: Boolean = false,
     onStartMission: (() -> Unit)? = null,
     onOpenSession: ((String) -> Unit)? = null,
+    /** Opens the session a spec approved in a new chat made. Without it, the spec bar offers no new chat. */
+    onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
@@ -100,6 +102,8 @@ fun ChatScreen(
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
+    if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { onSpecHandoff(it) } }
+    val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
     // A notice holds only while the draft is what it was when the notice came.
     var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
     LaunchedEffect(compaction) {
@@ -167,6 +171,13 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).widthIn(max = ColumnWidth).align(Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (startingNewChat) {
+                    BasicText(
+                        stringResource(R.string.chat_spec_starting_new_chat),
+                        Modifier.padding(horizontal = 4.dp),
+                        style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    )
+                }
                 if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
                 val ready = status == ChatStatus.Ready
                 val pendingPermission = state.pendingPermissions.isNotEmpty()
@@ -234,7 +245,9 @@ fun ChatScreen(
                     answer = when {
                         permission != null -> {
                             {
-                                PermissionPrompt(permission, 1, state.pendingPermissions.size, ready) { controller.answer(permission.requestId, it) }
+                                PermissionPrompt(permission, 1, state.pendingPermissions.size, ready, newChatAllowed = onSpecHandoff != null) {
+                                    controller.answer(permission.requestId, it)
+                                }
                             }
                         }
                         question != null -> {
