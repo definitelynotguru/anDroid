@@ -3,8 +3,10 @@ package dev.parthd.android.chat
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -147,5 +149,45 @@ class SpecHandoffTest {
         chat.status.await { it == ChatStatus.Ready }
         delay(300)
         assertEquals(0, daemon.calls.count { it.first == "daemon.add_user_message" })
+    }
+
+    @Test
+    fun aHandoffAnnouncedWhileAReconnectLoadsStillOpensTheNewSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connection = daemons.connect(daemon)
+        val connections = MutableStateFlow(mapOf("box" to connection))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        askSpec(daemon, chat)
+        chat.answer("req-1", PermissionAnswer("proceed_new_session_medium", clientStartsHandoffSession = true))
+        val handoffId = reply(daemon).getValue("specHandoffId").jsonPrimitive.content
+        val handoff = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(5_000) { chat.handoffs.first() } }
+
+        daemon.beforeAnswer = { method -> if (method == "daemon.load_session") daemon.notify(created("s-new", handoffId)) }
+        connections.value = emptyMap()
+        chat.status.await { it != ChatStatus.Ready }
+        connections.value = mapOf("box" to connection)
+
+        assertEquals(SpecHandoff("s-new", "Implement the approved spec"), handoff.await())
+        assertFalse(chat.startingNewChat.await { !it })
+    }
+
+    @Test
+    fun aHandoffFinishesAfterItsChatIsLeft() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chats = ChatSessions(chatScope, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker)
+        val source = chats.open("box", SESSION)
+        source.status.await { it == ChatStatus.Ready }
+        askSpec(daemon, source)
+        source.answer("req-1", PermissionAnswer("proceed_new_session_medium", clientStartsHandoffSession = true))
+        val handoffId = reply(daemon).getValue("specHandoffId").jsonPrimitive.content
+
+        chats.close("box", SESSION)
+        daemon.notify(created("s-new", handoffId))
+
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
+        assertEquals("s-new", sent.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)
     }
 }
