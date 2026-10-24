@@ -285,7 +285,14 @@ class DaemonConnection(
                 if (!publish(request, characters)) return
                 reply(gen, frame.id) {
                     val answer = handlers.onPermission(request)
-                    val response = PermissionResponse(request.sessionId, answer.selectedOption, answer.comment, answer.editedSpecContent)
+                    val response = PermissionResponse(
+                        request.sessionId,
+                        answer.selectedOption,
+                        answer.comment,
+                        answer.editedSpecContent,
+                        answer.clientStartsHandoffSession,
+                        answer.specHandoffId,
+                    )
                     FrameCodec.json.encodeToJsonElement(PermissionResponse.serializer(), response)
                 }
             }
