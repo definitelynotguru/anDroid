@@ -73,6 +73,7 @@ class MissionCreator(
     private val credentials: CredentialSource,
     private val debug: DebugLog = DebugLog.None,
     private val newId: () -> String = { UUID.randomUUID().toString() },
+    private val onTurnStarted: () -> Unit = {},
 ) {
     private val _state = MutableStateFlow<NewMissionState>(NewMissionState.Idle)
     val state: StateFlow<NewMissionState> = _state.asStateFlow()
@@ -125,6 +126,8 @@ class MissionCreator(
 
     /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
     private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState) {
+        // Taken before the readiness check, which the user may not wait out in the app.
+        onTurnStarted()
         _state.value = NewMissionState.Starting
         scope.launch {
             _state.value = try {

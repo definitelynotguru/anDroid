@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -27,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -45,10 +47,12 @@ import dev.parthd.android.missions.MissionsScreen
 import dev.parthd.android.missions.MissionsState
 import dev.parthd.android.missions.NewMissionSheet
 import dev.parthd.android.missions.NewMissionState
+import dev.parthd.android.notify.Notifier
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.signin.SignInScreen
 import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
     // Denied still exports: the sink then fails with a message that says what to allow.
@@ -56,9 +60,17 @@ class MainActivity : ComponentActivity() {
         (application as AnDroidApp).exportLogs()
     }
 
+    // Refused, the app still works; only the background notifications stay silent.
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    /** A session a notification asked to open, until the screen opens it. */
+    private val requestedSession = MutableStateFlow<OpenSession?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // A recreated Activity already shows what its first intent asked for.
+        if (savedInstanceState == null) requestedSession.value = sessionFrom(intent)
         val app = application as AnDroidApp
         val exporter = app.exporter
         setContent {
@@ -74,6 +86,15 @@ class MainActivity : ComponentActivity() {
                     val sessions by app.sessions.state.collectAsStateWithLifecycle()
                     var openSession by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     val current = openSession
+                    val requested by requestedSession.collectAsStateWithLifecycle()
+                    LaunchedEffect(requested) {
+                        val target = requested ?: return@LaunchedEffect
+                        requestedSession.value = null
+                        if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return@LaunchedEffect
+                        current?.let { app.chats.close(it.machineId, it.sessionId) }
+                        openSession = target
+                    }
+                    LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps Home's scroll position and expanded projects while a session is open.
                     val saved = rememberSaveableStateHolder()
                     var newSession by rememberSaveable { mutableStateOf(false) }
@@ -336,6 +357,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        sessionFrom(intent)?.let { requestedSession.value = it }
+    }
+
+    private fun sessionFrom(intent: Intent?): OpenSession? {
+        val machineId = intent?.getStringExtra(Notifier.EXTRA_MACHINE) ?: return null
+        val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION) ?: return null
+        return OpenSession(machineId, sessionId, "")
+    }
+
+    /** Once per install, the first time a signed-in Home shows. Android shows the prompt at most twice anyway. */
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences(NOTIFICATION_PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(ASKED, false)) return
+        prefs.edit { putBoolean(ASKED, true) }
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     /** Below API 29 the export goes to public Downloads, which needs the runtime storage grant. */
     private fun needsStoragePermission(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
@@ -352,6 +394,11 @@ class MainActivity : ComponentActivity() {
         true
     } catch (e: ActivityNotFoundException) {
         false
+    }
+
+    private companion object {
+        const val NOTIFICATION_PREFS = "notifications"
+        const val ASKED = "asked"
     }
 }
 

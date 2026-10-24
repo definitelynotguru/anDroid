@@ -109,6 +109,7 @@ class ChatController(
     private val messageLimit: Int = MESSAGE_LIMIT,
     private val legacy: LegacyOverrides = LegacyOverrides(parent, debug),
     private val attachContext: CoroutineContext = Dispatchers.Default,
+    private val onTurnStarted: () -> Unit = {},
     private val specHandoffs: SpecHandoffs = SpecHandoffs(),
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
@@ -342,6 +343,7 @@ class ChatController(
         val prompt = gitActionPrompt(action, diff, state.value.cwd) ?: return false
         if (!gitActionInFlight.compareAndSet(false, true)) return false
         val id = UUID.randomUUID().toString()
+        onTurnStarted()
         scope.launch {
             try {
                 failInto("git/$id", keep = true) {
@@ -418,6 +420,7 @@ class ChatController(
     /** False while an earlier `/compress` runs or its count has not been shown yet. */
     private fun compress(instructions: String): Boolean {
         if (!_compaction.compareAndSet(Compaction.Idle, Compaction.Running)) return false
+        onTurnStarted()
         scope.launch {
             var removed: Int? = null
             try {
@@ -478,6 +481,7 @@ class ChatController(
         val files = fileSources(attachments)
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
         session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles) }
+        onTurnStarted()
         val params = AddUserMessageParams(sessionId, message, messageId = id, images = images.ifEmpty { null }, files = files.ifEmpty { null })
         scope.launch {
             var reason: String? = null
@@ -503,6 +507,8 @@ class ChatController(
     fun resume(text: String, onRefused: (reason: String) -> Unit): Boolean {
         val folder = missionFolder
         if (folder == null || _status.value != ChatStatus.Ready) return send(text) { _, reason -> onRefused(reason) }
+        // Taken before the folder check, which the user may not wait out in the app.
+        onTurnStarted()
         scope.launch {
             val connection = connections.value[machineId]
             if (connection != null && checkFolder(connection, folder) == false) {
@@ -967,6 +973,7 @@ class ChatSessions(
     private val credentials: CredentialSource,
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
+    private val onTurnStarted: () -> Unit = {},
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
@@ -979,6 +986,9 @@ class ChatSessions(
     val defaults: StateFlow<Map<String, SessionDefaults>> = _defaults.asStateFlow()
 
     val legacy = LegacyOverrides(scope, debug)
+
+    /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
+    private val background = mutableSetOf<Pair<String, String>>()
 
     // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
     private val handoffs = SpecHandoffs { machineId, handoff ->
@@ -1041,12 +1051,28 @@ class ChatSessions(
     }
 
     fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
-        open.getOrPut(machineId to sessionId) {
-            ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy, specHandoffs = handoffs)
-        }
+        background -= machineId to sessionId
+        controller(machineId, sessionId)
     }
 
-    fun close(machineId: String, sessionId: String) = synchronized(open) { open.remove(machineId to sessionId) }?.close()
+    fun close(machineId: String, sessionId: String) = synchronized(open) {
+        background -= machineId to sessionId
+        open.remove(machineId to sessionId)
+    }?.close()
+
+    /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
+    fun openInBackground(machineId: String, sessionId: String): ChatController = synchronized(open) {
+        if (machineId to sessionId !in open) background += machineId to sessionId
+        controller(machineId, sessionId)
+    }
+
+    /** Closes a chat [openInBackground] opened, unless the screen opened it since. */
+    fun release(machineId: String, sessionId: String) = synchronized(open) {
+        if (background.remove(machineId to sessionId)) open.remove(machineId to sessionId) else null
+    }?.close()
+
+    private fun controller(machineId: String, sessionId: String) =
+        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy, onTurnStarted = onTurnStarted, specHandoffs = handoffs) }
 
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {
