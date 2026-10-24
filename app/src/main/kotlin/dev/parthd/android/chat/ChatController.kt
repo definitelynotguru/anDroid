@@ -932,15 +932,32 @@ class ChatSessions(
         }
     }
 
+    /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
+    private val background = mutableSetOf<Pair<String, String>>()
+
     fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
-        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy) }
+        background -= machineId to sessionId
+        controller(machineId, sessionId)
     }
 
-    fun close(machineId: String, sessionId: String) = synchronized(open) { open.remove(machineId to sessionId) }?.close()
+    fun close(machineId: String, sessionId: String) = synchronized(open) {
+        background -= machineId to sessionId
+        open.remove(machineId to sessionId)
+    }?.close()
 
-    fun openInBackground(machineId: String, sessionId: String): ChatController = open(machineId, sessionId)
+    /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
+    fun openInBackground(machineId: String, sessionId: String): ChatController = synchronized(open) {
+        if (machineId to sessionId !in open) background += machineId to sessionId
+        controller(machineId, sessionId)
+    }
 
-    fun release(machineId: String, sessionId: String) {}
+    /** Closes a chat [openInBackground] opened, unless the screen opened it since. */
+    fun release(machineId: String, sessionId: String) = synchronized(open) {
+        if (background.remove(machineId to sessionId)) open.remove(machineId to sessionId) else null
+    }?.close()
+
+    private fun controller(machineId: String, sessionId: String) =
+        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy) }
 
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {

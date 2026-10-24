@@ -48,6 +48,7 @@ import kotlinx.serialization.json.put
  * Permission and AskUser requests reach the phone only on connections that loaded the session,
  * and `daemon.load_session` re-sends a pending one. So a session that waits while the app is in
  * the background is loaded through [loadSession], and its request then becomes a notification.
+ * Once it stops waiting, or the app comes back, [releaseSession] lets that load go.
  */
 class Notifier(
     private val context: Context,
@@ -160,15 +161,10 @@ class Notifier(
             waiting = now.sessions.count { it.status == SessionStatus.WaitingForYou },
         )
         val finished = turns.update(now.sessions, clock())
-        if (!now.signedIn) {
+        // Signed out nothing is shown, and in front the app shows every request itself.
+        if (!now.signedIn || now.foreground) {
             cancelAll()
-            loading.clear()
-            return
-        }
-        if (now.foreground) {
-            // In front, the app shows every request itself.
-            cancelAll()
-            loading.clear()
+            unload(keep = emptySet())
             return
         }
         val titles = now.sessions.associate { (it.machineId to it.id) to it.title }
@@ -186,7 +182,7 @@ class Notifier(
         }
         // A session waiting with no request here was not loaded on this connection; loading it brings the request.
         val waiting = now.sessions.filter { it.status == SessionStatus.WaitingForYou }.map { it.machineId to it.id }.toSet()
-        loading.retainAll(waiting)
+        unload(keep = waiting)
         val answered = now.pending.map { it.machineId to it.sessionId }.toSet()
         for (key in waiting - answered - loading) {
             loading += key
@@ -210,6 +206,12 @@ class Notifier(
         })
         synchronized(this) { posted -= "$machineId/$requestId" }
         manager.cancel("$machineId/$requestId", INPUT_ID)
+    }
+
+    private fun unload(keep: Set<Pair<String, String>>) {
+        val done = loading - keep
+        loading.retainAll(keep)
+        for ((machineId, sessionId) in done) releaseSession(machineId, sessionId)
     }
 
     private fun cancelAll() {
