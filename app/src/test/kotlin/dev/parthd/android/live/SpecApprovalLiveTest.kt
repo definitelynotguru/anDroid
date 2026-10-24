@@ -23,11 +23,15 @@ import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ListOpenedSessionsParams
 import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.UpdateSessionSettingsParams
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -187,12 +191,73 @@ class SpecApprovalLiveTest {
         assertTrue(File(live.folder, "hello.txt").readText().contains("hello"))
     }
 
+    @Test
+    fun lane05ANewChatStillStartsWhenItsChatWasLeftRightAfterConfirm() {
+        val live = live()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO).also { scope -> cleanups += { scope.cancel() } }
+        val chats = ChatSessions(scope, live.connections, live.credentials, live.broker)
+        val oldId = specSessionId(live, "anDroid live spec left chat")
+        val newId = CompletableDeferred<String>()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            live.connection.events.collect { if (it is SessionEvent.SpecHandoffSessionCreated && it.sessionId == oldId) newId.complete(it.newSessionId) }
+        }
+        cleanups += { if (newId.isCompleted) archive(live, newId.getCompleted()) }
+        val oldChat = chats.open(LIVE_MACHINE, oldId)
+        compose.waitUntil(LOAD_MS) { oldChat.status.value == ChatStatus.Ready }
+        send(live, oldId, PLAN_PROMPT)
+        val shown = mutableStateOf<String?>(oldId)
+        var advertised = false
+        var leftFirst = false
+        var navigated = false
+        live.screenshot(compose, "spec-left-chat", prepare = {
+            waitForSpec(oldChat)
+            advertised = specDetails(oldChat.state.value.pendingPermissions.single())?.supportsClientStartedHandoff == true
+            tap(APPROVE)
+            waitForIdle()
+            if (!advertised) return@screenshot
+            tap(NEW_CHAT)
+            waitForIdle()
+            tap(CONFIRM)
+            // Left before the daemon could name the new session, so only the app is left to start it.
+            leftFirst = !newId.isCompleted
+            shown.value = null
+            waitForIdle()
+            chats.close(LIVE_MACHINE, oldId)
+            waitUntil(TURN_MS) { newId.isCompleted }
+            waitUntil(TURN_MS) { File(live.folder, "hello.txt").exists() }
+            // The person opens it from the session list later.
+            shown.value = newId.getCompleted()
+            val next = chats.open(LIVE_MACHINE, newId.getCompleted())
+            waitUntil(LOAD_MS) { next.status.value == ChatStatus.Ready }
+        }) {
+            when (val id = shown.value) {
+                null -> {}
+                oldId -> ChatScreen(oldChat, "Live spec", onBack = {}, onSpecHandoff = { navigated = true })
+                else -> ChatScreen(chats.open(LIVE_MACHINE, id), "Live spec", onBack = {})
+            }
+        }
+        if (!advertised) {
+            println("LIVE lane 5 supportsClientStartedHandoff absent, New chat not offered")
+            assertEquals(0, count(NEW_CHAT))
+            return
+        }
+        val next = newId.getCompleted()
+        settle(live, next)
+        val texts = userTexts(live, next)
+        println("LIVE lane 5 old=$oldId new=$next leftFirst=$leftFirst navigated=$navigated firstUser=${texts.firstOrNull()?.take(300)}")
+        assertTrue("the daemon named the new session before the chat was left", leftFirst)
+        assertFalse("the screen opened the new session after its chat was left", navigated)
+        assertTrue("the new session does not start with the spec: ${texts.firstOrNull()}", texts.firstOrNull().orEmpty().contains("hello.txt"))
+        assertEquals("the new session got the prompt more than once", 1, texts.count { it == texts.first() })
+        assertTrue(File(live.folder, "hello.txt").readText().contains("hello"))
+    }
+
     @Composable
     private fun host(chats: ChatSessions, current: MutableState<String>) {
         val id = current.value
         key(id) {
             ChatScreen(chats.open(LIVE_MACHINE, id), "Live spec", onBack = {}, onSpecHandoff = { handoff ->
-                chats.handOff(LIVE_MACHINE, id, handoff)
+                chats.close(LIVE_MACHINE, id)
                 current.value = handoff.sessionId
             })
         }

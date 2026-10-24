@@ -182,7 +182,7 @@ class MainActivity : ComponentActivity() {
                                         openSession = OpenSession(current.machineId, forked, "")
                                     },
                                     onSpecHandoff = { handoff ->
-                                        app.chats.handOff(current.machineId, current.sessionId, handoff)
+                                        app.chats.close(current.machineId, current.sessionId)
                                         openSession = OpenSession(current.machineId, handoff.sessionId, "")
                                     },
                                 )
