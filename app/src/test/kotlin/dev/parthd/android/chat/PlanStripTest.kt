@@ -1,6 +1,10 @@
 package dev.parthd.android.chat
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -111,5 +115,64 @@ class PlanStripTest {
 
         compose.onNodeWithText("Fix the bug").performClick()
         listOf("Plan", "Read the code", "Fix the bug", "Add a test").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+    }
+
+    private fun todoString(text: String) = buildJsonObject { put("todos", text) }
+
+    @Test
+    fun theDaemonsStringTodosAreReadAsItReadsThem() {
+        assertEquals(
+            listOf(PlanStep("Read", "in_progress"), PlanStep("Fix", "pending"), PlanStep("Test", "completed")),
+            planOf("TodoWrite", todoString("1. [in_progress] Read\n2. [pending] Fix\n3. [completed] Test")),
+        )
+        assertEquals(
+            listOf(PlanStep("Done", "completed"), PlanStep("Open", "pending"), PlanStep("Numbered", "pending"), PlanStep("Bare line", "pending"), PlanStep("(no description)", "pending")),
+            planOf("TodoWrite", todoString("- [x] Done\n\n* [ ] Open\n3) Numbered\n  Bare line  \n4. [pending]")),
+        )
+        assertEquals(listOf(PlanStep("A", "completed"), PlanStep("B", "pending")), planOf("TodoWrite", todoString("""["[completed] A", "B"]""")))
+        assertEquals(listOf(PlanStep("A", "in_progress")), planOf("TodoWrite", todoString("""[{"content":"A","status":"in_progress"}]""")))
+    }
+
+    @Test
+    fun malformedTodosGiveNoPlanOrAnEmptyOne() {
+        assertNull(planOf("TodoWrite", JsonObject(emptyMap())))
+        assertNull(planOf("TodoWrite", buildJsonObject { put("todos", 5) }))
+        assertEquals(emptyList<PlanStep>(), planOf("TodoWrite", todoString("""{"content": broken""")))
+        assertEquals(emptyList<PlanStep>(), planOf("TodoWrite", todoString("   ")))
+    }
+
+    @Test
+    fun aToolCallWithoutTodosKeepsTheListItsCallHad() {
+        // droid 0.249.0 sends each TodoWrite's tool_call twice: first with an empty input, then with the list.
+        var state = reduce(SessionState(), call("t1", JsonObject(emptyMap())))
+        assertNull(state.plan)
+        state = reduce(state, call("t1", todoString("1. [in_progress] Read\n2. [pending] Fix")))
+        assertEquals(listOf("Read", "Fix"), state.plan?.map { it.content })
+        state = reduce(state, call("t1", JsonObject(emptyMap())))
+        assertEquals(listOf("Read", "Fix"), state.plan?.map { it.content })
+    }
+
+    @Test
+    fun theLastOfSeveralTodoWritesInOneMessageIsThePlan() {
+        val message = buildJsonObject {
+            put("id", "a1")
+            put("role", "assistant")
+            put("content", buildJsonArray {
+                add(buildJsonObject { put("type", "tool_use"); put("id", "t1"); put("name", "TodoWrite"); put("input", todoString("1. [pending] First")) })
+                add(buildJsonObject { put("type", "tool_use"); put("id", "t2"); put("name", "TodoWrite"); put("input", todoString("1. [in_progress] Second")) })
+            })
+        }
+        assertEquals(listOf(PlanStep("Second", "in_progress")), SessionState(items = transcriptOf(listOf(message))).plan)
+    }
+
+    @Test
+    fun eachStepReadsAsOneItemWithItsStatusAndNotItsMark() {
+        val plan = listOf(PlanStep("Read the code", "completed"), PlanStep("Fix the bug", "in_progress"), PlanStep("Add a test", "pending"))
+        compose.setContent { FactoryTheme { PlanStrip(plan) } }
+        compose.onNodeWithText("Fix the bug").performClick()
+        listOf("Read the code" to "Completed", "Fix the bug" to "In progress", "Add a test" to "Pending").forEach { (step, status) ->
+            compose.onNode(hasText(step) and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, status)).assertTextEquals(step)
+        }
+        listOf("✓", "●", "○").forEach { assertEquals(0, compose.onAllNodesWithText(it, useUnmergedTree = true).fetchSemanticsNodes().size) }
     }
 }
