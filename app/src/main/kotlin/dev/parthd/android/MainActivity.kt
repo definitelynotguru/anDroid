@@ -38,6 +38,7 @@ import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.HomeScreen
+import dev.parthd.android.inbox.InboxScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
@@ -106,6 +107,10 @@ class MainActivity : ComponentActivity() {
                     var missionsOpen by rememberSaveable { mutableStateOf(false) }
                     // Bumped on each opening of Mission Control, so it starts at the newest mission.
                     var missionsEntry by rememberSaveable { mutableIntStateOf(0) }
+                    // Kept under an open session, so Back from a session opened here returns to the inbox.
+                    var inboxOpen by rememberSaveable { mutableStateOf(false) }
+                    val pending by app.approvals.pending.collectAsStateWithLifecycle()
+                    val ready by app.machines.readyConnections.collectAsStateWithLifecycle()
                     // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
                     var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     var newMission by rememberSaveable { mutableStateOf(false) }
@@ -262,6 +267,21 @@ class MainActivity : ComponentActivity() {
                             )
                             newMissionSheet(null, null)
                         }
+                    } else if (inboxOpen) saved.SaveableStateProvider("inbox") {
+                        BackHandler { inboxOpen = false }
+                        InboxScreen(
+                            pending = pending,
+                            titleOf = { request -> loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title },
+                            machineNameOf = { id -> machines.firstOrNull { it.machine.id == id }?.machine?.name },
+                            online = { id -> id in ready },
+                            onBack = { inboxOpen = false },
+                            onOpen = { request ->
+                                val title = loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title
+                                openSession = OpenSession(request.machineId, request.sessionId, title.orEmpty())
+                            },
+                            onAnswerPermission = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
+                            onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
+                        )
                     } else saved.SaveableStateProvider("home") {
                         Box {
                             HomeScreen(
@@ -320,6 +340,8 @@ class MainActivity : ComponentActivity() {
                                     missionsEntry++
                                     missionsOpen = true
                                 },
+                                inboxCount = pending.size,
+                                onInbox = { inboxOpen = true },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(

@@ -61,6 +61,8 @@ class AnDroidApp : Application() {
         private set
     lateinit var folders: FolderChecks
         private set
+    lateinit var approvals: ApprovalsBroker
+        private set
     lateinit var notifier: Notifier
         private set
 
@@ -96,7 +98,7 @@ class AnDroidApp : Application() {
             scope = appScope,
             debug = debug,
         )
-        val approvals = ApprovalsBroker()
+        approvals = ApprovalsBroker()
         machines = MachinesRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             client = client,
