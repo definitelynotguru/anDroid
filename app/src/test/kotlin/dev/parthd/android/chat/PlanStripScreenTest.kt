@@ -3,6 +3,7 @@ package dev.parthd.android.chat
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -14,6 +15,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,8 +44,7 @@ class PlanStripScreenTest {
         """{"content":"Step $n of the plan","status":"${if (n == 1) "in_progress" else "pending"}"}"""
     }
 
-    @Test
-    fun aSpecApprovalKeepsItsButtonsOnAShortScreenWithThePlanOpen() {
+    private fun openWithPlan(): Pair<ScriptedDaemon, ChatController> {
         val daemon = ScriptedDaemon(
             """[{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t0","name":"TodoWrite","input":{"todos":[$plan]}}]},
                 {"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t0","content":"TODO List Updated","isError":false}]}]""",
@@ -53,6 +54,15 @@ class PlanStripScreenTest {
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
         runBlocking { chat.state.await { it.settings != null && it.plan != null } }
         compose.setContent { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }
+        compose.onNodeWithText("Step 1 of the plan").assertIsDisplayed()
+        return daemon to chat
+    }
+
+    private fun stepsShown() = compose.onAllNodesWithText("Step 1 of the plan").fetchSemanticsNodes().size
+
+    @Test
+    fun aSpecApprovalKeepsItsButtonsOnAShortScreenWithThePlanOpen() {
+        val (daemon, chat) = openWithPlan()
         compose.onNodeWithText("Step 1 of the plan").performClick()
         compose.onNodeWithText("Step 6 of the plan").assertIsDisplayed()
 
@@ -65,11 +75,27 @@ class PlanStripScreenTest {
         )
         runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
         compose.waitForIdle()
+        assertEquals(0, stepsShown())
         compose.onNodeWithText("Approve Spec").assertIsDisplayed()
         compose.onNodeWithText("Keep iterating").assertIsDisplayed()
         compose.onNodeWithContentDescription("Stop agent").assertIsDisplayed()
         compose.onNodeWithText("Approve Spec").performClick()
         compose.onNodeWithText("Confirm").assertIsDisplayed()
+        chat.close()
+    }
+
+    @Test
+    fun anAskUserQuestionHidesThePlan() {
+        val (daemon, chat) = openWithPlan()
+        daemon.request(
+            "req-2",
+            "daemon.ask_user",
+            """{"sessionId":"$SESSION","toolCallId":"tool-1","questions":[{"index":1,"topic":"Stack","question":"Which languages?","options":["Kotlin","Rust"],"multiSelect":false}]}""",
+        )
+        runBlocking { chat.state.await { it.pendingQuestions.isNotEmpty() } }
+        compose.waitForIdle()
+        assertEquals(0, stepsShown())
+        compose.onNodeWithText("Which languages?").assertIsDisplayed()
         chat.close()
     }
 }

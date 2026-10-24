@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
@@ -110,6 +111,21 @@ class PlanHistoryTest {
         ) + filler(99)
         val (_, chat) = open(historyDaemon(history))
         assertEquals(listOf("Read", "Fix", "Test"), chat.state.await { it.plan != null }.plan?.map { it.content })
+        chat.close()
+    }
+
+    @Test
+    fun aFailedTodoWriteWhoseResultIsOnANewerHistoryPageFallsBackToTheOneBefore() = runBlocking {
+        // The window is the last 100 fillers; the first history page ends at t1's error, the second holds t1 and t0.
+        val history = listOf(
+            todoWrite("a0", "t0", *readFixTest),
+            result("r0", "t0"),
+            todoWrite("a1", "t1", "Broken" to "pending"),
+        ) + filler(99).map { JsonObject(it + ("id" to JsonPrimitive("old-" + it.string("id")))) } + listOf(result("r1", "t1", error = true)) + filler(100)
+        val daemon = historyDaemon(history)
+        val (_, chat) = open(daemon)
+        assertEquals(listOf("Read", "Fix", "Test"), chat.state.await { it.plan != null }.plan?.map { it.content })
+        assertEquals(2, daemon.calls.count { it.first == "daemon.get_session_messages" })
         chat.close()
     }
 
