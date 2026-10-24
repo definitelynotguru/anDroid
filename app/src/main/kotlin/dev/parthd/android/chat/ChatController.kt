@@ -562,12 +562,11 @@ class ChatController(
 
     /**
      * Sends [text] once the session has loaded, for the first message of a session a spec handoff
-     * made. A refusal puts it back in the composer, as any send does.
+     * made. A failed load or a refusal puts it in the composer instead, as any refused send does.
      */
     fun sendWhenReady(text: String) {
         scope.launch {
-            _status.first { it == ChatStatus.Ready }
-            send(text)
+            if (_status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } == ChatStatus.Ready) send(text) else _unsentTexts.trySend(text)
         }
     }
 
