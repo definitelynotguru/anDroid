@@ -404,6 +404,7 @@ class ChatController(
     /** False while an earlier `/compress` runs or its count has not been shown yet. */
     private fun compress(instructions: String): Boolean {
         if (!_compaction.compareAndSet(Compaction.Idle, Compaction.Running)) return false
+        onTurnStarted()
         scope.launch {
             var removed: Int? = null
             try {
@@ -490,6 +491,8 @@ class ChatController(
     fun resume(text: String, onRefused: (reason: String) -> Unit): Boolean {
         val folder = missionFolder
         if (folder == null || _status.value != ChatStatus.Ready) return send(text) { _, reason -> onRefused(reason) }
+        // Taken before the folder check, which the user may not wait out in the app.
+        onTurnStarted()
         scope.launch {
             val connection = connections.value[machineId]
             if (connection != null && checkFolder(connection, folder) == false) {

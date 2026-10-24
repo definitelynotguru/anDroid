@@ -123,6 +123,7 @@ class AnDroidApp : Application() {
             connections = machines.readyConnections,
             credentials = auth,
             debug = debug,
+            onTurnStarted = { notifier.turnStarted() },
         )
         folders = FolderChecks(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
