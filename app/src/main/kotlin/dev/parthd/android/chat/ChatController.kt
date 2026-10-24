@@ -5,6 +5,7 @@ import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
+import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.folderExists
@@ -49,9 +50,12 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -105,6 +109,8 @@ class ChatController(
     private val messageLimit: Int = MESSAGE_LIMIT,
     private val legacy: LegacyOverrides = LegacyOverrides(parent, debug),
     private val attachContext: CoroutineContext = Dispatchers.Default,
+    private val onTurnStarted: () -> Unit = {},
+    private val specHandoffs: SpecHandoffs = SpecHandoffs(),
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -158,6 +164,15 @@ class ChatController(
     /** The id of each session `/fork` made, for the screen to open. */
     val forks: Flow<String> = _forks.receiveAsFlow()
 
+    private val _handoffs = Channel<SpecHandoff>(Channel.UNLIMITED)
+
+    /** Each session the daemon made for a spec approved in a new chat, for the screen to open. */
+    val handoffs: Flow<SpecHandoff> = _handoffs.receiveAsFlow()
+
+    /** True from a spec approved in a new chat until the daemon names the new session. */
+    val startingNewChat: StateFlow<Boolean> =
+        specHandoffs.pending.map { (machineId to sessionId) in it }.stateIn(scope, SharingStarted.Eagerly, false)
+
     val legacyOverrides: StateFlow<List<String>> =
         legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
@@ -168,6 +183,15 @@ class ChatController(
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
+    val terminals = TerminalController(
+        sessionId,
+        connections = connections.map { it[machineId] }.distinctUntilChanged(),
+        ready = combine(connections.map { it[machineId] }, _status) { connection, status -> connection.takeIf { status == ChatStatus.Ready } },
+        scope = scope,
+        debug = debug,
+        folder = { state.value.cwd },
+    )
+
     private val _draft = MutableStateFlow(AttachmentDraft())
 
     /** What the composer will send with the next message. It lives here so a rotation keeps it. */
@@ -177,6 +201,9 @@ class ChatController(
     private val picks = Channel<() -> List<PickedFile>>(Channel.UNLIMITED)
 
     init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            specHandoffs.created.collect { (from, handoff) -> if (from == machineId to sessionId) _handoffs.trySend(handoff) }
+        }
         scope.launch(attachContext) {
             for (resolve in picks) {
                 try {
@@ -201,12 +228,17 @@ class ChatController(
 
     private fun take(resolve: () -> List<PickedFile>) {
         val added = mutableListOf<Attachment>()
-        var skipped = Skipped()
+        // Pick positions, so a file the message limits drop at the end still takes its place in the notice.
+        val addedAt = mutableListOf<Int>()
+        val skips = mutableListOf<IndexedValue<SkippedFile>>()
         try {
             // One file at a time, so a file of unknown size that turns out too large frees its slot for the next.
-            for (file in resolve()) {
+            for ((index, file) in resolve().withIndex()) {
+                fun skip(reason: SkipReason) {
+                    skips += IndexedValue(index, SkippedFile(file.name, reason))
+                }
                 val admission = admit(_draft.value.items.size + added.size, listOf(file))
-                skipped += admission.skipped
+                admission.skipped.files.forEach { skip(it.reason) }
                 val kind = admission.accepted.singleOrNull()?.second ?: continue
                 val bytes = try {
                     file.read()
@@ -214,17 +246,17 @@ class ChatController(
                     throw e
                 } catch (e: Exception) {
                     debug.record(Category.Sessions, "attachment read failed", error = e)
-                    skipped += Skipped(unsupported = 1)
+                    skip(SkipReason.Unsupported)
                     continue
                 }
                 if (bytes.size > MAX_ATTACHMENT_BYTES) {
-                    skipped += Skipped(tooLarge = 1)
+                    skip(SkipReason.TooLarge)
                     continue
                 }
                 val id = UUID.randomUUID().toString()
                 val attachment = when (kind) {
                     PickedKind.Image -> try {
-                        encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail) }
+                        encodeImage(bytes)?.let { Attachment.Image(id, it.jpeg, it.width, it.height, it.thumbnail, file.name) }
                     } catch (e: Exception) {
                         debug.record(Category.Sessions, "attachment encode failed", error = e)
                         null
@@ -232,26 +264,42 @@ class ChatController(
                     PickedKind.Pdf -> Attachment.Document(id, file.name ?: "document.pdf", DocumentKind.Pdf, bytes)
                     PickedKind.Text -> Attachment.Document(id, file.name ?: "document.txt", DocumentKind.Text, bytes)
                 }
-                if (attachment == null) skipped += Skipped(unsupported = 1) else added += attachment
+                if (attachment == null) {
+                    skip(SkipReason.Unsupported)
+                } else {
+                    added += attachment
+                    addedAt += index
+                }
             }
         } finally {
             _draft.update {
-                val (kept, over) = fitted(it.items + added)
-                it.copy(items = kept, skipped = (skipped + over).takeUnless { s -> s.none }, pending = it.pending - 1)
+                val all = it.items + added
+                val (kept, over) = fitted(all)
+                val dropped = all.filterNot { item -> item in kept }
+                val limited = dropped.zip(over.files) { item, file -> IndexedValue(addedAt.getOrElse(added.indexOf(item)) { -1 }, file) }
+                val skipped = Skipped((skips + limited).sortedBy { s -> s.index }.map { s -> s.value })
+                it.copy(items = kept, skipped = skipped.takeUnless { s -> s.none }, pending = it.pending - 1)
             }
         }
     }
 
-    fun addAttachments(attachments: List<Attachment>) = _draft.update { it.copy(items = it.items + attachments) }
+    /** A change to the attachments clears the skip notice, which spoke of the set before it. */
+    fun addAttachments(attachments: List<Attachment>) = _draft.update { it.copy(items = it.items + attachments, skipped = null) }
 
-    fun removeAttachment(id: String) = _draft.update { draft -> draft.copy(items = draft.items.filterNot { it.id == id }) }
+    fun removeAttachment(id: String) = _draft.update { draft ->
+        val items = draft.items.filterNot { it.id == id }
+        if (items.size == draft.items.size) draft else draft.copy(items = items, skipped = null)
+    }
 
-    /** A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest. */
+    /**
+     * A refused send's attachments and skip notice go back in front of any picked since, and the limits drop the newest.
+     * The notice stays in pick order, since it names its first file.
+     */
     private fun restore(attachments: List<Attachment>, skipped: Skipped? = null) {
         if (attachments.isEmpty() && skipped == null) return
         _draft.update { draft ->
             val (kept, over) = fitted(attachments + draft.items.filterNot { it in attachments })
-            val notice = listOfNotNull(draft.skipped, skipped).fold(over, Skipped::plus)
+            val notice = listOfNotNull(skipped, draft.skipped, over).reduce(Skipped::plus)
             draft.copy(items = kept, skipped = notice.takeUnless { it.none })
         }
     }
@@ -295,6 +343,7 @@ class ChatController(
         val prompt = gitActionPrompt(action, diff, state.value.cwd) ?: return false
         if (!gitActionInFlight.compareAndSet(false, true)) return false
         val id = UUID.randomUUID().toString()
+        onTurnStarted()
         scope.launch {
             try {
                 failInto("git/$id", keep = true) {
@@ -371,6 +420,7 @@ class ChatController(
     /** False while an earlier `/compress` runs or its count has not been shown yet. */
     private fun compress(instructions: String): Boolean {
         if (!_compaction.compareAndSet(Compaction.Idle, Compaction.Running)) return false
+        onTurnStarted()
         scope.launch {
             var removed: Int? = null
             try {
@@ -431,6 +481,7 @@ class ChatController(
         val files = fileSources(attachments)
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
         session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles) }
+        onTurnStarted()
         val params = AddUserMessageParams(sessionId, message, messageId = id, images = images.ifEmpty { null }, files = files.ifEmpty { null })
         scope.launch {
             var reason: String? = null
@@ -456,6 +507,8 @@ class ChatController(
     fun resume(text: String, onRefused: (reason: String) -> Unit): Boolean {
         val folder = missionFolder
         if (folder == null || _status.value != ChatStatus.Ready) return send(text) { _, reason -> onRefused(reason) }
+        // Taken before the folder check, which the user may not wait out in the app.
+        onTurnStarted()
         scope.launch {
             val connection = connections.value[machineId]
             if (connection != null && checkFolder(connection, folder) == false) {
@@ -505,7 +558,30 @@ class ChatController(
     /** [MODE_NORMAL] or [MODE_SPEC]. */
     fun setInteractionMode(mode: String) = updateSettings(UpdateSessionSettingsParams(sessionId, interactionMode = mode))
 
-    fun answer(requestId: String, answer: PermissionAnswer) = broker.answer(machineId, requestId, answer)
+    /**
+     * An answer that asks the daemon for a new session carries a fresh `specHandoffId`, which the
+     * daemon echoes in `spec_handoff_session_created`, so the session it names is the one this
+     * phone asked for.
+     */
+    fun answer(requestId: String, answer: PermissionAnswer): Boolean {
+        if (answer.clientStartsHandoffSession != true) return broker.answer(machineId, requestId, answer)
+        val handoffId = specHandoffs.ask(machineId, sessionId)
+        return broker.answer(machineId, requestId, answer.copy(specHandoffId = handoffId)).also { sent ->
+            if (!sent) specHandoffs.forget(machineId, sessionId, handoffId)
+        }
+    }
+
+    /**
+     * Sends [text] once the session has loaded, for the first message of a session a spec handoff
+     * made. A failed load or a refusal puts it in the composer instead, as any refused send does.
+     */
+    fun sendWhenReady(text: String) {
+        scope.launch {
+            val ready = _status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } == ChatStatus.Ready
+            // A reconnect can leave Ready between that check and send's own, and send then refuses silently.
+            if (!ready || !send(text)) _unsentTexts.trySend(text)
+        }
+    }
 
     fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(machineId, requestId, answer)
 
@@ -665,6 +741,8 @@ class ChatController(
         for (event in events) {
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
             if (event is SessionEvent.McpStatusChanged) mcp = event
+            // The notification is not in the snapshot, so one sent while the session loads still counts.
+            if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
         mcp?.let { status -> session.update { reduce(it, status) } }
@@ -673,7 +751,11 @@ class ChatController(
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
         outcome.complete(LoadOutcome(dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null, echoed = missionSettings))
         for (event in events) {
-            if (event is SessionEvent.SettingsUpdated) confirmSettings(event.settings) else session.update { reduce(it, event) }
+            when (event) {
+                is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
+                is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
+                else -> session.update { reduce(it, event) }
+            }
         }
     }
 
@@ -836,6 +918,48 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
     }
 }
 
+/**
+ * A session the daemon made for a spec approved in a new chat. [firstMessage] is the prompt the
+ * phone sends to start it, or null when another client asked for it and starts it.
+ */
+data class SpecHandoff(val sessionId: String, val firstMessage: String?)
+
+/**
+ * The spec handoffs this phone asked for, by machine and old session, until the daemon names the new
+ * session. [start] gets each one as it lands, and [created] tells the old chat, if it is still open.
+ */
+class SpecHandoffs(private val start: (machineId: String, SpecHandoff) -> Unit = { _, _ -> }) {
+    private val _pending = MutableStateFlow<Map<Pair<String, String>, String>>(emptyMap())
+
+    /** The `specHandoffId` sent, by machine and old session. */
+    val pending: StateFlow<Map<Pair<String, String>, String>> = _pending.asStateFlow()
+
+    private val _created = MutableSharedFlow<Pair<Pair<String, String>, SpecHandoff>>(extraBufferCapacity = 64)
+
+    /** Each handoff, with the machine and old session it came from. */
+    val created: SharedFlow<Pair<Pair<String, String>, SpecHandoff>> = _created.asSharedFlow()
+
+    /** A fresh `specHandoffId` for an answer from [sessionId] that asks for a new session. */
+    fun ask(machineId: String, sessionId: String): String =
+        UUID.randomUUID().toString().also { id -> _pending.update { it + ((machineId to sessionId) to id) } }
+
+    fun forget(machineId: String, sessionId: String, handoffId: String) =
+        _pending.update { if (it[machineId to sessionId] == handoffId) it - (machineId to sessionId) else it }
+
+    /**
+     * The daemon made the new session. Desktop starts it only when the id is the one it sent, and
+     * otherwise just opens it; a handoff this phone did not ask for is left to the client that did.
+     * The old chat and [ChatSessions] both report the notification, and only the first report counts.
+     */
+    fun report(machineId: String, event: SessionEvent.SpecHandoffSessionCreated) {
+        val from = machineId to event.sessionId
+        val asked = _pending.getAndUpdate { it - from }[from] ?: return
+        val handoff = SpecHandoff(event.newSessionId, event.initialPrompt.takeIf { event.specHandoffId == asked })
+        start(machineId, handoff)
+        _created.tryEmit(from to handoff)
+    }
+}
+
 /** What a new session on a machine starts with, and the models it can pick from. */
 data class SessionDefaults(val settings: SessionSettings, val models: List<ModelInfo>)
 
@@ -849,6 +973,7 @@ class ChatSessions(
     private val credentials: CredentialSource,
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
+    private val onTurnStarted: () -> Unit = {},
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
@@ -862,13 +987,37 @@ class ChatSessions(
 
     val legacy = LegacyOverrides(scope, debug)
 
+    /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
+    private val background = mutableSetOf<Pair<String, String>>()
+
+    // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
+    private val handoffs = SpecHandoffs { machineId, handoff ->
+        handoff.firstMessage?.let { open(machineId, handoff.sessionId).sendWhenReady(it) }
+    }
+
+    private val listening = mutableMapOf<DaemonConnection, Job>()
+
     init {
-        // Signing out drops every connection, and the next user's machines may have other defaults.
         scope.launch {
             connections.collect {
+                // Signing out drops every connection, and the next user's machines may have other defaults.
                 if (it.isEmpty()) {
                     _defaults.value = emptyMap()
                     legacy.clear()
+                }
+                listenForHandoffs(it)
+            }
+        }
+    }
+
+    /** Called only from the one collector of [connections]. A connection that stays keeps its listener. */
+    private fun listenForHandoffs(byMachine: Map<String, DaemonConnection>) {
+        val machineOf = byMachine.entries.associate { (machineId, connection) -> connection to machineId }
+        (listening.keys - machineOf.keys).forEach { listening.remove(it)?.cancel() }
+        for ((connection, machineId) in machineOf) {
+            listening.getOrPut(connection) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    connection.events.collect { if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it) }
                 }
             }
         }
@@ -902,10 +1051,28 @@ class ChatSessions(
     }
 
     fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
-        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy) }
+        background -= machineId to sessionId
+        controller(machineId, sessionId)
     }
 
-    fun close(machineId: String, sessionId: String) = synchronized(open) { open.remove(machineId to sessionId) }?.close()
+    fun close(machineId: String, sessionId: String) = synchronized(open) {
+        background -= machineId to sessionId
+        open.remove(machineId to sessionId)
+    }?.close()
+
+    /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
+    fun openInBackground(machineId: String, sessionId: String): ChatController = synchronized(open) {
+        if (machineId to sessionId !in open) background += machineId to sessionId
+        controller(machineId, sessionId)
+    }
+
+    /** Closes a chat [openInBackground] opened, unless the screen opened it since. */
+    fun release(machineId: String, sessionId: String) = synchronized(open) {
+        if (background.remove(machineId to sessionId)) open.remove(machineId to sessionId) else null
+    }?.close()
+
+    private fun controller(machineId: String, sessionId: String) =
+        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy, onTurnStarted = onTurnStarted, specHandoffs = handoffs) }
 
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {
