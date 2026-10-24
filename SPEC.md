@@ -63,7 +63,7 @@ The device-code flow is the one `droid /login` uses. `POST https://api.workos.co
 | Managed over relay | always, after a wake | `POST /api/v0/computers/{id}/restart` returned `{"wasRestarted":true}` after 12.6 s from paused | measured |
 | Any machine, direct | `droid daemon --host <ip> --port <port>` runs and the phone can reach that address | none | measured over the LAN IP |
 
-`POST /api/v0/computers/{id}/activity` advances the idle clock of a managed computer. Send it as a keep-alive while a session screen is open.
+`POST /api/v0/computers/{id}/activity` advances the idle clock of a managed computer and answers `{"lastActiveAt": <epoch ms>}`. The app sends it while a session or mission screen on a Droid Computer is in front: once the machine's connection is ready, then every 5 minutes while it stays ready. A paused computer gets nothing, so viewing a session does not wake one, and BYOM machines are skipped. The idle timeout itself is not measured; 5 minutes is a guess well under any plausible one.
 
 Direct mode uses plain `ws://`, so the API key crosses the network unencrypted. Show that in the connection settings and recommend a private network such as Tailscale.
 

@@ -28,6 +28,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -35,6 +36,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -45,6 +48,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.time.Duration.Companion.seconds
 
 private const val LIVE_CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
+private const val LIVE_AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
 
 /** Runs only with `FACTORY_API_KEY` set, against the real API and relay. */
 class LiveMachinesTest {
@@ -97,6 +101,49 @@ class LiveMachinesTest {
         assertEquals(Kind.MANAGED, byId.getValue("c013dca0-a744-4950-9eaa-e1665d0a4a50").kind)
         assertEquals(Kind.BYOM, byId.getValue(LIVE_CACHYOS).kind)
         assertTrue(machines.all { it.relayClientUrl == "wss://relay.factory.ai/v0/computer/${it.id}/client" })
+    }
+
+    /** A running aevum gets one real `/activity`; a paused one gets nothing and stays paused. cachyos never does. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun keepAwakeReportsActivityOnlyForARunningDroidComputer() = runBlocking {
+        assumeNotNull("no FACTORY_API_KEY", apiKey)
+        val debug = RecordingDebugLog().apply { addSecret(apiKey!!) }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+        val machines = repository(scope, debug)
+        fun activity() = debug.entries.filter { it.category == Category.Machines && it.message.startsWith("activity") }
+        try {
+            machines.setSignedIn(true)
+            machines.setForeground(true)
+            val aevum = withTimeout(60.seconds) {
+                machines.machines.first { list -> list.any { it.machine.id == LIVE_AEVUM && it.status in setOf(MachineStatus.Online, MachineStatus.Paused) } }
+            }.single { it.machine.id == LIVE_AEVUM }
+            val stops = listOf(machines.keepAwake(LIVE_AEVUM), machines.keepAwake(LIVE_CACHYOS))
+            try {
+                if (aevum.status == MachineStatus.Online) {
+                    val started = System.currentTimeMillis()
+                    val sent = withTimeout(30.seconds) {
+                        while (activity().isEmpty()) delay(100)
+                        activity()
+                    }.single()
+                    assertEquals("activity sent", sent.message)
+                    assertEquals(aevum.machine.name, sent.machine)
+                    val lastActiveAt = sent.data!!.getValue("lastActiveAt").jsonPrimitive.long
+                    assertTrue("lastActiveAt $lastActiveAt is not near now", lastActiveAt in started - 60_000..System.currentTimeMillis() + 60_000)
+                } else {
+                    delay(10.seconds)
+                    assertEquals(emptyList<RecordingDebugLog.Entry>(), activity())
+                    assertEquals(MachineStatus.Paused, machines.machines.first().single { it.machine.id == LIVE_AEVUM }.status)
+                }
+            } finally {
+                stops.forEach { it() }
+            }
+            println("live: aevum was ${aevum.status}; activity entries: ${activity().map { "${it.machine} ${it.message} ${it.data}" }}")
+        } finally {
+            machines.setSignedIn(false)
+            withTimeout(10.seconds) { machines.readyConnections.first { it.isEmpty() } }
+            scope.cancel()
+        }
     }
 
     /** Needs `droid daemon --remote-access` running on cachyos. */
