@@ -116,6 +116,8 @@ class ChatController(
     private val attachContext: CoroutineContext = Dispatchers.Default,
     private val onTurnStarted: () -> Unit = {},
     private val specHandoffs: SpecHandoffs = SpecHandoffs(),
+    private val onRenamed: (title: String) -> Unit = {},
+    private val onArchived: (archivedAt: String) -> Unit = {},
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -451,6 +453,7 @@ class ChatController(
                 val renamed = connection().call(DaemonMethods.RenameSession, RenameSessionParams(sessionId, title)).success
                 if (!renamed) throw IllegalStateException(FAILED_TO_RENAME)
                 session.update { it.copy(title = title) }
+                onRenamed(title)
             }
         }
     }
@@ -472,6 +475,7 @@ class ChatController(
             failInto("archive/${UUID.randomUUID()}", keep = true) {
                 val result = connection().call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId))
                 if (!result.success) throw IllegalStateException(FAILED_TO_ARCHIVE)
+                onArchived(result.archivedAt)
                 _archived.send(Unit)
             }
         }
@@ -1036,6 +1040,8 @@ class ChatSessions(
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
     private val onTurnStarted: () -> Unit = {},
+    private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
+    private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
@@ -1134,7 +1140,22 @@ class ChatSessions(
     }?.close()
 
     private fun controller(machineId: String, sessionId: String) =
-        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy, onTurnStarted = onTurnStarted, specHandoffs = handoffs) }
+        open.getOrPut(machineId to sessionId) {
+            ChatController(
+                machineId,
+                sessionId,
+                connections,
+                credentials,
+                broker,
+                scope,
+                debug,
+                legacy = legacy,
+                onTurnStarted = onTurnStarted,
+                specHandoffs = handoffs,
+                onRenamed = { onRenamed(machineId, sessionId, it) },
+                onArchived = { onArchived(machineId, sessionId, it) },
+            )
+        }
 
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {

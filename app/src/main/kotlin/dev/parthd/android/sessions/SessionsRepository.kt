@@ -9,6 +9,7 @@ import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.ListOpenedSessionsParams
 import dev.parthd.protocol.OpenedSession
+import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -58,6 +59,9 @@ class SessionsRepository(
 
     private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
     private val watches = mutableMapOf<String, Watch>()
+
+    /** Each machine's stored sessions once fully listed, with archives and renames applied. Confined to [scope]. */
+    private val stored = mutableMapOf<String, List<AvailableSession>>()
     private val names = machineNames.stateIn(scope, SharingStarted.Eagerly, emptyMap())
     private val refreshRequests = MutableStateFlow(0)
 
@@ -96,6 +100,7 @@ class SessionsRepository(
                 updateOwing { it intersect ready.keys }
                 for (id in watches.keys - ready.keys) {
                     watches.remove(id)?.job?.cancel()
+                    stored.remove(id)
                     lists.update { it - id }
                 }
                 // No machine is left (sign-out, or every link down), so no list backs the stamp.
@@ -103,8 +108,15 @@ class SessionsRepository(
                 for ((id, connection) in ready) {
                     if (watches[id]?.connection === connection) continue
                     watches.remove(id)?.job?.cancel()
+                    stored.remove(id)
                     lists.update { it - id }
-                    watches[id] = Watch(connection, scope.launch { follow(id, connection) })
+                    watches[id] = Watch(
+                        connection,
+                        scope.launch {
+                            launch { applyArchiveEvents(id, connection) }
+                            follow(id, connection)
+                        },
+                    )
                 }
             }
         }
@@ -119,6 +131,49 @@ class SessionsRepository(
             refreshRequests.update { it + 1 }
         }
     }
+
+    /**
+     * Marks [sessionId] on [machineId] archived at [archivedAt], or unarchived for null, in the cached
+     * lists, so a later page that leaves it out cannot show it again. A session known only from the
+     * opened list is stored from it, so polling the opened list cannot show it either.
+     */
+    fun markArchived(machineId: String, sessionId: String, archivedAt: String?) {
+        scope.launch { archive(machineId, sessionId, archivedAt) }
+    }
+
+    /** Shows [title] for [sessionId] on [machineId] now, instead of at the next poll. */
+    fun markRenamed(machineId: String, sessionId: String, title: String) {
+        scope.launch { patch(machineId, sessionId, { it.copy(title = title) }, opened = { it.copy(title = title) }) }
+    }
+
+    private suspend fun applyArchiveEvents(id: String, connection: DaemonConnection) {
+        connection.events.collect { event ->
+            if (event is SessionEvent.ArchiveStateChanged) archive(id, event.sessionId, event.archivedAt)
+        }
+    }
+
+    private fun archive(id: String, sessionId: String, archivedAt: String?) =
+        patch(id, sessionId, { it.copy(archivedAt = archivedAt) }, onlyOpened = { open -> archivedAt?.let { open.archivedAt(it) } })
+
+    private fun patch(
+        id: String,
+        sessionId: String,
+        available: (AvailableSession) -> AvailableSession,
+        opened: (OpenedSession) -> OpenedSession = { it },
+        onlyOpened: (OpenedSession) -> AvailableSession? = { null },
+    ) {
+        val current = lists.value[id] ?: return
+        fun List<AvailableSession>.patched(): List<AvailableSession> = when {
+            any { it.sessionId == sessionId } -> map { if (it.sessionId == sessionId) available(it) else it }
+            else -> this + listOfNotNull(current.opened.firstOrNull { it.sessionId == sessionId }?.let(onlyOpened))
+        }
+        stored[id]?.let { stored[id] = it.patched() }
+        val shown = stored[id] ?: current.available?.patched()
+        lists.update { it + (id to Lists(shown, current.opened.map { open -> if (open.sessionId == sessionId) opened(open) else open })) }
+    }
+
+    private fun OpenedSession.archivedAt(at: String) =
+        AvailableSession(sessionId = sessionId, updatedAt = updatedAt, title = title, cwd = cwd, archivedAt = at, callingSessionId = callingSessionId)
 
     /** Called after each pass; [seenRequest] is the latest request the pass served. */
     private fun passed(id: String, seenRequest: Int) = synchronized(owingLock) {
@@ -137,7 +192,6 @@ class SessionsRepository(
      * elsewhere shows up and renames land.
      */
     private suspend fun follow(id: String, connection: DaemonConnection) {
-        var available: List<AvailableSession>? = null
         var opened: List<OpenedSession> = emptyList()
         val ticksPerRefresh = (availableInterval / openedInterval).toInt().coerceAtLeast(1)
         var tick = 0
@@ -149,25 +203,28 @@ class SessionsRepository(
                 opened = it
                 _updatedAt.value = clock()
             }
-            val stored = available
+            val known = stored[id]
             // A session known only from the opened list would blink out until the next refresh.
-            val vanished = stored != null && before.any { gone ->
-                opened.none { it.sessionId == gone.sessionId } && stored.none { it.sessionId == gone.sessionId }
+            val vanished = known != null && before.any { gone ->
+                opened.none { it.sessionId == gone.sessionId } && known.none { it.sessionId == gone.sessionId }
             }
-            if (stored == null) {
-                available = attempt(id, "available") {
+            if (known == null) {
+                attempt(id, "available") {
                     listAvailable(connection) { soFar -> lists.update { it + (id to Lists(soFar, opened)) } }
+                }?.let {
+                    stored[id] = it
+                    debug.record(Category.Sessions, "available ok", machine = nameOf(id), data = buildJsonObject { put("count", it.size) })
                 }
-                available?.let { debug.record(Category.Sessions, "available ok", machine = nameOf(id), data = buildJsonObject { put("count", it.size) }) }
             } else if (forced || vanished || tick % ticksPerRefresh == 0) {
                 attempt(id, "available refresh") {
                     connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE)).sessions
                 }?.let { newest ->
                     val fresh = newest.map { it.sessionId }.toSet()
-                    available = newest + stored.filter { it.sessionId !in fresh }
+                    // Read again after the call, so an archive or rename applied meanwhile is kept.
+                    stored[id] = newest + stored[id].orEmpty().filter { it.sessionId !in fresh }
                 }
             }
-            val shown = available ?: lists.value[id]?.available
+            val shown = stored[id] ?: lists.value[id]?.available
             lists.update { it + (id to Lists(shown, opened)) }
             passed(id, seenRequest)
             tick++
