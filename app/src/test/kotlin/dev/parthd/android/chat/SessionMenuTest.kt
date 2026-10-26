@@ -9,11 +9,21 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
+import dev.parthd.android.OpenSession
 import dev.parthd.android.R
+import dev.parthd.android.onSameMachine
+import dev.parthd.android.sessions.SessionsRepository
+import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,17 +39,22 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.seconds
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class SessionMenuTest {
     @get:Rule val compose = createComposeRule()
 
     private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
 
     @After
     fun tearDown() {
+        repoScope.cancel()
         chatScope.cancel()
         daemons.close()
     }
@@ -143,5 +158,110 @@ class SessionMenuTest {
             }
         }
         listOf(SESSION, "cachyos", "/repo", "Unknown", "Claude Opus 4.5", "View context usage").forEach { compose.onNodeWithText(it).assertExists() }
+    }
+
+    private fun screen(chat: ChatController, onArchived: () -> Unit = {}, onOpenSession: (String) -> Unit = {}): @Composable () -> Unit = {
+        FactoryTheme { ChatScreen(chat, "Fix the build", onBack = {}, onOpenSession = onOpenSession, machineName = "cachyos", onArchived = onArchived) }
+    }
+
+    private fun openMenu(item: String) {
+        compose.onNodeWithContentDescription("Session menu").performClick()
+        compose.onNodeWithText(item).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun shownIds(state: SessionsState) = (state as? SessionsState.Loaded)?.groups?.flatMap { g -> g.sessions.map { it.id } }
+
+    @Test
+    fun archiveFromTheMenuClosesTheScreenAndTakesTheRowOffHome() = runBlocking {
+        val pages = AtomicInteger()
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""", "daemon.list_opened_sessions" to """{"sessions":[]}"""))
+        daemon.answerFor = { method, _ ->
+            when {
+                method != "daemon.list_available_sessions" -> null
+                pages.incrementAndGet() == 1 -> """{"sessions":[{"sessionId":"other","updatedAt":1700000200,"title":"Other","cwd":"/repo"},{"sessionId":"$SESSION","updatedAt":1700000100,"title":"Fix the build","cwd":"/repo"}],"hasMore":false}"""
+                else -> """{"sessions":[{"sessionId":"other","updatedAt":1700000200,"title":"Other","cwd":"/repo"}],"hasMore":true,"nextCursor":1700000200}"""
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(mapOf("box" to daemons.connect(daemon)))
+        val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()), openedInterval = 1_000.seconds, availableInterval = 1_000.seconds)
+        val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker, onArchived = repository::markArchived)
+        withTimeout(5_000) { repository.state.first { shownIds(it) == listOf("other", SESSION) } }
+        val chat = chats.open("box", SESSION)
+        chat.status.await { it == ChatStatus.Ready }
+        var closed = 0
+        compose.setContent(screen(chat, onArchived = {
+            closed++
+            repository.refresh()
+        }))
+
+        openMenu("Archive")
+        compose.waitUntil(5_000) { closed == 1 }
+        withTimeout(5_000) { repository.refreshing.first { !it } }
+        assertEquals(listOf("other"), withTimeout(5_000) { shownIds(repository.state.first { shownIds(it) == listOf("other") }) })
+        assertEquals(2, pages.get())
+    }
+
+    @Test
+    fun forkFromTheMenuOpensTheCopyOnTheSameMachine() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
+        val chat = ready(daemon)
+        val opened = mutableListOf<String>()
+        compose.setContent(screen(chat, onOpenSession = { opened += it }))
+
+        openMenu("Fork")
+        compose.waitUntil(5_000) { opened.isNotEmpty() }
+        assertEquals(listOf("s-fork"), opened)
+        assertEquals(OpenSession("box-2", "s-fork", ""), OpenSession("box-2", SESSION, "Fix the build").onSameMachine("s-fork"))
+    }
+
+    @Test
+    fun detailsFromTheMenuNameTheMachineAndTheSession() {
+        val chat = ready(ScriptedDaemon("[]"))
+        compose.setContent(screen(chat))
+
+        openMenu("Session details")
+        listOf(SESSION, "cachyos").forEach { compose.onNodeWithText(it).assertExists() }
+    }
+
+    @Test
+    fun renameFromTheMenuSendsTheNewTitleAndTheBarShowsIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.rename_session" to """{"success":true}"""))
+        val chat = ready(daemon)
+        compose.setContent(screen(chat))
+
+        openMenu("Rename")
+        compose.onNode(hasSetTextAction() and hasText("Fix the build")).performTextReplacement("Fix the flaky build")
+        compose.onNodeWithText("Save").performClick()
+        chat.state.await { it.title == "Fix the flaky build" }
+        compose.waitForIdle()
+        compose.onNodeWithText("Rename session").assertDoesNotExist()
+        compose.onNodeWithText("Fix the flaky build").assertExists()
+        assertEquals("Fix the flaky build", daemon.calls.single { it.first == "daemon.rename_session" }.second.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
+    fun anOpenRenameKeepsItsTextAcrossRotation() {
+        val chat = ready(ScriptedDaemon("[]"))
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent(screen(chat))
+
+        openMenu("Rename")
+        compose.onNode(hasSetTextAction() and hasText("Fix the build")).performTextReplacement("Half typed")
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Rename session").assertExists()
+        compose.onNode(hasSetTextAction() and hasText("Half typed")).assertExists()
+        compose.onNodeWithText("Save").assertIsEnabled()
+    }
+
+    @Test
+    fun theMenuWaitsForTheMachineBeforeRenameForkOrArchive() {
+        val chat = ChatController("box", SESSION, MutableStateFlow(emptyMap()), syntheticCredentials, broker, chatScope)
+        compose.setContent(screen(chat))
+
+        compose.onNodeWithContentDescription("Session menu").performClick()
+        listOf("Rename", "Fork", "Archive").forEach { compose.onNodeWithText(it).assertIsNotEnabled() }
+        assertEquals(3, compose.onAllNodesWithText("Available once the session loads").fetchSemanticsNodes().size)
+        listOf("Copy Session ID", "Session details").forEach { compose.onNodeWithText(it).assertIsEnabled() }
     }
 }
