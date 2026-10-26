@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -193,7 +194,7 @@ fun AllSessionsScreen(
                     if (search.capped.isNotEmpty()) {
                         item(key = "capped") {
                             BasicText(
-                                stringResource(R.string.all_sessions_capped, SessionSearch.LIMIT_SESSIONS, search.capped.sorted().joinToString { names[it] ?: it }),
+                                pluralStringResource(R.plurals.all_sessions_capped, SessionSearch.LIMIT_SESSIONS, SessionSearch.LIMIT_SESSIONS, search.capped.sorted().joinToString { names[it] ?: it }),
                                 Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                                 style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                             )

@@ -33,7 +33,10 @@
     <string name="all_sessions_no_machine">No machine is connected.</string>
     <string name="all_sessions_search_no_machine">No machine is connected, so nothing was searched.</string>
     <string name="all_sessions_retry">Retry</string>
-    <string name="all_sessions_capped">Showing the first %1$d matches on %2$s.</string>
+    <plurals name="all_sessions_capped">
+        <item quantity="one">Showing the first match on %2$s.</item>
+        <item quantity="other">Showing the first %1$d matches on %2$s.</item>
+    </plurals>
 
     <string name="chat_empty">No messages yet</string>
     <string name="chat_placeholder_new">What would you like to work on?</string>
