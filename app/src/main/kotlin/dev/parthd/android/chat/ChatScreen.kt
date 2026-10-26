@@ -84,7 +84,6 @@ fun ChatScreen(
     embedded: Boolean = false,
     onStartMission: (() -> Unit)? = null,
     onOpenSession: ((String) -> Unit)? = null,
-    /** For Session details. */
     machineName: String? = null,
     /** Called once the daemon archived the session from the menu. Closing the screen is the default. */
     onArchived: () -> Unit = onBack,
@@ -520,7 +519,6 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onM
     }
 }
 
-/** Which of the session menu's sheets is open. */
 internal enum class SessionSheet { Menu, Rename, Details }
 
 @Composable
