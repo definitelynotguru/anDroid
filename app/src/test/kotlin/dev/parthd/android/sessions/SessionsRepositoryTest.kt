@@ -463,7 +463,7 @@ class SessionsRepositoryTest {
                         {"sessionId":"s1","updatedAt":1700000100,"title":"Old","cwd":"/work/alpha"}
                         ],"hasMore":false}"""
                 }
-                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                "daemon.list_opened_sessions" -> """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"workingState":"idle","title":"Old","cwd":"/work/alpha"}]}"""
                 else -> null
             }
         }
@@ -482,6 +482,53 @@ class SessionsRepositoryTest {
         delay(100)
         assertEquals(listOf("New"), (repository.state.value as SessionsState.Loaded).groups.flatMap { g -> g.sessions.map { it.title } })
     }
+
+    @Test
+    fun aRenameOrArchiveWhileTheFirstPagesLoadHoldsOnceTheLastPageLands() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val secondAsked = CountDownLatch(1)
+        val secondAnswer = CountDownLatch(1)
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (availableCalls.incrementAndGet()) {
+                    1 -> """{"sessions":[
+                        {"sessionId":"s3","updatedAt":1700000400,"title":"Old open","cwd":"/work/alpha"},
+                        {"sessionId":"s1","updatedAt":1700000300,"title":"Archived meanwhile","cwd":"/work/alpha"}
+                        ],"hasMore":true,"nextCursor":1700000300}"""
+                    2 -> {
+                        secondAsked.countDown()
+                        secondAnswer.await(5, TimeUnit.SECONDS)
+                        """{"sessions":[{"sessionId":"s2","updatedAt":1700000200,"title":"Second page","cwd":"/work/alpha"}],"hasMore":false}"""
+                    }
+                    else -> """{"sessions":[{"sessionId":"s2","updatedAt":1700000200,"title":"Second page","cwd":"/work/alpha"}],"hasMore":true,"nextCursor":1700000200}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[{"sessionId":"s3","updatedAt":1700000400,"workingState":"idle","title":"Old open","cwd":"/work/alpha"}]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = quietRepository(connections)
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s3", "s1") }
+        assertTrue(secondAsked.await(5, TimeUnit.SECONDS))
+
+        daemon.notify("daemon.session.archive_state_changed", """{"sessionId":"s1","archivedAt":"2026-10-26T15:00:00Z"}""")
+        repository.markRenamed("box", "s3", "New open")
+        repository.awaitLoaded { groups -> titles(groups) == listOf("s3" to "New open") }
+        secondAnswer.countDown()
+        repository.awaitLoaded { ids(it).contains("s2") }
+        delay(100)
+        assertEquals(listOf("s3" to "New open", "s2" to "Second page"), titles(repository.loadedGroups()))
+
+        repository.refreshAndWait()
+        repository.refreshAndWait()
+        assertEquals(4, availableCalls.get())
+        assertEquals(listOf("s3" to "New open", "s2" to "Second page"), titles(repository.loadedGroups()))
+    }
+
+    private fun titles(groups: List<ProjectGroup>) = groups.flatMap { g -> g.sessions.map { it.id to it.title } }
+
+    private fun SessionsRepository.loadedGroups() = (state.value as SessionsState.Loaded).groups
 
     @Test
     fun anArchiveEventForAnUnknownSessionChangesNothing() = runBlocking {
