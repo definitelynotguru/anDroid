@@ -53,9 +53,10 @@ start() {
         fi
     fi
     # setsid detaches the daemon from the caller, so it outlives the shell that started it. It may
-    # fork, so the daemon writes its own pid before exec keeps that pid for droid.
+    # fork, so the daemon writes its own pid before exec keeps that pid for droid. Terminal tabs
+    # inherit TERM from the daemon, and an agent's shell often has TERM=dumb, where clear prints nothing.
     rm -f "$dir/daemon.pid"
-    (cd "$dir" && setsid bash -c 'echo $$ >daemon.pid; exec "$0" daemon --port "$1"' "$droid" "$port" >"$dir/daemon.log" 2>&1 </dev/null &)
+    (cd "$dir" && TERM=xterm-256color setsid bash -c 'echo $$ >daemon.pid; exec "$0" daemon --port "$1"' "$droid" "$port" >"$dir/daemon.log" 2>&1 </dev/null &)
     for _ in $(seq 1 20); do [[ -s "$dir/daemon.pid" ]] && break; sleep 0.1; done
     for _ in $(seq 1 60); do
         if grep -q "WebSocket endpoint" "$dir/daemon.log" 2>/dev/null; then

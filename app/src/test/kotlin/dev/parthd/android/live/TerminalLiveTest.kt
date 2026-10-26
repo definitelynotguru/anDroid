@@ -223,6 +223,9 @@ class TerminalLiveTest {
             awaitScreen(tab.session, timeoutMs = 5_000) { text -> text.lines().any { it.trim() == "after1" } }
             typeInView("clear; ls --color\r")
             awaitScreen(tab.session) { "gradlew" in it && "SPEC.md" in it }
+            val cleared = screen(tab.session)
+            println("LIVE after clear: ${cleared.replace('\n', '|')}")
+            assertFalse("clear left the earlier output: $cleared", cleared.lines().any { it.trim() == "after1" })
         }) {
             TerminalPane(terminals, Modifier.height(PANE_HEIGHT))
         }
