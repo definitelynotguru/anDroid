@@ -108,6 +108,14 @@ class SessionSearch(
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val calls = HashMap<String, Job>()
             connections.collect { ready ->
+                val lost = synchronized(lock) {
+                    if (generation != mine) return@synchronized emptySet()
+                    val lost = askedOn.keys - ready.keys
+                    askedOn.keys.removeAll(lost)
+                    update { it.copy(searching = it.searching - lost, failed = it.failed + (lost intersect it.searching)) }
+                    lost
+                }
+                lost.forEach { calls.remove(it)?.cancel() }
                 for ((machineId, connection) in ready) {
                     if (machineIds != null && machineId !in machineIds) continue
                     val fresh = synchronized(lock) {

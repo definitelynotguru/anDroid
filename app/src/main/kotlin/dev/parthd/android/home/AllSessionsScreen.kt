@@ -79,7 +79,7 @@ internal fun filterSessions(
         .sortedWith(compareByDescending<SessionSummary> { it.activityAt }.thenBy { it.id })
 
 /**
- * Search matches that pass the Status and Activity filters. A match the session list does not
+ * Search matches that pass the Status and Activity filters, newest first. A match the session list does not
  * know has no status, so it shows only while Status is "All", and one with no time shows only
  * while Activity is "All".
  */
@@ -90,13 +90,14 @@ internal fun filterMatches(
     activity: Set<AgeBucket> = emptySet(),
     nowSeconds: Long = 0,
 ): List<SearchMatch> {
-    if (status == null && activity.isEmpty()) return matches
     val listed = known.associateBy { it.machineId to it.id }
-    return matches.filter { match ->
-        val session = listed[match.machineId to match.sessionId]
-        val at = matchTime(match, session)
-        (status == null || session?.status == status) && (activity.isEmpty() || (at != null && ageBucket(nowSeconds, at) in activity))
-    }
+    return matches
+        .map { match -> Triple(match, listed[match.machineId to match.sessionId], matchTime(match, listed[match.machineId to match.sessionId])) }
+        .filter { (_, session, at) ->
+            (status == null || session?.status == status) && (activity.isEmpty() || (at != null && ageBucket(nowSeconds, at) in activity))
+        }
+        .sortedWith(compareByDescending<Triple<SearchMatch, SessionSummary?, Long?>> { it.third ?: 0L }.thenBy { it.first.sessionId })
+        .map { it.first }
 }
 
 /** Epoch seconds: the later of the match's own time and its listed session's, or null with neither. */
