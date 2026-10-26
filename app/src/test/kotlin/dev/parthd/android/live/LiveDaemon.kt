@@ -58,11 +58,29 @@ const val LIVE_MODEL = "claude-haiku-5-5"
 
 val AUTH_RETRY_BACKOFF = listOf(5.seconds, 15.seconds)
 
+private const val AUTH_UNAVAILABLE = "Authentication service is temporarily unavailable"
+
+/**
+ * Runs [attempt] once, then once more after each wait in [backoff] while it fails only because the
+ * daemon could not reach the authentication service. That outage passes on its own, unlike any other
+ * failure, which is thrown at once.
+ */
 internal fun <T> retryWhileAuthUnavailable(
     backoff: List<Duration> = AUTH_RETRY_BACKOFF,
     sleep: (Duration) -> Unit = { Thread.sleep(it.inWholeMilliseconds) },
     attempt: () -> T,
-): T = attempt()
+): T {
+    for ((index, wait) in backoff.withIndex()) {
+        try {
+            return attempt()
+        } catch (failure: AssertionError) {
+            if (AUTH_UNAVAILABLE !in failure.message.orEmpty()) throw failure
+            println("LIVE auth retry ${index + 1} in $wait: ${failure.message}")
+            sleep(wait)
+        }
+    }
+    return attempt()
+}
 
 /** True when a live daemon and an API key are both configured, the condition every live lane needs. */
 val liveConfigured: Boolean
@@ -92,7 +110,12 @@ class LiveDaemon(
     private val created = mutableListOf<String>()
     val shots = File(laneDir, "shots")
 
-    val connection: DaemonConnection = connect()
+    val connection: DaemonConnection = try {
+        retryWhileAuthUnavailable(authRetryBackoff, attempt = ::connect)
+    } catch (failure: Throwable) {
+        release()
+        throw failure
+    }
 
     private fun connect(): DaemonConnection {
         val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope)
@@ -108,7 +131,6 @@ class LiveDaemon(
         }
         if (settled is ConnectionState.Ready) return connection
         connection.close()
-        release()
         fail(
             when (settled) {
                 is ConnectionState.Backoff -> "Could not connect to the daemon at $url: ${settled.cause}"
