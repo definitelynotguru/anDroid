@@ -78,14 +78,14 @@ On your phone.
 ## P4. Show sessions and the inbox
 
 Build.
-- Sessions merged from REST and `daemon.list_opened_sessions`, grouped by desktop's age buckets with Working, Waiting for you, Unread, and Idle.
+- Sessions merged from REST and `daemon.list_opened_sessions`, grouped by project (machine and working directory) with Working, Waiting for you, Unread, and Idle.
 - Inbox with every pending permission and question across machines.
-- All sessions with Machine and Status filters and search.
+- All sessions with Machine, Status, and Activity filters and search. Desktop's age buckets are the Activity filter there, not Home's groups.
 
-Tests. Merging a captured REST page with a captured `list_opened_sessions` result into literal statuses and buckets.
+Tests. Merging a captured REST page with a captured `list_opened_sessions` result into literal statuses and project groups.
 
 On your phone.
-- Sessions show under "Last 24 hours".
+- Sessions show under their project folder.
 - Leave a permission pending on cachyos. It shows in Inbox.
 - Search "hi from phone" and find the probe session.
 
