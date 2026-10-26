@@ -83,8 +83,8 @@ class NotificationsLiveTest {
 
         phone.notifier.handle(shadowOf(posted.actions[1].actionIntent).savedIntent)
         val marker = File(live.folder, "approved.txt")
-        await("approved.txt", TURN_MS) { marker.takeIf { it.exists() } }
-        await("the notification to clear", CLEAR_MS) { active(Notifier.INPUT_ID).isEmpty().takeIf { it } }
+        await("approved.txt did not appear", TURN_MS) { marker.takeIf { it.exists() } }
+        await("The notification did not clear", CLEAR_MS) { active(Notifier.INPUT_ID).isEmpty().takeIf { it } }
         live.screenshot(compose, "notify-approve") {
             Lines(listOf("Posted: ${posted.extras.getString(Notification.EXTRA_TITLE)}", text, "Buttons: ${posted.actions.joinToString { it.title }}", "Tapped Approve", "approved.txt exists: ${marker.exists()}", "Notification cleared: ${active(Notifier.INPUT_ID).isEmpty()}"))
         }
@@ -102,8 +102,8 @@ class NotificationsLiveTest {
         assertEquals(listOf("Deny", "Approve"), posted.actions.map { it.title.toString() })
 
         phone.notifier.handle(shadowOf(posted.actions[0].actionIntent).savedIntent)
-        await("the turn to end", TURN_MS) { phone.status(id)?.takeIf { it == SessionStatus.Idle } }
-        await("the notification to clear", CLEAR_MS) { active(Notifier.INPUT_ID).isEmpty().takeIf { it } }
+        await("The turn did not end", TURN_MS) { phone.status(id)?.takeIf { it == SessionStatus.Idle } }
+        await("The notification did not clear", CLEAR_MS) { active(Notifier.INPUT_ID).isEmpty().takeIf { it } }
         val marker = File(desktop.folder, "denied.txt")
         assertFalse(marker.path, marker.exists())
         // Whatever the phone loaded only to bring a request is closed again once the session stops waiting.
@@ -125,7 +125,7 @@ class NotificationsLiveTest {
         phone.notifier.handle(shadowOf(posted.actions[1].actionIntent).savedIntent)
         println("LIVE finished lane approved, pending=${live.broker.pending.value.size}")
         val finished = try {
-            await("Droid finished", TURN_MS) { active(Notifier.FINISHED_ID).firstOrNull()?.notification }
+            await("Droid finished was not posted", IDLE_MS, phone.history) { active(Notifier.FINISHED_ID).firstOrNull()?.notification }
         } finally {
             println("LIVE finished lane list history:\n" + phone.history.joinToString("\n"))
         }
@@ -145,8 +145,8 @@ class NotificationsLiveTest {
         val phone = Phone(live)
         val id = live.newSession("anDroid live notify quick").sessionId
         send(live, id, "Reply with only the word ok. Do not use tools.")
-        await("the phone to see it work", TURN_MS) { phone.status(id)?.takeIf { it != SessionStatus.Idle } }
-        await("the phone to see it idle", TURN_MS) { phone.status(id)?.takeIf { it == SessionStatus.Idle } }
+        await("The phone did not see it work", TURN_MS, phone.history) { phone.status(id)?.takeIf { it != SessionStatus.Idle } }
+        await("The phone did not see it idle", IDLE_MS, phone.history) { phone.status(id)?.takeIf { it == SessionStatus.Idle } }
         idleFor(2_000)
         val posted = shadowOf(manager).activeNotifications.map { it.notification.extras.getString(Notification.EXTRA_TITLE) }
         println("LIVE quick turn posted=$posted")
@@ -221,15 +221,20 @@ class NotificationsLiveTest {
 
     private fun active(id: Int) = shadowOf(manager).activeNotifications.filter { it.id == id }
 
-    private fun awaitInput(): Notification = await("Droid needs input", TURN_MS) { active(Notifier.INPUT_ID).firstOrNull()?.notification }
+    private fun awaitInput(): Notification = await("Droid needs input was not posted", TURN_MS) { active(Notifier.INPUT_ID).firstOrNull()?.notification }
 
-    /** Runs the main looper, where the notifier lives, until [probe] gives a value. */
-    private fun <T : Any> await(what: String, timeoutMs: Long, probe: () -> T?): T {
+    /**
+     * Runs the main looper, where the notifier lives, until [probe] gives a value. A timeout fails with
+     * [failure] and, when given, the phone's list [history], so the log shows whether the session ever left Working.
+     */
+    private fun <T : Any> await(failure: String, timeoutMs: Long, history: List<String>? = null, probe: () -> T?): T {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000
         while (true) {
             shadowOf(Looper.getMainLooper()).idle()
             probe()?.let { return it }
-            check(System.nanoTime() < deadline) { "No $what within $timeoutMs ms" }
+            check(System.nanoTime() < deadline) {
+                "$failure within $timeoutMs ms" + history?.let { "\nList history:\n" + it.joinToString("\n").ifEmpty { "(the list never showed the session)" } }.orEmpty()
+            }
             Thread.sleep(POLL_MS)
         }
     }
@@ -245,6 +250,9 @@ class NotificationsLiveTest {
     private companion object {
         const val FINISHED_TITLE = "anDroid live notify finished"
         const val TURN_MS = 120_000L
+
+        // A real turn sometimes runs past TURN_MS before the list shows it idle.
+        const val IDLE_MS = 240_000L
         const val CLEAR_MS = 15_000L
         const val POLL_MS = 50L
 
