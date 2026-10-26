@@ -20,6 +20,7 @@ import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ForkSessionParams
+import dev.parthd.protocol.GetSessionMessagesParams
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.ListFilesParams
 import dev.parthd.protocol.ListModelsParams
@@ -71,6 +72,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
@@ -714,9 +716,15 @@ class ChatController(
             return@coroutineScope
         }
         val loaded = marked.result
+        val fresh = initialState(loaded)
+        val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
-            session.value = initialState(loaded).let { it.copy(items = it.items + failedSends.value, mcpServers = session.value.mcpServers) }
+            session.value = fresh.copy(
+                items = fresh.items + failedSends.value,
+                mcpServers = session.value.mcpServers,
+                olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },
+            )
             showSettings()
         }
         sessionGone(connection, sessionId).value = null
@@ -727,6 +735,12 @@ class ChatController(
             put("workingState", loaded.workingState)
             put("pendingPermissions", loaded.pendingPermissions.size)
         })
+        if (olderPlanNeeded) {
+            launch {
+                val found = optional("get_session_messages") { olderPlan(connection, loaded.session.messages) } ?: return@launch
+                session.update { it.copy(olderPlan = found) }
+            }
+        }
         // Skills can change while disconnected, and no event reports them, so every connection asks again.
         launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
         if (_commands.value == null) {
@@ -757,6 +771,18 @@ class ChatController(
                 else -> session.update { reduce(it, event) }
             }
         }
+    }
+
+    /** Reads back from the oldest of [loaded], newest first, for the latest TodoWrite that did not fail. */
+    private suspend fun olderPlan(connection: DaemonConnection, loaded: List<JsonObject>): List<PlanStep>? {
+        var cursor = loaded.firstOrNull()?.string("id") ?: return null
+        val failed = loaded.flatMap(::toolResults).filter { it.third }.mapTo(mutableSetOf()) { it.first }
+        repeat(OLDER_PLAN_PAGES) {
+            val page = connection.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(sessionId, limit = OLDER_PLAN_PAGE, cursor = cursor))
+            latestPlan(page.messages, failed)?.let { return it }
+            cursor = page.nextCursor?.takeIf { page.hasMore } ?: return null
+        }
+        return null
     }
 
     /**
@@ -808,6 +834,10 @@ class ChatController(
 
         /** Enough for a screenful and some scrollback. Older messages are not paged in yet. */
         const val MESSAGE_LIMIT = 100
+
+        /** A plan is read back through at most 1,000 messages older than the loaded ones. */
+        const val OLDER_PLAN_PAGE = 100
+        const val OLDER_PLAN_PAGES = 10
 
         /** A long session the daemon has not opened yet can take well over the default 30 s to load. */
         val LOAD_TIMEOUT = 120.seconds
