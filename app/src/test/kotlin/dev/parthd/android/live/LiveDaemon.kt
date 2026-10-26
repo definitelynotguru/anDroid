@@ -50,10 +50,19 @@ import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import java.io.File
 import java.util.UUID
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 const val LIVE_MACHINE = "live"
 const val LIVE_MODEL = "claude-haiku-5-5"
+
+val AUTH_RETRY_BACKOFF = listOf(5.seconds, 15.seconds)
+
+internal fun <T> retryWhileAuthUnavailable(
+    backoff: List<Duration> = AUTH_RETRY_BACKOFF,
+    sleep: (Duration) -> Unit = { Thread.sleep(it.inWholeMilliseconds) },
+    attempt: () -> T,
+): T = attempt()
 
 /** True when a live daemon and an API key are both configured, the condition every live lane needs. */
 val liveConfigured: Boolean
@@ -69,6 +78,7 @@ class LiveDaemon(
     val url: String? = System.getenv("LIVE_DAEMON"),
     private val key: String? = System.getenv("FACTORY_API_KEY"),
     laneDir: File = File(System.getenv("LANE_DIR") ?: "/tmp/anDroid-live/manual"),
+    private val authRetryBackoff: List<Duration> = AUTH_RETRY_BACKOFF,
 ) : AutoCloseable {
     init {
         assumeTrue("LIVE_DAEMON and FACTORY_API_KEY are not both set", !url.isNullOrBlank() && !key.isNullOrBlank())
