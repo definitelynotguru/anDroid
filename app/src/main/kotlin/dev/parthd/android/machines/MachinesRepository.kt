@@ -51,6 +51,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -64,9 +65,9 @@ interface ServerRequestBroker {
 }
 
 /**
- * The machine list and one [DaemonConnection] per machine, open while the app is in the
- * foreground and signed in. [scope] must run on a single thread: the plain mutable fields
- * ([jobs], [foreground], [signedIn], [session]) are confined to it. The StateFlows are
+ * The machine list and one [DaemonConnection] per machine, open while signed in and either in the
+ * foreground or held by the background service. [scope] must run on a single thread: the plain
+ * mutable fields ([jobs], [foreground], [held], [signedIn], [session]) are confined to it. The StateFlows are
  * thread-safe, so any thread may read them, and [dismissNotice] may clear the notice from any
  * thread.
  */
@@ -79,6 +80,7 @@ class MachinesRepository(
     private val restFor: (String) -> FactoryRest = { FactoryRest(it, client) },
     private val autoDirectTimeout: Duration = AUTO_DIRECT_TIMEOUT,
     private val recheckInterval: Duration = RECHECK_INTERVAL,
+    private val activityInterval: Duration = ACTIVITY_INTERVAL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val debug: DebugLog = DebugLog.None,
     private val requests: ServerRequestBroker = NoAnswers,
@@ -91,6 +93,7 @@ class MachinesRepository(
     private val waking = MutableStateFlow<Set<String>>(emptySet())
     private val jobs = mutableMapOf<String, Job>()
     private var foreground = false
+    private var held = false
     private var signedIn = false
 
     /**
@@ -135,7 +138,8 @@ class MachinesRepository(
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    private val live get() = foreground && signedIn
+    /** Open while the app is in front, or while [setHeld] keeps them open in the background. */
+    private val live get() = (foreground || held) && signedIn
 
     fun prefsFor(machineId: String): MachinePrefs = prefs.value[machineId] ?: MachinePrefs()
 
@@ -157,6 +161,14 @@ class MachinesRepository(
     fun setForeground(value: Boolean) {
         scope.launch {
             foreground = value
+            sync()
+        }
+    }
+
+    /** The background service holds the connections open so approvals and finished turns still arrive. */
+    fun setHeld(value: Boolean) {
+        scope.launch {
+            held = value
             sync()
         }
     }
@@ -210,6 +222,37 @@ class MachinesRepository(
                     waking.value -= machineId
                 }
             }
+        }
+    }
+
+    /**
+     * Keeps a Droid Computer from pausing while a session on it is on screen: `POST
+     * /api/v0/computers/{id}/activity` once its connection is ready, then every [activityInterval]
+     * while it stays ready. A paused computer is not woken by this, and a BYOM machine has no idle
+     * clock, so it gets nothing. Call the returned function when the screen goes.
+     */
+    fun keepAwake(machineId: String): () -> Unit {
+        val job = scope.launch {
+            val machine = machines.first { list -> list.any { it.machine.id == machineId } }.first { it.machine.id == machineId }.machine
+            if (machine.kind != Kind.MANAGED) return@launch
+            while (true) {
+                readyConnections.first { machineId in it }
+                recordActivity(machine)
+                delay(activityInterval)
+            }
+        }
+        return { job.cancel() }
+    }
+
+    private suspend fun recordActivity(machine: Machine) {
+        val credential = credentials.freshCredential(forceRefresh = false) ?: return
+        try {
+            val result = restFor(credential.bearer).recordActivity(machine.id)
+            debug.record(Category.Machines, "activity sent", machine = machine.name, data = buildJsonObject { put("lastActiveAt", result.lastActiveAt) })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debug.record(Category.Machines, "activity failed", machine = machine.name, data = buildJsonObject { put("message", describe(e)) }, error = e)
         }
     }
 
@@ -481,5 +524,11 @@ class MachinesRepository(
 
         /** How often a machine the relay calls not connected is tried again. */
         val RECHECK_INTERVAL = 30.seconds
+
+        /**
+         * How often an open session tells Factory its Droid Computer is in use. The idle timeout is not
+         * measured, so this stays well under any plausible one.
+         */
+        val ACTIVITY_INTERVAL = 5.minutes
     }
 }

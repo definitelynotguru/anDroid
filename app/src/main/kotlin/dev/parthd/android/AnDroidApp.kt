@@ -29,12 +29,14 @@ import dev.parthd.android.machines.MachinePrefsStore
 import dev.parthd.android.machines.MachinesRepository
 import dev.parthd.android.missions.MissionCreator
 import dev.parthd.android.missions.MissionsRepository
+import dev.parthd.android.notify.Notifier
 import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -62,6 +64,12 @@ class AnDroidApp : Application() {
         private set
     lateinit var search: SessionSearch
         private set
+    lateinit var approvals: ApprovalsBroker
+        private set
+    lateinit var notifier: Notifier
+        private set
+
+    private val foreground = MutableStateFlow(false)
 
     /** Lives here, not in the Activity, so an export survives rotation and Log out. */
     lateinit var exporter: LogExporter
@@ -93,7 +101,7 @@ class AnDroidApp : Application() {
             scope = appScope,
             debug = debug,
         )
-        val approvals = ApprovalsBroker()
+        approvals = ApprovalsBroker()
         machines = MachinesRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             client = client,
@@ -125,6 +133,7 @@ class AnDroidApp : Application() {
             connections = machines.readyConnections,
             credentials = auth,
             debug = debug,
+            onTurnStarted = { notifier.turnStarted() },
         )
         folders = FolderChecks(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
@@ -137,6 +146,7 @@ class AnDroidApp : Application() {
             credentials = auth,
             broker = approvals,
             debug = debug,
+            onTurnStarted = { notifier.turnStarted() },
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
@@ -166,16 +176,29 @@ class AnDroidApp : Application() {
             cacheDir = cacheDir,
             facts = facts,
         )
-        // P6's foreground service will keep sockets open in the background; until then they close.
+        notifier = Notifier(
+            context = this,
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            sessions = sessions.state,
+            broker = approvals,
+            foreground = foreground,
+            signedIn = auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged(),
+            loadSession = { machineId, sessionId -> chats.openInBackground(machineId, sessionId) },
+            releaseSession = chats::release,
+            debug = debug,
+        )
+        // In the background the sockets close, unless SessionsService holds them for working or waiting sessions.
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
                     debug.record(Category.App, "foreground")
+                    foreground.value = true
                     machines.setForeground(true)
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
                     debug.record(Category.App, "background")
+                    foreground.value = false
                     machines.setForeground(false)
                 }
             },

@@ -14,6 +14,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -24,7 +26,8 @@ class ChatSessionsTest {
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
     private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
-    private val sessions = ChatSessions(scope, connections, syntheticCredentials, broker)
+    private var turns = 0
+    private val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, onTurnStarted = { turns++ })
 
     @After
     fun tearDown() {
@@ -165,6 +168,35 @@ class ChatSessionsTest {
         assertEquals("high", sessions.defaults.value.getValue("box").settings.autonomyLevel)
         answer.countDown()
         sessions.defaults.await { it["box"]?.settings?.autonomyLevel == "off" }
+    }
+
+    @Test
+    fun aSendCountsAsATurnStartedBeforeItGoesOut() = runBlocking {
+        connections.value = mapOf("box" to daemons.connect(ScriptedDaemon("[]")))
+        val chat = sessions.open("box", SESSION)
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertFalse(chat.send("   "))
+        assertEquals(0, turns)
+        assertTrue(chat.send("Fix it"))
+        assertEquals(1, turns)
+    }
+
+    @Test
+    fun aBackgroundChatClosesOnReleaseUnlessTheScreenOpenedIt() {
+        val unclaimed = sessions.openInBackground("box", "a")
+        sessions.release("box", "a")
+        assertNotSame(unclaimed, sessions.open("box", "a"))
+
+        val claimed = sessions.openInBackground("box", "b")
+        assertSame(claimed, sessions.open("box", "b"))
+        sessions.release("box", "b")
+        assertSame(claimed, sessions.open("box", "b"))
+
+        val onScreen = sessions.open("box", "c")
+        assertSame(onScreen, sessions.openInBackground("box", "c"))
+        sessions.release("box", "c")
+        assertSame(onScreen, sessions.open("box", "c"))
     }
 
     @Test

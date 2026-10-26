@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
@@ -82,6 +83,8 @@ fun HomeScreen(
     onRefresh: () -> Unit = {},
     onMissions: () -> Unit = {},
     onAllSessions: () -> Unit = {},
+    inboxCount: Int = 0,
+    onInbox: () -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     var confirmLogOut by rememberSaveable { mutableStateOf(false) }
@@ -162,6 +165,7 @@ fun HomeScreen(
             val latest = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }?.maxByOrNull { it.updatedAt }
             PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                    item(key = "inbox") { InboxRow(inboxCount, onInbox) }
                     if (latest != null) {
                         item(key = "resume label") {
                             SectionLabel(stringResource(R.string.home_resume), Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp))
@@ -261,6 +265,28 @@ fun HomeScreen(
             },
             onDismiss = { confirmLogOut = false },
         )
+    }
+}
+
+/** Desktop's Inbox link, at the top as in its sidebar, with how many requests wait across machines. */
+@Composable
+private fun InboxRow(count: Int, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(stringResource(R.string.inbox_title), Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+        if (count > 0) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(colors.accentFill)
+                BasicText(pluralStringResource(R.plurals.home_inbox_waiting, count, count), style = FactoryTheme.type.caption.copy(color = colors.accentText))
+            }
+        }
     }
 }
 
