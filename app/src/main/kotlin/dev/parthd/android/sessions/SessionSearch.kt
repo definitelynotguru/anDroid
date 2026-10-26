@@ -32,10 +32,16 @@ data class SearchMatch(
 sealed interface SearchState {
     data object Idle : SearchState
 
-    data class Searching(val query: String) : SearchState
-
-    /** [failed] names the machines whose search did not answer. */
-    data class Done(val query: String, val matches: List<SearchMatch>, val failed: Set<String>) : SearchState
+    /** Machine ids throughout. [asked] is empty when no Ready machine was in scope. */
+    data class Results(
+        val query: String,
+        val matches: List<SearchMatch> = emptyList(),
+        val asked: Set<String> = emptySet(),
+        val searching: Set<String> = emptySet(),
+        val failed: Set<String> = emptySet(),
+        /** Answered [SessionSearch.LIMIT_SESSIONS] sessions, so more may match. */
+        val capped: Set<String> = emptySet(),
+    ) : SearchState
 }
 
 /**
@@ -71,7 +77,7 @@ class SessionSearch(
         }
         asked = text to machineIds
         val mine = synchronized(lock) {
-            _state.value = SearchState.Searching(text)
+            _state.value = SearchState.Results(text, searching = connections.value.keys)
             ++generation
         }
         running = scope.launch {
@@ -79,11 +85,13 @@ class SessionSearch(
             val answers = targets.map { (machineId, connection) -> async { machineId to searchOne(machineId, connection, text) } }.awaitAll()
             val matches = answers.flatMap { (_, found) -> found.orEmpty() }
                 .sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
-            val done = SearchState.Done(text, matches, answers.filter { it.second == null }.mapTo(HashSet()) { it.first })
+            val done = SearchState.Results(text, matches, targets.keys, emptySet(), answers.filter { it.second == null }.mapTo(HashSet()) { it.first })
             // A cancel cannot stop an answer that is already past awaitAll, so the newer query is checked here.
             synchronized(lock) { if (generation == mine) _state.value = done }
         }
     }
+
+    fun retry() {}
 
     fun clear() {
         running?.cancel()

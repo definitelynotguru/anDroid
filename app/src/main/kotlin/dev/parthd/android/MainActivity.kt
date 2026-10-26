@@ -278,10 +278,11 @@ class MainActivity : ComponentActivity() {
                         }
                         BackHandler(onBack = leave)
                         AllSessionsScreen(
-                            sessions = loadedSessions,
+                            sessions = sessions,
                             machines = machines,
                             search = search,
                             onSearch = app.search::search,
+                            onRetry = app.search::retry,
                             onBack = leave,
                             onOpen = { machineId, sessionId, title -> openSession = OpenSession(machineId, sessionId, title) },
                         )

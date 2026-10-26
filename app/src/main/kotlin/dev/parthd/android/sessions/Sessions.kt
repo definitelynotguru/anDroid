@@ -23,7 +23,14 @@ data class SessionSummary(
     val cwd: String?,
     /** Unix epoch seconds. */
     val updatedAt: Long,
+    /** Unix epoch seconds. The later of the stored and live times, which the Activity filter reads. */
+    val activityAt: Long = updatedAt,
 )
+
+/** Desktop's Activity filter buckets, in rolling 24-hour days. */
+enum class AgeBucket { Day, ThreeDays, Week, Month, Older }
+
+fun ageBucket(nowSeconds: Long, at: Long): AgeBucket = TODO()
 
 private fun titleOf(title: String?): String = title?.takeIf { it.isNotBlank() } ?: "Untitled"
 

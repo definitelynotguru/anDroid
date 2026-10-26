@@ -156,4 +156,32 @@ class SessionsTest {
         assertEquals(listOf("/work/beta", "/work/alpha"), recentCwds(sessions, "box", limit = 2))
         assertEquals(emptyList<String>(), recentCwds(sessions, "nobody"))
     }
+    @Test
+    fun theActivityTimeIsTheLaterOfTheStoredAndLiveTimes() {
+        val stored = FrameCodec.json.decodeFromString(
+            ListAvailableSessionsResult.serializer(),
+            """{"sessions":[{"sessionId":"a","updatedAt":900,"title":"A"},{"sessionId":"b","updatedAt":100,"title":"B"}],"hasMore":false,"nextCursor":null}""",
+        ).sessions
+        val live = FrameCodec.json.decodeFromString(
+            ListOpenedSessionsResult.serializer(),
+            """{"sessions":[{"sessionId":"a","updatedAt":500,"workingState":"idle"},{"sessionId":"b","updatedAt":700,"workingState":"idle"}]}""",
+        ).sessions
+        val merged = mergeSessions(BOX, stored, live).associateBy { it.id }
+        assertEquals(900L, merged.getValue("a").activityAt)
+        assertEquals(700L, merged.getValue("b").activityAt)
+    }
+
+    @Test
+    fun ageBucketsAreRollingDaysWithDesktopsBoundaries() {
+        val now = 1_700_000_000L
+        val day = 86_400L
+        val ages = listOf(-60L, 0L, day, day + 1, 3 * day, 3 * day + 1, 7 * day, 7 * day + 1, 30 * day, 30 * day + 1, 400 * day)
+        assertEquals(
+            listOf(
+                AgeBucket.Day, AgeBucket.Day, AgeBucket.Day, AgeBucket.ThreeDays, AgeBucket.ThreeDays, AgeBucket.Week,
+                AgeBucket.Week, AgeBucket.Month, AgeBucket.Month, AgeBucket.Older, AgeBucket.Older,
+            ),
+            ages.map { ageBucket(now, now - it) },
+        )
+    }
 }

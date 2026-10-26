@@ -36,10 +36,12 @@ import dev.parthd.android.R
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.missions.FilterChip
 import dev.parthd.android.missions.MissionTopBar
+import dev.parthd.android.sessions.AgeBucket
 import dev.parthd.android.sessions.SearchMatch
 import dev.parthd.android.sessions.SearchState
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.relativeAge
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.Spinner
@@ -51,7 +53,13 @@ import kotlinx.coroutines.flow.collectLatest
 internal val STATUS_FILTERS = listOf(SessionStatus.Working, SessionStatus.WaitingForYou, SessionStatus.Idle)
 
 /** The listed sessions that pass both filters, newest first. A null filter passes everything. */
-internal fun filterSessions(sessions: List<SessionSummary>, machineId: String?, status: SessionStatus?): List<SessionSummary> =
+internal fun filterSessions(
+    sessions: List<SessionSummary>,
+    machineId: String?,
+    status: SessionStatus?,
+    activity: Set<AgeBucket> = emptySet(),
+    nowSeconds: Long = 0,
+): List<SessionSummary> =
     sessions
         .filter { (machineId == null || it.machineId == machineId) && (status == null || it.status == status) }
         .sortedWith(compareByDescending<SessionSummary> { it.updatedAt }.thenBy { it.id })
@@ -60,7 +68,13 @@ internal fun filterSessions(sessions: List<SessionSummary>, machineId: String?, 
  * Search matches that pass the Status filter. A match the session list does not know has no
  * status, so it shows only while Status is "All".
  */
-internal fun filterMatches(matches: List<SearchMatch>, known: List<SessionSummary>, status: SessionStatus?): List<SearchMatch> {
+internal fun filterMatches(
+    matches: List<SearchMatch>,
+    known: List<SessionSummary>,
+    status: SessionStatus?,
+    activity: Set<AgeBucket> = emptySet(),
+    nowSeconds: Long = 0,
+): List<SearchMatch> {
     if (status == null) return matches
     val statuses = known.associate { (it.machineId to it.id) to it.status }
     return matches.filter { statuses[it.machineId to it.sessionId] == status }
@@ -72,13 +86,16 @@ internal fun filterMatches(matches: List<SearchMatch>, known: List<SessionSummar
  */
 @Composable
 fun AllSessionsScreen(
-    sessions: List<SessionSummary>,
+    sessions: SessionsState,
     machines: List<MachineUi>,
     search: SearchState,
     onSearch: (query: String, machineIds: Set<String>?) -> Unit,
+    onRetry: () -> Unit,
     onBack: () -> Unit,
     onOpen: (machineId: String, sessionId: String, title: String) -> Unit,
+    clock: () -> Long = System::currentTimeMillis,
 ) {
+    val known = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
     val colors = FactoryTheme.colors
     val query = rememberTextFieldState()
     var machineFilter by rememberSaveable { mutableStateOf<String?>(null) }
@@ -116,20 +133,19 @@ fun AllSessionsScreen(
         LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 12.dp)) {
             when (search) {
                 SearchState.Idle -> {
-                    val shown = filterSessions(sessions, machineFilter, statusFilter)
+                    val shown = filterSessions(known, machineFilter, statusFilter)
                     if (shown.isEmpty()) item(key = "empty") { Empty(stringResource(R.string.all_sessions_empty)) }
                     items(shown, key = { "${it.machineId} ${it.id}" }) { session ->
                         SessionRow(session, now, onClick = { onOpen(session.machineId, session.id, session.title) }, indent = false)
                     }
                 }
-                is SearchState.Searching -> item(key = "searching") {
+                is SearchState.Results -> if (search.searching.isNotEmpty() && search.matches.isEmpty()) item(key = "searching") {
                     Row(Modifier.heightIn(min = 48.dp).padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spinner()
                         BasicText(stringResource(R.string.all_sessions_searching), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                     }
-                }
-                is SearchState.Done -> {
-                    val shown = filterMatches(search.matches, sessions, statusFilter)
+                } else {
+                    val shown = filterMatches(search.matches, known, statusFilter)
                     if (search.failed.isNotEmpty()) {
                         item(key = "failed") {
                             BasicText(
