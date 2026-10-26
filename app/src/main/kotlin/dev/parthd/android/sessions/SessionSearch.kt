@@ -149,8 +149,8 @@ class SessionSearch(
                 machineId = machineId,
                 sessionId = session.sessionId,
                 title = session.title?.takeIf { it.isNotBlank() },
-                updatedAt = session.updatedAt,
-                snippet = session.hits.firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }?.trim(),
+                updatedAt = session.updatedAt?.toLong(),
+                snippet = session.hits.firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }?.replace(MARK, "")?.trim(),
             )
         }
     } catch (e: CancellationException) {
@@ -165,5 +165,6 @@ class SessionSearch(
         val SEARCH_TIMEOUT = 60.seconds
         const val LIMIT_SESSIONS = 50
         const val CONTEXT_CHARS = 80
+        private val MARK = Regex("</?mark>")
     }
 }
