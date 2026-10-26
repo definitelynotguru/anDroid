@@ -228,6 +228,32 @@ class SessionSearchTest {
         assertEquals("a flaky build", done.matches.single().snippet)
     }
 
+    @Test
+    fun aLateAnswerAfterClearLeavesTheListShown() = runBlocking {
+        val held = CountDownLatch(1)
+        cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
+        val search = search("cachyos" to cachyos)
+        search.search("flaky")
+        withTimeout(5_000) { while (cachyos.searches() == 0) delay(10) }
+        search.clear()
+        held.countDown()
+        delay(300)
+        assertEquals(SearchState.Idle, search.state.value)
+    }
+
+    @Test
+    fun aBlankTitleIsNullAndTheFirstNonBlankSnippetIsUsed() = runBlocking {
+        val blank = ScriptedDaemon(
+            "[]",
+            answers = mapOf(SEARCH to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"  ","updatedAt":5,"hits":[{"docId":"a","kind":"message","snippets":["  "]},{"docId":"b","kind":"message","snippets":["", "  the flaky one  "]}]}]}"""),
+        )
+        val search = search("cachyos" to blank)
+        search.search("flaky")
+        val match = search.done().matches.single()
+        assertEquals(null, match.title)
+        assertEquals("the flaky one", match.snippet)
+    }
+
     private companion object {
         const val SEARCH = "daemon.search_sessions"
     }

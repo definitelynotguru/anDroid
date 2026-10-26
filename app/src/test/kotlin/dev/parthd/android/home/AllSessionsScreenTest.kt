@@ -12,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
@@ -168,6 +169,37 @@ class AllSessionsScreenTest {
         // One chip, then one row per session on that machine.
         assertEquals(3, compose.onAllNodesWithText("cachyos").fetchSemanticsNodes().size)
         assertEquals(2, compose.onAllNodesWithText("aevum").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aRowShowsTheTimeItIsSortedAndFilteredBy() {
+        val now = System.currentTimeMillis() / 1000
+        val stale = now - 40 * 86_400
+        val listed = listOf(SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Idle, null, stale, activityAt = now - 120))
+        show(sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
+        compose.onNodeWithText("2m").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("5w").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aMatchRowShowsTheLaterOfItsOwnAndItsSessionsTime() {
+        val now = System.currentTimeMillis() / 1000
+        val listed = listOf(SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Idle, null, now - 120))
+        val match = SearchMatch("cachyos", "s1", "Fix CI", (now - 40 * 86_400) * 1000, "why is it flaky")
+        show(search = SearchState.Results("flaky", listOf(match), asked = setOf("cachyos")), sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
+        compose.onNodeWithText("2m").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("5w").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun erasingTheQueryAsksWithEmptyTextSoTheListReturns() {
+        val asked = mutableListOf<String>()
+        show(onSearch = { query, _ -> asked += query })
+        compose.onNode(hasSetTextAction()).performTextInput("flaky")
+        compose.waitUntil(3_000) { "flaky" in asked }
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        compose.waitUntil(3_000) { asked.last().isEmpty() }
+        assertEquals("", asked.last())
     }
 
     @Test
