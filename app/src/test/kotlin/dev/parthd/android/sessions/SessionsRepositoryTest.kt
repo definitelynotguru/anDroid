@@ -447,6 +447,43 @@ class SessionsRepositoryTest {
     }
 
     @Test
+    fun aRenameOrArchiveWhileAPageIsFetchedOutlivesTheStalePage() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> {
+                    if (availableCalls.incrementAndGet() > 1) {
+                        asked.countDown()
+                        answer.await(5, TimeUnit.SECONDS)
+                    }
+                    """{"sessions":[
+                        {"sessionId":"s2","updatedAt":1700000200,"title":"Archived meanwhile","cwd":"/work/alpha"},
+                        {"sessionId":"s1","updatedAt":1700000100,"title":"Old","cwd":"/work/alpha"}
+                        ],"hasMore":false}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = quietRepository(connections)
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s2", "s1") }
+
+        repository.refresh()
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        repository.markRenamed("box", "s1", "New")
+        repository.markArchived("box", "s2", "2026-10-26T15:00:00Z")
+        repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.map { it.title } == listOf("New") }
+        answer.countDown()
+        withTimeout(5_000) { repository.refreshing.first { !it } }
+        delay(100)
+        assertEquals(listOf("New"), (repository.state.value as SessionsState.Loaded).groups.flatMap { g -> g.sessions.map { it.title } })
+    }
+
+    @Test
     fun anArchiveEventForAnUnknownSessionChangesNothing() = runBlocking {
         val availableCalls = AtomicInteger()
         val daemon = pagesThatDropS1(availableCalls)
