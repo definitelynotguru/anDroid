@@ -96,18 +96,18 @@ class AllSessionsLiveTest {
         live.screenshot(compose, "all-sessions-filters", prepare = {
             waitUntil(LOAD_MS) { listed(sessions, id) }
             waitUntil(LOAD_MS) { count(title(token)) > 0 }
-            onNodeWithText("Last 24 hours").performClick()
+            onNodeWithText("Last 24 hours").performScrollTo().performClick()
             counts += count(title(token))
-            onNodeWithText("Last 24 hours").performClick()
+            onNodeWithText("Last 24 hours").performScrollTo().performClick()
             onNodeWithText("Over 30 days ago").performScrollTo().performClick()
             counts += count(title(token))
-            onNodeWithText("Last 24 hours").performClick()
+            onNodeWithText("Last 24 hours").performScrollTo().performClick()
             counts += count(title(token))
             // The chip row comes before the list, where a waiting session also reads "Waiting for you".
-            onAllNodesWithText("Waiting for you")[0].performClick()
+            onAllNodesWithText("Waiting for you")[0].performScrollTo().performClick()
             counts += count(title(token))
             // Status All, the second "All" chip, then drop Over 30 days so the shot shows Last 24 hours alone.
-            onAllNodesWithText("All")[1].performClick()
+            onAllNodesWithText("All")[1].performScrollTo().performClick()
             onNodeWithText("Over 30 days ago").performScrollTo().performClick()
             counts += count(title(token))
         }) { screen(search, sessions.state) }
