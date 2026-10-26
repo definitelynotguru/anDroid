@@ -30,7 +30,19 @@ data class SessionSummary(
 /** Desktop's Activity filter buckets, in rolling 24-hour days. */
 enum class AgeBucket { Day, ThreeDays, Week, Month, Older }
 
-fun ageBucket(nowSeconds: Long, at: Long): AgeBucket = TODO()
+/** A time in the future counts as the last day. */
+fun ageBucket(nowSeconds: Long, at: Long): AgeBucket {
+    val age = nowSeconds - at
+    return when {
+        age <= DAY_SECONDS -> AgeBucket.Day
+        age <= 3 * DAY_SECONDS -> AgeBucket.ThreeDays
+        age <= 7 * DAY_SECONDS -> AgeBucket.Week
+        age <= 30 * DAY_SECONDS -> AgeBucket.Month
+        else -> AgeBucket.Older
+    }
+}
+
+private const val DAY_SECONDS = 86_400L
 
 private fun titleOf(title: String?): String = title?.takeIf { it.isNotBlank() } ?: "Untitled"
 
@@ -55,6 +67,7 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
             },
             cwd = open?.cwd ?: session.cwd,
             updatedAt = open?.updatedAt ?: session.updatedAt,
+            activityAt = maxOf(open?.updatedAt ?: session.updatedAt, session.updatedAt),
         )
     }
     val storedIds = available.map { it.sessionId }.toSet()

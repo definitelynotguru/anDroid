@@ -7,9 +7,8 @@ import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.SearchSessionsParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,8 +44,9 @@ sealed interface SearchState {
 }
 
 /**
- * Full-text search across the ready machines, one `daemon.search_sessions` each, at once. A new
- * query cancels the one still running. Newest match first.
+ * Full-text search across the ready machines, one `daemon.search_sessions` each, at once. Each
+ * machine's matches land as it answers, newest first. While a query is shown, a machine that
+ * becomes Ready or reconnects is searched too. A new query cancels the one still running.
  */
 class SessionSearch(
     private val scope: CoroutineScope,
@@ -63,43 +63,83 @@ class SessionSearch(
     /** Counts the searches started. An answer lands only while its search is the latest one. Guarded by [lock]. */
     private var generation = 0L
 
+    /** The connection each machine was last asked on, so an answer from a replaced one is dropped. Guarded by [lock]. */
+    private val askedOn = HashMap<String, DaemonConnection>()
+
     /** The query and machines of the search shown now, so coming back to the screen does not ask again. */
     private var asked: Pair<String, Set<String>?>? = null
 
     /** [machineIds] limits the search to those machines; null searches every ready one. Main thread. */
     fun search(query: String, machineIds: Set<String>? = null) {
         val text = query.trim()
-        if (_state.value != SearchState.Idle && asked == (text to machineIds)) return
-        running?.cancel()
         if (text.isEmpty()) {
             clear()
             return
         }
-        asked = text to machineIds
-        val mine = synchronized(lock) {
-            _state.value = SearchState.Results(text, searching = connections.value.keys)
-            ++generation
-        }
-        running = scope.launch {
-            val targets = connections.value.filterKeys { machineIds == null || it in machineIds }
-            val answers = targets.map { (machineId, connection) -> async { machineId to searchOne(machineId, connection, text) } }.awaitAll()
-            val matches = answers.flatMap { (_, found) -> found.orEmpty() }
-                .sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
-            val done = SearchState.Results(text, matches, targets.keys, emptySet(), answers.filter { it.second == null }.mapTo(HashSet()) { it.first })
-            // A cancel cannot stop an answer that is already past awaitAll, so the newer query is checked here.
-            synchronized(lock) { if (generation == mine) _state.value = done }
-        }
+        if (_state.value != SearchState.Idle && asked == (text to machineIds)) return
+        start(text, machineIds)
     }
 
-    fun retry() {}
+    /** Asks every machine again for the query shown now. Main thread. */
+    fun retry() {
+        val (text, machineIds) = asked ?: return
+        start(text, machineIds)
+    }
 
     fun clear() {
         running?.cancel()
         asked = null
         synchronized(lock) {
             generation++
+            askedOn.clear()
             _state.value = SearchState.Idle
         }
+    }
+
+    private fun start(text: String, machineIds: Set<String>?) {
+        running?.cancel()
+        asked = text to machineIds
+        val mine = synchronized(lock) {
+            askedOn.clear()
+            _state.value = SearchState.Results(text)
+            ++generation
+        }
+        // Undispatched, so the machines Ready now are marked searching before this returns.
+        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val calls = HashMap<String, Job>()
+            connections.collect { ready ->
+                for ((machineId, connection) in ready) {
+                    if (machineIds != null && machineId !in machineIds) continue
+                    val fresh = synchronized(lock) {
+                        if (generation != mine || askedOn[machineId] === connection) return@synchronized false
+                        askedOn[machineId] = connection
+                        update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId) }
+                        true
+                    }
+                    if (!fresh) continue
+                    calls.remove(machineId)?.cancel()
+                    calls[machineId] = launch { land(mine, machineId, connection, searchOne(machineId, connection, text)) }
+                }
+            }
+        }
+    }
+
+    private fun land(mine: Long, machineId: String, connection: DaemonConnection, found: List<SearchMatch>?) = synchronized(lock) {
+        if (generation != mine || askedOn[machineId] !== connection) return@synchronized
+        update { results ->
+            results.copy(
+                matches = (results.matches.filter { it.machineId != machineId } + found.orEmpty())
+                    .sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId }),
+                searching = results.searching - machineId,
+                failed = if (found == null) results.failed + machineId else results.failed - machineId,
+                capped = if (found != null && found.size >= LIMIT_SESSIONS) results.capped + machineId else results.capped - machineId,
+            )
+        }
+    }
+
+    private inline fun update(transform: (SearchState.Results) -> SearchState.Results) {
+        val current = _state.value as? SearchState.Results ?: return
+        _state.value = transform(current)
     }
 
     private suspend fun searchOne(machineId: String, connection: DaemonConnection, text: String): List<SearchMatch>? = try {

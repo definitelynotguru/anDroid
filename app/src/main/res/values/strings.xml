@@ -23,6 +23,17 @@
     <string name="all_sessions_search_failed">Search did not answer on %1$s.</string>
     <string name="all_sessions_no_matches">No sessions mention \"%1$s\".</string>
     <string name="all_sessions_untitled">Untitled</string>
+    <string name="all_sessions_activity">Activity</string>
+    <string name="all_sessions_activity_day">Last 24 hours</string>
+    <string name="all_sessions_activity_three_days">1–3 days ago</string>
+    <string name="all_sessions_activity_week">3–7 days ago</string>
+    <string name="all_sessions_activity_month">7–30 days ago</string>
+    <string name="all_sessions_activity_older">Over 30 days ago</string>
+    <string name="all_sessions_loading">Loading sessions</string>
+    <string name="all_sessions_no_machine">No machine is connected.</string>
+    <string name="all_sessions_search_no_machine">No machine is connected, so nothing was searched.</string>
+    <string name="all_sessions_retry">Retry</string>
+    <string name="all_sessions_capped">Showing the first %1$d matches on %2$s.</string>
 
     <string name="chat_empty">No messages yet</string>
     <string name="chat_placeholder_new">What would you like to work on?</string>
