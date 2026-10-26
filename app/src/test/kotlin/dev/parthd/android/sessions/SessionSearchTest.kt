@@ -214,6 +214,20 @@ class SessionSearchTest {
         assertEquals(setOf("cachyos"), done.capped)
     }
 
+    @Test
+    fun aRealDaemonsFractionalTimeAndMarkedSnippetAreRead() = runBlocking {
+        val real = ScriptedDaemon(
+            "[]",
+            answers = mapOf(SEARCH to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1793031051857.0483,"jsonlPath":"/x.jsonl","hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["a <mark>flaky</mark> build"]}]}]}"""),
+        )
+        val search = search("cachyos" to real)
+        search.search("flaky")
+        val done = search.done()
+        assertEquals(emptySet<String>(), done.failed)
+        assertEquals(listOf(1_793_031_051_857L), done.matches.map { it.updatedAt })
+        assertEquals("a flaky build", done.matches.single().snippet)
+    }
+
     private companion object {
         const val SEARCH = "daemon.search_sessions"
     }
