@@ -22,4 +22,17 @@ class MissionLandingTest {
         assertEquals(MissionLanding.ListOnly, missionLanding(sheetOpen = false, origin, OpenSession("box", "s1", "")))
         assertEquals(MissionLanding.ListOnly, missionLanding(sheetOpen = false, origin = null, onScreen = null))
     }
+
+    @Test
+    fun anOpenedMissionOpensOverANewEntryOfMissionControl() {
+        val created = OpenSession("box", "m1", "")
+        assertEquals(MissionsNav(open = true, entry = 4, mission = created), MissionsNav(open = false, entry = 3, mission = null).landed(MissionLanding.Open, created))
+        assertEquals(MissionsNav(open = true, entry = 4, mission = created), MissionsNav(open = false, entry = 3, mission = null).landed(MissionLanding.OpenAndCloseOrigin, created))
+    }
+
+    @Test
+    fun anOnlyListedMissionStillStartsMissionControlAtTheNewest() {
+        val created = OpenSession("box", "m1", "")
+        assertEquals(MissionsNav(open = true, entry = 4, mission = null), MissionsNav(open = true, entry = 3, mission = null).landed(MissionLanding.ListOnly, created))
+    }
 }

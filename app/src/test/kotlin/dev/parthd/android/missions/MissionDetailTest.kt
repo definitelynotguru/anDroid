@@ -170,6 +170,30 @@ class MissionDetailTest {
     }
 
     @Test
+    fun resumeTakesTheHoldBeforeItChecksTheFolder() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            loadExtra = ""","cwd":"/home/p","mission":{"state":"paused","workingDirectory":"/home/p/f1"}""",
+            answers = mapOf(VALIDATE to """{"isValid":true}"""),
+        )
+        // The folder checks already made when each hold was taken.
+        val holds = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, onTurnStarted = { holds += daemon.validated().size })
+        chat.status.await { it == ChatStatus.Ready }
+        withTimeout(5_000) { while (daemon.validated().isEmpty()) delay(10) }
+        delay(200)
+        val checking = CountDownLatch(1)
+        daemon.beforeAnswer = { method -> if (method == VALIDATE) checking.await(5, TimeUnit.SECONDS) }
+
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) {})
+        assertEquals(listOf(1), holds.toList())
+        checking.countDown()
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        chat.close()
+    }
+
+    @Test
     fun aMissionFolderTheMachineCannotReadDoesNotBlockResume() = runBlocking {
         val daemon = ScriptedDaemon(
             "[]",

@@ -212,6 +212,36 @@ class MissionCreatorTest {
     }
 
     @Test
+    fun startProceedAndARetryEachTakeTheHoldBeforeTheirFirstCall() = runBlocking<Unit> {
+        val daemon = ScriptedDaemon(
+            "[]",
+            failing = setOf("daemon.add_user_message"),
+            answers = mapOf(
+                "daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false,"warning":{"state":"low_score","level":2}}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        // The daemon calls already made when each hold was taken.
+        val holds = mutableListOf<List<String>>()
+        val held = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" }, onTurnStarted = { holds += daemon.methods() })
+
+        held.start(draft)
+        assertEquals(listOf(emptyList<String>()), holds)
+        held.state.await { it is NewMissionState.NotReady }
+
+        held.proceed()
+        assertEquals(listOf("daemon.inspect_mission_readiness"), holds.last())
+        held.state.await { it is NewMissionState.Failed }
+
+        daemon.failing = emptySet()
+        val before = daemon.methods()
+        held.start(draft)
+        assertEquals(before, holds.last())
+        assertEquals(3, holds.size)
+        held.state.await { it is NewMissionState.Created }
+    }
+
+    @Test
     fun retriesThatFailAgainKeepTheUnsentMissionSoTheGoalStillGoesToIt() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         val box = daemons.connect(daemon)

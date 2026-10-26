@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.pluralStringResource
@@ -123,11 +126,14 @@ internal fun SlashMenu(draft: TextFieldState, commands: List<CustomCommand>?, sk
     val token = composerToken(draft.text, selection.start) as? ComposerToken.Slash ?: return
     val all = remember(commands, skills) { slashCommands(commands.orEmpty(), skills.orEmpty()) }
     val matches = remember(all, token.query) { matchCommands(all, token.query) }
+    val list = rememberLazyListState()
+    // Rows are keyed, so without this a new query keeps the old first row's place.
+    LaunchedEffect(token.query) { list.scrollToItem(0) }
     MenuFrame {
         if (commands == null) Line(stringResource(R.string.slash_loading))
         if (commands != null && matches.isEmpty()) Line(stringResource(R.string.slash_empty))
         // Lazy, since a machine can have dozens of skills and the menu reopens on every leading slash.
-        LazyColumn(Modifier.heightIn(max = 280.dp)) {
+        LazyColumn(Modifier.heightIn(max = 280.dp), state = list) {
             matches.forEachIndexed { index, command ->
                 if (index == 0 || group(matches[index - 1].source) != group(command.source)) {
                     item(key = "group/${group(command.source)}") { GroupHeader(command.source) }
@@ -179,12 +185,8 @@ private fun CommandRow(command: SlashCommand, onPick: () -> Unit) {
         else -> command.description
     }
     Column(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 44.dp)
-            .clickable(role = Role.Button, onClick = onPick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        Modifier.menuRow(onPick),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
         BasicText("/${command.name}", style = FactoryTheme.type.mono.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (description.isNotBlank()) {
@@ -192,6 +194,12 @@ private fun CommandRow(command: SlashCommand, onPick: () -> Unit) {
         }
     }
 }
+
+/** The row shape the `/` and `@` menus share, tall enough for a name over a one-line description. */
+internal fun Modifier.menuRow(onPick: () -> Unit) = fillMaxWidth()
+    .heightIn(min = 48.dp)
+    .clickable(role = Role.Button, onClick = onPick)
+    .padding(horizontal = 12.dp, vertical = 6.dp)
 
 @Composable
 internal fun Line(text: String) = BasicText(

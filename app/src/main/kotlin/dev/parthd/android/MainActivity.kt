@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -26,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,6 +38,7 @@ import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.HomeScreen
+import dev.parthd.android.inbox.InboxScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
@@ -44,10 +48,12 @@ import dev.parthd.android.missions.MissionsScreen
 import dev.parthd.android.missions.MissionsState
 import dev.parthd.android.missions.NewMissionSheet
 import dev.parthd.android.missions.NewMissionState
+import dev.parthd.android.notify.Notifier
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.signin.SignInScreen
 import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
     // Denied still exports: the sink then fails with a message that says what to allow.
@@ -55,9 +61,17 @@ class MainActivity : ComponentActivity() {
         (application as AnDroidApp).exportLogs()
     }
 
+    // Refused, the app still works; only the background notifications stay silent.
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+
+    /** A session a notification asked to open, until the screen opens it. */
+    private val requestedSession = MutableStateFlow<OpenSession?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // A recreated Activity already shows what its first intent asked for.
+        if (savedInstanceState == null) requestedSession.value = sessionFrom(intent)
         val app = application as AnDroidApp
         val exporter = app.exporter
         setContent {
@@ -73,6 +87,15 @@ class MainActivity : ComponentActivity() {
                     val sessions by app.sessions.state.collectAsStateWithLifecycle()
                     var openSession by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     val current = openSession
+                    val requested by requestedSession.collectAsStateWithLifecycle()
+                    LaunchedEffect(requested) {
+                        val target = requested ?: return@LaunchedEffect
+                        requestedSession.value = null
+                        if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return@LaunchedEffect
+                        current?.let { app.chats.close(it.machineId, it.sessionId) }
+                        openSession = target
+                    }
+                    LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps Home's scroll position and expanded projects while a session is open.
                     val saved = rememberSaveableStateHolder()
                     var newSession by rememberSaveable { mutableStateOf(false) }
@@ -82,6 +105,12 @@ class MainActivity : ComponentActivity() {
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
                     var missionsOpen by rememberSaveable { mutableStateOf(false) }
+                    // Bumped on each opening of Mission Control, so it starts at the newest mission.
+                    var missionsEntry by rememberSaveable { mutableIntStateOf(0) }
+                    // Kept under an open session, so Back from a session opened here returns to the inbox.
+                    var inboxOpen by rememberSaveable { mutableStateOf(false) }
+                    val pending by app.approvals.pending.collectAsStateWithLifecycle()
+                    val ready by app.machines.readyConnections.collectAsStateWithLifecycle()
                     // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
                     var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     var newMission by rememberSaveable { mutableStateOf(false) }
@@ -100,21 +129,23 @@ class MainActivity : ComponentActivity() {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
                             val session = openSession
-                            when (missionLanding(newMission, missionFrom, session)) {
-                                MissionLanding.ListOnly -> {
-                                    app.missions.refresh()
-                                    return@LaunchedEffect
-                                }
+                            val landing = missionLanding(newMission, missionFrom, session)
+                            when (landing) {
+                                MissionLanding.ListOnly -> app.missions.refresh()
                                 MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
                                     app.chats.close(s.machineId, s.sessionId)
                                     openSession = null
                                 }
                                 MissionLanding.Open -> Unit
                             }
-                            newMission = false
-                            missionFrom = null
-                            missionsOpen = true
-                            openMission = OpenSession(it.machineId, it.sessionId, "")
+                            if (landing != MissionLanding.ListOnly) {
+                                newMission = false
+                                missionFrom = null
+                            }
+                            val nav = MissionsNav(missionsOpen, missionsEntry, openMission).landed(landing, OpenSession(it.machineId, it.sessionId, ""))
+                            missionsOpen = nav.open
+                            missionsEntry = nav.entry
+                            openMission = nav.mission
                         }
                     }
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
@@ -156,6 +187,10 @@ class MainActivity : ComponentActivity() {
                         val liveTitle = (sessions as? SessionsState.Loaded)?.groups
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                             ?.title
+                        LifecycleStartEffect(current.machineId) {
+                            val stop = app.machines.keepAwake(current.machineId)
+                            onStopOrDispose { stop() }
+                        }
                         key(current.machineId, current.sessionId) {
                             val controller = app.chats.open(current.machineId, current.sessionId)
                             Box {
@@ -177,6 +212,10 @@ class MainActivity : ComponentActivity() {
                                         close()
                                         app.sessions.refresh()
                                     },
+                                    onSpecHandoff = { handoff ->
+                                        app.chats.close(current.machineId, current.sessionId)
+                                        openSession = OpenSession(current.machineId, handoff.sessionId, "")
+                                    },
                                 )
                                 val from = missionFrom
                                 if (from != null && from.sessionId == current.sessionId) {
@@ -193,7 +232,11 @@ class MainActivity : ComponentActivity() {
                         val listed = (missions as? MissionsState.Loaded)?.missions?.firstOrNull { it.machineId == mission.machineId && it.sessionId == mission.sessionId }
                         LifecycleStartEffect(mission) {
                             val hide = app.missions.show()
-                            onStopOrDispose { hide() }
+                            val stop = app.machines.keepAwake(mission.machineId)
+                            onStopOrDispose {
+                                hide()
+                                stop()
+                            }
                         }
                         key(mission.machineId, mission.sessionId) {
                             MissionScreen(
@@ -225,9 +268,25 @@ class MainActivity : ComponentActivity() {
                                 },
                                 canStart = online.isNotEmpty(),
                                 onRefresh = app.missions::refresh,
+                                entry = missionsEntry,
                             )
                             newMissionSheet(null, null)
                         }
+                    } else if (inboxOpen) saved.SaveableStateProvider("inbox") {
+                        BackHandler { inboxOpen = false }
+                        InboxScreen(
+                            pending = pending,
+                            titleOf = { request -> loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title },
+                            machineNameOf = { id -> machines.firstOrNull { it.machine.id == id }?.machine?.name },
+                            online = { id -> id in ready },
+                            onBack = { inboxOpen = false },
+                            onOpen = { request ->
+                                val title = loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title
+                                openSession = OpenSession(request.machineId, request.sessionId, title.orEmpty())
+                            },
+                            onAnswerPermission = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
+                            onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
+                        )
                     } else saved.SaveableStateProvider("home") {
                         Box {
                             HomeScreen(
@@ -282,7 +341,12 @@ class MainActivity : ComponentActivity() {
                                     app.machines.refresh()
                                     app.sessions.refresh()
                                 },
-                                onMissions = { missionsOpen = true },
+                                onMissions = {
+                                    missionsEntry++
+                                    missionsOpen = true
+                                },
+                                inboxCount = pending.size,
+                                onInbox = { inboxOpen = true },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(
@@ -320,6 +384,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        sessionFrom(intent)?.let { requestedSession.value = it }
+    }
+
+    private fun sessionFrom(intent: Intent?): OpenSession? {
+        val machineId = intent?.getStringExtra(Notifier.EXTRA_MACHINE) ?: return null
+        val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION) ?: return null
+        return OpenSession(machineId, sessionId, "")
+    }
+
+    /** Once per install, the first time a signed-in Home shows. Android shows the prompt at most twice anyway. */
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        val prefs = getSharedPreferences(NOTIFICATION_PREFS, MODE_PRIVATE)
+        if (prefs.getBoolean(ASKED, false)) return
+        prefs.edit { putBoolean(ASKED, true) }
+        notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     /** Below API 29 the export goes to public Downloads, which needs the runtime storage grant. */
     private fun needsStoragePermission(): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
@@ -336,6 +421,11 @@ class MainActivity : ComponentActivity() {
         true
     } catch (e: ActivityNotFoundException) {
         false
+    }
+
+    private companion object {
+        const val NOTIFICATION_PREFS = "notifications"
+        const val ASKED = "asked"
     }
 }
 
@@ -366,4 +456,13 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
+}
+
+/** Mission Control's place on screen: whether it is open, its entry count, and the mission open over it. */
+internal data class MissionsNav(val open: Boolean, val entry: Int, val mission: OpenSession?)
+
+/** Mission Control once [created] lands. Each landing is a new entry, so the list starts at the newest mission, this one. */
+internal fun MissionsNav.landed(landing: MissionLanding, created: OpenSession): MissionsNav = when (landing) {
+    MissionLanding.ListOnly -> copy(entry = entry + 1)
+    MissionLanding.Open, MissionLanding.OpenAndCloseOrigin -> MissionsNav(open = true, entry = entry + 1, mission = created)
 }

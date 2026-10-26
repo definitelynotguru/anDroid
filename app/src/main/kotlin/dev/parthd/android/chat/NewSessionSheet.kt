@@ -84,14 +84,17 @@ fun NewSessionSheet(
     var picks by rememberSaveable(machineId, stateSaver = settingsSaver) { mutableStateOf<SessionSettings?>(null) }
     val chosen = picks ?: loaded?.settings
     var picker by remember { mutableStateOf<ComposerPicker?>(null) }
+    // A failure names the folder it was for, so it shows only while that machine and folder are chosen.
+    var attempted by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(visible) {
         if (!visible) {
             picks = null
             picker = null
+            attempted = null
         }
     }
 
-    BottomSheet(visible, onDismiss = { if (picker != null) picker = null else onDismiss() }) {
+    BottomSheet(visible, onDismiss = { if (picker != null) picker = null else onDismiss() }, scrollable = pickerScrolls(picker)) {
         val open = picker
         val settings = chosen
         if (open != null && loaded != null && settings != null) {
@@ -164,7 +167,7 @@ fun NewSessionSheet(
                     )
                 }
             }
-            if (state is NewSessionState.Failed) {
+            if (state is NewSessionState.Failed && attempted == "$machineId\n${folder.text}") {
                 BasicText(stringResource(R.string.new_session_failed, state.message), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             }
             Row(
@@ -179,7 +182,12 @@ fun NewSessionSheet(
                 FactoryButton(stringResource(R.string.cancel), onDismiss, style = ButtonStyle.Text)
                 FactoryButton(
                     stringResource(R.string.new_session_start),
-                    { machine?.let { onStart(it.machine.id, folder.text.toString(), chosen) } },
+                    {
+                        machine?.let {
+                            attempted = "${it.machine.id}\n${folder.text}"
+                            onStart(it.machine.id, folder.text.toString(), chosen)
+                        }
+                    },
                     enabled = machine != null && folder.text.isNotBlank() && !creating,
                 )
             }
