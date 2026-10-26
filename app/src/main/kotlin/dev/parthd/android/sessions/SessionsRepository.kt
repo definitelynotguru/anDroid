@@ -219,9 +219,12 @@ class SessionsRepository(
                 attempt(id, "available refresh") {
                     connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE)).sessions
                 }?.let { newest ->
+                    val asked = known.associateBy { it.sessionId }
+                    val now = stored[id].orEmpty()
+                    // A row patched while the page was fetched is newer than the page's copy of it.
+                    val patched = now.filter { asked[it.sessionId] !== it }.associateBy { it.sessionId }
                     val fresh = newest.map { it.sessionId }.toSet()
-                    // Read again after the call, so an archive or rename applied meanwhile is kept.
-                    stored[id] = newest + stored[id].orEmpty().filter { it.sessionId !in fresh }
+                    stored[id] = newest.map { patched[it.sessionId] ?: it } + now.filter { it.sessionId !in fresh }
                 }
             }
             val shown = stored[id] ?: lists.value[id]?.available
