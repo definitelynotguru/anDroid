@@ -369,7 +369,14 @@ private fun ProjectRow(group: ProjectGroup) {
 }
 
 @Composable
-internal fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () -> Unit, indent: Boolean = true, machine: String? = null) {
+internal fun SessionRow(
+    session: SessionSummary,
+    nowSeconds: Long,
+    onClick: () -> Unit,
+    indent: Boolean = true,
+    machine: String? = null,
+    at: Long = session.updatedAt,
+) {
     val colors = FactoryTheme.colors
     Row(
         modifier = Modifier
@@ -401,7 +408,7 @@ internal fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () -
             BasicText(it, Modifier.padding(start = 8.dp).widthIn(max = 120.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         BasicText(
-            text = relativeAge(nowSeconds, session.updatedAt),
+            text = relativeAge(nowSeconds, at),
             modifier = Modifier.padding(start = 8.dp).widthIn(min = 24.dp),
             style = FactoryTheme.type.mono.copy(color = colors.textTertiary, textAlign = TextAlign.End),
         )

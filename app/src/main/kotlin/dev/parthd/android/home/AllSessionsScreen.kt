@@ -94,10 +94,13 @@ internal fun filterMatches(
     val listed = known.associateBy { it.machineId to it.id }
     return matches.filter { match ->
         val session = listed[match.machineId to match.sessionId]
-        val at = listOfNotNull(session?.activityAt, match.updatedAt?.div(1000)).maxOrNull()
+        val at = matchTime(match, session)
         (status == null || session?.status == status) && (activity.isEmpty() || (at != null && ageBucket(nowSeconds, at) in activity))
     }
 }
+
+/** Epoch seconds: the later of the match's own time and its listed session's, or null with neither. */
+private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.activityAt, match.updatedAt?.div(1000)).maxOrNull()
 
 /**
  * Desktop's All Sessions: every listed session across machines with Machine, Status, and Activity
@@ -173,12 +176,13 @@ fun AllSessionsScreen(
                         val shown = filterSessions(known, machineFilter, statusFilter, activityFilter, activityNow)
                         if (shown.isEmpty()) item(key = "empty") { Empty(stringResource(R.string.all_sessions_empty)) }
                         items(shown, key = { "${it.machineId} ${it.id}" }) { session ->
-                            SessionRow(session, now, onClick = { onOpen(session.machineId, session.id, session.title) }, indent = false, machine = names[session.machineId] ?: session.machineId)
+                            SessionRow(session, now, onClick = { onOpen(session.machineId, session.id, session.title) }, indent = false, machine = names[session.machineId] ?: session.machineId, at = session.activityAt)
                         }
                     }
                 }
                 is SearchState.Results -> {
                     val shown = filterMatches(search.matches, known, statusFilter, activityFilter, activityNow)
+                    val listed = known.associateBy { it.machineId to it.id }
                     if (search.failed.isNotEmpty()) {
                         item(key = "failed") {
                             Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -207,7 +211,7 @@ fun AllSessionsScreen(
                     }
                     items(shown, key = { "${it.machineId} ${it.sessionId}" }) { match ->
                         val title = match.title ?: stringResource(R.string.all_sessions_untitled)
-                        MatchRow(match, title, names[match.machineId], now) { onOpen(match.machineId, match.sessionId, title) }
+                        MatchRow(match, title, names[match.machineId], matchTime(match, listed[match.machineId to match.sessionId]), now) { onOpen(match.machineId, match.sessionId, title) }
                     }
                 }
             }
@@ -255,7 +259,7 @@ private fun statusLabel(status: SessionStatus): String = stringResource(
 )
 
 @Composable
-private fun MatchRow(match: SearchMatch, title: String, machine: String?, nowSeconds: Long, onClick: () -> Unit) {
+private fun MatchRow(match: SearchMatch, title: String, machine: String?, at: Long?, nowSeconds: Long, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
     Column(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 4.dp, vertical = 6.dp),
@@ -263,8 +267,8 @@ private fun MatchRow(match: SearchMatch, title: String, machine: String?, nowSec
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicText(title, Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            match.updatedAt?.let {
-                BasicText(relativeAge(nowSeconds, it / 1000), Modifier.padding(start = 8.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
+            at?.let {
+                BasicText(relativeAge(nowSeconds, it), Modifier.padding(start = 8.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
             }
         }
         match.snippet?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 2, overflow = TextOverflow.Ellipsis) }
