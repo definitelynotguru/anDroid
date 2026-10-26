@@ -447,6 +447,23 @@ class SessionsRepositoryTest {
     }
 
     @Test
+    fun anArchiveEventForAnUnknownSessionChangesNothing() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val daemon = pagesThatDropS1(availableCalls)
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = quietRepository(connections)
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s2", "s1") }
+
+        daemon.notify("daemon.session.archive_state_changed", """{"sessionId":"s-unknown","archivedAt":"2026-10-26T15:00:00Z"}""")
+        daemon.notify("daemon.session.archive_state_changed", """{"sessionId":"s-unknown"}""")
+        delay(200)
+        assertEquals(listOf("s2", "s1"), repository.shownIds())
+        daemon.notify("daemon.session.archive_state_changed", """{"sessionId":"s1","archivedAt":"2026-10-26T15:00:00Z"}""")
+        assertEquals(listOf("s2"), ids(repository.awaitLoaded { ids(it) == listOf("s2") }))
+    }
+
+    @Test
     fun archivingASessionKnownOnlyFromTheOpenedListHidesItWhileItStaysOpened() = runBlocking {
         val openedCalls = AtomicInteger()
         val daemon = FakeDaemon { method, _ ->

@@ -1,6 +1,9 @@
 package dev.parthd.android.chat
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -200,6 +203,30 @@ class SessionMenuTest {
         withTimeout(5_000) { repository.refreshing.first { !it } }
         assertEquals(listOf("other"), withTimeout(5_000) { shownIds(repository.state.first { shownIds(it) == listOf("other") }) })
         assertEquals(2, pages.get())
+    }
+
+    @Test
+    fun anArchiveTheDaemonAnswersWithoutSuccessStaysOpenAndSaysWhy() = runBlocking {
+        val chat = ready(ScriptedDaemon("[]", answers = mapOf("daemon.archive_session" to """{"success":false,"archivedAt":""}""")))
+
+        chat.archive()
+        val error = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }.items.filterIsInstance<TranscriptItem.Error>().single()
+        assertEquals(ChatController.FAILED_TO_ARCHIVE, error.message)
+        assertNull(withTimeoutOrNull(300) { chat.archived.first() })
+    }
+
+    @Test
+    fun bothCopiesPutTheirValueOnTheClipboard() {
+        val chat = ready(ScriptedDaemon("[]", loadExtra = ""","cwd":"/repo""""))
+        compose.setContent(screen(chat))
+        val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java)
+        fun copied() = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+
+        openMenu("Copy Session ID")
+        compose.waitUntil(5_000) { copied() == SESSION }
+        compose.waitUntil(5_000) { chat.state.value.cwd == "/repo" }
+        openMenu("Copy Working Directory")
+        compose.waitUntil(5_000) { copied() == "/repo" }
     }
 
     @Test
