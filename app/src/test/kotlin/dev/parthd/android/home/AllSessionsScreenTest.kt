@@ -203,6 +203,20 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    fun aMatchSortsAndFiltersByTheLaterOfItsOwnAndItsSessionsTime() {
+        val now = 1_700_000_000L
+        val day = 86_400L
+        val listed = listOf(SessionSummary("busy", "cachyos", "Busy", SessionStatus.Idle, null, now - 60))
+        val matches = listOf(
+            SearchMatch("cachyos", "quiet", "Quiet", (now - 2 * 60 * 60) * 1000, null),
+            SearchMatch("cachyos", "busy", "Busy", (now - 40 * day) * 1000, null),
+        )
+        assertEquals(listOf("busy", "quiet"), filterMatches(matches, listed, null, setOf(AgeBucket.Day), now).map { it.sessionId })
+        assertEquals(emptyList<String>(), filterMatches(matches, listed, null, setOf(AgeBucket.Older), now).map { it.sessionId })
+        assertEquals(listOf("busy", "quiet"), filterMatches(matches, listed, null, emptySet(), now).map { it.sessionId })
+    }
+
+    @Test
     fun loadingAndNoMachineAreNotAnEmptyList() {
         var sessions by mutableStateOf<SessionsState>(SessionsState.Loading)
         compose.setContent { FactoryTheme { AllSessionsScreen(sessions, emptyList(), SearchState.Idle, { _, _ -> }, {}, {}, { _, _, _ -> }) } }

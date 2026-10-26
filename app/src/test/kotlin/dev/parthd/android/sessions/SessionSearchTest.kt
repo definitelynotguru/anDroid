@@ -254,6 +254,37 @@ class SessionSearchTest {
         assertEquals("the flaky one", match.snippet)
     }
 
+    @Test
+    fun aMachineThatReconnectsOnTheSameConnectionIsSearchedAgain() = runBlocking {
+        val connection = connect(cachyos)
+        val ready = MutableStateFlow(mapOf("cachyos" to connection))
+        val search = SessionSearch(scope, ready)
+        search.search("flaky")
+        search.done { it.matches.size == 2 }
+
+        ready.value = emptyMap()
+        delay(200)
+        ready.value = mapOf("cachyos" to connection)
+        withTimeout(5_000) { while (cachyos.searches() < 2) delay(10) }
+        assertEquals(listOf("s1", "s2"), search.done { it.matches.size == 2 }.matches.map { it.sessionId })
+    }
+
+    @Test
+    fun aMachineThatStopsBeingReadyBeforeItAnswersIsNamedAsFailed() = runBlocking {
+        val held = CountDownLatch(1)
+        cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
+        val ready = MutableStateFlow(mapOf("cachyos" to connect(cachyos), "aevum" to connect(aevum)))
+        val search = SessionSearch(scope, ready)
+        search.search("flaky")
+        search.state.await { it is SearchState.Results && it.matches.isNotEmpty() }
+
+        ready.value = ready.value - "cachyos"
+        val done = search.done()
+        held.countDown()
+        assertEquals(setOf("cachyos"), done.failed)
+        assertEquals(listOf("s9"), done.matches.map { it.sessionId })
+    }
+
     private companion object {
         const val SEARCH = "daemon.search_sessions"
     }
