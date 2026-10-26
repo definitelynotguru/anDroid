@@ -128,6 +128,10 @@ class FrameDecodeTest {
         assertEquals(null, models.getValue("claude-opus-5").promoLabel)
         assertEquals(9, models.values.count { it.noImageSupport })
         assertTrue(models.getValue("glm-5.3").noImageSupport)
+        assertEquals(42, models.values.count { it.supportsPDFs })
+        assertEquals(false, models.getValue("glm-5.3-flash").supportsPDFs)
+        assertTrue(models.getValue("claude-haiku-5-5").supportsPDFs)
+        assertEquals(listOf(false), models.values.filter { it.isCustom }.map { it.supportsPDFs }.distinct())
         assertEquals(listOf(null), models.values.filter { it.isCustom }.map { it.tokenMultiplier }.distinct())
     }
 
@@ -137,6 +141,7 @@ class FrameDecodeTest {
         assertEquals(false, bare.isNew)
         assertEquals(null, bare.tokenMultiplier)
         assertEquals(false, bare.noImageSupport)
+        assertEquals(false, bare.supportsPDFs)
         assertEquals(emptyList<String>(), FrameCodec.json.decodeFromString(DefaultSettings.serializer(), "{}").legacyModelOverrides)
         val kept = FrameCodec.json.decodeFromString(DefaultSettings.serializer(), """{"modelId":"glm-5.3-flash","legacyModelOverrides":["claude-opus-5"]}""")
         assertEquals(listOf("claude-opus-5"), kept.legacyModelOverrides)

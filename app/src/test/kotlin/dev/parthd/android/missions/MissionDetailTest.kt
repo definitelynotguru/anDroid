@@ -12,6 +12,7 @@ import dev.parthd.android.chat.await
 import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.chat.owedMissionSettings
 import dev.parthd.android.chat.reduce
+import dev.parthd.android.chat.sessionGone
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
@@ -165,6 +166,30 @@ class MissionDetailTest {
         assertEquals("/home/p/f1", chat.missingFolder.value)
         assertEquals(1, daemon.calls.count { it.first == "daemon.add_user_message" })
         assertEquals(4, daemon.validated().size)
+        chat.close()
+    }
+
+    @Test
+    fun resumeTakesTheHoldBeforeItChecksTheFolder() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            loadExtra = ""","cwd":"/home/p","mission":{"state":"paused","workingDirectory":"/home/p/f1"}""",
+            answers = mapOf(VALIDATE to """{"isValid":true}"""),
+        )
+        // The folder checks already made when each hold was taken.
+        val holds = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, onTurnStarted = { holds += daemon.validated().size })
+        chat.status.await { it == ChatStatus.Ready }
+        withTimeout(5_000) { while (daemon.validated().isEmpty()) delay(10) }
+        delay(200)
+        val checking = CountDownLatch(1)
+        daemon.beforeAnswer = { method -> if (method == VALIDATE) checking.await(5, TimeUnit.SECONDS) }
+
+        assertEquals(true, chat.resume(MISSION_RESUME_TEXT) {})
+        assertEquals(listOf(1), holds.toList())
+        checking.countDown()
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
         chat.close()
     }
 
@@ -540,6 +565,76 @@ class MissionDetailTest {
 
         assertEquals("low", memory.values.string("workerReasoningEffort"))
         assertEquals("low", controls.settings.value.settings?.workerReasoningEffort)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun readsRefusedBeforeTheLoadGoOnUntilItFindsNoSessionThenStop() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
+        val release = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> release.takeIf { method == LOAD } }
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        daemon.awaitCalls(UPDATE, 2)
+        // A session whose load has not landed is refused the same way, so the refusal decides nothing.
+        assertEquals(null, controls.settings.value.gone)
+
+        release.countDown()
+        assertEquals("Session not found: $SESSION", controls.settings.await { it.gone != null }.gone)
+        val reads = daemon.calls.count { it.first == UPDATE }
+        delay(4_500)
+        assertEquals(reads, daemon.calls.count { it.first == UPDATE })
+        assertEquals(false, controls.change(MissionSettings(skipScrutiny = true)))
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aRetriedLoadThatFindsTheSessionStartsReadingAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        assertEquals(true, (chat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed).gone)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.gone != null }
+        assertEquals(0, daemon.calls.count { it.first == UPDATE })
+
+        daemon.errors = emptyMap()
+        daemon.echoOnRead(SESSION_VALUES)
+        chat.retry()
+        assertEquals(MissionSettings(workerModel = "m3", workerReasoningEffort = "none", skipScrutiny = false), controls.settings.await { it.fromSession }.settings)
+        assertEquals(null, controls.settings.value.gone)
+        assertEquals(ChatStatus.Ready, chat.status.value)
+        following.cancel()
+        chat.close()
+    }
+
+    @Test
+    fun aGoneSessionLeavesOtherSessionsAndConnectionsAlone() = runBlocking {
+        val connection = daemons.connect(ScriptedDaemon("[]"))
+        sessionGone(connection, SESSION).value = "Session not found: $SESSION"
+        assertEquals(null, sessionGone(connection, "other").value)
+        assertEquals(null, sessionGone(daemons.connect(ScriptedDaemon("[]")), SESSION).value)
+    }
+
+    @Test
+    fun aRetriedLoadThatFailsAnotherWayNoLongerCallsTheSessionGone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", errors = goneErrors)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val following = scope.launch { controls.followSettings() }
+        controls.settings.await { it.gone != null }
+
+        daemon.errors = goneErrors + (LOAD to """{"code":-32603,"message":"Internal error"}""")
+        chat.retry()
+        chat.status.await { it is ChatStatus.Failed && !it.gone }
+        controls.settings.await { it.gone == null }
+        daemon.awaitCalls(UPDATE, 1)
         following.cancel()
         chat.close()
     }
@@ -1311,6 +1406,12 @@ class MissionDetailTest {
     }
 
     private fun echo(values: String) = """{"type":"settings_updated","settings":{"missionSettings":$values}}"""
+
+    /** What droid 0.245.0 answers for a session whose files are gone, before and after its load. */
+    private val goneErrors = mapOf(
+        LOAD to """{"code":-32004,"message":"Session not found: $SESSION"}""",
+        UPDATE to """{"code":-32603,"message":"No active session found for ID"}""",
+    )
 
     /** Echoes [values] before answering the first settings update, as the daemon echoes before it answers. */
     private fun ScriptedDaemon.echoOnRead(values: String) {

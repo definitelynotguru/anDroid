@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,13 +65,15 @@ fun MissionSettingsSheet(
             BasicText(stringResource(R.string.mission_settings), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             val settings = state.settings
             val editable = state.fromSession
-            if (!editable) {
+            if (state.gone != null) {
+                BasicText(stringResource(R.string.mission_settings_gone, state.gone).trim(), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            } else if (!editable) {
                 Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Spinner()
                     BasicText(stringResource(R.string.mission_settings_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 }
             }
-            if (settings != null) {
+            if (settings != null && state.gone == null) {
                 for (role in MissionRole.entries) {
                     val modelId = if (role == MissionRole.Worker) settings.workerModel else settings.validationWorkerModel
                     val effort = if (role == MissionRole.Worker) settings.workerReasoningEffort else settings.validationWorkerReasoningEffort
@@ -159,7 +163,7 @@ private fun ModelField(
             )
         }
         if (expanded) {
-            Column(Modifier.fillMaxWidth().border(1.dp, colors.borderInner, FactoryTheme.shapes.control)) {
+            Column(Modifier.fillMaxWidth().border(1.dp, colors.borderInner, FactoryTheme.shapes.control).selectableGroup()) {
                 for (model in models) {
                     val current = model.id == modelId
                     Row(
@@ -167,7 +171,7 @@ private fun ModelField(
                             .fillMaxWidth()
                             .heightIn(min = 44.dp)
                             .background(if (current) colors.selected else colors.surfaceRaised)
-                            .clickable(role = Role.RadioButton) { onPick(model) }
+                            .selectable(current, role = Role.RadioButton) { onPick(model) }
                             .padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -191,7 +195,7 @@ private fun ModelField(
 private fun EffortField(label: String, current: String?, choices: List<String>, enabled: Boolean, onPick: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FieldLabel(label)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (choice in choices) FilterChip(effortLabel(choice), choice == current, enabled = enabled) { onPick(choice) }
         }
     }

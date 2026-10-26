@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -81,6 +84,8 @@ import kotlinx.serialization.json.contentOrNull
 private const val PROCEED_EDIT = "proceed_edit"
 
 private const val CANCEL = "cancel"
+
+private const val EXIT_SPEC_MODE = "exit_spec_mode"
 
 private const val PROPOSE_MISSION = "propose_mission"
 private const val START_MISSION_RUN = "start_mission_run"
@@ -154,6 +159,57 @@ internal fun reviewMarkdown(tool: ToolConfirmation): String? = when (tool.confir
     else -> tool.details?.plan
 }?.takeIf { it.isNotBlank() }
 
+/**
+ * Desktop's autonomy choices for carrying out an approved spec, in its order, with the value each
+ * sends in this chat and in a new one.
+ */
+internal enum class SpecAutonomy(val value: String, val newChatValue: String, @param:StringRes val label: Int) {
+    Off("proceed_once", "proceed_new_session", R.string.chat_spec_auto_off),
+    Low("proceed_auto_run_low", "proceed_new_session_low", R.string.chat_spec_auto_low),
+    Medium("proceed_auto_run_medium", "proceed_new_session_medium", R.string.chat_spec_auto_medium),
+    High("proceed_auto_run_high", "proceed_new_session_high", R.string.chat_spec_auto_high),
+    ;
+
+    fun valueFor(target: SpecTarget): String = if (target == SpecTarget.NewChat) newChatValue else value
+}
+
+/** Desktop 0.202's "Continue in": this chat, or a new chat that starts with only the approved spec. */
+internal enum class SpecTarget { ThisChat, NewChat }
+
+/**
+ * What the Approve Spec bar can offer: the levels the daemon accepts in each place, and how much
+ * context a new chat saves. [newChat] is empty unless the screen can start a new chat and the
+ * daemon says it lets the client do so (`supportsClientStartedHandoff`), as desktop requires.
+ */
+internal data class SpecOffer(val thisChat: List<SpecAutonomy>, val newChat: List<SpecAutonomy>, val contextSavingsPercent: Int?) {
+    fun levels(target: SpecTarget): List<SpecAutonomy> = if (target == SpecTarget.NewChat) newChat else thisChat
+
+    /** This chat, as on desktop, unless the daemon only offers a new one. */
+    val defaultTarget: SpecTarget get() = if (thisChat.isEmpty()) SpecTarget.NewChat else SpecTarget.ThisChat
+}
+
+/**
+ * The Approve Spec offer for a spec review, limited to the values the daemon offers, so a level
+ * above the session's allowed autonomy is never sent. Null for any other request, or when the
+ * daemon offers none of them, which leaves the numbered option list.
+ */
+internal fun specOffer(request: PermissionRequest, newChatAllowed: Boolean): SpecOffer? {
+    val spec = pendingTools(request).firstOrNull { it.confirmationType == EXIT_SPEC_MODE } ?: return null
+    val offered = request.options.mapTo(HashSet()) { it.value }
+    val handoff = newChatAllowed && spec.details?.supportsClientStartedHandoff == true
+    val thisChat = SpecAutonomy.entries.filter { it.value in offered }
+    val newChat = if (handoff) SpecAutonomy.entries.filter { it.newChatValue in offered } else emptyList()
+    if (thisChat.isEmpty() && newChat.isEmpty()) return null
+    return SpecOffer(thisChat, newChat, spec.details?.contextSavingsPercent?.let { Math.round(it).toInt() })
+}
+
+/** Medium, as on desktop, unless the daemon left it out; then the first choice. */
+internal fun defaultSpecChoice(choices: List<SpecAutonomy>): SpecAutonomy = choices.firstOrNull { it == SpecAutonomy.Medium } ?: choices.first()
+
+/** What Confirm sends: a new chat asks the daemon to leave starting the session to this client. */
+internal fun specAnswer(level: SpecAutonomy, target: SpecTarget): PermissionAnswer =
+    PermissionAnswer(level.valueFor(target), clientStartsHandoffSession = if (target == SpecTarget.NewChat) true else null)
+
 /** Why the agent suggests a mission, which desktop shows as plain text under the title. */
 internal fun recommendReason(tool: ToolConfirmation): String? =
     if (tool.confirmationType != RECOMMEND_MISSION) null else tool.details?.reason?.takeIf { it.isNotBlank() } ?: tool.toolUse.input.text("reason")
@@ -205,14 +261,28 @@ private fun OfflineNote() {
 
 /** The rows a tap can pick, numbered from 1. The highlighted row has the selected fill. */
 @Composable
-private fun OptionRow(number: Int, highlighted: Boolean, enabled: Boolean, role: Role, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) {
+private fun OptionRow(
+    number: Int,
+    highlighted: Boolean,
+    enabled: Boolean,
+    role: Role,
+    onClick: () -> Unit,
+    selected: Boolean? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
     val colors = FactoryTheme.colors
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .background(if (highlighted) colors.selected else Color.Transparent, FactoryTheme.shapes.control)
-            .clickable(enabled = enabled, role = role, onClick = onClick)
+            .then(
+                if (selected != null) {
+                    Modifier.selectable(selected = selected, enabled = enabled, role = role, onClick = onClick)
+                } else {
+                    Modifier.clickable(enabled = enabled, role = role, onClick = onClick)
+                },
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -227,25 +297,120 @@ private fun OptionRow(number: Int, highlighted: Boolean, enabled: Boolean, role:
  * daemon's options as a numbered list. [position] and [total] count queued requests.
  */
 @Composable
-internal fun PermissionPrompt(request: PermissionRequest, position: Int, total: Int, online: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
+internal fun PermissionPrompt(
+    request: PermissionRequest,
+    position: Int,
+    total: Int,
+    online: Boolean,
+    /** True where the screen opens the session a spec handoff makes, so "New chat" can be offered. */
+    newChatAllowed: Boolean = false,
+    /** False where other inputs share the screen, so an arriving request cannot take their keyboard or their Enter. */
+    takeFocus: Boolean = true,
+    onAnswer: (PermissionAnswer) -> Unit,
+) {
     // Keyed so the next request in the queue starts fresh, even when its options are identical.
     key(request.requestId) {
         var sent by remember { mutableStateOf(false) }
+        // Checked here, not only through `enabled`, since a second key press can land before the rows recompose.
+        val send: (PermissionAnswer) -> Unit = { answer ->
+            if (!sent) {
+                sent = true
+                onAnswer(answer)
+            }
+        }
         Column(Modifier.fillMaxWidth()) {
             PendingToolsPanel(request, position, total)
             SegmentDivider()
             if (!online) OfflineNote()
-            val options = answerableOptions(request)
-            // Checked here, not only through `enabled`, since a second key press can land before the rows recompose.
-            PermissionOptions(options, enabled = online && !sent) { option ->
-                if (!sent) {
-                    sent = true
-                    onAnswer(PermissionAnswer(option.value))
-                }
+            val offer = specOffer(request, newChatAllowed)
+            if (offer != null) {
+                SpecApprovalBar(offer, enabled = online && !sent, onAnswer = send)
+            } else {
+                PermissionOptions(answerableOptions(request), enabled = online && !sent, takeFocus) { send(PermissionAnswer(it.value)) }
+                if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
             }
-            if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
         }
     }
+}
+
+/**
+ * Desktop's spec review bar: Approve Spec and Keep iterating. Approve Spec opens "Proceed with
+ * Spec", where an autonomy level for carrying out the plan is picked (Medium unless the daemon
+ * does not offer it) and Confirm sends it. Where a new chat is offered, "Continue in" picks this
+ * chat or a new one first, and the levels follow what the daemon offers there. Keep iterating
+ * sends `cancel`, which keeps the session in spec mode.
+ */
+@Composable
+private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
+    val colors = FactoryTheme.colors
+    var approving by rememberSaveable { mutableStateOf(false) }
+    var target by rememberSaveable(offer) { mutableStateOf(offer.defaultTarget) }
+    val levels = offer.levels(target)
+    var wanted by rememberSaveable(offer) { mutableStateOf(defaultSpecChoice(levels)) }
+    // A level missing from the new target falls back as desktop does, without forgetting the pick.
+    val picked = if (wanted in levels) wanted else defaultSpecChoice(levels)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        if (!approving) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                FactoryButton(stringResource(R.string.chat_spec_approve), { approving = true }, enabled = enabled)
+                FactoryButton(stringResource(R.string.chat_spec_keep_iterating), { onAnswer(PermissionAnswer(CANCEL)) }, style = ButtonStyle.Secondary, enabled = enabled)
+            }
+        } else {
+            BasicText(
+                stringResource(if (target == SpecTarget.NewChat) R.string.chat_spec_proceed_new_chat else R.string.chat_spec_proceed),
+                Modifier.padding(vertical = 8.dp),
+                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+            )
+            // The choices scroll, so the title and Confirm stay on screen above the plan panel on a short phone.
+            Column(Modifier.fillMaxWidth().heightIn(max = SPEC_CHOICES_MAX_HEIGHT).verticalScroll(rememberScrollState())) {
+                if (offer.thisChat.isNotEmpty() && offer.newChat.isNotEmpty()) {
+                    SpecLabel(stringResource(R.string.chat_spec_continue_in))
+                    Column(Modifier.selectableGroup().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        SpecTarget.entries.forEachIndexed { index, place ->
+                            val selected = place == target
+                            OptionRow(index + 1, highlighted = selected, enabled = enabled, role = Role.RadioButton, onClick = { target = place }, selected = selected) {
+                                Column(Modifier.weight(1f)) {
+                                    val (title, description) = if (place == SpecTarget.NewChat) {
+                                        R.string.chat_spec_new_chat to R.string.chat_spec_new_chat_description
+                                    } else {
+                                        R.string.chat_spec_this_chat to R.string.chat_spec_this_chat_description
+                                    }
+                                    BasicText(stringResource(title), style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary))
+                                    val savings = offer.contextSavingsPercent?.takeIf { place == SpecTarget.NewChat }
+                                        ?.let { " " + stringResource(R.string.chat_spec_context_savings, it) }.orEmpty()
+                                    BasicText(stringResource(description) + savings, style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+                                }
+                            }
+                        }
+                    }
+                }
+                SpecLabel(stringResource(R.string.chat_spec_autonomy))
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    levels.forEachIndexed { index, choice ->
+                        val selected = choice == picked
+                        OptionRow(index + 1, highlighted = selected, enabled = enabled, role = Role.RadioButton, onClick = { wanted = choice }, selected = selected) {
+                            BasicText(
+                                stringResource(choice.label),
+                                Modifier.weight(1f),
+                                style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary),
+                            )
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                FactoryButton(stringResource(R.string.cancel), { approving = false }, style = ButtonStyle.Text, enabled = enabled)
+                FactoryButton(stringResource(R.string.chat_spec_confirm), { onAnswer(specAnswer(picked, target)) }, enabled = enabled)
+            }
+        }
+    }
+}
+
+private val SPEC_CHOICES_MAX_HEIGHT = 280.dp
+
+@Composable
+private fun SpecLabel(text: String) {
+    BasicText(text, Modifier.padding(bottom = 4.dp), style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textSecondary))
 }
 
 @Composable
@@ -259,11 +424,11 @@ private fun EditUnsupportedNote() {
 
 /** Touch picks a row; a hardware keyboard moves the highlight with Up and Down and picks with Enter. */
 @Composable
-private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
+private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, takeFocus: Boolean, onSelect: (PermissionOption) -> Unit) {
     val colors = FactoryTheme.colors
     var highlight by remember(options) { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(focus) { focus.requestFocus() }
+    LaunchedEffect(focus, takeFocus) { if (takeFocus) focus.requestFocus() }
     Column(
         Modifier
             .fillMaxWidth()

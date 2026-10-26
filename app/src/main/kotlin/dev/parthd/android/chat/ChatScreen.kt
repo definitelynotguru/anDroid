@@ -58,6 +58,8 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.diff.diffStat
+import dev.parthd.android.chat.terminal.TerminalPane
+import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
@@ -78,6 +80,8 @@ fun ChatScreen(
     embedded: Boolean = false,
     onStartMission: (() -> Unit)? = null,
     onOpenSession: ((String) -> Unit)? = null,
+    /** Opens the session a spec approved in a new chat made. Without it, the spec bar offers no new chat. */
+    onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
@@ -99,6 +103,8 @@ fun ChatScreen(
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
+    if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { onSpecHandoff(it) } }
+    val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
     // A notice holds only while the draft is what it was when the notice came.
     var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
     LaunchedEffect(compaction) {
@@ -129,7 +135,7 @@ fun ChatScreen(
 
     Box(Modifier.fillMaxSize().background(colors.page)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (!embedded) TopBar(headerTitle(state.title, fallbackTitle, state.items), state.workingState, onBack)
+            if (!embedded) TopBar(headerTitle(state.title, fallbackTitle, state.items, state.cwd), state.workingState, onBack)
             StatusBanner(status, onRetry = controller::retry)
             if (!embedded) Tabs(tab, changes, onSelect = { tab = it })
             if (tab == ChatTab.Changes) {
@@ -144,10 +150,16 @@ fun ChatScreen(
                 )
                 return@Column
             }
+            if (tab == ChatTab.Terminal) {
+                TerminalPane(controller.terminals, Modifier.fillMaxWidth().weight(1f))
+                return@Column
+            }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 val transcript = state.transcript
                 // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
-                if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working) {
+                // A popup grows the composer up into this box, so the line would peek out above it.
+                val popupOpen = draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
+                if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working && !popupOpen) {
                     BasicText(
                         stringResource(R.string.chat_empty),
                         Modifier.align(Alignment.Center),
@@ -161,10 +173,19 @@ fun ChatScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).widthIn(max = ColumnWidth).align(Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
-                val ready = status == ChatStatus.Ready
                 val pendingPermission = state.pendingPermissions.isNotEmpty()
                 val pendingQuestion = state.pendingQuestions.isNotEmpty()
+                // An open strip and a spec's panel together can push the approval buttons off a short screen.
+                if (!pendingPermission && !pendingQuestion) state.plan?.takeIf { showsPlan(it, state.working) }?.let { PlanStrip(it) }
+                if (startingNewChat) {
+                    BasicText(
+                        stringResource(R.string.chat_spec_starting_new_chat),
+                        Modifier.padding(horizontal = 4.dp),
+                        style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    )
+                }
+                if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
+                val ready = status == ChatStatus.Ready
                 val permission = state.pendingPermissions.firstOrNull()
                 val question = state.pendingQuestions.firstOrNull()
                 if (permission == null && question == null) {
@@ -173,6 +194,9 @@ fun ChatScreen(
                 }
                 val noImagesModel = state.settings?.modelId
                     ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
+                    ?.let { modelLabel(it, models) }
+                val noPdfsModel = state.settings?.modelId
+                    ?.takeIf { id -> models.any { it.id == id && !it.supportsPDFs } }
                     ?.let { modelLabel(it, models) }
                 val attachmentBytes = remember(attached.items) { attached.items.sumOf(::wireBytes) }
                 Composer(
@@ -190,6 +214,7 @@ fun ChatScreen(
                         noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
                         attaching = attached.pending > 0,
                         tooLong = !fitsFrame(draft.text, attachmentBytes),
+                        noPdfs = noPdfsModel != null && attached.items.any(::isPdf),
                     ),
                     onSend = {
                         val text = draft.text.toString()
@@ -224,7 +249,9 @@ fun ChatScreen(
                     answer = when {
                         permission != null -> {
                             {
-                                PermissionPrompt(permission, 1, state.pendingPermissions.size, ready) { controller.answer(permission.requestId, it) }
+                                PermissionPrompt(permission, 1, state.pendingPermissions.size, ready, newChatAllowed = onSpecHandoff != null) {
+                                    controller.answer(permission.requestId, it)
+                                }
                             }
                         }
                         question != null -> {
@@ -239,10 +266,11 @@ fun ChatScreen(
                     attachments = if (attached.items.isEmpty() && attached.skipped == null) {
                         null
                     } else {
-                        { AttachmentStrip(attached, noImagesModel, controller::removeAttachment) }
+                        { AttachmentStrip(attached, noImagesModel, noPdfsModel, controller::removeAttachment) }
                     },
                     noImagesModel = noImagesModel,
                     hasAttachments = attached.items.isNotEmpty(),
+                    noPdfsModel = noPdfsModel,
                     // Read later off the main thread, as the attach button's picks are.
                     onPasteImages = { uris -> controller.attachLater { uris.map { context.picked(it) } } },
                 )
@@ -250,7 +278,7 @@ fun ChatScreen(
             }
         }
         val shown = picker
-        BottomSheet(shown != null && state.settings != null, onDismiss = { picker = null }) {
+        BottomSheet(shown != null && state.settings != null, onDismiss = { picker = null }, scrollable = pickerScrolls(shown)) {
             if (shown != null) {
                 PickerContent(
                     picker = shown,
@@ -304,9 +332,9 @@ fun ChatScreen(
     }
 }
 
-internal enum class ChatTab { Chat, Changes }
+internal enum class ChatTab { Chat, Changes, Terminal }
 
-/** Chat and Changes, with the uncommitted totals beside Changes once known. */
+/** Chat, Changes, and Terminal, with the uncommitted totals beside Changes once known. */
 @Composable
 internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -> Unit) {
     val colors = FactoryTheme.colors
@@ -329,7 +357,13 @@ internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) 
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BasicText(
-                        stringResource(if (tab == ChatTab.Chat) R.string.chat_tab_chat else R.string.chat_tab_changes),
+                        stringResource(
+                            when (tab) {
+                                ChatTab.Chat -> R.string.chat_tab_chat
+                                ChatTab.Changes -> R.string.chat_tab_changes
+                                ChatTab.Terminal -> R.string.chat_tab_terminal
+                            },
+                        ),
                         style = FactoryTheme.type.ui.copy(color = if (active) colors.textPrimary else colors.textSecondary),
                     )
                     if (tab == ChatTab.Changes && diff != null && diff.unstagedFiles.isNotEmpty()) {
@@ -372,14 +406,17 @@ private val PLACEHOLDER_TITLES = setOf("new session", "untitled")
 
 /**
  * The session's own title once it is real, else the session list's, else the first line of the
- * first user message, so a new session's header does not wait for a reload. Null shows the
- * pending title.
+ * first user message with text, so a new session's header does not wait for a reload. A session with no
+ * message text yet shows its folder's name. Null shows the pending title.
  */
-internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<TranscriptItem>): String? {
-    val firstMessage = items.firstNotNullOfOrNull { it as? TranscriptItem.UserMessage }?.text?.lineSequence()?.firstOrNull { it.isNotBlank() }
+internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<TranscriptItem>, cwd: String? = null): String? {
+    val firstMessage = items.firstNotNullOfOrNull { item -> (item as? TranscriptItem.UserMessage)?.text?.lineSequence()?.firstOrNull { it.isNotBlank() } }
+    val folder = cwd?.takeIf { firstMessage == null }?.let(::lastSegment)
     return sequenceOf(sessionTitle, listTitle, firstMessage)
         .mapNotNull { it?.trim() }
         .firstOrNull { it.isNotEmpty() && it.lowercase() !in PLACEHOLDER_TITLES }
+        // A folder's name is real even when it reads like a placeholder.
+        ?: folder?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 @Composable

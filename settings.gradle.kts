@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 rootProject.name = "anDroid"
 include(":app")
 include(":protocol")
+include(":terminal")
