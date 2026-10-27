@@ -1,9 +1,13 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.auth.AuthState
+import dev.parthd.android.auth.Credential
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,13 +15,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class SessionSearchTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -283,6 +294,64 @@ class SessionSearchTest {
         held.countDown()
         assertEquals(setOf("cachyos"), done.failed)
         assertEquals(listOf("s9"), done.matches.map { it.sessionId })
+    }
+
+    @Test
+    fun anExpiredSessionClearsTheSearchSoTheNextAccountStartsBlank() = runBlocking {
+        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("account-a")))
+        val ready = MutableStateFlow(mapOf("cachyos" to connect(cachyos)))
+        val search = SessionSearch(scope, ready)
+        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(auth.map { it is AuthState.SignedIn }) }
+        search.search("flaky")
+        search.done { it.matches.size == 2 }
+
+        auth.value = AuthState.Error("Your session expired. Sign in again.")
+        ready.value = emptyMap()
+        auth.value = AuthState.SignedIn(Credential.ApiKey("account-b"))
+        ready.value = mapOf("aevum" to connect(aevum))
+        delay(300)
+        assertEquals(SearchState.Idle, search.state.value)
+        assertEquals(0, aevum.searches())
+    }
+
+    @Test
+    fun anAnswerThatLandsAfterItsMachineDroppedAndReturnedIsIgnored() = runBlocking {
+        val paused = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val pauseOnce = AtomicBoolean(true)
+        val debug = object : DebugLog {
+            override fun record(category: Category, message: String, machine: String?, data: JsonObject?, error: Throwable?) {
+                if (message == "search_sessions ok" && pauseOnce.getAndSet(false)) {
+                    paused.countDown()
+                    resume.await()
+                }
+            }
+
+            override fun addSecret(secret: String) = Unit
+
+            override fun redact(text: String) = text
+        }
+        val second = CountDownLatch(1)
+        val asks = AtomicInteger()
+        cachyos.deferUntil = { method, _ -> second.takeIf { method == SEARCH && asks.incrementAndGet() == 2 } }
+        val connection = connect(cachyos)
+        val ready = MutableStateFlow(mapOf("cachyos" to connection))
+        val search = SessionSearch(scope, ready, debug)
+        search.search("flaky")
+        assertTrue(paused.await(5, TimeUnit.SECONDS))
+
+        ready.value = emptyMap()
+        search.state.await { it is SearchState.Results && "cachyos" in it.failed }
+        ready.value = mapOf("cachyos" to connection)
+        withTimeout(5_000) { while (cachyos.searches() < 2) delay(10) }
+        resume.countDown()
+        delay(300)
+        val shown = search.state.value as SearchState.Results
+        assertEquals(setOf("cachyos"), shown.searching)
+        assertEquals(emptyList<String>(), shown.matches.map { it.sessionId })
+
+        second.countDown()
+        assertEquals(listOf("s1", "s2"), search.done { it.matches.isNotEmpty() }.matches.map { it.sessionId })
     }
 
     private companion object {

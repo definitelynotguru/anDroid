@@ -87,20 +87,21 @@ class AllSessionsScreenTest {
             SessionSummary("old", "cachyos", "Old", SessionStatus.Working, null, now - 30 * day - 1),
             SessionSummary("live", "aevum", "Live again", SessionStatus.Idle, null, now - 40 * day, activityAt = now - 60),
         )
-        assertEquals(listOf("live", "fresh"), filterSessions(aged, null, null, setOf(AgeBucket.Day), now).map { it.id })
-        assertEquals(listOf("fresh", "two", "old"), filterSessions(aged, "cachyos", null, setOf(AgeBucket.Day, AgeBucket.ThreeDays, AgeBucket.Older), now).map { it.id })
-        assertEquals(listOf("fresh", "old"), filterSessions(aged, "cachyos", SessionStatus.Working, setOf(AgeBucket.Day, AgeBucket.Older), now).map { it.id })
-        assertEquals(listOf("week"), filterSessions(aged, null, null, setOf(AgeBucket.Week), now).map { it.id })
-        assertEquals(aged.size, filterSessions(aged, null, null, emptySet(), now).size)
+        val nowMillis = now * 1000
+        assertEquals(listOf("live", "fresh"), filterSessions(aged, null, null, setOf(AgeBucket.Day), nowMillis).map { it.id })
+        assertEquals(listOf("fresh", "two", "old"), filterSessions(aged, "cachyos", null, setOf(AgeBucket.Day, AgeBucket.ThreeDays, AgeBucket.Older), nowMillis).map { it.id })
+        assertEquals(listOf("fresh", "old"), filterSessions(aged, "cachyos", SessionStatus.Working, setOf(AgeBucket.Day, AgeBucket.Older), nowMillis).map { it.id })
+        assertEquals(listOf("week"), filterSessions(aged, null, null, setOf(AgeBucket.Week), nowMillis).map { it.id })
+        assertEquals(aged.size, filterSessions(aged, null, null, emptySet(), nowMillis).size)
 
         val matches = listOf(
             SearchMatch("cachyos", "fresh", "Fresh", null, null),
             SearchMatch("cachyos", "unknown", "Unlisted", (now - 2 * day) * 1000, null),
             SearchMatch("cachyos", "undated", "Undated", null, null),
         )
-        assertEquals(listOf("fresh"), filterMatches(matches, aged, null, setOf(AgeBucket.Day), now).map { it.sessionId })
-        assertEquals(listOf("unknown"), filterMatches(matches, aged, null, setOf(AgeBucket.ThreeDays), now).map { it.sessionId })
-        assertEquals(3, filterMatches(matches, aged, null, emptySet(), now).size)
+        assertEquals(listOf("fresh"), filterMatches(matches, aged, null, setOf(AgeBucket.Day), nowMillis).map { it.sessionId })
+        assertEquals(listOf("unknown"), filterMatches(matches, aged, null, setOf(AgeBucket.ThreeDays), nowMillis).map { it.sessionId })
+        assertEquals(3, filterMatches(matches, aged, null, emptySet(), nowMillis).size)
     }
 
     @Test
@@ -120,6 +121,65 @@ class AllSessionsScreenTest {
         assertEquals(0, compose.onAllNodesWithText("On the edge").fetchSemanticsNodes().size)
         compose.onNodeWithText("1–3 days ago").performClick()
         compose.onNodeWithText("On the edge").assertIsDisplayed()
+    }
+
+    @Test
+    fun aStatusOrMachineChangeReadsTheActivityClockAgainAndStatusAsksNothing() {
+        val day = 86_400_000L
+        var now = 1_700_000_000_000L
+        val edge = listOf(
+            SessionSummary("e1", "cachyos", "Status edge", SessionStatus.Idle, null, (now - day) / 1000),
+            SessionSummary("e2", "cachyos", "Machine edge", SessionStatus.Idle, null, (now - day + 60_000) / 1000),
+        )
+        val asked = mutableListOf<Pair<String, Set<String>?>>()
+        show(sessions = SessionsState.Loaded(groupProjects(edge, emptyMap())), clock = { now }, onSearch = { query, scope -> asked += query to scope })
+        compose.onNodeWithText("Last 24 hours").performClick()
+        compose.onNodeWithText("Status edge").assertIsDisplayed()
+        compose.onNodeWithText("Machine edge").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        val before = asked.size
+
+        now += 30_000
+        // The chip row comes before the list, whose rows also read "Idle" and "cachyos".
+        compose.onAllNodesWithText("Idle")[0].performClick()
+        assertEquals(0, compose.onAllNodesWithText("Status edge").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Machine edge").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertEquals(before, asked.size)
+
+        now += 60_000
+        compose.onAllNodesWithText("cachyos")[0].performClick()
+        assertEquals(0, compose.onAllNodesWithText("Machine edge").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun agesCompareInMillisecondsSoAFractionPastADayIsOlder() {
+        val now = 1_700_000_000_900L
+        val listed = listOf(SessionSummary("listed", "cachyos", "Listed", SessionStatus.Idle, null, 1_699_913_600L))
+        val matches = listOf(SearchMatch("cachyos", "match", "Matched", 1_699_913_600_400L, "a flaky build"))
+        assertEquals(emptyList<String>(), filterSessions(listed, null, null, setOf(AgeBucket.Day), now).map { it.id })
+        assertEquals(listOf("listed"), filterSessions(listed, null, null, setOf(AgeBucket.ThreeDays), now).map { it.id })
+        assertEquals(emptyList<String>(), filterMatches(matches, emptyList(), null, setOf(AgeBucket.Day), now).map { it.sessionId })
+        assertEquals(listOf("match"), filterMatches(matches, emptyList(), null, setOf(AgeBucket.ThreeDays), now).map { it.sessionId })
+
+        var search by mutableStateOf<SearchState>(SearchState.Idle)
+        compose.setContent {
+            FactoryTheme { AllSessionsScreen(SessionsState.Loaded(groupProjects(listed, emptyMap())), machines, search, { _, _ -> }, {}, {}, { _, _, _ -> }, { now }) }
+        }
+        // Activity chips toggle, so each step unpicks the last bucket before picking the next.
+        compose.onNodeWithText("Last 24 hours").performClick()
+        assertEquals(0, compose.onAllNodesWithText("Listed").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Last 24 hours").performClick()
+        compose.onNodeWithText("1–3 days ago").performClick()
+        compose.onNodeWithText("Listed").assertIsDisplayed()
+
+        search = SearchState.Results("flaky", matches, asked = setOf("cachyos"))
+        compose.onNodeWithText("a flaky build").assertIsDisplayed()
+        compose.onNodeWithText("1–3 days ago").performClick()
+        compose.onNodeWithText("Last 24 hours").performClick()
+        assertEquals(0, compose.onAllNodesWithText("a flaky build").fetchSemanticsNodes().size)
     }
 
     @Test
@@ -211,9 +271,9 @@ class AllSessionsScreenTest {
             SearchMatch("cachyos", "quiet", "Quiet", (now - 2 * 60 * 60) * 1000, null),
             SearchMatch("cachyos", "busy", "Busy", (now - 40 * day) * 1000, null),
         )
-        assertEquals(listOf("busy", "quiet"), filterMatches(matches, listed, null, setOf(AgeBucket.Day), now).map { it.sessionId })
-        assertEquals(emptyList<String>(), filterMatches(matches, listed, null, setOf(AgeBucket.Older), now).map { it.sessionId })
-        assertEquals(listOf("busy", "quiet"), filterMatches(matches, listed, null, emptySet(), now).map { it.sessionId })
+        assertEquals(listOf("busy", "quiet"), filterMatches(matches, listed, null, setOf(AgeBucket.Day), now * 1000).map { it.sessionId })
+        assertEquals(emptyList<String>(), filterMatches(matches, listed, null, setOf(AgeBucket.Older), now * 1000).map { it.sessionId })
+        assertEquals(listOf("busy", "quiet"), filterMatches(matches, listed, null, emptySet(), now * 1000).map { it.sessionId })
     }
 
     @Test

@@ -172,10 +172,10 @@ class SessionsTest {
     }
 
     @Test
-    fun ageBucketsAreRollingDaysWithDesktopsBoundaries() {
-        val now = 1_700_000_000L
-        val day = 86_400L
-        val ages = listOf(-60L, 0L, day, day + 1, 3 * day, 3 * day + 1, 7 * day, 7 * day + 1, 30 * day, 30 * day + 1, 400 * day)
+    fun ageBucketsAreRollingDaysWithDesktopsBoundariesInMilliseconds() {
+        val now = 1_700_000_000_900L
+        val day = 86_400_000L
+        val ages = listOf(-60_000L, 0L, day, day + 1, 3 * day, 3 * day + 1, 7 * day, 7 * day + 1, 30 * day, 30 * day + 1, 400 * day)
         assertEquals(
             listOf(
                 AgeBucket.Day, AgeBucket.Day, AgeBucket.Day, AgeBucket.ThreeDays, AgeBucket.ThreeDays, AgeBucket.Week,

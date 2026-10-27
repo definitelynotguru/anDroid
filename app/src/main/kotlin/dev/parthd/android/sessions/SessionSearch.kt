@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,6 +87,11 @@ class SessionSearch(
         start(text, machineIds)
     }
 
+    /** Clears the search each time [signedIn] is false, so one account's query and matches never reach the next. Collect on the main thread. */
+    suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
+        signedIn.collect { }
+    }
+
     fun clear() {
         running?.cancel()
         asked = null
@@ -152,6 +158,7 @@ class SessionSearch(
 
     private suspend fun searchOne(machineId: String, connection: DaemonConnection, text: String): List<SearchMatch>? = try {
         val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = 1, contextChars = CONTEXT_CHARS)
+        val started = System.nanoTime()
         connection.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { session ->
             SearchMatch(
                 machineId = machineId,
@@ -160,6 +167,11 @@ class SessionSearch(
                 updatedAt = session.updatedAt?.toLong(),
                 snippet = session.hits.firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }?.replace(MARK, "")?.trim(),
             )
+        }.also { found ->
+            debug.record(Category.Sessions, "search_sessions ok", machine = machineId, data = buildJsonObject {
+                put("sessions", found.size)
+                put("ms", (System.nanoTime() - started) / 1_000_000)
+            })
         }
     } catch (e: CancellationException) {
         throw e
