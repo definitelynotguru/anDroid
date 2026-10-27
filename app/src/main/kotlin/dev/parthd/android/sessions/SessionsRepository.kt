@@ -52,6 +52,7 @@ class SessionsRepository(
     private val openedInterval: Duration = OPENED_INTERVAL,
     private val availableInterval: Duration = AVAILABLE_INTERVAL,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val onArchiveChanged: (machineId: String, sessionId: String, archivedAt: String?) -> Unit = { _, _, _ -> },
 ) {
     private class Lists(val available: List<AvailableSession>, val opened: List<OpenedSession>)
 
@@ -159,7 +160,9 @@ class SessionsRepository(
 
     private suspend fun applyArchiveEvents(id: String, connection: DaemonConnection) {
         connection.events.collect { event ->
-            if (event is SessionEvent.ArchiveStateChanged) patch(id, Edit.Archive(event.sessionId, event.archivedAt))
+            if (event !is SessionEvent.ArchiveStateChanged) return@collect
+            patch(id, Edit.Archive(event.sessionId, event.archivedAt))
+            onArchiveChanged(id, event.sessionId, event.archivedAt)
         }
     }
 
