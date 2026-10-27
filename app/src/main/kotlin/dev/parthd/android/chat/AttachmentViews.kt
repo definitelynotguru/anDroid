@@ -273,7 +273,6 @@ private fun AttachChoice(label: String, icon: Int, onClick: () -> Unit) {
     }
 }
 
-@Suppress("UNUSED_PARAMETER")
 internal fun Context.picked(uri: Uri, fallbackType: String? = null): PickedFile {
     var name: String? = null
     var size: Long? = null
@@ -285,7 +284,7 @@ internal fun Context.picked(uri: Uri, fallbackType: String? = null): PickedFile 
             }
         }
     }
-    val type = runCatching { contentResolver.getType(uri) }.getOrNull()
+    val type = runCatching { contentResolver.getType(uri) }.getOrNull() ?: fallbackType
     return PickedFile(name ?: uri.lastPathSegment, type, size) {
         readPicked(contentResolver.openInputStream(uri))
     }

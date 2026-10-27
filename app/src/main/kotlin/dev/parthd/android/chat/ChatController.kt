@@ -199,21 +199,25 @@ class ChatController(
     /** What the composer will send with the next message. It lives here so a rotation keeps it. */
     val draft: StateFlow<AttachmentDraft> = _draft.asStateFlow()
 
+    private class Pick(val resolve: () -> List<PickedFile>, val release: () -> Unit)
+
     // One consumer takes picks in the order they were made. A coroutine per pick would race for the draft.
-    private val picks = Channel<() -> List<PickedFile>>(Channel.UNLIMITED)
+    private val picks = Channel<Pick>(Channel.UNLIMITED) { it.release() }
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             specHandoffs.created.collect { (from, handoff) -> if (from == machineId to sessionId) _handoffs.trySend(handoff) }
         }
         scope.launch(attachContext) {
-            for (resolve in picks) {
+            for (pick in picks) {
                 try {
-                    take(resolve)
+                    take(pick.resolve)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     debug.record(Category.Sessions, "attachment pick failed", error = e)
+                } finally {
+                    pick.release()
                 }
             }
         }
@@ -225,10 +229,10 @@ class ChatController(
     /** As [attach], but [resolve] runs off the main thread too, since a slow provider's metadata query would block it. */
     fun attachLater(resolve: () -> List<PickedFile>) = attachLater(resolve) {}
 
-    @Suppress("UNUSED_PARAMETER")
+    /** As [attachLater], and [release] runs once the pick is read, skipped, failed, or dropped with the chat. */
     fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) {
         _draft.update { it.copy(pending = it.pending + 1) }
-        picks.trySend(resolve)
+        if (picks.trySend(Pick(resolve, release)).isFailure) release()
     }
 
     private fun take(resolve: () -> List<PickedFile>) {
@@ -590,7 +594,11 @@ class ChatController(
 
     fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(machineId, requestId, answer)
 
-    fun close() = scope.cancel()
+    fun close() {
+        scope.cancel()
+        // Releases the picks still queued; one being read releases when its read ends.
+        picks.cancel()
+    }
 
     /**
      * Shown at once, so a second tap on a cycling chip steps from the new value. The settings shown
