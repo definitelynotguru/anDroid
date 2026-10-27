@@ -271,7 +271,6 @@ fun ChatScreen(
                     noImagesModel = noImagesModel,
                     hasAttachments = attached.items.isNotEmpty(),
                     noPdfsModel = noPdfsModel,
-                    // Read later off the main thread, as the attach button's picks are.
                     onPasteImages = { paste -> controller.attachLater({ paste.images.map { context.picked(it.uri, it.mimeType) } }, paste::release) },
                 )
                 Spacer(Modifier.height(4.dp))

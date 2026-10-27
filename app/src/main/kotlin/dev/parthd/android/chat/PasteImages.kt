@@ -14,7 +14,7 @@ import androidx.core.os.BundleCompat
 class PastedImage(val uri: Uri, val mimeType: String?)
 
 /** The pictures of one paste, and [grant], the keyboard's read access to them, held until [release]. */
-class PastedImages(val images: List<PastedImage>, internal val grant: InputContentInfo? = null) {
+class PastedImages(val images: List<PastedImage>, internal val grant: InputContentInfo?) {
     fun release() {
         grant?.releasePermission()
     }

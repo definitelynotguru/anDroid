@@ -232,6 +232,7 @@ class ChatController(
     /** As [attachLater], and [release] runs once the pick is read, skipped, failed, or dropped with the chat. */
     fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) {
         _draft.update { it.copy(pending = it.pending + 1) }
+        // A closed channel does not hand a failed trySend to onUndeliveredElement.
         if (picks.trySend(Pick(resolve, release)).isFailure) release()
     }
 
