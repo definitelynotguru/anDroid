@@ -18,6 +18,7 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -208,5 +209,58 @@ class ChatSessionsTest {
 
         connections.value = emptyMap()
         sessions.defaults.await { it.isEmpty() }
+    }
+
+    @Test
+    fun aRenameOrArchiveThatSucceedsIsReportedWithItsMachineAndSession() = runBlocking {
+        val renamed = ConcurrentLinkedQueue<Triple<String, String, String>>()
+        val archived = ConcurrentLinkedQueue<Triple<String, String, String>>()
+        val reporting = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            onRenamed = { machineId, sessionId, title -> renamed += Triple(machineId, sessionId, title) },
+            onArchived = { machineId, sessionId, archivedAt -> archived += Triple(machineId, sessionId, archivedAt) },
+        )
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.rename_session" to """{"success":true}""",
+                "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val chat = reporting.open("box", SESSION)
+        chat.status.await { it == ChatStatus.Ready }
+
+        chat.rename("New title")
+        chat.archive()
+        withTimeout(5_000) { while (renamed.isEmpty() || archived.isEmpty()) delay(10) }
+        assertEquals(listOf(Triple("box", SESSION, "New title")), renamed.toList())
+        assertEquals(listOf(Triple("box", SESSION, "2026-10-21T06:00:00Z")), archived.toList())
+    }
+
+    @Test
+    fun aRefusedRenameOrArchiveIsNotReported() = runBlocking {
+        val reports = ConcurrentLinkedQueue<String>()
+        val reporting = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            onRenamed = { _, _, title -> reports += title },
+            onArchived = { _, _, archivedAt -> reports += archivedAt },
+        )
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.rename_session", "daemon.archive_session"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val chat = reporting.open("box", SESSION)
+        chat.status.await { it == ChatStatus.Ready }
+
+        chat.rename("New title")
+        chat.archive()
+        chat.state.await { state -> state.items.count { it is TranscriptItem.Error } == 2 }
+        delay(200)
+        assertEquals(emptyList<String>(), reports.toList())
     }
 }
