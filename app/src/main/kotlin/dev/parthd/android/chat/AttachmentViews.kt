@@ -273,7 +273,7 @@ private fun AttachChoice(label: String, icon: Int, onClick: () -> Unit) {
     }
 }
 
-internal fun Context.picked(uri: Uri): PickedFile {
+internal fun Context.picked(uri: Uri, fallbackType: String? = null): PickedFile {
     var name: String? = null
     var size: Long? = null
     runCatching {
@@ -284,7 +284,7 @@ internal fun Context.picked(uri: Uri): PickedFile {
             }
         }
     }
-    val type = runCatching { contentResolver.getType(uri) }.getOrNull()
+    val type = runCatching { contentResolver.getType(uri) }.getOrNull() ?: fallbackType
     return PickedFile(name ?: uri.lastPathSegment, type, size) {
         readPicked(contentResolver.openInputStream(uri))
     }
