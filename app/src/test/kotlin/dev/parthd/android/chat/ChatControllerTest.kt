@@ -426,18 +426,6 @@ class ChatControllerTest {
     }
 
     @Test
-    fun tappingTheAutonomyBarsStepsThroughTheLevels() = runBlocking {
-        val daemon = ScriptedDaemon("[]")
-        val chat = readyWithModels(daemon)
-
-        chat.cycleAutonomy()
-        chat.cycleAutonomy()
-        val sent = daemon.settingsCalls(2)
-        assertEquals(listOf("medium", "high"), sent.map { it.getValue("autonomyLevel").jsonPrimitive.content })
-        chat.close()
-    }
-
-    @Test
     fun pickingAutonomyOffSendsItAndShowsIt() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = readyWithModels(daemon)

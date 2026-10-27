@@ -105,6 +105,7 @@ fun ChatScreen(
     val attached by controller.draft.collectAsStateWithLifecycle()
     var contextOpen by rememberSaveable { mutableStateOf(false) }
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var exitingQuestion by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(status) { if (status != ChatStatus.Ready) exitingQuestion = null }
     val draft = rememberTextFieldState()
@@ -246,18 +247,17 @@ fun ChatScreen(
                         AttachButton(controller::attachLater)
                         val settings = state.settings
                         if (settings != null) {
-                            SettingsChips(
+                            ModelChip(
                                 settings,
                                 models,
-                                onOpen = { picker = it },
+                                onOpen = { picker = ComposerPicker.Model },
                                 onCycleEffort = controller::cycleReasoningEffort,
-                                onCycleAutonomy = controller::cycleAutonomy,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
+                            SessionSettingsChip(settings) { settingsOpen = true }
                         } else if (status !is ChatStatus.Failed) {
                             LoadingChips()
                         }
-                        state.mcpServers?.let { servers -> McpChip(servers) { picker = ComposerPicker.Mcp } }
-                        SkillsChip(skills) { picker = ComposerPicker.Skills }
                     },
                     answer = when {
                         permission != null -> {
@@ -290,7 +290,21 @@ fun ChatScreen(
             }
         }
         val shown = picker
-        BottomSheet(shown != null && state.settings != null, onDismiss = { picker = null }, scrollable = pickerScrolls(shown)) {
+        val sheetSettings = state.settings
+        BottomSheet(
+            (shown != null || settingsOpen) && sheetSettings != null,
+            onDismiss = {
+                picker = null
+                settingsOpen = false
+            },
+            scrollable = pickerScrolls(shown),
+        ) {
+            if (shown == null && settingsOpen && sheetSettings != null) {
+                SessionSettingsList(sheetSettings, state.mcpServers, skills) {
+                    settingsOpen = false
+                    picker = it
+                }
+            }
             if (shown != null) {
                 PickerContent(
                     picker = shown,

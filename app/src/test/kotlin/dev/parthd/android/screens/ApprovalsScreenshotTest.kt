@@ -15,7 +15,8 @@ import dev.parthd.android.chat.AskUserPrompt
 import dev.parthd.android.chat.Composer
 import dev.parthd.android.chat.ComposerPrompt
 import dev.parthd.android.chat.PermissionPrompt
-import dev.parthd.android.chat.SettingsChips
+import dev.parthd.android.chat.ModelChip
+import dev.parthd.android.chat.SessionSettingsChip
 import dev.parthd.android.chat.StatusMode
 import dev.parthd.protocol.AskUserQuestion
 import dev.parthd.protocol.AskUserRequest
@@ -165,7 +166,10 @@ private fun Waiting(chips: SessionSettings = settings, answer: @Composable () ->
     block = null,
     onSend = {},
     onStop = {},
-    controls = { SettingsChips(chips, models, {}, {}, {}) },
+    controls = {
+        ModelChip(chips, models, {}, {}, Modifier.weight(1f, fill = false))
+        SessionSettingsChip(chips) {}
+    },
     rotatePhrases = false,
     answer = answer,
 )

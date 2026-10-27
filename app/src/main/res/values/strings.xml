@@ -120,8 +120,13 @@
     <string name="mode_normal_body">The default way of working with Droid.</string>
     <string name="mode_spec">Spec Mode</string>
     <string name="mode_spec_body">Research and create a plan before making changes.</string>
+    <string name="session_settings">Session settings</string>
+    <string name="session_settings_chip">Session settings: %1$s</string>
+    <string name="session_settings_autonomy">Autonomy %1$s</string>
+    <string name="session_settings_normal">Normal</string>
+    <string name="session_settings_spec">Spec</string>
+    <string name="session_settings_mission">Mission</string>
     <string name="skills">Skills</string>
-    <string name="skills_count">Skills (%1$d)</string>
     <string name="skills_body">Browse and explore available skills</string>
     <string name="skills_model_only">Model only</string>
     <string name="skills_model_only_body">Droid uses Model only skills on its own. You cannot run them as a command.</string>
@@ -158,7 +163,6 @@
     <string name="context_failed">Failed to load context breakdown.</string>
     <string name="context_footnote">Token counts reflect raw LLM tokens and not Factory Standard Credits.</string>
     <string name="mcp">MCP</string>
-    <string name="mcp_count">MCP (%1$d)</string>
     <string name="mcp_connected">Connected</string>
     <string name="mcp_connecting">Connecting</string>
     <string name="mcp_failed">Failed</string>

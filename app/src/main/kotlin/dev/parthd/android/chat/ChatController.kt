@@ -595,11 +595,6 @@ class ChatController(
 
     fun setAutonomy(level: String) = updateSettings(UpdateSessionSettingsParams(sessionId, autonomyLevel = level))
 
-    fun cycleAutonomy() {
-        val settings = session.value.settings ?: return
-        setAutonomy(nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels))
-    }
-
     /** [MODE_NORMAL] or [MODE_SPEC]. */
     fun setInteractionMode(mode: String) = updateSettings(UpdateSessionSettingsParams(sessionId, interactionMode = mode))
 

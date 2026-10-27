@@ -104,7 +104,7 @@ enum class ComposerPicker { Model, Autonomy, Mode, Skills, Mcp }
 
 /**
  * Desktop's composer: bordered segments for the status line, the input, and the controls, joined
- * without double borders. [controls] fill the controls row, wrapping onto a second line when they do not fit. [answer], set
+ * without double borders. [controls] share one row with the mic, Stop, and Send. [answer], set
  * while a permission or question waits on the user, takes the input's place and hides Send and
  * the mic. [onPasteImages], when set, takes pictures pasted into the input: from the keyboard's
  * clipboard strip, a long-press Paste, or a keyboard's image picker.
@@ -151,11 +151,10 @@ internal fun Composer(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
-            // Wraps rather than scrolls, so no chip hides off the edge of a phone.
-            FlowRow(
+            Row(
                 Modifier.weight(1f).padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.CenterVertically,
                 content = controls,
             )
             if (answer == null) {
@@ -331,7 +330,7 @@ private fun VoiceButton(onText: (String) -> Unit) {
 }
 
 /** Desktop's chip outline, drawn [height] tall inside a taller touch target. */
-private fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawBehind {
+internal fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawBehind {
     val h = height.toPx()
     val top = (size.height - h) / 2
     val radius = CornerRadius(4.dp.toPx())
@@ -341,10 +340,10 @@ private fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawBe
 }
 
 @Composable
-private fun chipText() = FactoryTheme.type.caption.copy(fontSize = 12.sp, color = FactoryTheme.colors.textPrimary)
+internal fun chipText() = FactoryTheme.type.caption.copy(fontSize = 12.sp, color = FactoryTheme.colors.textPrimary)
 
 @Composable
-private fun Bars(active: Int, total: Int, muted: Boolean = false) {
+internal fun Bars(active: Int, total: Int, muted: Boolean = false) {
     val colors = FactoryTheme.colors
     val on = if (muted) colors.borderStrong else colors.accentFill
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -353,16 +352,16 @@ private fun Bars(active: Int, total: Int, muted: Boolean = false) {
 }
 
 /**
- * Desktop's loading state for the model and autonomy chips: a blank bar where the label goes and
- * three muted bars, at the chips' usual size, so nothing shifts when the settings arrive.
+ * Desktop's loading state for the model and session settings chips, at their usual size: a blank
+ * label that gives way on a narrow row and three muted bars, then three muted bars alone.
  */
 @Composable
-internal fun LoadingChips() {
+internal fun RowScope.LoadingChips() {
     val colors = FactoryTheme.colors
     val loading = stringResource(R.string.chat_settings_loading)
     @Composable
-    fun chip(labelWidth: Dp, frameHeight: Dp) = Row(
-        Modifier
+    fun chip(frameHeight: Dp, modifier: Modifier, label: Boolean) = Row(
+        modifier
             .heightIn(min = 40.dp)
             .chipFrame(colors.borderInner, null, frameHeight)
             .semantics { contentDescription = loading }
@@ -370,70 +369,53 @@ internal fun LoadingChips() {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(labelWidth, 12.dp).background(colors.borderInner, RoundedCornerShape(2.dp)))
+        if (label) Box(Modifier.weight(1f, fill = false).size(72.dp, 12.dp).background(colors.borderInner, RoundedCornerShape(2.dp)))
         Bars(3, 3, muted = true)
     }
-    chip(72.dp, 28.dp)
-    chip(48.dp, 26.dp)
+    chip(28.dp, Modifier.weight(1f, fill = false), label = true)
+    chip(26.dp, Modifier, label = false)
 }
 
 @Composable
-private fun TextChip(
-    text: String,
-    description: String = text,
-    filled: Boolean = false,
-    muted: Boolean = false,
-    leading: @Composable (() -> Unit)? = null,
-    onClick: (() -> Unit)?,
-) {
+private fun TextChip(text: String, filled: Boolean, onClick: (() -> Unit)?) {
     val colors = FactoryTheme.colors
     Row(
         Modifier
             .heightIn(min = 40.dp)
             .chipFrame(if (filled) colors.textPrimary else colors.borderInner, if (filled) colors.textPrimary else null, 26.dp)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
-            .semantics { contentDescription = description }
+            .semantics { contentDescription = text }
             .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        leading?.invoke()
-        val style = chipText().let {
-            when {
-                filled -> it.copy(color = colors.page)
-                muted -> it.copy(color = colors.textTertiary)
-                else -> it
-            }
-        }
-        BasicText(text, style = style, maxLines = 1)
+        BasicText(text, style = chipText().let { if (filled) it.copy(color = colors.page) else it }, maxLines = 1)
     }
 }
 
 /**
- * The model, autonomy, and mode chips. The model's name and the Autonomy label open their sheets;
- * the bars beside them cycle the value in place, as a click on desktop's meter does.
+ * The model's name opens the model sheet; the bars beside it cycle the effort in place, as a click
+ * on desktop's meter does. Given less room than it needs, the name gives way and the bars stay.
  */
 @Composable
-internal fun SettingsChips(
+internal fun ModelChip(
     settings: SessionSettings,
     models: List<ModelInfo>,
-    onOpen: (ComposerPicker) -> Unit,
+    onOpen: () -> Unit,
     onCycleEffort: () -> Unit,
-    onCycleAutonomy: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = FactoryTheme.colors
     val model = models.firstOrNull { it.id == settings.modelId }
-    val name = modelLabel(settings.modelId, models)
     val supported = model?.supportedReasoningEfforts.orEmpty()
     val meter = reasoningMeter(settings.reasoningEffort, supported)
-    Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 28.dp), verticalAlignment = Alignment.CenterVertically) {
-        val title = stringResource(R.string.model_title, name)
+    Row(modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 28.dp), verticalAlignment = Alignment.CenterVertically) {
+        val title = stringResource(R.string.model_title, modelLabel(settings.modelId, models))
         BasicText(
-            name,
+            chipModelLabel(settings.modelId, models),
             Modifier
                 .weight(1f, fill = false)
                 .heightIn(min = 40.dp)
-                .clickable(role = Role.Button) { onOpen(ComposerPicker.Model) }
+                .clickable(role = Role.Button, onClick = onOpen)
                 .semantics { contentDescription = title }
                 .padding(start = 8.dp, end = if (meter == null) 8.dp else 4.dp)
                 .wrapCenter(),
@@ -453,6 +435,22 @@ internal fun SettingsChips(
             ) { Bars(meter.active, meter.total) }
         }
     }
+}
+
+/**
+ * The model, autonomy, and mode chips of the new session sheet. The Autonomy label opens its sheet;
+ * the bars beside it cycle the value in place.
+ */
+@Composable
+internal fun SettingsChips(
+    settings: SessionSettings,
+    models: List<ModelInfo>,
+    onOpen: (ComposerPicker) -> Unit,
+    onCycleEffort: () -> Unit,
+    onCycleAutonomy: () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    ModelChip(settings, models, { onOpen(ComposerPicker.Model) }, onCycleEffort)
     settings.autonomyLevel?.let { level ->
         val tooltip = stringResource(R.string.autonomy_tooltip, autonomyLabel(level), autonomyDescription(level).orEmpty())
         Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 26.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -484,32 +482,8 @@ internal fun SettingsChips(
     TextChip(stringResource(if (spec) R.string.mode_spec else R.string.mode_normal), filled = spec) { onOpen(ComposerPicker.Mode) }
 }
 
-/** Vertically centers a text inside its 40dp touch height. */
-private fun Modifier.wrapCenter() = this.then(Modifier.padding(vertical = 11.dp))
-
-@Composable
-internal fun McpChip(servers: List<SessionEvent.McpServer>, onClick: () -> Unit) {
-    val colors = FactoryTheme.colors
-    val dot = when {
-        mcpFailed(servers) -> colors.errorText
-        mcpConnected(servers) > 0 -> colors.accentFill
-        else -> colors.textTertiary
-    }
-    TextChip(
-        if (servers.isEmpty()) stringResource(R.string.mcp) else stringResource(R.string.mcp_count, servers.size),
-        leading = { Box(Modifier.size(6.dp).background(dot, CircleShape)) },
-        onClick = onClick,
-    )
-}
-
-/** Desktop's Skills button: "Skills (N)" once known, else "Skills", muted and inert until `list_skills` answers. */
-@Composable
-internal fun SkillsChip(skills: List<SkillInfo>?, onClick: () -> Unit) =
-    TextChip(
-        if (skills.isNullOrEmpty()) stringResource(R.string.skills) else stringResource(R.string.skills_count, skills.size),
-        muted = skills == null,
-        onClick = onClick.takeIf { skills != null },
-    )
+/** Vertically centers a text inside its 40dp touch height, which large text does not grow. */
+private fun Modifier.wrapCenter() = this.then(Modifier.wrapContentHeight(Alignment.CenterVertically))
 
 @Composable
 internal fun effortLabel(effort: String) = when (effort) {

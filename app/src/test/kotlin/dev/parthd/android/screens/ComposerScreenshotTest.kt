@@ -3,6 +3,7 @@ package dev.parthd.android.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -10,15 +11,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.chat.AttachButton
 import dev.parthd.android.chat.Composer
 import dev.parthd.android.chat.ComposerPicker
 import dev.parthd.android.chat.ComposerPrompt
 import dev.parthd.android.chat.LoadingChips
-import dev.parthd.android.chat.McpChip
+import dev.parthd.android.chat.ModelChip
 import dev.parthd.android.chat.PickerContent
 import dev.parthd.android.chat.SendBlock
-import dev.parthd.android.chat.SettingsChips
-import dev.parthd.android.chat.SkillsChip
+import dev.parthd.android.chat.SessionSettingsChip
+import dev.parthd.android.chat.SessionSettingsList
 import dev.parthd.android.chat.StatusMode
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
@@ -59,6 +61,12 @@ class ComposerScreenshotTest {
     fun composerLight() = compose.screenshot("composer-light", dark = false) { States() }
 
     @Test
+    fun settingsSheetDark() = compose.screenshot("composer-settings-dark") { Settings() }
+
+    @Test
+    fun settingsSheetLight() = compose.screenshot("composer-settings-light", dark = false) { Settings() }
+
+    @Test
     fun modelSheetDark() = compose.screenshot("composer-models-dark") { Models() }
 
     @Test
@@ -77,7 +85,7 @@ private fun States() {
             block = SendBlock.Empty,
             onSend = {},
             onStop = {},
-            controls = { SettingsChips(normal, sampleModels, {}, {}, {}) },
+            controls = { Controls(normal) },
             rotatePhrases = false,
         )
         Composer(
@@ -89,11 +97,7 @@ private fun States() {
             block = null,
             onSend = {},
             onStop = {},
-            controls = {
-                SettingsChips(spec, sampleModels, {}, {}, {})
-                McpChip(listOf(SessionEvent.McpServer("linear", "connected"), SessionEvent.McpServer("db", "connecting"))) {}
-                SkillsChip(listOf(SkillInfo("review"), SkillInfo("commit"))) {}
-            },
+            controls = { Controls(spec) },
             rotatePhrases = false,
         )
         Composer(
@@ -105,7 +109,7 @@ private fun States() {
             block = SendBlock.PendingPermission,
             onSend = {},
             onStop = {},
-            controls = { SettingsChips(normal.copy(modelId = "glm-5.3", reasoningEffort = "none"), sampleModels, {}, {}, {}) },
+            controls = { Controls(normal.copy(modelId = "glm-5.3", reasoningEffort = "none")) },
             rotatePhrases = false,
         )
         Composer(
@@ -117,9 +121,30 @@ private fun States() {
             block = SendBlock.NotReady,
             onSend = {},
             onStop = {},
-            controls = { LoadingChips() },
+            controls = {
+                AttachButton {}
+                LoadingChips()
+            },
             rotatePhrases = false,
         )
+    }
+}
+
+@Composable
+private fun RowScope.Controls(settings: SessionSettings) {
+    AttachButton {}
+    ModelChip(settings, sampleModels, {}, {}, Modifier.weight(1f, fill = false))
+    SessionSettingsChip(settings) {}
+}
+
+@Composable
+private fun Settings() {
+    Column(Modifier.fillMaxWidth().background(FactoryTheme.colors.surfaceRaised)) {
+        SessionSettingsList(
+            spec,
+            listOf(SessionEvent.McpServer("linear", "connected"), SessionEvent.McpServer("db", "connecting")),
+            listOf(SkillInfo("review"), SkillInfo("commit")),
+        ) {}
     }
 }
 

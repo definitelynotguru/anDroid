@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -31,7 +30,6 @@ import dev.parthd.protocol.ContextBreakdown
 import dev.parthd.protocol.ContextCategory
 import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.ModelInfo
-import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.SkillInfo
 import androidx.compose.ui.test.getBoundsInRoot
@@ -59,48 +57,6 @@ class ComposerChipsTest {
 
     private val models = listOf(ModelInfo("claude-opus-5-5", "Claude Opus 5.5", "Opus 5.5", "anthropic", listOf("low", "medium", "high"), "high"))
     private val settings = SessionSettings("claude-opus-5-5", "high", interactionMode = "spec", autonomyLevel = "medium")
-
-    @Test
-    fun everyChipStaysInViewOnANarrowPhone() {
-        compose.setContent {
-            FactoryTheme {
-                Box(Modifier.width(320.dp)) {
-                    Composer(
-                        draft = rememberTextFieldState(),
-                        prompt = ComposerPrompt.Message,
-                        status = StatusMode.Idle,
-                        queued = 0,
-                        working = false,
-                        block = SendBlock.Empty,
-                        onSend = {},
-                        onStop = {},
-                        controls = {
-                            SettingsChips(settings, models, {}, {}, {})
-                            McpChip(listOf(SessionEvent.McpServer("linear", "connected"))) {}
-                            SkillsChip(listOf(SkillInfo("review"), SkillInfo("commit"))) {}
-                        },
-                        rotatePhrases = false,
-                    )
-                }
-            }
-        }
-        val ends = listOf("Opus 5.5", "Spec Mode", "MCP (1)", "Skills (2)").associateWith { compose.onNodeWithText(it).getBoundsInRoot().right }
-        // A chip scrolled out of view is clipped to nothing, so it ends at 0.
-        assertTrue("$ends", ends.values.all { it > 0.dp && it <= 320.dp })
-    }
-
-    @Test
-    fun theSkillsChipShowsBeforeTheListAnswersButCannotOpenIt() {
-        var skills by mutableStateOf<List<SkillInfo>?>(null)
-        var opened = 0
-        compose.setContent { FactoryTheme { Row { SkillsChip(skills) { opened++ } } } }
-        compose.onNodeWithText("Skills").assertHasNoClickAction()
-        skills = emptyList()
-        compose.onNodeWithText("Skills").performClick()
-        skills = listOf(SkillInfo("review"))
-        compose.onNodeWithText("Skills (1)").performClick()
-        assertEquals(2, opened)
-    }
 
     @Test
     fun theAutonomyChipKeepsDesktopsLabelAndNamesTheLevelOnItsBars() {
