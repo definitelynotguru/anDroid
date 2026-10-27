@@ -68,13 +68,13 @@ internal fun filterSessions(
     machineId: String?,
     status: SessionStatus?,
     activity: Set<AgeBucket> = emptySet(),
-    nowSeconds: Long = 0,
+    nowMillis: Long = 0,
 ): List<SessionSummary> =
     sessions
         .filter {
             (machineId == null || it.machineId == machineId) &&
                 (status == null || it.status == status) &&
-                (activity.isEmpty() || ageBucket(nowSeconds, it.activityAt) in activity)
+                (activity.isEmpty() || ageBucket(nowMillis, it.activityAt * 1000) in activity)
         }
         .sortedWith(compareByDescending<SessionSummary> { it.activityAt }.thenBy { it.id })
 
@@ -88,20 +88,20 @@ internal fun filterMatches(
     known: List<SessionSummary>,
     status: SessionStatus?,
     activity: Set<AgeBucket> = emptySet(),
-    nowSeconds: Long = 0,
+    nowMillis: Long = 0,
 ): List<SearchMatch> {
     val listed = known.associateBy { it.machineId to it.id }
     return matches
         .map { match -> Triple(match, listed[match.machineId to match.sessionId], matchTime(match, listed[match.machineId to match.sessionId])) }
         .filter { (_, session, at) ->
-            (status == null || session?.status == status) && (activity.isEmpty() || (at != null && ageBucket(nowSeconds, at) in activity))
+            (status == null || session?.status == status) && (activity.isEmpty() || (at != null && ageBucket(nowMillis, at) in activity))
         }
         .sortedWith(compareByDescending<Triple<SearchMatch, SessionSummary?, Long?>> { it.third ?: 0L }.thenBy { it.first.sessionId })
         .map { it.first }
 }
 
-/** Epoch seconds: the later of the match's own time and its listed session's, or null with neither. */
-private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.activityAt, match.updatedAt?.div(1000)).maxOrNull()
+/** Epoch milliseconds: the later of the match's own time and its listed session's, or null with neither. */
+private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.activityAt?.times(1000), match.updatedAt).maxOrNull()
 
 /**
  * Desktop's All Sessions: every listed session across machines with Machine, Status, and Activity
@@ -125,10 +125,18 @@ fun AllSessionsScreen(
     var machineFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var statusFilter by rememberSaveable { mutableStateOf<SessionStatus?>(null) }
     var activityFilter by rememberSaveable { mutableStateOf(emptySet<AgeBucket>()) }
-    // Desktop reads the clock on open and on each Activity change, so a row does not drift out of its bucket while shown.
-    var activityNow by remember { mutableLongStateOf(clock() / 1000) }
+    // Desktop reads the clock on open and on each filter change, so a row does not drift out of its bucket while shown.
+    var filterNow by remember { mutableLongStateOf(clock()) }
+    val pickMachine = { picked: String? ->
+        filterNow = clock()
+        machineFilter = picked
+    }
+    val pickStatus = { picked: SessionStatus? ->
+        filterNow = clock()
+        statusFilter = picked
+    }
     val pickActivity = { picked: Set<AgeBucket> ->
-        activityNow = clock() / 1000
+        filterNow = clock()
         activityFilter = picked
     }
     // A cold search took 7.9 s, so typing waits for a pause rather than asking on every key.
@@ -154,12 +162,12 @@ fun AllSessionsScreen(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         )
         FilterRow(stringResource(R.string.all_sessions_machine)) {
-            FilterChip(stringResource(R.string.all_sessions_all), machineFilter == null) { machineFilter = null }
-            machines.forEach { ui -> FilterChip(ui.machine.name, machineFilter == ui.machine.id) { machineFilter = ui.machine.id } }
+            FilterChip(stringResource(R.string.all_sessions_all), machineFilter == null) { pickMachine(null) }
+            machines.forEach { ui -> FilterChip(ui.machine.name, machineFilter == ui.machine.id) { pickMachine(ui.machine.id) } }
         }
         FilterRow(stringResource(R.string.all_sessions_status)) {
-            FilterChip(stringResource(R.string.all_sessions_all), statusFilter == null) { statusFilter = null }
-            STATUS_FILTERS.forEach { status -> FilterChip(statusLabel(status), statusFilter == status) { statusFilter = status } }
+            FilterChip(stringResource(R.string.all_sessions_all), statusFilter == null) { pickStatus(null) }
+            STATUS_FILTERS.forEach { status -> FilterChip(statusLabel(status), statusFilter == status) { pickStatus(status) } }
         }
         FilterRow(stringResource(R.string.all_sessions_activity)) {
             FilterChip(stringResource(R.string.all_sessions_all), activityFilter.isEmpty()) { pickActivity(emptySet()) }
@@ -174,7 +182,7 @@ fun AllSessionsScreen(
                     SessionsState.Loading -> item(key = "loading") { Progress(stringResource(R.string.all_sessions_loading)) }
                     SessionsState.NoMachine -> item(key = "no machine") { Empty(stringResource(R.string.all_sessions_no_machine)) }
                     is SessionsState.Loaded -> {
-                        val shown = filterSessions(known, machineFilter, statusFilter, activityFilter, activityNow)
+                        val shown = filterSessions(known, machineFilter, statusFilter, activityFilter, filterNow)
                         if (shown.isEmpty()) item(key = "empty") { Empty(stringResource(R.string.all_sessions_empty)) }
                         items(shown, key = { "${it.machineId} ${it.id}" }) { session ->
                             SessionRow(session, now, onClick = { onOpen(session.machineId, session.id, session.title) }, indent = false, machine = names[session.machineId] ?: session.machineId, at = session.activityAt)
@@ -182,7 +190,7 @@ fun AllSessionsScreen(
                     }
                 }
                 is SearchState.Results -> {
-                    val shown = filterMatches(search.matches, known, statusFilter, activityFilter, activityNow)
+                    val shown = filterMatches(search.matches, known, statusFilter, activityFilter, filterNow)
                     val listed = known.associateBy { it.machineId to it.id }
                     if (search.failed.isNotEmpty()) {
                         item(key = "failed") {
@@ -260,7 +268,7 @@ private fun statusLabel(status: SessionStatus): String = stringResource(
 )
 
 @Composable
-private fun MatchRow(match: SearchMatch, title: String, machine: String?, at: Long?, nowSeconds: Long, onClick: () -> Unit) {
+private fun MatchRow(match: SearchMatch, title: String, machine: String?, atMillis: Long?, nowSeconds: Long, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
     Column(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 4.dp, vertical = 6.dp),
@@ -268,8 +276,8 @@ private fun MatchRow(match: SearchMatch, title: String, machine: String?, at: Lo
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicText(title, Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            at?.let {
-                BasicText(relativeAge(nowSeconds, it), Modifier.padding(start = 8.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
+            atMillis?.let {
+                BasicText(relativeAge(nowSeconds, it / 1000), Modifier.padding(start = 8.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
             }
         }
         match.snippet?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 2, overflow = TextOverflow.Ellipsis) }

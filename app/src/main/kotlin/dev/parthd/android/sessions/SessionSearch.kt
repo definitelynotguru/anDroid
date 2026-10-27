@@ -61,11 +61,13 @@ class SessionSearch(
     private var running: Job? = null
     private val lock = Any()
 
-    /** Counts the searches started. An answer lands only while its search is the latest one. Guarded by [lock]. */
+    /** Counts the searches started, so a replaced search's watcher, still running until it sees its cancel, asks nothing. Guarded by [lock]. */
     private var generation = 0L
 
-    /** The connection each machine was last asked on, so an answer from a replaced one is dropped. Guarded by [lock]. */
-    private val askedOn = HashMap<String, DaemonConnection>()
+    /** Each machine's latest request, so an answer to an older one, even on the same connection, is dropped. Guarded by [lock]. */
+    private val askedOn = HashMap<String, Ask>()
+
+    private class Ask(val connection: DaemonConnection)
 
     /** The query and machines of the search shown now, so coming back to the screen does not ask again. */
     private var asked: Pair<String, Set<String>?>? = null
@@ -89,7 +91,7 @@ class SessionSearch(
 
     /** Clears the search each time [signedIn] is false, so one account's query and matches never reach the next. Collect on the main thread. */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
-        signedIn.collect { }
+        signedIn.collect { if (!it) clear() }
     }
 
     fun clear() {
@@ -124,22 +126,20 @@ class SessionSearch(
                 lost.forEach { calls.remove(it)?.cancel() }
                 for ((machineId, connection) in ready) {
                     if (machineIds != null && machineId !in machineIds) continue
-                    val fresh = synchronized(lock) {
-                        if (generation != mine || askedOn[machineId] === connection) return@synchronized false
-                        askedOn[machineId] = connection
+                    val ask = synchronized(lock) {
+                        if (generation != mine || askedOn[machineId]?.connection === connection) return@synchronized null
                         update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId) }
-                        true
-                    }
-                    if (!fresh) continue
+                        Ask(connection).also { askedOn[machineId] = it }
+                    } ?: continue
                     calls.remove(machineId)?.cancel()
-                    calls[machineId] = launch { land(mine, machineId, connection, searchOne(machineId, connection, text)) }
+                    calls[machineId] = launch { land(machineId, ask, searchOne(machineId, connection, text)) }
                 }
             }
         }
     }
 
-    private fun land(mine: Long, machineId: String, connection: DaemonConnection, found: List<SearchMatch>?) = synchronized(lock) {
-        if (generation != mine || askedOn[machineId] !== connection) return@synchronized
+    private fun land(machineId: String, ask: Ask, found: List<SearchMatch>?) = synchronized(lock) {
+        if (askedOn[machineId] !== ask) return@synchronized
         update { results ->
             results.copy(
                 matches = (results.matches.filter { it.machineId != machineId } + found.orEmpty())

@@ -122,6 +122,9 @@ class AnDroidApp : Application() {
             connections = machines.readyConnections,
             debug = debug,
         )
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+            search.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn })
+        }
         missions = MissionsRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             connections = machines.readyConnections,

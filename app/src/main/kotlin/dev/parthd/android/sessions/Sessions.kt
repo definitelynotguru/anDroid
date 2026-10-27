@@ -30,19 +30,19 @@ data class SessionSummary(
 /** Desktop's Activity filter buckets, in rolling 24-hour days. */
 enum class AgeBucket { Day, ThreeDays, Week, Month, Older }
 
-/** A time in the future counts as the last day. */
-fun ageBucket(nowSeconds: Long, at: Long): AgeBucket {
-    val age = nowSeconds - at
+/** Both times in epoch milliseconds, so a time 1 ms past a boundary falls in the older bucket. A time in the future counts as the last day. */
+fun ageBucket(nowMillis: Long, atMillis: Long): AgeBucket {
+    val age = nowMillis - atMillis
     return when {
-        age <= DAY_SECONDS -> AgeBucket.Day
-        age <= 3 * DAY_SECONDS -> AgeBucket.ThreeDays
-        age <= 7 * DAY_SECONDS -> AgeBucket.Week
-        age <= 30 * DAY_SECONDS -> AgeBucket.Month
+        age <= DAY_MILLIS -> AgeBucket.Day
+        age <= 3 * DAY_MILLIS -> AgeBucket.ThreeDays
+        age <= 7 * DAY_MILLIS -> AgeBucket.Week
+        age <= 30 * DAY_MILLIS -> AgeBucket.Month
         else -> AgeBucket.Older
     }
 }
 
-private const val DAY_SECONDS = 86_400L
+private const val DAY_MILLIS = 86_400_000L
 
 private fun titleOf(title: String?): String = title?.takeIf { it.isNotBlank() } ?: "Untitled"
 
