@@ -15,8 +15,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -312,6 +316,43 @@ class AllSessionsScreenTest {
         show(search = SearchState.Results("flaky"))
         compose.onNodeWithText("No machine is connected, so nothing was searched.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No sessions mention \"flaky\".").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aMatchShowsARenameAndLeavesOnAnArchiveFromItsSessionMenu() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val daemons = DaemonHarness(ApprovalsBroker())
+        try {
+            val daemon = ScriptedDaemon(
+                "[]",
+                answers = mapOf(
+                    "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"$SESSION","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message","snippets":["why is it flaky"]}]}]}""",
+                    "daemon.rename_session" to """{"success":true}""",
+                    "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
+                ),
+            )
+            val connections = MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) }))
+            val search = SessionSearch(scope, connections)
+            val chats = ChatSessions(scope, connections, syntheticCredentials, ApprovalsBroker(), onRenamed = search::renamed, onArchived = search::archived)
+            compose.setContent {
+                val state by search.state.collectAsState()
+                FactoryTheme { AllSessionsScreen(loaded, machines, state, search::search, search::retry, {}, { _, _, _ -> }) }
+            }
+            compose.onNode(hasSetTextAction()).performTextInput("flaky")
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("why is it flaky").fetchSemanticsNodes().isNotEmpty() }
+
+            val chat = chats.open("cachyos", SESSION)
+            compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
+            chat.rename("Fix CI for good")
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Fix CI for good").fetchSemanticsNodes().isNotEmpty() }
+            chat.archive()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("why is it flaky").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("No sessions mention \"flaky\".").assertIsDisplayed()
+            assertEquals(1, daemon.calls.count { it.first == "daemon.search_sessions" })
+        } finally {
+            scope.cancel()
+            daemons.close()
+        }
     }
 
     @Test

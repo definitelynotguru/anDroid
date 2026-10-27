@@ -52,6 +52,7 @@ class SessionsRepository(
     private val openedInterval: Duration = OPENED_INTERVAL,
     private val availableInterval: Duration = AVAILABLE_INTERVAL,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val onArchiveChanged: (machineId: String, sessionId: String, archivedAt: String?) -> Unit = { _, _, _ -> },
 ) {
     private class Lists(val available: List<AvailableSession>, val opened: List<OpenedSession>)
 

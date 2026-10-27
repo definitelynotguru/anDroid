@@ -429,6 +429,28 @@ class SessionsRepositoryTest {
     }
 
     @Test
+    fun eachArchiveEventIsPassedOnWithItsMachine() = runBlocking {
+        val changes = ConcurrentLinkedQueue<Triple<String, String, String?>>()
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            scope = repoScope,
+            connections = connections,
+            machineNames = MutableStateFlow(emptyMap()),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+            onArchiveChanged = { machineId, sessionId, archivedAt -> changes += Triple(machineId, sessionId, archivedAt) },
+        )
+        val daemon = pagesThatDropS1(AtomicInteger())
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s2", "s1") }
+
+        daemon.notify("daemon.session.archive_state_changed", """{"sessionId":"s1","archivedAt":"2026-10-26T15:00:00Z"}""")
+        daemon.notify("daemon.session.archive_state_changed", """{"sessionId":"s1"}""")
+        withTimeout(5_000) { while (changes.size < 2) delay(10) }
+        assertEquals(listOf(Triple("box", "s1", "2026-10-26T15:00:00Z"), Triple("box", "s1", null)), changes.toList())
+    }
+
+    @Test
     fun theArchiveEventAloneTakesTheSessionOffHomeAndAnUnarchiveBringsItBack() = runBlocking {
         val availableCalls = AtomicInteger()
         val daemon = pagesThatDropS1(availableCalls)
