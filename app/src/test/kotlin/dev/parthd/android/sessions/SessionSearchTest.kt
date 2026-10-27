@@ -354,6 +354,24 @@ class SessionSearchTest {
         assertEquals(listOf("s1", "s2"), search.done { it.matches.isNotEmpty() }.matches.map { it.sessionId })
     }
 
+    @Test
+    fun aRenamedMatchShowsItsNewTitleAndAnArchivedOneStaysOutOfLaterAnswers() = runBlocking {
+        val search = search("cachyos" to cachyos, "aevum" to aevum)
+        search.search("flaky")
+        search.done { it.matches.size == 3 }
+
+        search.renamed("cachyos", "s1", "Fix CI for good")
+        assertEquals(listOf("Fix CI for good", "Flaky deploy", "Old chat"), (search.state.value as SearchState.Results).matches.map { it.title })
+        search.archived("cachyos", "s2", "2026-10-27T13:53:20.664Z")
+        assertEquals(listOf("s1", "s9"), (search.state.value as SearchState.Results).matches.map { it.sessionId })
+
+        search.retry()
+        assertEquals(listOf("s1", "s9"), search.done { cachyos.searches() == 2 && aevum.searches() == 2 }.matches.map { it.sessionId })
+        search.archived("cachyos", "s2", null)
+        search.retry()
+        assertEquals(listOf("s1", "s9", "s2"), search.done { cachyos.searches() == 3 && it.matches.size == 3 }.matches.map { it.sessionId })
+    }
+
     private companion object {
         const val SEARCH = "daemon.search_sessions"
     }

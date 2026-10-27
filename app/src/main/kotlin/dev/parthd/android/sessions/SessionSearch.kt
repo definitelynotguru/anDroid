@@ -94,6 +94,10 @@ class SessionSearch(
         signedIn.collect { if (!it) clear() }
     }
 
+    fun renamed(machineId: String, sessionId: String, title: String) = Unit
+
+    fun archived(machineId: String, sessionId: String, archivedAt: String?) = Unit
+
     fun clear() {
         running?.cancel()
         asked = null
