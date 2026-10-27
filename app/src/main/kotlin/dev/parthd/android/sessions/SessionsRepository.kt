@@ -160,7 +160,9 @@ class SessionsRepository(
 
     private suspend fun applyArchiveEvents(id: String, connection: DaemonConnection) {
         connection.events.collect { event ->
-            if (event is SessionEvent.ArchiveStateChanged) patch(id, Edit.Archive(event.sessionId, event.archivedAt))
+            if (event !is SessionEvent.ArchiveStateChanged) return@collect
+            patch(id, Edit.Archive(event.sessionId, event.archivedAt))
+            onArchiveChanged(id, event.sessionId, event.archivedAt)
         }
     }
 

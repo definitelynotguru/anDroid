@@ -111,12 +111,6 @@ class AnDroidApp : Application() {
             requests = approvals,
         )
         val machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } }
-        sessions = SessionsRepository(
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
-            connections = machines.readyConnections,
-            machineNames = machineNames,
-            debug = debug,
-        )
         search = SessionSearch(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             connections = machines.readyConnections,
@@ -125,6 +119,13 @@ class AnDroidApp : Application() {
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             search.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn })
         }
+        sessions = SessionsRepository(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
+            connections = machines.readyConnections,
+            machineNames = machineNames,
+            debug = debug,
+            onArchiveChanged = search::archived,
+        )
         missions = MissionsRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             connections = machines.readyConnections,
@@ -150,8 +151,14 @@ class AnDroidApp : Application() {
             broker = approvals,
             debug = debug,
             onTurnStarted = { notifier.turnStarted() },
-            onRenamed = sessions::markRenamed,
-            onArchived = sessions::markArchived,
+            onRenamed = { machineId, sessionId, title ->
+                sessions.markRenamed(machineId, sessionId, title)
+                search.renamed(machineId, sessionId, title)
+            },
+            onArchived = { machineId, sessionId, archivedAt ->
+                sessions.markArchived(machineId, sessionId, archivedAt)
+                search.archived(machineId, sessionId, archivedAt)
+            },
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
