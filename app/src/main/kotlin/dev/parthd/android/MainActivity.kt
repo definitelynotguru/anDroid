@@ -209,7 +209,12 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onOpenSession = { forked ->
                                         close()
-                                        openSession = OpenSession(current.machineId, forked, "")
+                                        openSession = current.onSameMachine(forked)
+                                    },
+                                    machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
+                                    onArchived = {
+                                        close()
+                                        app.sessions.refresh()
                                     },
                                     onSpecHandoff = { handoff ->
                                         app.chats.close(current.machineId, current.sessionId)
@@ -463,6 +468,8 @@ internal data class OpenSession(val machineId: String, val sessionId: String, va
         )
     }
 }
+
+internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
 
 internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }
 

@@ -170,6 +170,24 @@
     <string name="chat_state_compacting">Compacting</string>
     <!-- Desktop's exact copy, three dots included. -->
     <string name="chat_title_pending" tools:ignore="TypographyEllipsis">Generating title...</string>
+    <string name="session_menu">Session menu</string>
+    <string name="session_rename">Rename</string>
+    <string name="session_fork">Fork</string>
+    <string name="session_archive">Archive</string>
+    <string name="session_copy_id">Copy Session ID</string>
+    <string name="session_copy_directory">Copy Working Directory</string>
+    <string name="session_details">Session details</string>
+    <string name="session_action_not_ready">Available once the session loads</string>
+    <string name="session_no_directory">The working directory is not known yet</string>
+    <string name="session_rename_title">Rename session</string>
+    <string name="session_rename_placeholder">Session title</string>
+    <string name="session_unknown">Unknown</string>
+    <string name="session_detail_id">Session ID</string>
+    <string name="session_detail_machine">Machine</string>
+    <string name="session_detail_directory">Directory</string>
+    <string name="session_detail_daemon">Daemon version</string>
+    <string name="session_detail_model">Model</string>
+    <string name="session_detail_context">View context usage</string>
     <string name="plan_title">Plan</string>
     <string name="plan_progress">%1$d/%2$d</string>
     <string name="plan_expanded">Expanded</string>

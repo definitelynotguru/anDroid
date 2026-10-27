@@ -150,6 +150,8 @@ class AnDroidApp : Application() {
             broker = approvals,
             debug = debug,
             onTurnStarted = { notifier.turnStarted() },
+            onRenamed = sessions::markRenamed,
+            onArchived = sessions::markArchived,
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
