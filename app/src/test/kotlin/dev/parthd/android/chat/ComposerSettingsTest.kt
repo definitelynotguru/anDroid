@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ResolveInfo
 import android.speech.RecognizerIntent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
@@ -17,11 +20,13 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,11 +77,11 @@ class ComposerSettingsTest {
         scope.cancel()
     }
 
-    private fun daemon(mode: String = "spec", autonomy: String? = "high", skillsHeld: CountDownLatch? = null): ScriptedDaemon {
+    private fun daemon(mode: String = "spec", autonomy: String? = "high", skillsHeld: CountDownLatch? = null, skillCount: Int = 74): ScriptedDaemon {
         val level = autonomy?.let { ""","autonomyLevel":"$it","availableAutonomyLevels":["off","low","medium","high"]""" }.orEmpty()
         return ScriptedDaemon(
             "[]",
-            skills = (1..74).joinToString(",", "[", "]") { """{"name":"skill$it"}""" },
+            skills = (1..skillCount).joinToString(",", "[", "]") { """{"name":"skill$it"}""" },
             answers = mapOf(
                 "daemon.load_session" to """{"session":{"messages":[],"title":"Fix the build"},"settings":{"modelId":"$SOL_ID","reasoningEffort":"high","interactionMode":"$mode"$level}}""",
                 "daemon.list_models" to """{"models":[{"id":"$SOL_ID","displayName":"$SOL_NAME","modelProvider":"generic-chat-completion-api","isCustom":true,""" +
@@ -90,7 +95,7 @@ class ComposerSettingsTest {
         }
     }
 
-    private fun show(daemon: ScriptedDaemon, skillsLoad: Boolean = true): ChatController {
+    private fun show(daemon: ScriptedDaemon, skillsLoad: Boolean = true, fontScale: Float = 1f): ChatController {
         val connection = runBlocking { daemons.connect(daemon) }
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
         runBlocking {
@@ -99,17 +104,27 @@ class ComposerSettingsTest {
             chat.state.await { it.settings != null && it.mcpServers != null }
             if (skillsLoad) chat.skills.await { it != null }
         }
-        compose.setContent { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }
-        compose.waitForIdle()
+        setChat(chat, fontScale)
         return chat
+    }
+
+    private fun setChat(chat: ChatController, fontScale: Float = 1f) {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FactoryTheme { ChatScreen(chat, "Title", onBack = {}) }
+            }
+        }
+        compose.waitForIdle()
     }
 
     private fun bounds(description: String): DpRect = compose.onNode(hasContentDescription(description)).getBoundsInRoot()
 
     /** Every control shares one row, in order, without overlap, inside the screen. */
-    private fun assertOneRow(screen: Dp, vararg descriptions: String) {
-        val boxes = descriptions.map(::bounds)
-        val report = descriptions.zip(boxes).joinToString { (name, box) -> "$name ${box.left}..${box.right} y ${box.top}..${box.bottom}" }
+    private fun assertOneRow(screen: Dp, vararg descriptions: String) = assertOneRow(screen, descriptions.map { it to bounds(it) })
+
+    private fun assertOneRow(screen: Dp, controls: List<Pair<String, DpRect>>) {
+        val boxes = controls.map { it.second }
+        val report = controls.joinToString { (name, box) -> "$name ${box.left}..${box.right} y ${box.top}..${box.bottom}" }
         val centers = boxes.map { (it.top + it.bottom).value / 2 }
         assertTrue("controls on more than one row: $report", centers.all { abs(it - centers.first()) < 1f })
         boxes.zipWithNext().forEach { (a, b) -> assertTrue("overlap or out of order: $report", a.right <= b.left + 0.5.dp) }
@@ -130,6 +145,51 @@ class ComposerSettingsTest {
     fun everyControlSitsOnOneRowAt411dpWithALongModelInSpecMode() {
         show(daemon())
         assertOneRow(411.dp, *row)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xxhdpi")
+    fun everyControlSitsOnOneRowAt320dpWithALongModelInSpecMode() {
+        show(daemon())
+        assertOneRow(320.dp, *row)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xxhdpi")
+    fun everyControlSitsOnOneRowAt320dpWithLargeText() {
+        show(daemon(), fontScale = 1.3f)
+        assertOneRow(320.dp, *row)
+    }
+
+    @Test
+    fun theLoadingChipsKeepTheRowAt360dpAndTheSettingsChipsNormalSize() = assertLoadingRow(360.dp)
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xxhdpi")
+    fun theLoadingChipsKeepTheRowAt320dpAndTheSettingsChipsNormalSize() = assertLoadingRow(320.dp)
+
+    private fun assertLoadingRow(screen: Dp) {
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope).also { opened += it }
+        setChat(chat)
+        val (model, settings) = compose.onAllNodes(hasContentDescription(LOADING)).fetchSemanticsNodes().map { it.boundsInRoot.toDp() }
+        assertOneRow(screen, listOf(ATTACH to bounds(ATTACH), LOADING to model, LOADING to settings, VOICE to bounds(VOICE), SEND to bounds(SEND)))
+        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon(mode = "auto")) })
+        runBlocking { chat.state.await { it.settings != null } }
+        compose.waitForIdle()
+        val chip = bounds("Session settings: Autonomy High, Normal Mode")
+        assertEquals((settings.right - settings.left).value, (chip.right - chip.left).value, 0.5f)
+    }
+
+    private fun Rect.toDp() = with(compose.density) { DpRect(left.toDp(), top.toDp(), right.toDp(), bottom.toDp()) }
+
+    @Test
+    fun theSkillsRowOpensTheSkillsSheetWhenThereAreNone() {
+        show(daemon(skillCount = 0))
+        openSettings()
+        compose.onNode(hasText("Skills") and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("No skills available").assertIsDisplayed()
     }
 
     @Test
@@ -261,6 +321,7 @@ class ComposerSettingsTest {
         const val VOICE = "Start voice dictation"
         const val STOP = "Stop agent"
         const val SEND = "Send"
+        const val LOADING = "Loading session settings"
         const val MCP_FOUR = """{"type":"mcp_status_changed","servers":[{"name":"linear","status":"connected"},{"name":"db","status":"connected"},""" +
             """{"name":"github","status":"connected"},{"name":"sentry","status":"connected"}]}"""
     }
