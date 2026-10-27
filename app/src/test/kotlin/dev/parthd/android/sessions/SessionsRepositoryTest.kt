@@ -41,6 +41,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -488,6 +489,7 @@ class SessionsRepositoryTest {
         val availableCalls = AtomicInteger()
         val secondAsked = CountDownLatch(1)
         val secondAnswer = CountDownLatch(1)
+        val daemonTitle = AtomicReference("Old open")
         val daemon = FakeDaemon { method, _ ->
             when (method) {
                 "daemon.list_available_sessions" -> when (availableCalls.incrementAndGet()) {
@@ -502,7 +504,8 @@ class SessionsRepositoryTest {
                     }
                     else -> """{"sessions":[{"sessionId":"s2","updatedAt":1700000200,"title":"Second page","cwd":"/work/alpha"}],"hasMore":true,"nextCursor":1700000200}"""
                 }
-                "daemon.list_opened_sessions" -> """{"sessions":[{"sessionId":"s3","updatedAt":1700000400,"workingState":"idle","title":"Old open","cwd":"/work/alpha"}]}"""
+                "daemon.list_opened_sessions" ->
+                    """{"sessions":[{"sessionId":"s3","updatedAt":1700000400,"workingState":"idle","title":"${daemonTitle.get()}","cwd":"/work/alpha"}]}"""
                 else -> null
             }
         }
@@ -512,6 +515,7 @@ class SessionsRepositoryTest {
         repository.awaitLoaded { ids(it) == listOf("s3", "s1") }
         assertTrue(secondAsked.await(5, TimeUnit.SECONDS))
 
+        daemonTitle.set("New open")
         daemon.notify("daemon.session.archive_state_changed", """{"sessionId":"s1","archivedAt":"2026-10-26T15:00:00Z"}""")
         repository.markRenamed("box", "s3", "New open")
         repository.awaitLoaded { groups -> titles(groups) == listOf("s3" to "New open") }
@@ -524,6 +528,45 @@ class SessionsRepositoryTest {
         repository.refreshAndWait()
         assertEquals(4, availableCalls.get())
         assertEquals(listOf("s3" to "New open", "s2" to "Second page"), titles(repository.loadedGroups()))
+    }
+
+    @Test
+    fun aRenameOfAStoredSessionWhileTheFirstPagesLoadHoldsOnceTheLastPageLands() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val secondAsked = CountDownLatch(1)
+        val secondAnswer = CountDownLatch(1)
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (availableCalls.incrementAndGet()) {
+                    1 -> """{"sessions":[{"sessionId":"s1","updatedAt":1700000300,"title":"Old stored","cwd":"/work/alpha"}],"hasMore":true,"nextCursor":1700000300}"""
+                    2 -> {
+                        secondAsked.countDown()
+                        secondAnswer.await(5, TimeUnit.SECONDS)
+                        """{"sessions":[{"sessionId":"s2","updatedAt":1700000200,"title":"Second page","cwd":"/work/alpha"}],"hasMore":false}"""
+                    }
+                    else -> """{"sessions":[{"sessionId":"s2","updatedAt":1700000200,"title":"Second page","cwd":"/work/alpha"}],"hasMore":true,"nextCursor":1700000200}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = quietRepository(connections)
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s1") }
+        assertTrue(secondAsked.await(5, TimeUnit.SECONDS))
+
+        repository.markRenamed("box", "s1", "New stored")
+        repository.awaitLoaded { groups -> titles(groups) == listOf("s1" to "New stored") }
+        secondAnswer.countDown()
+        repository.awaitLoaded { ids(it).contains("s2") }
+        delay(100)
+        assertEquals(listOf("s1" to "New stored", "s2" to "Second page"), titles(repository.loadedGroups()))
+
+        repository.refreshAndWait()
+        repository.refreshAndWait()
+        assertEquals(4, availableCalls.get())
+        assertEquals(listOf("s1" to "New stored", "s2" to "Second page"), titles(repository.loadedGroups()))
     }
 
     private fun titles(groups: List<ProjectGroup>) = groups.flatMap { g -> g.sessions.map { it.id to it.title } }
