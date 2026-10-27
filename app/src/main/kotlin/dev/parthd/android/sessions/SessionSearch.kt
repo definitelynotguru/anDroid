@@ -69,6 +69,9 @@ class SessionSearch(
 
     private class Ask(val connection: DaemonConnection)
 
+    /** Machine and session ids archived this sign-in. Guarded by [lock]. */
+    private val hidden = HashSet<Pair<String, String>>()
+
     /** The query and machines of the search shown now, so coming back to the screen does not ask again. */
     private var asked: Pair<String, Set<String>?>? = null
 
@@ -91,12 +94,31 @@ class SessionSearch(
 
     /** Clears the search each time [signedIn] is false, so one account's query and matches never reach the next. Collect on the main thread. */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
-        signedIn.collect { if (!it) clear() }
+        signedIn.collect {
+            if (it) return@collect
+            clear()
+            synchronized(lock) { hidden.clear() }
+        }
     }
 
-    fun renamed(machineId: String, sessionId: String, title: String) = Unit
+    /** Shows [title] on the session's match now. Any thread. */
+    fun renamed(machineId: String, sessionId: String, title: String) = synchronized(lock) {
+        update { results -> results.copy(matches = results.matches.map { if (it.machineId == machineId && it.sessionId == sessionId) it.copy(title = title) else it }) }
+    }
 
-    fun archived(machineId: String, sessionId: String, archivedAt: String?) = Unit
+    /**
+     * Drops the session's match and keeps it out of later answers, since `search_sessions` still
+     * returns an archived session. A null [archivedAt] unarchives it. Any thread.
+     */
+    fun archived(machineId: String, sessionId: String, archivedAt: String?) = synchronized(lock) {
+        val key = machineId to sessionId
+        if (archivedAt == null) {
+            hidden -= key
+            return@synchronized
+        }
+        hidden += key
+        update { results -> results.copy(matches = results.matches.filter { (it.machineId to it.sessionId) != key }) }
+    }
 
     fun clear() {
         running?.cancel()
@@ -146,7 +168,7 @@ class SessionSearch(
         if (askedOn[machineId] !== ask) return@synchronized
         update { results ->
             results.copy(
-                matches = (results.matches.filter { it.machineId != machineId } + found.orEmpty())
+                matches = (results.matches.filter { it.machineId != machineId } + found.orEmpty().filter { (machineId to it.sessionId) !in hidden })
                     .sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId }),
                 searching = results.searching - machineId,
                 failed = if (found == null) results.failed + machineId else results.failed - machineId,
