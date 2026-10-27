@@ -74,7 +74,6 @@ internal fun ColumnScope.SessionMenu(ready: Boolean, cwd: String?, onAction: (Se
     }
 }
 
-/** "Rename session" with the title in a field. Save sends the trimmed title, and stays dim while it is blank or unchanged. */
 @Composable
 internal fun ColumnScope.RenameSession(title: TextFieldState, current: String?, onSave: (String) -> Unit, onCancel: () -> Unit) {
     val trimmed = title.text.toString().trim()
@@ -89,7 +88,6 @@ internal fun ColumnScope.RenameSession(title: TextFieldState, current: String?, 
     }
 }
 
-/** One row per fact SPEC's Session details lists. A fact not known yet reads "Unknown". */
 internal data class SessionFacts(
     val sessionId: String,
     val machine: String?,
