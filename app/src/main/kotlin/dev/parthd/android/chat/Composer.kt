@@ -352,16 +352,16 @@ internal fun Bars(active: Int, total: Int, muted: Boolean = false) {
 }
 
 /**
- * Desktop's loading state for the model and autonomy chips: a blank bar where the label goes and
- * three muted bars, at the chips' usual size, so nothing shifts when the settings arrive.
+ * Desktop's loading state for the model and session settings chips, at their usual size: a blank
+ * label that gives way on a narrow row and three muted bars, then three muted bars alone.
  */
 @Composable
-internal fun LoadingChips() {
+internal fun RowScope.LoadingChips() {
     val colors = FactoryTheme.colors
     val loading = stringResource(R.string.chat_settings_loading)
     @Composable
-    fun chip(labelWidth: Dp, frameHeight: Dp) = Row(
-        Modifier
+    fun chip(frameHeight: Dp, modifier: Modifier, label: Boolean) = Row(
+        modifier
             .heightIn(min = 40.dp)
             .chipFrame(colors.borderInner, null, frameHeight)
             .semantics { contentDescription = loading }
@@ -369,11 +369,11 @@ internal fun LoadingChips() {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(labelWidth, 12.dp).background(colors.borderInner, RoundedCornerShape(2.dp)))
+        if (label) Box(Modifier.weight(1f, fill = false).size(72.dp, 12.dp).background(colors.borderInner, RoundedCornerShape(2.dp)))
         Bars(3, 3, muted = true)
     }
-    chip(72.dp, 28.dp)
-    chip(48.dp, 26.dp)
+    chip(28.dp, Modifier.weight(1f, fill = false), label = true)
+    chip(26.dp, Modifier, label = false)
 }
 
 @Composable
@@ -482,8 +482,8 @@ internal fun SettingsChips(
     TextChip(stringResource(if (spec) R.string.mode_spec else R.string.mode_normal), filled = spec) { onOpen(ComposerPicker.Mode) }
 }
 
-/** Vertically centers a text inside its 40dp touch height. */
-private fun Modifier.wrapCenter() = this.then(Modifier.padding(vertical = 11.dp))
+/** Vertically centers a text inside its 40dp touch height, which large text does not grow. */
+private fun Modifier.wrapCenter() = this.then(Modifier.wrapContentHeight(Alignment.CenterVertically))
 
 @Composable
 internal fun effortLabel(effort: String) = when (effort) {
