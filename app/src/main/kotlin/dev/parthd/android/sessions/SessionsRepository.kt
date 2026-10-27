@@ -53,7 +53,7 @@ class SessionsRepository(
     private val availableInterval: Duration = AVAILABLE_INTERVAL,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private class Lists(val available: List<AvailableSession>?, val opened: List<OpenedSession>)
+    private class Lists(val available: List<AvailableSession>, val opened: List<OpenedSession>)
 
     private sealed interface Edit {
         val sessionId: String
@@ -63,7 +63,7 @@ class SessionsRepository(
         data class Archive(override val sessionId: String, val archivedAt: String?) : Edit
     }
 
-    /** [edits] holds the renames and archives made during [follow]'s current pass, so its answers can replay them. */
+    /** [edits] holds the renames and archives made during [follow]'s current pass, and every one made since its last failed first listing. */
     private class Watch(val connection: DaemonConnection, val edits: MutableList<Edit>, val job: Job)
 
     private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
@@ -96,7 +96,7 @@ class SessionsRepository(
             else -> {
                 val sessions = answered.flatMap { id ->
                     val machine = known.getValue(id)
-                    mergeSessions(id, machine.available.orEmpty(), machine.opened)
+                    mergeSessions(id, machine.available, machine.opened)
                 }
                 SessionsState.Loaded(groupProjects(sessions, names))
             }
@@ -167,7 +167,7 @@ class SessionsRepository(
         watches[id]?.edits?.add(edit)
         val current = lists.value[id] ?: return
         stored[id]?.let { stored[id] = it.with(listOf(edit), current.opened) }
-        val shown = stored[id] ?: current.available?.with(listOf(edit), current.opened)
+        val shown = stored[id] ?: current.available.with(listOf(edit), current.opened)
         lists.update { it + (id to Lists(shown, current.opened.with(listOf(edit)))) }
     }
 
@@ -211,8 +211,8 @@ class SessionsRepository(
     /**
      * Opened sessions every [openedInterval], or at once after [refresh]. Stored sessions in full
      * once, then the newest page every [availableInterval] or on [refresh], so a session started
-     * elsewhere shows up and renames land. Each answer replays the pass's [edits], since it may
-     * have been asked for before them; an answer asked for after an edit already holds it.
+     * elsewhere shows up and renames land. Each answer replays [edits], since it may have been
+     * asked for before them; an answer asked for after an edit already holds it.
      */
     private suspend fun follow(id: String, connection: DaemonConnection, edits: MutableList<Edit>) {
         var opened: List<OpenedSession> = emptyList()
@@ -251,9 +251,10 @@ class SessionsRepository(
                 }
             }
             opened = opened.with(edits)
-            val shown = stored[id] ?: lists.value[id]?.available
+            val shown = stored[id] ?: lists.value[id]?.available.orEmpty().with(edits, opened)
             lists.update { it + (id to Lists(shown, opened)) }
-            edits.clear()
+            // A failed first listing starts over, and its first page replaces the shown list.
+            if (stored[id] != null) edits.clear()
             passed(id, seenRequest)
             tick++
             val request = withTimeoutOrNull(openedInterval) { refreshRequests.first { it != seenRequest } }
