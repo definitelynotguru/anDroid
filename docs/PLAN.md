@@ -78,11 +78,11 @@ On your phone.
 ## P4. Show sessions and the inbox
 
 Build.
-- Sessions merged from REST and `daemon.list_opened_sessions`, grouped by project (machine and working directory) with Working, Waiting for you, Unread, and Idle.
+- Sessions from each Ready machine's daemon, `daemon.list_available_sessions` merged with `daemon.list_opened_sessions`, grouped by project (machine and working directory) with Working, Waiting for you, Unread, and Idle.
 - Inbox with every pending permission and question across machines.
 - All sessions with Machine, Status, and Activity filters and search. Desktop's age buckets are the Activity filter there, not Home's groups.
 
-Tests. Merging a captured REST page with a captured `list_opened_sessions` result into literal statuses and project groups.
+Tests. Merging a captured `list_available_sessions` page with a captured `list_opened_sessions` result into literal statuses and project groups.
 
 On your phone.
 - Sessions show under their project folder.

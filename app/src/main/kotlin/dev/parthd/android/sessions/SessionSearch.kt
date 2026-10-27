@@ -169,7 +169,7 @@ class SessionSearch(
     }
 
     companion object {
-        /** A cold search took 7.9 s on one machine, so the usual 30 s is kept with room to spare. */
+        /** A cold search took 7.9 s on one machine, so this doubles the usual 30 s call timeout for room to spare. */
         val SEARCH_TIMEOUT = 60.seconds
         const val LIMIT_SESSIONS = 50
         const val CONTEXT_CHARS = 80
