@@ -23,12 +23,16 @@ import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.AddUserMessageParams
+import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.RenameSessionParams
+import dev.parthd.protocol.SearchSessionsParams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -137,6 +141,48 @@ class AllSessionsLiveTest {
         assertEquals(1, nothingAsked)
         assertEquals(SearchState.Results(token), before)
         assertEquals(listOf(id), (search.state.value as SearchState.Results).matches.map { it.sessionId })
+    }
+
+    @Test
+    fun lane04ARenamedMatchShowsItsNewTitleAndAnArchivedOneStaysGoneAfterRetry() {
+        val live = live()
+        val token = token()
+        val id = mention(live, token)
+        val search = SessionSearch(scope, live.connections)
+        val renamed = "$TITLE renamed $token"
+        live.screenshot(compose, "all-sessions-renamed-match", prepare = {
+            onNode(hasSetTextAction()).performTextInput(token)
+            awaitMatch(search, id)
+            waitUntil(LOAD_MS) { count(title(token)) > 0 }
+            runBlocking { live.connection.call(DaemonMethods.RenameSession, RenameSessionParams(id, renamed)) }
+            search.renamed(LIVE_MACHINE, id, renamed)
+            waitUntil(LOAD_MS) { count(renamed) > 0 }
+        }) { screen(search, MutableStateFlow(SessionsState.Loading)) }
+
+        val archivedAt = archiveOnceIdle(live, id)
+        search.archived(LIVE_MACHINE, id, archivedAt)
+        compose.waitUntil(LOAD_MS) { count(renamed) == 0 }
+        val daemonStillFinds = runBlocking { live.connection.call(DaemonMethods.SearchSessions, SearchSessionsParams(token)) }.sessions.any { it.sessionId == id }
+        search.retry()
+        compose.waitUntil(LOAD_MS) { (search.state.value as? SearchState.Results)?.let { it.searching.isEmpty() && it.asked.isNotEmpty() } == true }
+        compose.waitForIdle()
+        val after = search.state.value as SearchState.Results
+        println("LIVE lane 4 token=$token archivedAt=$archivedAt daemonStillFinds=$daemonStillFinds after=$after")
+        assertEquals(emptyList<String>(), after.matches.map { it.sessionId })
+        assertEquals(emptySet<String>(), after.failed)
+        assertEquals(0, count(renamed))
+    }
+
+    /** The daemon refuses to archive a session whose turn still runs, so this asks again until the lane's turn ends. */
+    private fun archiveOnceIdle(live: LiveDaemon, id: String): String = runBlocking {
+        val until = System.currentTimeMillis() + INDEX_MS
+        suspend fun archive() = runCatching { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id)) }
+        var result = archive()
+        while (result.getOrNull()?.success != true && System.currentTimeMillis() < until) {
+            delay(RETRY_MS)
+            result = archive()
+        }
+        result.getOrNull()?.takeIf { it.success }?.archivedAt ?: throw AssertionError("archive never succeeded: $result")
     }
 
     @Composable
