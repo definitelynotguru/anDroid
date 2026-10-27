@@ -3,8 +3,15 @@ package dev.parthd.android.chat
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -20,6 +27,7 @@ import androidx.compose.ui.test.performTextReplacement
 import dev.parthd.android.ui.theme.FactoryTheme
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.lang.reflect.Proxy
 import java.util.Base64
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -34,12 +42,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -117,6 +128,30 @@ class PasteImagesTest {
         compose.onNodeWithText("Skipped logo, unsupported format").assertIsDisplayed()
     }
 
+    @Test
+    fun aKeyboardsGrantIsReleasedOnceThePastedPictureIsInTheDraft() = runBlocking<Unit> {
+        val chat = screen()
+        val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        Robolectric.setupContentProvider(UntypedFileProvider::class.java, UntypedFileProvider.AUTHORITY)
+        File(compose.activity.cacheDir, "sticker").writeBytes(png())
+        val info = InputContentInfo(Uri.parse("content://${UntypedFileProvider.AUTHORITY}/sticker"), ClipDescription("Sticker", arrayOf("image/png")))
+        info.recordGrant(calls)
+        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.waitForIdle()
+
+        val committed = compose.runOnIdle {
+            val view = checkNotNull(compose.activity.window.decorView.findFocus()) { "nothing has focus" }
+            val connection = checkNotNull(view.onCreateInputConnection(EditorInfo())) { "the field gave no input connection" }
+            connection.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+        }
+        val draft = chat.draft.await { it.pending == 0 && (it.items.isNotEmpty() || it.skipped != null) }
+        withTimeoutOrNull(5_000) { while ("release" !in calls) delay(20) }
+        delay(300)
+
+        assertTrue(committed)
+        assertEquals(listOf("sticker"), draft.items.map { (it as Attachment.Image).name })
+        assertEquals(listOf("take", "release"), calls.toList())
+    }
     @Test
     fun aPastesGrantIsReleasedAfterItsBytesAreRead() = runBlocking<Unit> {
         val chat = chat()
@@ -198,6 +233,21 @@ class PasteImagesTest {
         assertEquals(emptyList<String>(), events.toList())
     }
 
+    /** Gives [this] a stand-in for the system's grant token, so taking and releasing the grant can be counted. */
+    private fun InputContentInfo.recordGrant(calls: MutableList<String>) {
+        val token = Class.forName("com.android.internal.inputmethod.IInputContentUriToken")
+        val proxy = Proxy.newProxyInstance(token.classLoader, arrayOf(token)) { self, method, args ->
+            when (method.name) {
+                "take", "release" -> null.also { calls += method.name }
+                "hashCode" -> System.identityHashCode(self)
+                "equals" -> self === args?.firstOrNull()
+                "toString" -> "recorded grant"
+                else -> null
+            }
+        }
+        InputContentInfo::class.java.getMethod("setUriToken", token).invoke(this, proxy)
+    }
+
     private fun recorded(name: String, type: String) = PickedFile(name, type, 2) { events += "read"; "hi".toByteArray() }
 
     private fun chat(models: String? = null): ChatController {
@@ -231,5 +281,27 @@ class PasteImagesTest {
 
     private companion object {
         val GIF: ByteArray = Base64.getDecoder().decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+    }
+}
+
+/** Serves files from the cache folder and, like some keyboards' providers, gives no type for them. */
+class UntypedFileProvider : ContentProvider() {
+    override fun onCreate() = true
+
+    override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?): Cursor? = null
+
+    override fun getType(uri: Uri): String? = null
+
+    override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor =
+        ParcelFileDescriptor.open(File(checkNotNull(context).cacheDir, checkNotNull(uri.lastPathSegment)), ParcelFileDescriptor.MODE_READ_ONLY)
+
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+
+    override fun delete(uri: Uri, selection: String?, args: Array<String>?) = 0
+
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<String>?) = 0
+
+    companion object {
+        const val AUTHORITY = "dev.parthd.android.test.untyped"
     }
 }
