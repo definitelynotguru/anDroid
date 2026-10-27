@@ -31,6 +31,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.chat.ChatController
@@ -41,6 +42,7 @@ import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.groupModels
 import dev.parthd.android.chat.matchesModel
+import dev.parthd.android.chat.modelLabel
 import dev.parthd.android.chat.modelRowLabel
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -351,14 +353,66 @@ class ModelSheetLiveTest {
         assertTrue("the multiplier reads at $price:1", price >= 4.5)
     }
 
+    /** The composer at a 360dp phone's width: every control on one row, and each setting one sheet away. */
+    @Test
+    fun theSettingsChipReachesEverySettingFromOneRow() {
+        val live = live()
+        val id = live.newSession("anDroid live composer settings").sessionId
+        val chat = live.chat(id)
+        show(width = PHONE) { ChatScreen(chat, "Live composer", onBack = {}) }
+        compose.waitUntil(LOAD_MS) {
+            chat.status.value == ChatStatus.Ready && chat.state.value.settings != null && chat.models.value.isNotEmpty() && chat.skills.value != null
+        }
+        compose.waitForIdle()
+        val settings = chat.state.value.settings!!
+        val name = modelLabel(settings.modelId, chat.models.value)
+        println("LIVE composer model=${settings.modelId} mode=${settings.interactionMode} autonomy=${settings.autonomyLevel} mcp=${chat.state.value.mcpServers?.size} skills=${chat.skills.value?.size}")
+        val row = listOf(hasContentDescription("Attach file"), hasContentDescription("Model: $name"), hasContentDescription("Session settings", substring = true), hasContentDescription("Send"))
+            .map { compose.onNode(it).fetchSemanticsNode().boundsInRoot }
+        println("LIVE composer row=$row")
+        val centers = row.map { it.center.y }
+        assertTrue("the controls wrap: $row", centers.all { abs(it - centers.first()) < 1f })
+        row.zipWithNext().forEach { (a, b) -> assertTrue("the controls overlap: $row", a.right <= b.left + 1f) }
+        assertTrue("Send is cut off: $row", row.last().right <= PHONE.value * compose.density.density)
+        shot(live, "composer-row")
+
+        openSettings()
+        compose.onNode(hasText("Skills") and hasClickAction()).assertExists()
+        if (chat.state.value.mcpServers != null) compose.onNode(hasText("MCP") and hasClickAction()).assertExists()
+        shot(live, "composer-settings-sheet")
+        compose.onNode(hasText("Mode") and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("Spec Mode") and hasClickAction()).performClick()
+        compose.waitUntil(LOAD_MS) { chat.state.value.settings?.interactionMode == "spec" }
+        val stored = waitFor("the daemon to report spec mode") {
+            live.raw("daemon.load_session", buildJsonObject { put("sessionId", id); put("token", apiKey) })
+                .getValue("settings").jsonObject["interactionMode"]?.jsonPrimitive?.contentOrNull?.takeIf { it == "spec" }
+        }
+        println("LIVE composer daemon interactionMode=$stored")
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Session settings", substring = true) and hasText("Spec")).assertExists()
+        shot(live, "composer-spec")
+
+        openSettings()
+        compose.onNode(hasText("Skills") and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("Browse and explore available skills")).assertExists()
+        shot(live, "composer-skills")
+    }
+
     private val apiKey: String get() = System.getenv("FACTORY_API_KEY")
 
-    private fun show(dark: Boolean = true, content: @Composable () -> Unit) {
+    private fun openSettings() {
+        compose.onNode(hasContentDescription("Session settings", substring = true)).performClick()
+        compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText("SESSION SETTINGS")).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun show(dark: Boolean = true, width: Dp = 400.dp, content: @Composable () -> Unit) {
         // The library's init provider does not run under Robolectric.
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
         compose.setContent {
             FactoryTheme(dark = dark) {
-                Box(Modifier.width(400.dp).background(FactoryTheme.colors.page)) { content() }
+                Box(Modifier.width(width).background(FactoryTheme.colors.page)) { content() }
             }
         }
         compose.waitForIdle()
@@ -504,5 +558,6 @@ class ModelSheetLiveTest {
         const val REPLACEMENT_ID = "claude-opus-5-5"
         const val OTHER_ID = "claude-sonnet-5-5"
         const val LOAD_MS = 30_000L
+        val PHONE = 360.dp
     }
 }
