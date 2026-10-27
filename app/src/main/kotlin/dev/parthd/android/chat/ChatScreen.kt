@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import android.content.ClipData
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,12 +36,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -66,6 +70,7 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** The chat column caps at desktop's width. */
 private val ColumnWidth = 768.dp
@@ -79,6 +84,9 @@ fun ChatScreen(
     embedded: Boolean = false,
     onStartMission: (() -> Unit)? = null,
     onOpenSession: ((String) -> Unit)? = null,
+    machineName: String? = null,
+    /** Called once the daemon archived the session from the menu. Closing the screen is the default. */
+    onArchived: () -> Unit = onBack,
     /** Opens the session a spec approved in a new chat made. Without it, the spec bar offers no new chat. */
     onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
 ) {
@@ -92,6 +100,7 @@ fun ChatScreen(
     val fileMatches by controller.mentions.matches.collectAsStateWithLifecycle()
     val compaction by controller.compaction.collectAsStateWithLifecycle()
     val contextUsage by controller.context.collectAsStateWithLifecycle()
+    val daemonVersion by controller.daemonVersion.collectAsStateWithLifecycle()
     val attached by controller.draft.collectAsStateWithLifecycle()
     var contextOpen by rememberSaveable { mutableStateOf(false) }
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
@@ -102,6 +111,9 @@ fun ChatScreen(
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
+    LaunchedEffect(controller) { controller.archived.collect { onArchived() } }
+    var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
+    val renameField = rememberTextFieldState()
     if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { onSpecHandoff(it) } }
     val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
     // A notice holds only while the draft is what it was when the notice came.
@@ -133,7 +145,8 @@ fun ChatScreen(
 
     Box(Modifier.fillMaxSize().background(colors.page)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
-            if (!embedded) TopBar(headerTitle(state.title, fallbackTitle, state.items, state.cwd), state.workingState, onBack)
+            val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
+            if (!embedded) TopBar(title, state.workingState, onBack, onMenu = { sessionSheet = SessionSheet.Menu })
             StatusBanner(status, onRetry = controller::retry)
             if (!embedded) Tabs(tab, changes, onSelect = { tab = it })
             if (tab == ChatTab.Changes) {
@@ -309,6 +322,51 @@ fun ChatScreen(
             }
         }
         BottomSheet(contextOpen, onDismiss = { contextOpen = false }) { ContextSheet(contextUsage) }
+        val clipboard = LocalClipboard.current
+        val scope = rememberCoroutineScope()
+        val copy: (String) -> Unit = { text -> scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(text, text))) } }
+        BottomSheet(sessionSheet != null, onDismiss = { sessionSheet = null }) {
+            when (sessionSheet) {
+                SessionSheet.Menu -> SessionMenu(ready = status == ChatStatus.Ready, cwd = state.cwd) { action ->
+                    sessionSheet = null
+                    when (action) {
+                        SessionAction.Rename -> {
+                            renameField.setTextAndPlaceCursorAtEnd(state.title.orEmpty())
+                            sessionSheet = SessionSheet.Rename
+                        }
+                        SessionAction.Fork -> controller.fork()
+                        SessionAction.Archive -> controller.archive()
+                        SessionAction.CopyId -> copy(controller.sessionId)
+                        SessionAction.CopyDirectory -> state.cwd?.let(copy)
+                        SessionAction.Details -> sessionSheet = SessionSheet.Details
+                    }
+                }
+                SessionSheet.Rename -> RenameSession(
+                    renameField,
+                    current = state.title,
+                    onSave = { newTitle ->
+                        controller.rename(newTitle)
+                        sessionSheet = null
+                    },
+                    onCancel = { sessionSheet = null },
+                )
+                SessionSheet.Details -> SessionDetails(
+                    SessionFacts(
+                        sessionId = controller.sessionId,
+                        machine = machineName,
+                        directory = state.cwd,
+                        daemonVersion = daemonVersion,
+                        model = state.settings?.modelId?.let { id -> models.firstOrNull { it.id == id }?.displayName ?: id },
+                    ),
+                    onContextUsage = {
+                        sessionSheet = null
+                        controller.loadContext()
+                        contextOpen = true
+                    },
+                )
+                null -> Unit
+            }
+        }
         GitActionSheet(
             visible = gitMenu && tab == ChatTab.Changes,
             state = changes,
@@ -416,10 +474,10 @@ internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<
 }
 
 @Composable
-private fun TopBar(title: String?, workingState: String, onBack: () -> Unit) {
+private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onMenu: () -> Unit) {
     val colors = FactoryTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 12.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -446,8 +504,22 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit) {
                 BasicText(label, style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
             }
         }
+        val menu = stringResource(R.string.session_menu)
+        Box(
+            modifier = Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = menu, onClick = onMenu),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(R.drawable.ic_ellipsis_vertical),
+                contentDescription = menu,
+                modifier = Modifier.size(20.dp),
+                colorFilter = ColorFilter.tint(colors.textSecondary),
+            )
+        }
     }
 }
+
+internal enum class SessionSheet { Menu, Rename, Details }
 
 @Composable
 internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {

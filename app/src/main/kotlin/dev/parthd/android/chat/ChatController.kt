@@ -12,6 +12,7 @@ import dev.parthd.android.machines.folderExists
 import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
+import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.CompactSessionParams
 import dev.parthd.protocol.ConnectionState
@@ -62,6 +63,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -113,6 +116,8 @@ class ChatController(
     private val attachContext: CoroutineContext = Dispatchers.Default,
     private val onTurnStarted: () -> Unit = {},
     private val specHandoffs: SpecHandoffs = SpecHandoffs(),
+    private val onRenamed: (title: String) -> Unit = {},
+    private val onArchived: (archivedAt: String) -> Unit = {},
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -163,8 +168,13 @@ class ChatController(
 
     private val _forks = Channel<String>(Channel.UNLIMITED)
 
-    /** The id of each session `/fork` made, for the screen to open. */
+    /** The id of each session `/fork` or the session menu's Fork made, for the screen to open. */
     val forks: Flow<String> = _forks.receiveAsFlow()
+
+    private val _archived = Channel<Unit>(Channel.UNLIMITED)
+
+    /** One item when the daemon archived this session, for the screen to close. */
+    val archived: Flow<Unit> = _archived.receiveAsFlow()
 
     private val _handoffs = Channel<SpecHandoff>(Channel.UNLIMITED)
 
@@ -436,23 +446,48 @@ class ChatController(
         return true
     }
 
-    private fun rename(title: String) {
+    /** `daemon.rename_session`. A refusal shows as an error row in the transcript. */
+    fun rename(title: String) {
         scope.launch {
             failInto("rename/${UUID.randomUUID()}", keep = true) {
                 val renamed = connection().call(DaemonMethods.RenameSession, RenameSessionParams(sessionId, title)).success
                 if (!renamed) throw IllegalStateException(FAILED_TO_RENAME)
                 session.update { it.copy(title = title) }
+                onRenamed(title)
             }
         }
     }
 
-    private fun fork() {
+    fun fork() {
         scope.launch {
             failInto("fork/${UUID.randomUUID()}", keep = true) {
                 _forks.send(connection().call(DaemonMethods.ForkSession, ForkSessionParams(sessionId)).newSessionId)
             }
         }
     }
+
+    /**
+     * `daemon.archive_session` without `force`, so the daemon refuses a session whose turn is still
+     * running, and the refusal shows in the transcript.
+     */
+    fun archive() {
+        scope.launch {
+            failInto("archive/${UUID.randomUUID()}", keep = true) {
+                val result = connection().call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId))
+                if (!result.success) throw IllegalStateException(FAILED_TO_ARCHIVE)
+                onArchived(result.archivedAt)
+                _archived.send(Unit)
+            }
+        }
+    }
+
+    /** The machine's droid version from `daemon.connection_status`, null until it arrives. */
+    val daemonVersion: StateFlow<String?> = connections
+        .map { it[machineId] }
+        .distinctUntilChanged()
+        .flatMapLatest { it?.connectionStatus ?: flowOf(null) }
+        .map { it?.droidCLIVersion }
+        .stateIn(scope, SharingStarted.Eagerly, null)
 
     /** Called once the screen has shown [done], so a recreated screen does not show it again. */
     fun acknowledgeCompaction(done: Compaction.Done) {
@@ -847,6 +882,7 @@ class ChatController(
         const val TURN_START_TIMEOUT_MS = 10_000L
         const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
         const val FAILED_TO_RENAME = "Failed to rename session"
+        const val FAILED_TO_ARCHIVE = "Failed to archive session"
     }
 }
 
@@ -1004,6 +1040,8 @@ class ChatSessions(
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
     private val onTurnStarted: () -> Unit = {},
+    private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
+    private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
@@ -1102,7 +1140,22 @@ class ChatSessions(
     }?.close()
 
     private fun controller(machineId: String, sessionId: String) =
-        open.getOrPut(machineId to sessionId) { ChatController(machineId, sessionId, connections, credentials, broker, scope, debug, legacy = legacy, onTurnStarted = onTurnStarted, specHandoffs = handoffs) }
+        open.getOrPut(machineId to sessionId) {
+            ChatController(
+                machineId,
+                sessionId,
+                connections,
+                credentials,
+                broker,
+                scope,
+                debug,
+                legacy = legacy,
+                onTurnStarted = onTurnStarted,
+                specHandoffs = handoffs,
+                onRenamed = { onRenamed(machineId, sessionId, it) },
+                onArchived = { onArchived(machineId, sessionId, it) },
+            )
+        }
 
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {
