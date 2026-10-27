@@ -55,7 +55,16 @@ class SessionsRepository(
 ) {
     private class Lists(val available: List<AvailableSession>?, val opened: List<OpenedSession>)
 
-    private class Watch(val connection: DaemonConnection, val job: Job)
+    private sealed interface Edit {
+        val sessionId: String
+
+        data class Rename(override val sessionId: String, val title: String) : Edit
+
+        data class Archive(override val sessionId: String, val archivedAt: String?) : Edit
+    }
+
+    /** [edits] holds the renames and archives made during [follow]'s current pass, so its answers can replay them. */
+    private class Watch(val connection: DaemonConnection, val edits: MutableList<Edit>, val job: Job)
 
     private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
     private val watches = mutableMapOf<String, Watch>()
@@ -110,11 +119,13 @@ class SessionsRepository(
                     watches.remove(id)?.job?.cancel()
                     stored.remove(id)
                     lists.update { it - id }
+                    val edits = mutableListOf<Edit>()
                     watches[id] = Watch(
                         connection,
+                        edits,
                         scope.launch {
                             launch { applyArchiveEvents(id, connection) }
-                            follow(id, connection)
+                            follow(id, connection, edits)
                         },
                     )
                 }
@@ -138,38 +149,49 @@ class SessionsRepository(
      * opened list is stored from it, so polling the opened list cannot show it either.
      */
     fun markArchived(machineId: String, sessionId: String, archivedAt: String?) {
-        scope.launch { archive(machineId, sessionId, archivedAt) }
+        scope.launch { patch(machineId, Edit.Archive(sessionId, archivedAt)) }
     }
 
     /** Shows [title] for [sessionId] on [machineId] now, instead of at the next poll. */
     fun markRenamed(machineId: String, sessionId: String, title: String) {
-        scope.launch { patch(machineId, sessionId, { it.copy(title = title) }, opened = { it.copy(title = title) }) }
+        scope.launch { patch(machineId, Edit.Rename(sessionId, title)) }
     }
 
     private suspend fun applyArchiveEvents(id: String, connection: DaemonConnection) {
         connection.events.collect { event ->
-            if (event is SessionEvent.ArchiveStateChanged) archive(id, event.sessionId, event.archivedAt)
+            if (event is SessionEvent.ArchiveStateChanged) patch(id, Edit.Archive(event.sessionId, event.archivedAt))
         }
     }
 
-    private fun archive(id: String, sessionId: String, archivedAt: String?) =
-        patch(id, sessionId, { it.copy(archivedAt = archivedAt) }, onlyOpened = { open -> archivedAt?.let { open.archivedAt(it) } })
-
-    private fun patch(
-        id: String,
-        sessionId: String,
-        available: (AvailableSession) -> AvailableSession,
-        opened: (OpenedSession) -> OpenedSession = { it },
-        onlyOpened: (OpenedSession) -> AvailableSession? = { null },
-    ) {
+    private fun patch(id: String, edit: Edit) {
+        watches[id]?.edits?.add(edit)
         val current = lists.value[id] ?: return
-        fun List<AvailableSession>.patched(): List<AvailableSession> = when {
-            any { it.sessionId == sessionId } -> map { if (it.sessionId == sessionId) available(it) else it }
-            else -> this + listOfNotNull(current.opened.firstOrNull { it.sessionId == sessionId }?.let(onlyOpened))
+        stored[id]?.let { stored[id] = it.with(listOf(edit), current.opened) }
+        val shown = stored[id] ?: current.available?.with(listOf(edit), current.opened)
+        lists.update { it + (id to Lists(shown, current.opened.with(listOf(edit)))) }
+    }
+
+    /** A session known only from [opened] gets an archived stored copy, so polling the opened list cannot show it. */
+    private fun List<AvailableSession>.with(edits: List<Edit>, opened: List<OpenedSession>) = edits.fold(this) { sessions, edit ->
+        when {
+            sessions.any { it.sessionId == edit.sessionId } -> sessions.map { session ->
+                if (session.sessionId != edit.sessionId) {
+                    session
+                } else {
+                    when (edit) {
+                        is Edit.Rename -> session.copy(title = edit.title)
+                        is Edit.Archive -> session.copy(archivedAt = edit.archivedAt)
+                    }
+                }
+            }
+            edit is Edit.Archive && edit.archivedAt != null ->
+                sessions + listOfNotNull(opened.firstOrNull { it.sessionId == edit.sessionId }?.archivedAt(edit.archivedAt))
+            else -> sessions
         }
-        stored[id]?.let { stored[id] = it.patched() }
-        val shown = stored[id] ?: current.available?.patched()
-        lists.update { it + (id to Lists(shown, current.opened.map { open -> if (open.sessionId == sessionId) opened(open) else open })) }
+    }
+
+    private fun List<OpenedSession>.with(edits: List<Edit>) = edits.fold(this) { sessions, edit ->
+        if (edit !is Edit.Rename) sessions else sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title) else it }
     }
 
     private fun OpenedSession.archivedAt(at: String) =
@@ -189,9 +211,10 @@ class SessionsRepository(
     /**
      * Opened sessions every [openedInterval], or at once after [refresh]. Stored sessions in full
      * once, then the newest page every [availableInterval] or on [refresh], so a session started
-     * elsewhere shows up and renames land.
+     * elsewhere shows up and renames land. Each answer replays the pass's [edits], since it may
+     * have been asked for before them; an answer asked for after an edit already holds it.
      */
-    private suspend fun follow(id: String, connection: DaemonConnection) {
+    private suspend fun follow(id: String, connection: DaemonConnection, edits: MutableList<Edit>) {
         var opened: List<OpenedSession> = emptyList()
         val ticksPerRefresh = (availableInterval / openedInterval).toInt().coerceAtLeast(1)
         var tick = 0
@@ -210,25 +233,27 @@ class SessionsRepository(
             }
             if (known == null) {
                 attempt(id, "available") {
-                    listAvailable(connection) { soFar -> lists.update { it + (id to Lists(soFar, opened)) } }
+                    listAvailable(connection) { soFar ->
+                        opened = opened.with(edits)
+                        lists.update { it + (id to Lists(soFar.with(edits, opened), opened)) }
+                    }
                 }?.let {
-                    stored[id] = it
+                    stored[id] = it.with(edits, opened)
                     debug.record(Category.Sessions, "available ok", machine = nameOf(id), data = buildJsonObject { put("count", it.size) })
                 }
             } else if (forced || vanished || tick % ticksPerRefresh == 0) {
                 attempt(id, "available refresh") {
                     connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE)).sessions
                 }?.let { newest ->
-                    val asked = known.associateBy { it.sessionId }
-                    val now = stored[id].orEmpty()
-                    // A row patched while the page was fetched is newer than the page's copy of it.
-                    val patched = now.filter { asked[it.sessionId] !== it }.associateBy { it.sessionId }
-                    val fresh = newest.map { it.sessionId }.toSet()
-                    stored[id] = newest.map { patched[it.sessionId] ?: it } + now.filter { it.sessionId !in fresh }
+                    val page = newest.with(edits, opened)
+                    val fresh = page.map { it.sessionId }.toSet()
+                    stored[id] = page + stored[id].orEmpty().filter { it.sessionId !in fresh }
                 }
             }
+            opened = opened.with(edits)
             val shown = stored[id] ?: lists.value[id]?.available
             lists.update { it + (id to Lists(shown, opened)) }
+            edits.clear()
             passed(id, seenRequest)
             tick++
             val request = withTimeoutOrNull(openedInterval) { refreshRequests.first { it != seenRequest } }
