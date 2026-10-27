@@ -1,10 +1,15 @@
 package dev.parthd.android.live
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.content.res.Configuration
+import android.net.Uri
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -12,6 +17,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -23,6 +30,7 @@ import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import dev.parthd.android.chat.Attachment
 import dev.parthd.android.chat.ChatController
@@ -49,11 +57,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.UUID
 import kotlin.random.Random
 
@@ -68,6 +78,7 @@ import kotlin.random.Random
 @Config(qualifiers = "w400dp-h900dp-xxhdpi")
 class AttachmentsLiveTest {
     @get:Rule val compose = createComposeRule()
+    @get:Rule val folder = TemporaryFolder()
 
     private var opened: LiveDaemon? = null
 
@@ -333,6 +344,36 @@ class AttachmentsLiveTest {
         assertEquals("a message went out", 0, storedUserBlocks(live, id).size)
     }
 
+    /** A paste takes the composer's queued path: the screen hands the Uri to the controller, which reads it later. */
+    @Test
+    fun lane12APastedPictureGoesThroughTheQueueAndTheTurnTakesIt() {
+        val live = live()
+        val id = live.newSession("anDroid live paste photo").sessionId
+        val chat = live.chat(id)
+        // No extension and a file Uri, so the resolver gives no type and the paste's own type must stand in.
+        val shot = File(folder.root, "pasted-shot").apply { writeBytes(photo(Color.RED, Color.BLUE)) }
+        lateinit var context: Context
+        live.screenshot(compose, "paste-photo", prepare = {
+            ready(chat)
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            clipboard.setPrimaryClip(ClipData(ClipDescription("Screenshot", arrayOf("image/jpeg")), ClipData.Item(Uri.fromFile(shot))))
+            onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
+            waitUntil(LOAD_MS) { chat.draft.value.pending == 0 && (chat.draft.value.items.isNotEmpty() || chat.draft.value.skipped != null) }
+            waitForIdle()
+            type(COLORS_QUESTION)
+            send()
+            waitForReply(chat)
+        }) {
+            context = LocalContext.current
+            ChatScreen(chat, "Live paste", onBack = {})
+        }
+        val reply = replies(chat).lastOrNull().orEmpty().lowercase()
+        val blocks = storedUserBlocks(live, id)
+        println("LIVE lane 12 reply=$reply storedTypes=${blocks.map { it.type() }} errors=${errors(chat)} skipped=${chat.draft.value.skipped}")
+        assertEquals(emptyList<String>(), errors(chat))
+        assertTrue("the daemon stored no image: ${blocks.map { it.type() }}", blocks.any { it.type() == "image" })
+        assertTrue("the reply does not name the colors: $reply", "red" in reply && "blue" in reply)
+    }
     private fun picked(name: String, type: String, bytes: ByteArray) = PickedFile(name, type, bytes.size.toLong()) { bytes }
 
     private fun ComposeContentTestRule.attach(chat: ChatController, vararg files: PickedFile) {
