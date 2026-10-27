@@ -363,7 +363,7 @@ class SlashCommandsLiveTest {
         const val RENAME_HINT = "Add a title, for example /rename My Title"
         val COMMAND_GROUPS = listOf("Built-in commands", "Custom commands")
 
-        // The Skills chip reads "Skills (N)" once the list is in, so an exact "Skills" is the group header.
+        // The composer has no Skills chip, so an exact "Skills" is the group header.
         val GROUPS = COMMAND_GROUPS + "Skills"
         val COMPRESSED = Regex("""Compressed (\d+) messages?\.""")
         val CONTEXT_SUMMARY = Regex("""^(\S+)/(\S+) tokens \(\S+\) · compaction at \S+$""")
