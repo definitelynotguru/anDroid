@@ -273,7 +273,8 @@ private fun AttachChoice(label: String, icon: Int, onClick: () -> Unit) {
     }
 }
 
-internal fun Context.picked(uri: Uri): PickedFile {
+@Suppress("UNUSED_PARAMETER")
+internal fun Context.picked(uri: Uri, fallbackType: String? = null): PickedFile {
     var name: String? = null
     var size: Long? = null
     runCatching {

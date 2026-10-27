@@ -2,7 +2,6 @@ package dev.parthd.android.chat
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.net.Uri
 import android.speech.RecognizerIntent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,10 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.content.MediaType
-import androidx.compose.foundation.content.consume
 import androidx.compose.foundation.content.contentReceiver
-import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -130,7 +126,7 @@ internal fun Composer(
     noImagesModel: String? = null,
     hasAttachments: Boolean = false,
     noPdfsModel: String? = null,
-    onPasteImages: ((List<Uri>) -> Unit)? = null,
+    onPasteImages: ((PastedImages) -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
@@ -189,21 +185,10 @@ private fun placeholder(prompt: ComposerPrompt) = stringResource(
 /** Grows with the text up to desktop's 250, then scrolls inside. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun InputSegment(draft: TextFieldState, placeholder: String, onPasteImages: ((List<Uri>) -> Unit)?) {
+private fun InputSegment(draft: TextFieldState, placeholder: String, onPasteImages: ((PastedImages) -> Unit)?) {
     val colors = FactoryTheme.colors
     val style = FactoryTheme.type.body.copy(color = colors.textPrimary)
-    val receiver = if (onPasteImages == null) {
-        Modifier
-    } else {
-        Modifier.contentReceiver { content ->
-            if (!content.hasMediaType(MediaType.Image)) return@contentReceiver content
-            val uris = mutableListOf<Uri>()
-            // Text in the same paste still types; only the pictures are taken.
-            val rest = content.consume { item -> item.uri?.also { uris += it } != null }
-            if (uris.isNotEmpty()) onPasteImages(uris)
-            rest
-        }
-    }
+    val receiver = if (onPasteImages == null) Modifier else Modifier.contentReceiver { takeImages(it, onPasteImages) }
     BasicTextField(
         state = draft,
         modifier = Modifier.fillMaxWidth().heightIn(min = 43.dp, max = 250.dp).then(receiver),

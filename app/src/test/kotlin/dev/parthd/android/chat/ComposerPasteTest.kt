@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.net.Uri
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.semantics.SemanticsActions
@@ -12,6 +15,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.performSemanticsAction
 import dev.parthd.android.ui.theme.FactoryTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -23,18 +28,19 @@ class ComposerPasteTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val draft = TextFieldState()
-    private val pasted = mutableListOf<Uri>()
+    private val pasted = mutableListOf<PastedImages>()
+    private val shot = Uri.parse("content://media/external/images/media/42")
+
+    private fun pastedUris() = pasted.flatMap { paste -> paste.images.map { it.uri } }
 
     @Test
     fun aPastedPictureGoesToAttachmentsAndTypesNothing() {
         show()
-        val shot = Uri.parse("content://media/external/images/media/42")
         clip(ClipData(ClipDescription("Screenshot", arrayOf("image/png")), ClipData.Item(shot)))
 
-        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
-        compose.waitForIdle()
+        paste()
 
-        assertEquals(listOf(shot), pasted)
+        assertEquals(listOf(shot), pastedUris())
         assertEquals("", draft.text.toString())
     }
 
@@ -43,25 +49,22 @@ class ComposerPasteTest {
         show()
         clip(ClipData.newPlainText("note", "run the tests"))
 
-        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
-        compose.waitForIdle()
+        paste()
 
-        assertEquals(emptyList<Uri>(), pasted)
+        assertEquals(emptyList<Uri>(), pastedUris())
         assertEquals("run the tests", draft.text.toString())
     }
 
     @Test
     fun aPasteWithTextAndAPictureSplitsBetweenTheDraftAndAttachments() {
         show()
-        val shot = Uri.parse("content://media/external/images/media/42")
         val data = ClipData(ClipDescription("Mixed", arrayOf("text/plain", "image/png")), ClipData.Item("run the tests"))
         data.addItem(ClipData.Item(shot))
         clip(data)
 
-        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
-        compose.waitForIdle()
+        paste()
 
-        assertEquals(listOf(shot), pasted)
+        assertEquals(listOf(shot), pastedUris())
         assertEquals("run the tests", draft.text.toString())
     }
 
@@ -74,10 +77,9 @@ class ComposerPasteTest {
         data.addItem(ClipData.Item(second))
         clip(data)
 
-        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
-        compose.waitForIdle()
+        paste()
 
-        assertEquals(listOf(first, second), pasted)
+        assertEquals(listOf(first, second), pastedUris())
         assertEquals("", draft.text.toString())
     }
 
@@ -86,11 +88,71 @@ class ComposerPasteTest {
         show()
         clip(ClipData(ClipDescription("No uri", arrayOf("image/png")), ClipData.Item("alt text")))
 
-        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
+        paste()
+
+        assertEquals(emptyList<Uri>(), pastedUris())
+        assertEquals("alt text", draft.text.toString())
+    }
+
+    @Test
+    fun aPastedPictureCarriesThePastesImageType() {
+        show()
+        clip(ClipData(ClipDescription("Screenshot", arrayOf("image/png")), ClipData.Item(shot)))
+
+        paste()
+
+        assertEquals(listOf("image/png"), pasted.flatMap { paste -> paste.images.map { it.mimeType } })
+    }
+
+    @Test
+    fun aWildcardImageTypeIsNoTypeAtAll() {
+        show()
+        clip(ClipData(ClipDescription("Anything", arrayOf("image/*")), ClipData.Item(shot)))
+
+        paste()
+
+        assertEquals(listOf(null), pasted.flatMap { paste -> paste.images.map { it.mimeType } })
+    }
+
+    @Test
+    fun textInThePicturesOwnClipItemStillTypes() {
+        show()
+        clip(ClipData(ClipDescription("Captioned", arrayOf("text/plain", "image/png")), ClipData.Item("look at this", null, shot)))
+
+        paste()
+
+        assertEquals(listOf(shot), pastedUris())
+        assertEquals("look at this", draft.text.toString())
+    }
+
+    @Test
+    fun anItemWhoseTextIsOnlyThePicturesAddressTypesNothing() {
+        show()
+        clip(ClipData(ClipDescription("Addressed", arrayOf("text/plain", "image/png")), ClipData.Item(shot.toString(), null, shot)))
+
+        paste()
+
+        assertEquals(listOf(shot), pastedUris())
+        assertEquals("", draft.text.toString())
+    }
+
+    @Test
+    fun aKeyboardsPictureKeepsTheKeyboardsReadGrant() {
+        show()
+        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.waitForIdle()
+        val info = InputContentInfo(shot, ClipDescription("Sticker", arrayOf("image/png")))
+
+        val committed = compose.runOnIdle {
+            val view = checkNotNull(compose.activity.window.decorView.findFocus()) { "nothing has focus" }
+            val connection = checkNotNull(view.onCreateInputConnection(EditorInfo())) { "the field gave no input connection" }
+            connection.commitContent(info, InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION, null)
+        }
         compose.waitForIdle()
 
-        assertEquals(emptyList<Uri>(), pasted)
-        assertEquals("alt text", draft.text.toString())
+        assertTrue(committed)
+        assertEquals(listOf(shot), pastedUris())
+        assertSame(info, pasted.single().grant)
     }
 
     private fun show() {
@@ -111,6 +173,11 @@ class ComposerPasteTest {
                 )
             }
         }
+    }
+
+    private fun paste() {
+        compose.onNode(hasSetTextAction()).performSemanticsAction(SemanticsActions.PasteText)
+        compose.waitForIdle()
     }
 
     private fun clip(data: ClipData) {

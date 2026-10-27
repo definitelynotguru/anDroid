@@ -223,7 +223,10 @@ class ChatController(
     fun attach(picked: List<PickedFile>) = attachLater { picked }
 
     /** As [attach], but [resolve] runs off the main thread too, since a slow provider's metadata query would block it. */
-    fun attachLater(resolve: () -> List<PickedFile>) {
+    fun attachLater(resolve: () -> List<PickedFile>) = attachLater(resolve) {}
+
+    @Suppress("UNUSED_PARAMETER")
+    fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) {
         _draft.update { it.copy(pending = it.pending + 1) }
         picks.trySend(resolve)
     }
