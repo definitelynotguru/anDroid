@@ -37,6 +37,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.debug.export.ExportIntents
+import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.HomeScreen
 import dev.parthd.android.inbox.InboxScreen
 import dev.parthd.android.machines.MachinePrefs
@@ -111,6 +112,9 @@ class MainActivity : ComponentActivity() {
                     var inboxOpen by rememberSaveable { mutableStateOf(false) }
                     val pending by app.approvals.pending.collectAsStateWithLifecycle()
                     val ready by app.machines.readyConnections.collectAsStateWithLifecycle()
+                    // Kept under an open session, so Back from a session opened here returns to the list.
+                    var allSessionsOpen by rememberSaveable { mutableStateOf(false) }
+                    val search by app.search.state.collectAsStateWithLifecycle()
                     // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
                     var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     var newMission by rememberSaveable { mutableStateOf(false) }
@@ -272,6 +276,21 @@ class MainActivity : ComponentActivity() {
                             )
                             newMissionSheet(null, null)
                         }
+                    } else if (allSessionsOpen) saved.SaveableStateProvider("all sessions") {
+                        val leave = {
+                            app.search.clear()
+                            allSessionsOpen = false
+                        }
+                        BackHandler(onBack = leave)
+                        AllSessionsScreen(
+                            sessions = sessions,
+                            machines = machines,
+                            search = search,
+                            onSearch = app.search::search,
+                            onRetry = app.search::retry,
+                            onBack = leave,
+                            onOpen = { machineId, sessionId, title -> openSession = OpenSession(machineId, sessionId, title) },
+                        )
                     } else if (inboxOpen) saved.SaveableStateProvider("inbox") {
                         BackHandler { inboxOpen = false }
                         InboxScreen(
@@ -347,6 +366,7 @@ class MainActivity : ComponentActivity() {
                                 },
                                 inboxCount = pending.size,
                                 onInbox = { inboxOpen = true },
+                                onAllSessions = { allSessionsOpen = true },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(

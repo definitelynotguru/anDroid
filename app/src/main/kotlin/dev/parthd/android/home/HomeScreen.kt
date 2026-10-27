@@ -82,6 +82,7 @@ fun HomeScreen(
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
     onMissions: () -> Unit = {},
+    onAllSessions: () -> Unit = {},
     inboxCount: Int = 0,
     onInbox: () -> Unit = {},
 ) {
@@ -218,6 +219,7 @@ fun HomeScreen(
                         // The text button's inner padding is pulled into the end margin, so its label lines up with the ages.
                         Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             SectionLabel(stringResource(R.string.home_projects), Modifier.weight(1f))
+                            FactoryButton(stringResource(R.string.home_all_sessions), onAllSessions, Modifier.offset(x = 12.dp), style = ButtonStyle.Text)
                             FactoryButton(stringResource(R.string.missions), onMissions, Modifier.offset(x = 12.dp), style = ButtonStyle.Text)
                         }
                     }
@@ -367,7 +369,14 @@ private fun ProjectRow(group: ProjectGroup) {
 }
 
 @Composable
-private fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () -> Unit, indent: Boolean = true) {
+internal fun SessionRow(
+    session: SessionSummary,
+    nowSeconds: Long,
+    onClick: () -> Unit,
+    indent: Boolean = true,
+    machine: String? = null,
+    at: Long = session.updatedAt,
+) {
     val colors = FactoryTheme.colors
     Row(
         modifier = Modifier
@@ -395,8 +404,11 @@ private fun SessionRow(session: SessionSummary, nowSeconds: Long, onClick: () ->
             }
             SessionStatus.Idle -> {}
         }
+        machine?.let {
+            BasicText(it, Modifier.padding(start = 8.dp).widthIn(max = 120.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         BasicText(
-            text = relativeAge(nowSeconds, session.updatedAt),
+            text = relativeAge(nowSeconds, at),
             modifier = Modifier.padding(start = 8.dp).widthIn(min = 24.dp),
             style = FactoryTheme.type.mono.copy(color = colors.textTertiary, textAlign = TextAlign.End),
         )

@@ -30,6 +30,7 @@ import dev.parthd.android.machines.MachinesRepository
 import dev.parthd.android.missions.MissionCreator
 import dev.parthd.android.missions.MissionsRepository
 import dev.parthd.android.notify.Notifier
+import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +61,8 @@ class AnDroidApp : Application() {
     lateinit var newMission: MissionCreator
         private set
     lateinit var folders: FolderChecks
+        private set
+    lateinit var search: SessionSearch
         private set
     lateinit var approvals: ApprovalsBroker
         private set
@@ -108,11 +111,20 @@ class AnDroidApp : Application() {
             requests = approvals,
         )
         val machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } }
+        search = SessionSearch(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            connections = machines.readyConnections,
+            debug = debug,
+        )
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
+            search.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn })
+        }
         sessions = SessionsRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             connections = machines.readyConnections,
             machineNames = machineNames,
             debug = debug,
+            onArchiveChanged = search::archived,
         )
         missions = MissionsRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
@@ -139,8 +151,14 @@ class AnDroidApp : Application() {
             broker = approvals,
             debug = debug,
             onTurnStarted = { notifier.turnStarted() },
-            onRenamed = sessions::markRenamed,
-            onArchived = sessions::markArchived,
+            onRenamed = { machineId, sessionId, title ->
+                sessions.markRenamed(machineId, sessionId, title)
+                search.renamed(machineId, sessionId, title)
+            },
+            onArchived = { machineId, sessionId, archivedAt ->
+                sessions.markArchived(machineId, sessionId, archivedAt)
+                search.archived(machineId, sessionId, archivedAt)
+            },
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)

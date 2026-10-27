@@ -392,8 +392,8 @@ data class SearchSessionsResult(val query: String, val sessions: List<SessionSea
 data class SessionSearchResult(
     val sessionId: String,
     val title: String? = null,
-    /** Unix epoch milliseconds. */
-    val updatedAt: Long? = null,
+    /** Unix epoch milliseconds. Measured with a fraction, as in 1793031051857.0483. */
+    val updatedAt: Double? = null,
     val hits: List<SessionSearchHit> = emptyList(),
 )
 
