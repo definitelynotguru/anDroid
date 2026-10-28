@@ -263,4 +263,24 @@ class ChatSessionsTest {
         delay(200)
         assertEquals(emptyList<String>(), reports.toList())
     }
+
+    @Test
+    fun closingAChatReportsLeavingOnlyWhileItsTurnRuns() = runBlocking {
+        val left = ConcurrentLinkedQueue<Pair<String, String>>()
+        val reporting = ChatSessions(scope, connections, syntheticCredentials, broker, onLeftWorking = { machineId, sessionId -> left += machineId to sessionId })
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        val idle = reporting.open("box", SESSION)
+        idle.status.await { it == ChatStatus.Ready }
+        reporting.close("box", SESSION)
+        assertEquals(emptyList<Pair<String, String>>(), left.toList())
+
+        val running = reporting.open("box", SESSION)
+        running.status.await { it == ChatStatus.Ready }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        running.state.await { it.working }
+        reporting.close("box", SESSION)
+        assertEquals(listOf("box" to SESSION), left.toList())
+    }
 }
