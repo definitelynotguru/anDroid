@@ -30,8 +30,11 @@ import dev.parthd.android.machines.MachinesRepository
 import dev.parthd.android.missions.MissionCreator
 import dev.parthd.android.missions.MissionsRepository
 import dev.parthd.android.notify.Notifier
+import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
+import dev.parthd.android.sessions.UnreadSessions
+import dev.parthd.android.sessions.UnreadStore
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +56,10 @@ class AnDroidApp : Application() {
     lateinit var machines: MachinesRepository
         private set
     lateinit var sessions: SessionsRepository
+        private set
+
+    /** [sessions] with desktop's Unread, for the screens. */
+    lateinit var unread: UnreadSessions
         private set
     lateinit var chats: ChatSessions
         private set
@@ -126,6 +133,13 @@ class AnDroidApp : Application() {
             debug = debug,
             onArchiveChanged = search::archived,
         )
+        unread = UnreadSessions(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
+            sessions = sessions.state,
+            foreground = foreground,
+            storage = UnreadStore(this),
+        )
+        appScope.launch { unread.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }) }
         missions = MissionsRepository(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
             connections = machines.readyConnections,
@@ -151,6 +165,7 @@ class AnDroidApp : Application() {
             broker = approvals,
             debug = debug,
             onTurnStarted = { notifier.turnStarted() },
+            onLeftWorking = { machineId, sessionId -> unread.closedWhileWorking(SessionKey(machineId, sessionId)) },
             onRenamed = { machineId, sessionId, title ->
                 sessions.markRenamed(machineId, sessionId, title)
                 search.renamed(machineId, sessionId, title)

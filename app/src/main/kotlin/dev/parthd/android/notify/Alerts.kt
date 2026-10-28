@@ -111,4 +111,4 @@ class TurnWatch(private val minTurnMillis: Long = MIN_TURN_MILLIS) {
 }
 
 fun needsConnection(sessions: List<SessionSummary>, pending: List<PendingRequest>): Boolean =
-    pending.isNotEmpty() || sessions.any { it.status != SessionStatus.Idle }
+    pending.isNotEmpty() || sessions.any { it.status == SessionStatus.Working || it.status == SessionStatus.WaitingForYou }

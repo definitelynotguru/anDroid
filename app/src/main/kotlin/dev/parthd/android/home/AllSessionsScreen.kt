@@ -57,7 +57,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 /** What the Status filter can pick, in desktop's sidebar order. Null is "All". */
-internal val STATUS_FILTERS = listOf(SessionStatus.Working, SessionStatus.WaitingForYou, SessionStatus.Idle)
+internal val STATUS_FILTERS = listOf(SessionStatus.Working, SessionStatus.WaitingForYou, SessionStatus.Unread, SessionStatus.Idle)
 
 /**
  * The listed sessions that pass every filter, newest first. A null Machine or Status passes
@@ -263,7 +263,8 @@ private fun statusLabel(status: SessionStatus): String = stringResource(
     when (status) {
         SessionStatus.Working -> R.string.session_status_working
         SessionStatus.WaitingForYou -> R.string.session_status_waiting
-        SessionStatus.Unread, SessionStatus.Idle -> R.string.session_status_idle
+        SessionStatus.Unread -> R.string.session_status_unread
+        SessionStatus.Idle -> R.string.session_status_idle
     },
 )
 

@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -400,11 +401,14 @@ internal fun SessionRow(
                 Spinner()
                 BasicText(stringResource(R.string.session_status_working), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
             }
-            SessionStatus.WaitingForYou -> Row(Modifier.padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                StatusDot(colors.accentFill)
-                BasicText(stringResource(R.string.session_status_waiting), style = FactoryTheme.type.caption.copy(color = colors.accentText))
+            SessionStatus.WaitingForYou, SessionStatus.Unread -> Row(Modifier.padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                StatusDot(colors.accentFill, Modifier.testTag(statusDotTag(session)))
+                BasicText(
+                    stringResource(if (session.status == SessionStatus.Unread) R.string.session_status_unread else R.string.session_status_waiting),
+                    style = FactoryTheme.type.caption.copy(color = colors.accentText),
+                )
             }
-            SessionStatus.Unread, SessionStatus.Idle -> {}
+            SessionStatus.Idle -> {}
         }
         machine?.let {
             BasicText(it, Modifier.padding(start = 8.dp).widthIn(max = 120.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)

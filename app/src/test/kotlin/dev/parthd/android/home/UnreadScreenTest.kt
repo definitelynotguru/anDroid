@@ -184,9 +184,11 @@ class UnreadScreenTest {
         row.assertIsDisplayed()
         compose.onAllNodesWithText("Unread")[0].assertIsDisplayed()
         compose.onAllNodesWithText("now")[0].assertIsDisplayed()
-        val title = row.fetchSemanticsNode().boundsInRoot
-        val label = compose.onAllNodesWithText("Unread")[0].fetchSemanticsNode().boundsInRoot
+        val title = compose.onAllNodesWithText("Fix the login bug", useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+        val label = compose.onAllNodesWithText("Unread", useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+        val age = compose.onAllNodesWithText("now", useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
         assertTrue("at $scale the label overlaps the title: $title $label", label.left >= title.right)
+        assertTrue("at $scale the age overlaps the label: $label $age", age.left >= label.right)
         assertTrue("at $scale the title has no room: $title", title.width > 0f)
     }
 }

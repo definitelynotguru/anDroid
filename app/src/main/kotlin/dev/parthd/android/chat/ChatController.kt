@@ -1134,7 +1134,10 @@ class ChatSessions(
     fun close(machineId: String, sessionId: String) = synchronized(open) {
         background -= machineId to sessionId
         open.remove(machineId to sessionId)
-    }?.close()
+    }?.let { chat ->
+        if (chat.state.value.working) onLeftWorking(machineId, sessionId)
+        chat.close()
+    }
 
     /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
     fun openInBackground(machineId: String, sessionId: String): ChatController = synchronized(open) {

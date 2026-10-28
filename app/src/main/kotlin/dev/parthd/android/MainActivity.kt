@@ -50,6 +50,7 @@ import dev.parthd.android.missions.MissionsState
 import dev.parthd.android.missions.NewMissionSheet
 import dev.parthd.android.missions.NewMissionState
 import dev.parthd.android.notify.Notifier
+import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.signin.SignInScreen
@@ -85,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     var openMachine by rememberSaveable { mutableStateOf<String?>(null) }
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
-                    val sessions by app.sessions.state.collectAsStateWithLifecycle()
+                    val sessions by app.unread.state.collectAsStateWithLifecycle()
                     var openSession by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     val current = openSession
                     val requested by requestedSession.collectAsStateWithLifecycle()
@@ -182,6 +183,9 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     val mission = openMission
+                    // A worker opened from a mission sits on top of it, so it is the one on screen.
+                    val onScreen = (current ?: mission)?.let { SessionKey(it.machineId, it.sessionId) }
+                    LaunchedEffect(onScreen) { app.unread.view(onScreen) }
                     if (current != null) {
                         val close = {
                             app.chats.close(current.machineId, current.sessionId)

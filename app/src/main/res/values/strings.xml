@@ -11,6 +11,7 @@
     <string name="home_show_more">Show more</string>
     <string name="session_status_working">Working</string>
     <string name="session_status_waiting">Waiting for you</string>
+    <string name="session_status_unread">Unread</string>
     <string name="session_status_idle">Idle</string>
     <string name="home_all_sessions">All sessions</string>
     <string name="all_sessions_title">All Sessions</string>
