@@ -22,7 +22,8 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -152,7 +153,7 @@ internal fun AdaptiveNav(
     overlay: @Composable () -> Unit = {},
 ) {
     val top = stack.top
-    val twoPanes = LocalConfiguration.current.screenWidthDp >= TWO_PANES_MIN_WIDTH
+    val twoPanes = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= TWO_PANES_MIN_WIDTH
     BackHandler(enabled = top != null, onBack = onBack)
     // Each slot is called from one place at both widths, so its saved state (draft, tab, scroll) is found again after crossing 840dp.
     Box(Modifier.fillMaxSize()) {
@@ -178,7 +179,7 @@ internal fun AdaptiveNav(
 }
 
 /** Android's expanded width class starts here. */
-private const val TWO_PANES_MIN_WIDTH = 840
+private val TWO_PANES_MIN_WIDTH = 840.dp
 private val HomePaneWidth = 320.dp
 private val PaneBorder = 1.dp
 
