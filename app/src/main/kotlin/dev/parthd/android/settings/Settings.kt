@@ -7,6 +7,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -17,10 +18,11 @@ import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.android.ui.theme.MIDNIGHT
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -35,22 +37,31 @@ data class AppSettings(
 /** [state] is null until the file has been read once. */
 class SettingsStore(private val store: DataStore<Preferences>, private val scope: CoroutineScope) {
     val state: StateFlow<AppSettings?> = store.data
-        .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
+        .retryWhen { cause, attempt ->
+            if (cause !is IOException) return@retryWhen false
+            if (attempt == 0L) emit(emptyPreferences())
+            delay(READ_RETRY_MILLIS)
+            true
+        }
         .map(::read)
         .stateIn(scope, SharingStarted.Eagerly, null)
 
-    fun pickPreset(id: String, dark: Boolean) {
-        scope.launch {
-            store.edit { prefs ->
-                val next = read(prefs).appearance.pick(id, dark)
-                prefs[LIGHT] = next.light
-                prefs[DARK] = next.dark
-            }
-        }
+    fun pickPreset(id: String, dark: Boolean) = write { prefs ->
+        val next = read(prefs).appearance.pick(id, dark)
+        prefs[LIGHT] = next.light
+        prefs[DARK] = next.dark
     }
 
-    fun setDisableDynamicLoadingStatuses(disable: Boolean) {
-        scope.launch { store.edit { it[DISABLE_DYNAMIC_STATUSES] = disable } }
+    fun setDisableDynamicLoadingStatuses(disable: Boolean) = write { it[DISABLE_DYNAMIC_STATUSES] = disable }
+
+    private fun write(change: suspend (MutablePreferences) -> Unit) {
+        scope.launch {
+            try {
+                store.edit(change)
+            } catch (_: IOException) {
+                // An unwritable file leaves the choice unchanged on screen, since state follows only the file.
+            }
+        }
     }
 
     private fun read(prefs: Preferences) = AppSettings(
@@ -59,6 +70,7 @@ class SettingsStore(private val store: DataStore<Preferences>, private val scope
     )
 
     companion object {
+        private const val READ_RETRY_MILLIS = 1_000L
         private val LIGHT = stringPreferencesKey("appearance.light.preset")
         private val DARK = stringPreferencesKey("appearance.dark.preset")
         private val DISABLE_DYNAMIC_STATUSES = booleanPreferencesKey("disableDynamicLoadingStatuses")

@@ -79,7 +79,7 @@ class MainActivity : ComponentActivity() {
         val exporter = app.exporter
         setContent {
             val settings by app.settings.state.collectAsStateWithLifecycle()
-            // Nothing draws until the stored presets are read, so a picked theme never flashes Midnight first.
+            // Nothing draws until the stored presets are read, so a picked theme never shows Midnight's screens first.
             val appSettings = settings ?: return@setContent
             val dark = isSystemInDarkTheme()
             AppTheme(appSettings, dark) {
