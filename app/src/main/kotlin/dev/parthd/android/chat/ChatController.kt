@@ -335,21 +335,6 @@ class ChatController(
     @Volatile
     private var missionFolder: String? = null
 
-    init {
-        scope.launch {
-            combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
-                .collectLatest { connection ->
-                    if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
-                }
-        }
-        // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
-        scope.launch {
-            combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
-                .distinctUntilChanged()
-                .collect { settled -> if (settled) changes.refresh(statsOnly = true) }
-        }
-    }
-
     /** The Changes tab fetches hunks only while it shows with the app in front; otherwise refreshes are stats only. */
     fun showChanges(visible: Boolean) = changes.show(visible)
 
@@ -868,6 +853,22 @@ class ChatController(
         if (connection.state.value !is ConnectionState.Ready) return
         owed = null
         missionSettingsLost(connection, sessionId).value = MissionSettingsLoss(describe(checkNotNull(failure)))
+    }
+
+    // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
+    init {
+        scope.launch {
+            combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
+                .collectLatest { connection ->
+                    if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
+                }
+        }
+        // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
+        scope.launch {
+            combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
+                .distinctUntilChanged()
+                .collect { settled -> if (settled) changes.refresh(statsOnly = true) }
+        }
     }
 
     companion object {
