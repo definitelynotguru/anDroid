@@ -136,6 +136,9 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
     }
 }
 
+/** Ends what [gone] held open once it leaves the stack: a session's or a mission's chat, or All sessions' search. */
+internal fun end(gone: Screen, closeChat: (machineId: String, sessionId: String) -> Unit, clearSearch: () -> Unit) = Unit
+
 internal const val HOME_PANE_TAG = "home pane"
 internal const val DETAIL_PANE_TAG = "detail pane"
 

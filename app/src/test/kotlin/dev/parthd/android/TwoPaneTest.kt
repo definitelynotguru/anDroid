@@ -101,6 +101,10 @@ class TwoPaneTest {
     fun at900dpHomeIsA320dpPaneBesideTheOpenScreen() = assertTwoPanes(900)
 
     @Test
+    @Config(qualifiers = "w840dp-h900dp")
+    fun at840dpHomeIsA320dpPaneBesideTheOpenScreen() = assertTwoPanes(840)
+
+    @Test
     @Config(qualifiers = "w839dp-h600dp")
     fun at839dpTheOpenScreenFillsTheWindow() = assertOnePane(839)
 
@@ -180,6 +184,21 @@ class TwoPaneTest {
         compose.onNodeWithText("Open s2").performClick()
         compose.onNodeWithText("Session s2").assertIsDisplayed()
         compose.onNodeWithTag("sheet field").assertTextEquals("Checkout redesign")
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun inTwoPanesHomesSheetsCoverOnlyTheRightPane() {
+        show(overlay = { BasicText("Sheet", Modifier.testTag("sheet")) })
+        compose.onNodeWithTag("sheet").assertLeftPositionInRootIsEqualTo(321.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun inOnePaneHomesSheetsCoverTheWholeWindow() {
+        stack = NavStack(listOf(Screen.Inbox))
+        show(overlay = { BasicText("Sheet", Modifier.testTag("sheet")) })
+        compose.onNodeWithTag("sheet").assertLeftPositionInRootIsEqualTo(0.dp)
     }
 
     @Test

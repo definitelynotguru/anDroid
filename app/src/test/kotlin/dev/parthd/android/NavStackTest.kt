@@ -80,6 +80,31 @@ class NavStackTest {
     }
 
     @Test
+    fun aHomeTapEndsTheChatsAndTheSearchItReplaced() {
+        val stack = NavStack(listOf(Screen.AllSessions, mission, s1))
+        val ended = ended(stack, stack.fromHome(s2))
+        assertEquals(listOf("chat box m1", "chat box s1", "search"), ended.sorted())
+    }
+
+    @Test
+    fun backFromAWorkerEndsOnlyTheWorkersChat() {
+        val stack = NavStack(listOf(Screen.Missions, mission, s1))
+        assertEquals(listOf("chat box s1"), ended(stack, stack.pop()))
+    }
+
+    @Test
+    fun leavingAScreenWithNothingOpenEndsNothing() {
+        val stack = NavStack(listOf(Screen.Inbox))
+        assertEquals(emptyList<String>(), ended(stack, stack.pop()))
+    }
+
+    private fun ended(from: NavStack, to: NavStack): List<String> {
+        val ended = mutableListOf<String>()
+        from.closedBy(to).forEach { gone -> end(gone, { machine, session -> ended += "chat $machine $session" }, { ended += "search" }) }
+        return ended
+    }
+
+    @Test
     fun theStackSurvivesSavingAsStrings() {
         val stack = NavStack(listOf(Screen.Inbox, Screen.AllSessions, Screen.Settings, Screen.Missions, mission, s1))
         val saved = with(NavStack.Saver) { SaverScope { true }.save(stack) }!!
