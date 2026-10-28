@@ -283,4 +283,20 @@ class ChatSessionsTest {
         reporting.close("box", SESSION)
         assertEquals(listOf("box" to SESSION), left.toList())
     }
+
+    @Test
+    fun releasingABackgroundChatWhileItsTurnRunsReportsNoLeaving() = runBlocking {
+        val left = ConcurrentLinkedQueue<Pair<String, String>>()
+        val reporting = ChatSessions(scope, connections, syntheticCredentials, broker, onLeftWorking = { machineId, sessionId -> left += machineId to sessionId })
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        val background = reporting.openInBackground("box", SESSION)
+        background.status.await { it == ChatStatus.Ready }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        background.state.await { it.working }
+        reporting.release("box", SESSION)
+        assertEquals(emptyList<Pair<String, String>>(), left.toList())
+        assertNotSame(background, reporting.open("box", SESSION))
+    }
 }
