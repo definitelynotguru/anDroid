@@ -53,6 +53,7 @@ import dev.parthd.android.missions.NewMissionState
 import dev.parthd.android.notify.Notifier
 import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.settings.AppTheme
 import dev.parthd.android.settings.SettingsScreen
@@ -193,7 +194,7 @@ class MainActivity : ComponentActivity() {
                     val mission = openMission
                     // A worker opened from a mission sits on top of it, so it is the one on screen.
                     val onScreen = (current ?: mission)?.let { SessionKey(it.machineId, it.sessionId) }
-                    LaunchedEffect(onScreen) { app.unread.view(onScreen) }
+                    ReportOnScreen(app.unread, onScreen)
                     if (current != null) {
                         val close = {
                             app.chats.close(current.machineId, current.sessionId)
@@ -469,6 +470,12 @@ class MainActivity : ComponentActivity() {
         const val NOTIFICATION_PREFS = "notifications"
         const val ASKED = "asked"
     }
+}
+
+/** Tells [unread] which session is on screen. */
+@Composable
+internal fun ReportOnScreen(unread: UnreadSessions, key: SessionKey?) {
+    LaunchedEffect(unread, key) { unread.view(key) }
 }
 
 /** The session "Start a mission" was picked in, whose machine and folder the New Mission sheet starts with. */

@@ -3,6 +3,8 @@ package dev.parthd.android.home
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -17,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
+import dev.parthd.android.ReportOnScreen
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -38,6 +41,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -55,7 +61,8 @@ import org.robolectric.annotation.GraphicsMode
 class UnreadScreenTest {
     @get:Rule val compose = createComposeRule()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+    private val thread = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + thread)
 
     @After
     fun tearDown() = scope.cancel()
@@ -191,5 +198,37 @@ class UnreadScreenTest {
         assertTrue("at $scale the label overlaps the title: $title $label", label.left >= title.right)
         assertTrue("at $scale the age overlaps the label: $label $age", age.left >= label.right)
         assertTrue("at $scale the title has no room: $title", title.width > 0f)
+    }
+
+    /** Lets the tracker's single thread drain, so a status that should not change has had its chance to. */
+    private fun settle() = runBlocking { repeat(20) { withContext(thread) { yield() } } }
+
+    @Test
+    fun aScreenTornDownWithItsSessionOpenStopsReadingItWhenTheAppReturns() {
+        val list = MutableStateFlow(loaded(fix))
+        val foreground = MutableStateFlow(true)
+        val unread = UnreadSessions(scope, list, foreground)
+        var alive by mutableStateOf(true)
+        var onScreen by mutableStateOf<SessionKey?>(fix.key)
+        compose.setContent { if (alive) ReportOnScreen(unread, onScreen) }
+        compose.waitForIdle()
+        settle()
+
+        // The task is removed with the chat open, and the foreground service keeps the process.
+        alive = false
+        compose.waitForIdle()
+        foreground.value = false
+        list.value = loaded(fix.copy(status = SessionStatus.Idle))
+        compose.waitUntil(5_000) { unread.state.value.summaries().single().status == SessionStatus.Unread }
+
+        // A fresh Activity comes to the front before Home reports that no session is open.
+        foreground.value = true
+        settle()
+        assertEquals("the app came back without opening the session", SessionStatus.Unread, unread.state.value.summaries().single().status)
+        onScreen = null
+        alive = true
+        compose.waitForIdle()
+        settle()
+        assertEquals(SessionStatus.Unread, unread.state.value.summaries().single().status)
     }
 }
