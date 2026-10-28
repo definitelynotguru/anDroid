@@ -8,8 +8,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -65,7 +63,8 @@ class UnreadSessions(
     }
 
     private val open = MutableStateFlow<SessionKey?>(null)
-    private val snapshot = MutableStateFlow(Snapshot(sessions.value, null, ReadMarks(unread = storage.load())))
+    private val loaded = storage.load()
+    private val snapshot = MutableStateFlow(Snapshot(sessions.value, null, ReadMarks(unread = loaded)))
 
     val state: StateFlow<SessionsState> = snapshot.map { it.shown }.stateIn(scope, SharingStarted.Eagerly, snapshot.value.shown)
 
@@ -76,7 +75,12 @@ class UnreadSessions(
             }
         }
         scope.launch {
-            snapshot.map { it.marks.unread }.distinctUntilChanged().drop(1).collect(storage::save)
+            var saved = loaded
+            snapshot.map { it.marks.unread }.collect { unread ->
+                if (unread == saved) return@collect
+                storage.save(unread)
+                saved = unread
+            }
         }
     }
 
