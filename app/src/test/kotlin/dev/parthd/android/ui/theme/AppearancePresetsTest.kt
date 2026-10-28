@@ -113,6 +113,13 @@ class AppearancePresetsTest {
         assertEquals("Midnight", Appearance(dark = "gone").preset(dark = true).label)
     }
 
+    @Test
+    fun anUnknownLightIdStillListsTheMidnightItPaints() {
+        val light = Appearance(light = "gone").choices(dark = false).map { it.label }
+        assertEquals(true, "Midnight" in light)
+        assertEquals(16, light.size)
+    }
+
     private fun tokens(c: FactoryColors) = mapOf(
         "page" to c.page, "surface" to c.surface, "surfaceRaised" to c.surfaceRaised, "hover" to c.hover, "selected" to c.selected,
         "borderOuter" to c.borderOuter, "borderInner" to c.borderInner, "borderStrong" to c.borderStrong,
