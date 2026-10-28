@@ -168,6 +168,42 @@ class FilesTabTest {
     }
 
     @Test
+    fun aReloadOfACutShortListingListsTheOpenFoldersAgain() {
+        listing = """{"files":["big/a.txt","top.txt"],"totalFiles":30000,"truncated":true}"""
+        folderListing = { path -> if (path == "big") """{"files":["big/a.txt","big/more/b.txt"],"totalFiles":2,"truncated":false}""" else """{"files":[]}""" }
+        val daemon = openFiles()
+        awaitText("big")
+        compose.onNodeWithText("big").performClick()
+        awaitText("more")
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText("Files").performClick()
+        awaitCalls(daemon, "daemon.list_files", 4)
+        assertEquals(listOf(null, "big", null, "big"), calls(daemon, "daemon.list_files").map { it["path"]?.jsonPrimitive?.content })
+        awaitText("more")
+    }
+
+    @Test
+    fun aRootFileNamedTruncatedDrawsBesideTheNote() {
+        listing = """{"files":["truncated","top.txt"],"totalFiles":30000,"truncated":true}"""
+        openFiles()
+        awaitText("Showing 2 of 30,000 files. Search to find the rest.")
+        compose.onNodeWithText("truncated").assertIsDisplayed()
+        compose.onNodeWithText("top.txt").assertIsDisplayed()
+    }
+
+    @Test
+    fun theTreeListsAgainAfterAReconnectWhileItShows() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        connections.value = emptyMap()
+        runBlocking { chat.status.await { it != ChatStatus.Ready } }
+        listing = """{"files":["new.md"],"totalFiles":1,"truncated":false}"""
+        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        awaitCalls(daemon, "daemon.list_files", 2)
+        awaitText("new.md")
+    }
+
+    @Test
     fun searchAsksTheDaemonFor200AndATapOpensTheFile() {
         val daemon = openFiles()
         awaitText("README.md")
@@ -312,6 +348,28 @@ class FilesTabTest {
         compose.onNodeWithText("Save").performClick()
         awaitCalls(daemon, "daemon.write_workspace_file_content", 2)
         assertEquals(fingerprintOf("changed on disk\n"), calls(daemon, "daemon.write_workspace_file_content")[1]["baseFingerprint"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun aReloadThatFindsTheFileTooLargeKeepsTheTextAndThePrompt() {
+        val daemon = openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("File changed since the edit started")
+
+        daemon.errors = emptyMap()
+        sizes["src/hello.kt"] = 1_000_001
+        compose.onNodeWithText("Reload").performClick()
+        awaitText("This file is too large to preview")
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        compose.onNodeWithText("File changed since the edit started").assertIsDisplayed()
+        compose.onNodeWithText("Overwrite").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 2)
+        assertNull(calls(daemon, "daemon.write_workspace_file_content")[1]["baseFingerprint"])
+        awaitGone("This file is too large to preview")
     }
 
     @Test
