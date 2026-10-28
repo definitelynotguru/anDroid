@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -22,6 +23,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.CountDownLatch
 
 @RunWith(RobolectricTestRunner::class)
 class UnreadTest {
@@ -194,6 +196,24 @@ class UnreadTest {
         unread.await(s1, Unread)
 
         scope.launch { unread.clearWhenSignedOut(MutableStateFlow(false)) }
+        unread.await(s1, Idle)
+        awaitSaved(storage, emptySet())
+    }
+
+    @Test
+    fun aClearBeforeTheTrackerStartsIsStillSaved() {
+        val storage = UnreadStorage.Memory(setOf(s1))
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        scope.launch {
+            started.countDown()
+            release.await()
+        }
+        started.await()
+        val unread = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), storage)
+        runBlocking { unread.clearWhenSignedOut(flowOf(false)) }
+        release.countDown()
+
         unread.await(s1, Idle)
         awaitSaved(storage, emptySet())
     }
