@@ -49,6 +49,8 @@ data class OpenFile(
     val view: FileView = FileView.Loading,
     val editing: Boolean = false,
     val saving: Boolean = false,
+    /** A Reload's read is in flight. */
+    val reloading: Boolean = false,
     /** The save met `-32006`: the file changed on disk after the edit started. */
     val conflict: Boolean = false,
     val saveError: String? = null,
@@ -209,15 +211,15 @@ class FilesController(
                 record("get_workspace_file_content failed", e)
                 FileView.Unreadable
             }
-            val reloading = keepEditing && _state.value.open?.let { it.path == path && it.editing } == true
-            if (reloading && view !is FileView.Text) {
+            val keep = keepEditing && _state.value.open?.let { it.path == path && it.editing } == true
+            if (keep && view !is FileView.Text) {
                 // The edit keeps its last text view, so Overwrite can still write it.
-                updateOpen(path) { it.copy(reloadFound = view) }
+                updateOpen(path) { it.copy(reloading = false, reloadFound = view) }
                 return@launch
             }
             // The field belongs to the UI thread, which a click's own edits run on.
-            if (reloading) withContext(Dispatchers.Main.immediate) { editor.replaceWith((view as FileView.Text).content) }
-            updateOpen(path) { it.copy(view = view, editing = reloading, conflict = false, saveError = null, reloadFound = null) }
+            if (keep) withContext(Dispatchers.Main.immediate) { editor.replaceWith((view as FileView.Text).content) }
+            updateOpen(path) { it.copy(view = view, editing = keep, reloading = false, conflict = false, saveError = null, reloadFound = null) }
         }
     }
 
@@ -240,7 +242,11 @@ class FilesController(
         _state.update { it.copy(open = open.copy(editing = true, conflict = false, saveError = null, reloadFound = null)) }
     }
 
-    fun cancelEdit() = _state.update { state -> state.copy(open = state.open?.copy(editing = false, conflict = false, saveError = null, reloadFound = null)) }
+    /** Waits out a save, whose answer may still need the edit. */
+    fun cancelEdit() = _state.update { state ->
+        val open = state.open?.takeUnless { it.saving } ?: return@update state
+        state.copy(open = open.copy(editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null))
+    }
 
     /** Writes the edit with the fingerprint of the read it started from. */
     fun save() = write(withBase = true)
@@ -251,7 +257,8 @@ class FilesController(
     /** After a conflict, puts the file on disk in the field. */
     fun reload() {
         val open = _state.value.open ?: return
-        if (_state.value.offline || !open.editing) return
+        if (_state.value.offline || !open.editing || open.saving || open.reloading) return
+        updateOpen(open.path) { it.copy(reloading = true) }
         read(open.path, keepEditing = true)
     }
 
@@ -259,7 +266,7 @@ class FilesController(
         val current = _state.value
         val open = current.open ?: return
         val view = open.view as? FileView.Text ?: return
-        if (!open.editing || open.saving || current.offline) return
+        if (!open.editing || open.saving || open.reloading || current.offline) return
         val text = editor.text.toString()
         _state.update { it.copy(open = open.copy(saving = true, saveError = null)) }
         scope.launch {

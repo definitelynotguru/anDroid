@@ -182,7 +182,7 @@ private fun Message(text: String) {
 @Composable
 private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, offline: Boolean) {
     val colors = FactoryTheme.colors
-    val locked = offline || open.saving
+    val locked = offline || open.saving || open.reloading
     ViewerBar(controller, open, locked)
     (open.saveError ?: open.reloadFound?.let { unshownText(it) })?.let {
         BasicText(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), style = FactoryTheme.type.caption.copy(color = colors.errorText))
@@ -206,7 +206,7 @@ private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, 
     Box(Modifier.fillMaxWidth().weight(1f)) {
         when (val view = open.view) {
             FileView.Loading -> Spinner(Modifier.align(Alignment.Center))
-            is FileView.Text -> if (open.editing) Editor(controller) else Lines(open.path, view.content)
+            is FileView.Text -> if (open.editing) Editor(controller, readOnly = open.saving || open.reloading) else Lines(open.path, view.content)
             else -> unshownText(view)?.let { Message(it) }
         }
     }
@@ -229,7 +229,13 @@ private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boole
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (open.editing) {
-            FactoryButton(stringResource(R.string.cancel), controller::cancelEdit, Modifier.padding(start = 8.dp), style = ButtonStyle.Text)
+            FactoryButton(
+                stringResource(R.string.cancel),
+                controller::cancelEdit,
+                Modifier.padding(start = 8.dp),
+                style = ButtonStyle.Text,
+                enabled = !open.saving && !open.reloading,
+            )
         } else {
             Box(
                 Modifier.size(48.dp).clickable(role = Role.Button, onClick = controller::close),
@@ -259,11 +265,12 @@ private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boole
 }
 
 @Composable
-private fun Editor(controller: FilesController) {
+private fun Editor(controller: FilesController, readOnly: Boolean) {
     val colors = FactoryTheme.colors
     BasicTextField(
         controller.editor,
         Modifier.fillMaxSize().testTag(FILE_EDITOR_TAG).padding(horizontal = 12.dp, vertical = 8.dp),
+        readOnly = readOnly,
         textStyle = FactoryTheme.type.mono.copy(color = colors.textPrimary),
         cursorBrush = SolidColor(colors.accentFill),
     )
