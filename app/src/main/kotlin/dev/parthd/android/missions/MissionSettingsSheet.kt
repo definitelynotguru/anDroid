@@ -5,23 +5,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,6 +34,7 @@ import dev.parthd.android.chat.effortLabel
 import dev.parthd.android.chat.modelLabel
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.components.SwitchRow
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.ModelInfo
@@ -197,32 +191,6 @@ private fun EffortField(label: String, current: String?, choices: List<String>, 
         FieldLabel(label)
         FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (choice in choices) FilterChip(effortLabel(choice), choice == current, enabled = enabled) { onPick(choice) }
-        }
-    }
-}
-
-@Composable
-private fun SwitchRow(label: String, help: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    val colors = FactoryTheme.colors
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
-            BasicText(help, style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
-        }
-        Spacer(Modifier.width(12.dp))
-        Box(
-            Modifier
-                .size(width = 36.dp, height = 20.dp)
-                .background(if (checked) colors.accentFill else colors.borderOuter, RoundedCornerShape(10.dp)),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(Modifier.offset(x = if (checked) 18.dp else 2.dp).size(16.dp).background(colors.page, CircleShape))
         }
     }
 }
