@@ -1611,7 +1611,7 @@ class ChatControllerTest {
     }
 
     @Test
-    fun aLoadThatAnswersBeforeTheControllerIsBuiltStillReachesReady() = runBlocking {
+    fun aLoadThatAnswersBeforeTheControllerIsBuiltStillReachesReady() = runBlocking<Unit> {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
         val loading = CountDownLatch(1)
