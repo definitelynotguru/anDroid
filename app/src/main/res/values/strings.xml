@@ -382,6 +382,12 @@
     <string name="files_reload">Reload</string>
     <string name="files_overwrite">Overwrite</string>
     <string name="files_offline">Offline. Reconnect to save.</string>
+    <string name="files_visibility">File visibility options</string>
+    <string name="files_show_hidden">Show hidden files</string>
+    <string name="files_leave_title">Save changes before leaving this session?</string>
+    <string name="files_leave_body">Your edits to %1$s are not saved.</string>
+    <string name="files_leave_failed">Could not save your edits. Try again or cancel.</string>
+    <string name="files_discard">Discard</string>
     <string name="terminal_tab">Terminal %1$d</string>
     <string name="terminal_exited">(exited)</string>
     <string name="terminal_create">Create new terminal</string>

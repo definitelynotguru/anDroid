@@ -4,11 +4,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,13 +22,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,20 +45,27 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.R
 import dev.parthd.android.chat.diff.languageForPath
+import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val FILE_EDITOR_TAG = "file-editor"
@@ -76,18 +90,20 @@ fun FilesPane(controller: FilesController, modifier: Modifier = Modifier) {
 private fun ColumnScope.Browser(controller: FilesController, state: FilesState) {
     val colors = FactoryTheme.colors
     LaunchedEffect(controller) { snapshotFlow { controller.searchField.text.toString() }.collect(controller::search) }
-    FactoryTextField(
-        controller.searchField,
-        stringResource(R.string.files_search),
-        Modifier.padding(horizontal = 12.dp, vertical = 8.dp).testTag(FILE_SEARCH_TAG),
-    )
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FactoryTextField(controller.searchField, stringResource(R.string.files_search), Modifier.weight(1f).testTag(FILE_SEARCH_TAG))
+        VisibilityMenu(state.showHidden, controller::showHidden)
+    }
     val tree = state.tree
     Box(Modifier.fillMaxWidth().weight(1f)) {
         when {
             state.query.isNotBlank() -> SearchResults(state, onPick = controller::pick)
             state.listFailed -> Message(stringResource(R.string.files_list_failed))
             tree == null -> Spinner(Modifier.align(Alignment.Center))
-            tree.files.isEmpty() -> Message(stringResource(R.string.files_empty))
+            tree.files.isEmpty() -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Message(stringResource(R.string.files_empty))
+                if (!state.showHidden) FactoryButton(stringResource(R.string.files_show_hidden), { controller.showHidden(true) }, style = ButtonStyle.Text)
+            }
             else -> {
                 val rows = remember(tree, state.expanded) { tree.rows(state.expanded) }
                 LazyColumn(Modifier.fillMaxSize()) {
@@ -105,6 +121,78 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState) 
                         TreeRowView(row, onClick = { if (row.folder) controller.toggle(row.path) else controller.open(row.path) })
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Desktop's "File visibility options" menu, which holds "Show hidden files". */
+@Composable
+private fun VisibilityMenu(showHidden: Boolean, onChange: (Boolean) -> Unit) {
+    val colors = FactoryTheme.colors
+    var open by remember { mutableStateOf(false) }
+    val label = stringResource(R.string.files_visibility)
+    Box {
+        Box(
+            Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = label) { open = true }.semantics { contentDescription = label },
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(painterResource(R.drawable.ic_ellipsis_vertical), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        }
+        if (open) {
+            val shape = FactoryTheme.shapes.surface
+            Popup(alignment = Alignment.TopEnd, offset = IntOffset(0, 0), onDismissRequest = { open = false }, properties = PopupProperties(focusable = true)) {
+                Row(
+                    Modifier
+                        .background(colors.surfaceRaised, shape)
+                        .border(1.dp, colors.borderInner, shape)
+                        .heightIn(min = 44.dp)
+                        .toggleable(showHidden, role = Role.Checkbox) {
+                            open = false
+                            onChange(it)
+                        }
+                        .padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(14.dp)) {
+                        if (showHidden) Image(painterResource(R.drawable.ic_check), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.accentFill))
+                    }
+                    BasicText(stringResource(R.string.files_show_hidden), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+                }
+            }
+        }
+    }
+}
+
+/** Desktop's unsaved-edit prompt, asked before the session closes over an edit. [onLeave] follows a Discard or a landed Save. */
+@Composable
+fun LeaveWithEditSheet(controller: FilesController, visible: Boolean, onStay: () -> Unit, onLeave: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val state by controller.state.collectAsStateWithLifecycle()
+    val saving = state.open?.saving == true
+    var failed by remember(visible) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    BottomSheet(visible, onDismiss = { if (!saving) onStay() }) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            BasicText(stringResource(R.string.files_leave_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+            BasicText(stringResource(R.string.files_leave_body, state.open?.path.orEmpty()), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
+            if (failed) BasicText(stringResource(R.string.files_leave_failed), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            FlowRow(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FactoryButton(stringResource(R.string.cancel), onStay, style = ButtonStyle.Secondary, enabled = !saving)
+                FactoryButton(stringResource(R.string.files_discard), onLeave, style = ButtonStyle.Secondary, enabled = !saving)
+                FactoryButton(
+                    stringResource(if (saving) R.string.files_saving else R.string.save),
+                    {
+                        failed = false
+                        scope.launch { if (controller.saveAndWait()) onLeave() else failed = true }
+                    },
+                    enabled = !saving && !state.offline,
+                )
             }
         }
     }

@@ -1,6 +1,7 @@
 package dev.parthd.android.chat
 
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -64,6 +65,7 @@ import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.diff.diffStat
 import dev.parthd.android.chat.files.FilesPane
+import dev.parthd.android.chat.files.LeaveWithEditSheet
 import dev.parthd.android.chat.terminal.TerminalPane
 import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
@@ -73,6 +75,8 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** The chat column caps at desktop's width. */
@@ -146,6 +150,11 @@ fun ChatScreen(
             }
         }
     }
+    val editingFile by remember(controller) { controller.files.state.map { it.open?.editing == true }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(false)
+    var leaving by rememberSaveable { mutableStateOf(false) }
+    val leave = { if (controller.files.hasUnsavedEdit()) leaving = true else onBack() }
+    BackHandler(enabled = editingFile && !embedded, onBack = leave)
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
             requestUrl(changes.diff)?.let(uriHandler::openUri)
@@ -157,7 +166,7 @@ fun ChatScreen(
     Box(Modifier.fillMaxSize().background(colors.page)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
-            if (!embedded) TopBar(title, state.workingState, onBack, onMenu = { sessionSheet = SessionSheet.Menu })
+            if (!embedded) TopBar(title, state.workingState, leave, onMenu = { sessionSheet = SessionSheet.Menu })
             StatusBanner(status, onRetry = controller::retry)
             if (!embedded) Tabs(tab, changes, onSelect = { tab = it })
             if (tab == ChatTab.Changes) {
@@ -410,6 +419,18 @@ fun ChatScreen(
             onAbort = {
                 exitingQuestion = null
                 exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
+            },
+        )
+        LeaveWithEditSheet(
+            controller.files,
+            visible = leaving,
+            onStay = {
+                leaving = false
+                tab = ChatTab.Files
+            },
+            onLeave = {
+                leaving = false
+                onBack()
             },
         )
     }

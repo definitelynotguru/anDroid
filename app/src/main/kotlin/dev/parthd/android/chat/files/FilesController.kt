@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed interface FileView {
     data object Loading : FileView
@@ -72,12 +74,14 @@ data class FilesState(
     val searchFailed: Boolean = false,
     val open: OpenFile? = null,
     val offline: Boolean = true,
+    /** Desktop's "Show hidden files", sent as `showHidden` on every listing and search. */
+    val showHidden: Boolean = false,
 )
 
 /**
  * The Files tab of one session: its tree, search, and the file open in the viewer or editor.
  * Nothing is asked of the daemon until [show] first opens the tab. The tree loads each time the
- * tab opens, and again when the session reconnects while it shows.
+ * tab opens, and again when the session reconnects while it shows or hidden files are turned on or off.
  */
 class FilesController(
     private val sessionId: String,
@@ -98,33 +102,55 @@ class FilesController(
     private val shown = MutableStateFlow(false)
     private val queries = MutableStateFlow("")
 
-    /** Folders listed on their own because the root listing was cut short. */
+    private val hidden = MutableStateFlow(false)
+
+    /** Folders listed on their own because the root listing was cut short, since [folders] last started. */
     private val listed = ConcurrentHashMap.newKeySet<String>()
     private var listing: Job? = null
     private var reading: Job? = null
 
+    /** Parent of the folder listings for the current root listing, which [generation] numbers. */
+    @Volatile private var folders = SupervisorJob(scope.coroutineContext[Job])
+    private val generation = AtomicInteger()
+
     init {
-        scope.launch { ready.collect { ready -> _state.update { it.copy(offline = !ready) } } }
+        val connected = ready.distinctUntilChanged()
         scope.launch {
-            combine(shown, ready) { shown, ready -> shown && ready }
-                .distinctUntilChanged()
-                .collect { if (it) loadTree() }
+            connected.collect { ready ->
+                _state.update { it.copy(offline = !ready) }
+                if (ready) readAgain()
+            }
         }
-        scope.launch { queries.collectLatest(::runSearch) }
+        scope.launch {
+            combine(shown, connected, hidden) { shown, ready, hidden -> hidden.takeIf { shown && ready } }
+                .distinctUntilChanged()
+                .collect { if (it != null) loadTree() }
+        }
+        scope.launch {
+            combine(queries, connected, hidden) { query, ready, hidden -> Triple(query, ready, hidden) }
+                .collectLatest { (query, ready, hidden) -> if (ready) runSearch(query, hidden) }
+        }
     }
 
     fun show(shown: Boolean) {
         this.shown.value = shown
     }
 
+    fun showHidden(show: Boolean) {
+        _state.update { if (it.showHidden == show) it else it.copy(showHidden = show, results = null, searchFailed = false) }
+        hidden.value = show
+    }
+
     private fun loadTree() {
         listing?.cancel()
+        restartFolders()
         _state.update { it.copy(listFailed = false) }
+        val showHidden = hidden.value
         listing = scope.launch {
             try {
-                val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId))
+                val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = showHidden))
                 val tree = withContext(Dispatchers.Default) { FileTree(list.files) }
-                listed.clear()
+                restartFolders()
                 _state.update {
                     it.copy(tree = tree, truncated = list.truncated, totalFiles = list.totalFiles ?: list.files.size, shownFiles = list.files.size)
                 }
@@ -144,13 +170,25 @@ class FilesController(
         if (opening) listFolder(folder)
     }
 
+    /** Drops the folder listings in flight, whose answers belong to the tree before. */
+    private fun restartFolders() {
+        folders.cancel()
+        folders = SupervisorJob(scope.coroutineContext[Job])
+        generation.incrementAndGet()
+        listed.clear()
+    }
+
     /** A cut-short root listing may hold only part of [folder], so it is listed on its own once. */
     private fun listFolder(folder: String) {
         if (!_state.value.truncated || !listed.add(folder)) return
-        scope.launch {
+        val listingOf = generation.get()
+        val showHidden = hidden.value
+        scope.launch(folders) {
             try {
-                val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, path = folder))
-                withContext(Dispatchers.Default) { _state.update { it.copy(tree = it.tree?.with(list.files)) } }
+                val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = showHidden, path = folder))
+                withContext(Dispatchers.Default) {
+                    _state.update { if (generation.get() == listingOf) it.copy(tree = it.tree?.with(list.files)) else it }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -166,11 +204,11 @@ class FilesController(
         queries.value = query
     }
 
-    private suspend fun runSearch(query: String) {
+    private suspend fun runSearch(query: String, showHidden: Boolean) {
         if (query.isBlank()) return
         delay(SEARCH_DELAY_MS)
         val (files, failed) = try {
-            connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, query, maxResults = SEARCH_LIMIT)).files to false
+            connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, query, maxResults = SEARCH_LIMIT, showHidden = showHidden)).files to false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -198,6 +236,12 @@ class FilesController(
     fun close() {
         reading?.cancel()
         _state.update { it.copy(open = null) }
+    }
+
+    /** After a reconnect, a file shown but not edited is read again when its read never landed. */
+    private fun readAgain() {
+        val open = _state.value.open ?: return
+        if (!open.editing && (open.view == FileView.Unreadable || open.view == FileView.Loading)) read(open.path, keepEditing = false)
     }
 
     private fun read(path: String, keepEditing: Boolean) {
@@ -232,7 +276,12 @@ class FilesController(
         if (meta.isBinary) return FileView.Binary
         if (meta.byteLength > MAX_PREVIEW_BYTES) return FileView.TooLarge
         val file = connection().call(DaemonMethods.GetWorkspaceFileContent, GetFileContentParams(sessionId, path))
-        return if (file.isBinary) FileView.Binary else FileView.Text(file.content, file.fingerprint)
+        return when {
+            file.isBinary -> FileView.Binary
+            // The file may have grown since the size was asked.
+            maxOf(file.byteLength, file.content.length.toLong()) > MAX_PREVIEW_BYTES -> FileView.TooLarge
+            else -> FileView.Text(file.content, file.fingerprint)
+        }
     }
 
     fun edit() {
@@ -249,10 +298,27 @@ class FilesController(
     }
 
     /** Writes the edit with the fingerprint of the read it started from. */
-    fun save() = write(withBase = true)
+    fun save() {
+        write(withBase = true)
+    }
 
     /** After a conflict, writes the edit over whatever the file holds now. */
-    fun overwrite() = write(withBase = false)
+    fun overwrite() {
+        write(withBase = false)
+    }
+
+    /** An edit whose text differs from the read it started from. */
+    fun hasUnsavedEdit(): Boolean {
+        val open = _state.value.open ?: return false
+        val view = open.view as? FileView.Text ?: return false
+        return open.editing && editor.text.toString() != view.content
+    }
+
+    /** [save], then whether the edit was written. */
+    suspend fun saveAndWait(): Boolean {
+        write(withBase = true)?.join() ?: return false
+        return _state.value.open?.editing == false
+    }
 
     /** After a conflict, puts the file on disk in the field. */
     fun reload() {
@@ -262,14 +328,14 @@ class FilesController(
         read(open.path, keepEditing = true)
     }
 
-    private fun write(withBase: Boolean) {
+    private fun write(withBase: Boolean): Job? {
         val current = _state.value
-        val open = current.open ?: return
-        val view = open.view as? FileView.Text ?: return
-        if (!open.editing || open.saving || open.reloading || current.offline) return
+        val open = current.open ?: return null
+        val view = open.view as? FileView.Text ?: return null
+        if (!open.editing || open.saving || open.reloading || current.offline) return null
         val text = editor.text.toString()
         _state.update { it.copy(open = open.copy(saving = true, saveError = null)) }
-        scope.launch {
+        return scope.launch {
             val change = try {
                 val base = view.fingerprint.takeIf { withBase }
                 val result = connection().call(DaemonMethods.WriteWorkspaceFileContent, WriteFileContentParams(sessionId, open.path, text, base))

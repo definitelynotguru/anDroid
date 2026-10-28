@@ -573,7 +573,9 @@ class FilesTabTest {
         pressBack()
         awaitGone(LEAVE_TITLE)
         assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
 
+        compose.onNodeWithText("Chat").performClick()
         pressBack()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Cancel").performClick()
@@ -622,6 +624,15 @@ class FilesTabTest {
         compose.onNodeWithText("Cancel").performClick()
         awaitText("File changed since the edit started")
         assertEquals("mine\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun at320dpWithDoubleTextTheLeavePromptKeepsItsThreeButtons() {
+        editInSessionRoute(width = 320, fontScale = 2f)
+        compose.onNodeWithText("Chat").performScrollTo().performClick()
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        for (label in listOf("Cancel", "Discard", "Save")) compose.onNodeWithText(label).assertIsDisplayed()
     }
 
     @Test
@@ -833,7 +844,7 @@ class FilesTabTest {
     private var routed by mutableStateOf<OpenSession?>(null)
 
     /** The session in MainActivity's [SessionRoute], over a stand-in for Home, so Back and the header's back really close it. */
-    private fun openSessionRoute(): ScriptedDaemon {
+    private fun openSessionRoute(width: Int = 360, fontScale: Float = 1f): ScriptedDaemon {
         val daemon = scripted()
         connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
@@ -841,14 +852,16 @@ class FilesTabTest {
         routed = OpenSession("box", SESSION, "Title")
         compose.setContent {
             FactoryTheme {
-                Column(Modifier.width(360.dp)) {
-                    val session = routed
-                    if (session == null) {
-                        BasicText(HOME)
-                    } else {
-                        SessionRoute(chats, session, onClosed = { routed = null }) { controller, close ->
-                            chat = controller
-                            ChatScreen(controller, "Title", onBack = close)
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                    Column(Modifier.width(width.dp)) {
+                        val session = routed
+                        if (session == null) {
+                            BasicText(HOME)
+                        } else {
+                            SessionRoute(chats, session, onClosed = { routed = null }) { controller, close ->
+                                chat = controller
+                                ChatScreen(controller, "Title", onBack = close)
+                            }
                         }
                     }
                 }
@@ -860,9 +873,9 @@ class FilesTabTest {
     }
 
     /** src/hello.kt open in [openSessionRoute] with "mine" typed over it. */
-    private fun editInSessionRoute(): ScriptedDaemon {
-        val daemon = openSessionRoute()
-        compose.onNodeWithText("Files").performClick()
+    private fun editInSessionRoute(width: Int = 360, fontScale: Float = 1f): ScriptedDaemon {
+        val daemon = openSessionRoute(width, fontScale)
+        compose.onNodeWithText("Files").performScrollTo().performClick()
         openHello()
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
