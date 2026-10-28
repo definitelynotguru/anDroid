@@ -173,6 +173,19 @@ class FilesTabTest {
     }
 
     @Test
+    fun leavingTheTabAndComingStraightBackListsAgain() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        listing = """{"files":["new.md"],"totalFiles":1,"truncated":false}"""
+        compose.runOnUiThread {
+            chat.files.show(false)
+            chat.files.show(true)
+        }
+        awaitCalls(daemon, "daemon.list_files", 2)
+        awaitText("new.md")
+    }
+
+    @Test
     fun aListingCutShortSaysSoAndATapListsThatFolder() {
         listing = """{"files":["big/a.txt","top.txt"],"totalFiles":30000,"truncated":true}"""
         folderListing = { path -> if (path == "big") """{"files":["big/a.txt","big/more/b.txt"],"totalFiles":2,"truncated":false}""" else """{"files":[]}""" }
