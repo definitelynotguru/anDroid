@@ -21,8 +21,6 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -509,21 +507,7 @@ class FilesTabTest {
         val daemon = openFile { content = it }
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("half done")
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val recreated = object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-                if (savedInstanceState != null) (activity as ComponentActivity).setContent(content = content)
-            }
-
-            override fun onActivityStarted(activity: Activity) {}
-            override fun onActivityResumed(activity: Activity) {}
-            override fun onActivityPaused(activity: Activity) {}
-            override fun onActivityStopped(activity: Activity) {}
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-            override fun onActivityDestroyed(activity: Activity) {}
-        }
-        app.registerActivityLifecycleCallbacks(recreated)
-        cleanups += { app.unregisterActivityLifecycleCallbacks(recreated) }
+        keepOnRecreate { content }
         val lists = calls(daemon, "daemon.list_files").size
 
         compose.activityRule.scenario.recreate()
@@ -634,7 +618,7 @@ class FilesTabTest {
         pressBack()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Save").performClick()
-        awaitText("Could not save your edits. Try again or cancel.")
+        awaitText(LEAVE_FAILED)
         assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
         compose.onNodeWithText("Cancel").performClick()
         awaitText("File changed since the edit started")
@@ -642,7 +626,49 @@ class FilesTabTest {
     }
 
     @Test
-    fun theLeavePromptLocksSaveWhileAReloadWaits() {
+    fun aSaveStartedBeforeBackLeavesOnceItLands() {
+        val daemon = editInSessionRoute()
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.write_workspace_file_content" } }
+        cleanups += { held.countDown() }
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        held.countDown()
+        awaitText(HOME)
+        assertTrue(compose.onAllNodesWithText(LEAVE_FAILED).fetchSemanticsNodes().isEmpty())
+        assertEquals(1, calls(daemon, "daemon.write_workspace_file_content").size)
+        assertEquals(1, closes)
+    }
+
+    @Test
+    fun aRotationKeepsTheLeavePromptAndItsSaveStillLeavesOnceTheWriteLands() {
+        lateinit var content: @Composable () -> Unit
+        val daemon = editInSessionRoute(capture = { content = it })
+        keepOnRecreate { content }
+        compose.onNodeWithText("Chat").performClick()
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        compose.activityRule.scenario.recreate()
+        awaitText(LEAVE_TITLE)
+
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.write_workspace_file_content" } }
+        cleanups += { held.countDown() }
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        compose.activityRule.scenario.recreate()
+        held.countDown()
+        awaitText(HOME)
+        assertTrue(compose.onAllNodesWithText(LEAVE_FAILED).fetchSemanticsNodes().isEmpty())
+        assertEquals(1, calls(daemon, "daemon.write_workspace_file_content").size)
+        assertEquals("mine\n", disk["src/hello.kt"])
+        assertEquals(1, closes)
+    }
+
+    @Test
+    fun theLeavePromptLocksSaveWhileAReloadWaitsAndLeavesOnceTheReloadLeavesNothingToSave() {
         val daemon = editInSessionRoute()
         daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
         compose.onNodeWithText("Save").performClick()
@@ -660,7 +686,9 @@ class FilesTabTest {
         compose.onNodeWithText("Save").assertIsNotEnabled()
         daemon.deferUntil = { _, _ -> null }
         held.countDown()
-        awaitUntil("Save to unlock") { compose.onAllNodes(hasText("Save") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        awaitText(HOME)
+        assertEquals(1, calls(daemon, "daemon.write_workspace_file_content").size)
+        assertEquals(1, closes)
     }
 
     @Test
@@ -880,14 +908,17 @@ class FilesTabTest {
 
     private var routed by mutableStateOf<OpenSession?>(null)
 
+    /** How often the routed session closed. */
+    private var closes = 0
+
     /** The session in MainActivity's [SessionRoute], over a stand-in for Home, so Back and the header's back really close it. */
-    private fun openSessionRoute(width: Int = 360, fontScale: Float = 1f): ScriptedDaemon {
+    private fun openSessionRoute(width: Int = 360, fontScale: Float = 1f, capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
         val daemon = scripted()
         connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
         cleanups += { chats.close("box", SESSION) }
         routed = OpenSession("box", SESSION, "Title")
-        compose.setContent {
+        val content: @Composable () -> Unit = {
             FactoryTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                     Column(Modifier.width(width.dp)) {
@@ -895,7 +926,14 @@ class FilesTabTest {
                         if (session == null) {
                             BasicText(HOME)
                         } else {
-                            SessionRoute(chats, session, onClosed = { routed = null }) { controller, close ->
+                            SessionRoute(
+                                chats,
+                                session,
+                                onClosed = {
+                                    closes++
+                                    routed = null
+                                },
+                            ) { controller, close ->
                                 chat = controller
                                 ChatScreen(controller, "Title", onBack = close)
                             }
@@ -904,14 +942,16 @@ class FilesTabTest {
                 }
             }
         }
+        capture(content)
+        compose.setContent(content)
         compose.waitForIdle()
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         return daemon
     }
 
     /** src/hello.kt open in [openSessionRoute] with "mine" typed over it. */
-    private fun editInSessionRoute(width: Int = 360, fontScale: Float = 1f): ScriptedDaemon {
-        val daemon = openSessionRoute(width, fontScale)
+    private fun editInSessionRoute(width: Int = 360, fontScale: Float = 1f, capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
+        val daemon = openSessionRoute(width, fontScale, capture)
         compose.onNodeWithText("Files").performScrollTo().performClick()
         openHello()
         compose.onNodeWithText("Edit").performClick()
@@ -925,6 +965,25 @@ class FilesTabTest {
         awaitText("hello.kt")
         compose.onNodeWithText("hello.kt").performClick()
         awaitText(disk.getValue("src/hello.kt").lineSequence().first())
+    }
+
+    /** Sets [content] again on each Activity a rotation recreates, as MainActivity's onCreate does. */
+    private fun keepOnRecreate(content: () -> @Composable () -> Unit) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val recreated = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (savedInstanceState != null) (activity as ComponentActivity).setContent(content = content())
+            }
+
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        app.registerActivityLifecycleCallbacks(recreated)
+        cleanups += { app.unregisterActivityLifecycleCallbacks(recreated) }
     }
 
     private fun pressBack() {
@@ -984,6 +1043,7 @@ class FilesTabTest {
         const val QUIET_MS = 500L
         const val HOME = "Home stand-in"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
+        const val LEAVE_FAILED = "Could not save your edits. Try again or cancel."
         const val CONFLICT = """{"code":-32006,"message":"File changed since the edit started","data":{"sessionId":"s1"}}"""
 
         fun fingerprintOf(content: String) = "fp-${content.hashCode()}"
