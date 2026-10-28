@@ -51,7 +51,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -141,7 +140,7 @@ private fun VisibilityMenu(showHidden: Boolean, onChange: (Boolean) -> Unit) {
         }
         if (open) {
             val shape = FactoryTheme.shapes.surface
-            Popup(alignment = Alignment.TopEnd, offset = IntOffset(0, 0), onDismissRequest = { open = false }, properties = PopupProperties(focusable = true)) {
+            Popup(alignment = Alignment.TopEnd, onDismissRequest = { open = false }, properties = PopupProperties(focusable = true)) {
                 Row(
                     Modifier
                         .background(colors.surfaceRaised, shape)
