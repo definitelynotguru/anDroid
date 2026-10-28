@@ -14,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -384,6 +385,34 @@ class FilesTabTest {
         compose.onNodeWithText("Edit").assertIsDisplayed().performClick()
         compose.onNodeWithText("Cancel").assertIsDisplayed()
         compose.onNodeWithText("Save").assertIsDisplayed()
+    }
+
+    @Test
+    fun at360dpWith13TextTheConflictPromptKeepsReloadAndOverwrite() {
+        val daemon = openChat(fontScale = 1.3f)
+        compose.onNodeWithText("Files").performClick()
+        awaitCalls(daemon, "daemon.list_files", 1)
+        awaitText("src")
+        compose.onNodeWithText("src").performClick()
+        awaitText("hello.kt")
+        compose.onNodeWithText("hello.kt").performClick()
+        awaitText("fun main() {}")
+        compose.onNodeWithText("Edit").performClick()
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("File changed since the edit started")
+        for (label in listOf("Cancel", "Save", "Reload", "Overwrite")) compose.onNodeWithText(label).assertIsDisplayed()
+    }
+
+    @Test
+    fun theViewerHighlightsTheFileOnceTheHighlighterAnswers() {
+        disk["src/hello.kt"] = "/* a comment */\nfun main() {}\n"
+        openFile()
+        awaitUntil("the comment to be highlighted") {
+            compose.onAllNodesWithText("/* a comment */").fetchSemanticsNodes().any { node ->
+                node.config.getOrElse(SemanticsProperties.Text) { emptyList() }.any { it.spanStyles.isNotEmpty() }
+            }
+        }
     }
 
     private lateinit var chat: ChatController
