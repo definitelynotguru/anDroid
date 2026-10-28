@@ -60,11 +60,11 @@ class UnreadSessions(
      * One value, so the list shown and the marks it was read with always match. The screen lives in
      * it too, so each change reads the screen as it is then and a stale screen cannot undo a mark.
      */
-    private data class Snapshot(val list: SessionsState, val open: SessionKey?, val front: Boolean, val marks: ReadMarks) {
+    private data class Snapshot(val list: SessionsState, val open: SessionKey?, val front: Boolean, val marks: ReadMarks, val signedIn: Boolean = true) {
         val viewing: SessionKey? get() = open.takeIf { front }
         val shown: SessionsState get() = list.withUnread(marks.unread, viewing)
 
-        fun read(): Snapshot = copy(marks = marks.next(list.summaries(), viewing))
+        fun read(): Snapshot = if (signedIn) copy(marks = marks.next(list.summaries(), viewing)) else this
     }
 
     private val loaded = storage.load()
@@ -95,6 +95,7 @@ class UnreadSessions(
      * off screen in the same change, before the screen reports it. Any thread.
      */
     fun closedWhileWorking(key: SessionKey) = snapshot.update { current ->
+        if (!current.signedIn) return@update current
         val listed = current.list.summaries().firstOrNull { it.key == key }
         current.copy(open = current.open.takeUnless { it == key }, marks = current.marks.leftWorking(key, listed?.updatedAt)).read()
     }
@@ -102,10 +103,11 @@ class UnreadSessions(
     /**
      * Clears the marks each time [signedIn] is false, so one account's marks never reach the next. A
      * launch that starts signed out clears too, since a process that died after Log out may not have saved the clear.
+     * While signed out a late list may still be the old account's, so lists and closes mark nothing until [signedIn] is true again.
      */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
         signedIn.collect { now ->
-            if (!now) snapshot.update { it.copy(marks = ReadMarks()) }
+            snapshot.update { if (now) it.copy(signedIn = true) else it.copy(signedIn = false, marks = ReadMarks()) }
         }
     }
 }
