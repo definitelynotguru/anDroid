@@ -18,6 +18,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -472,10 +473,16 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** Tells [unread] which session is on screen. */
+/**
+ * Tells [unread] which session is on screen, and that none is once this leaves the composition, so a
+ * destroyed Activity keeps no session read. A recreated one reports its restored screen again.
+ */
 @Composable
 internal fun ReportOnScreen(unread: UnreadSessions, key: SessionKey?) {
-    LaunchedEffect(unread, key) { unread.view(key) }
+    DisposableEffect(unread, key) {
+        unread.view(key)
+        onDispose { unread.view(null) }
+    }
 }
 
 /** The session "Start a mission" was picked in, whose machine and folder the New Mission sheet starts with. */
