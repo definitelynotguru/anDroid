@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.changes.DiffScope
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.protocol.DaemonConnection
@@ -8,6 +10,7 @@ import dev.parthd.protocol.SessionEvent
 import java.util.Base64
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,8 +32,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.jsonArray
 
 class ChatControllerTest {
@@ -1603,5 +1608,41 @@ class ChatControllerTest {
         val restored = chat.draft.await { it.items.isNotEmpty() }
         assertEquals(Skipped("a.zip", SkipReason.Unsupported), restored.skipped)
         chat.close()
+    }
+
+    @Test
+    fun aLoadThatAnswersBeforeTheControllerIsBuiltStillReachesReady() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val loading = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        daemon.afterAnswer = { if (it == "daemon.load_session") answered.countDown() }
+        val failures = ConcurrentLinkedQueue<Throwable>()
+        val building = Thread.currentThread()
+        val held = AtomicBoolean(false)
+        // Holds the building thread once the load is under way, as a descheduled thread would on a loaded machine.
+        val stalling = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                Dispatchers.Default.dispatch(context, block)
+                if (Thread.currentThread() != building || held.get() || !loading.await(100, TimeUnit.MILLISECONDS)) return
+                held.set(true)
+                answered.await(5, TimeUnit.SECONDS)
+                val until = System.nanoTime() + 1_000_000_000L
+                while (failures.isEmpty() && System.nanoTime() < until) Thread.sleep(10)
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + stalling + CoroutineExceptionHandler { _, e -> failures += e })
+        val counting = CredentialSource {
+            loading.countDown()
+            Credential.ApiKey("synthetic-key")
+        }
+        try {
+            val chat = ChatController("box", SESSION, connections, counting, broker, scope)
+            assertTrue("the load answered while the controller was built", held.get())
+            assertEquals(emptyList<Throwable>(), failures.toList())
+            chat.status.await { it == ChatStatus.Ready }
+        } finally {
+            scope.cancel()
+        }
     }
 }
