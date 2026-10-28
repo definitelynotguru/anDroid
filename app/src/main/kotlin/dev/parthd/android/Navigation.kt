@@ -68,6 +68,9 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
 
     fun pop(): NavStack = NavStack(screens.dropLast(1))
 
+    /** Back or a close from [screen]. A callback can land after its screen left the top, and must not close what replaced it. */
+    fun close(screen: Screen): NavStack = if (top == screen) pop() else this
+
     /** A started, forked, or handed-off session, or a notification's, replaces the session on top or opens over any other screen. */
     fun showSession(open: OpenSession): NavStack {
         val top = top

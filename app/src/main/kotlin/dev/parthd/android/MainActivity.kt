@@ -101,8 +101,7 @@ class MainActivity : ComponentActivity() {
                         }
                         stack = next
                     }
-                    // A callback can land after its screen left the top, and must not close what replaced it.
-                    val close = { screen: Screen -> if (stack.top == screen) navigate(stack.pop()) }
+                    val close = { screen: Screen -> navigate(stack.close(screen)) }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect

@@ -32,6 +32,20 @@ class NavStackTest {
     }
 
     @Test
+    fun closingTheTopIgnoresTheTitleItLearnedSinceItOpened() {
+        val opened = Screen.Session(OpenSession("box", "s1", ""))
+        // A Home tap on the open session replaces it with Home's title while its chat stays composed.
+        val stack = NavStack(listOf(Screen.Inbox, opened)).fromHome(s1)
+        assertEquals(NavStack(), stack.close(opened))
+    }
+
+    @Test
+    fun closingAScreenThatIsNoLongerOnTopChangesNothing() {
+        val stack = NavStack(listOf(s2))
+        assertSame(stack, stack.close(s1))
+    }
+
+    @Test
     fun aStartedSessionReplacesTheSessionOnTop() {
         assertEquals(NavStack(listOf(Screen.Inbox, s2)), NavStack(listOf(Screen.Inbox, s1)).showSession(s2.open))
     }
