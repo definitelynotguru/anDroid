@@ -1,0 +1,500 @@
+package dev.parthd.android.chat.files
+
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatController
+import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.ChatTab
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.Tabs
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.changes.ChangesState
+import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.ConcurrentHashMap
+
+@RunWith(RobolectricTestRunner::class)
+class FilesTabTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+    private val cleanups = mutableListOf<() -> Unit>()
+
+    /** The files on the scripted machine's disk, by workspace path. */
+    private val disk = ConcurrentHashMap(mapOf("src/hello.kt" to "fun main() {}\n", "README.md" to "# probe\n", "docs/a.md" to "# a\n", "src/deep/deeper/x.py" to "print(1)\n"))
+    private var listing = """{"files":["src/deep/deeper/x.py","src/hello.kt","docs/a.md","README.md"],"totalFiles":4,"truncated":false}"""
+    private var folderListing: (String) -> String = { """{"files":[],"totalFiles":0,"truncated":false}""" }
+    private var searchAnswer = """{"files":["src/hello.kt"],"totalFiles":4}"""
+    private val sizes = ConcurrentHashMap<String, Long>()
+    private val binaries = mutableSetOf<String>()
+
+    @After
+    fun tearDown() {
+        cleanups.asReversed().forEach { it() }
+        scope.cancel()
+        daemons.close()
+    }
+
+    @Test
+    fun theTabRowNamesFourTabsInTheSpecOrder() {
+        compose.setContent { FactoryTheme { Column(Modifier.width(360.dp)) { Tabs(ChatTab.Chat, ChangesState()) {} } } }
+        assertEquals(listOf(ChatTab.Chat, ChatTab.Changes, ChatTab.Files, ChatTab.Terminal), ChatTab.entries)
+        for (tab in ChatTab.entries) compose.onNodeWithText(label(tab)).assertIsDisplayed()
+        val lefts = ChatTab.entries.map { compose.onNodeWithText(label(it)).fetchSemanticsNode().boundsInRoot.left }
+        assertEquals(lefts.sorted(), lefts)
+    }
+
+    @Test
+    fun at320dpWithDoubleTextEveryTabCanBeReachedAndSelected() {
+        var selected by mutableStateOf(ChatTab.Chat)
+        compose.setContent {
+            FactoryTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    Column(Modifier.width(320.dp)) { Tabs(selected, ChangesState()) { selected = it } }
+                }
+            }
+        }
+        for (tab in listOf(ChatTab.Terminal, ChatTab.Files, ChatTab.Chat)) {
+            compose.onNodeWithText(label(tab)).performScrollTo().assertIsDisplayed().performClick()
+            compose.waitForIdle()
+            assertEquals(tab, selected)
+        }
+    }
+
+    @Test
+    fun nothingIsListedUntilTheTabOpensAndEachOpeningListsAgain() {
+        val daemon = openChat()
+        Thread.sleep(QUIET_MS)
+        assertEquals(0, calls(daemon, "daemon.list_files").size)
+
+        compose.onNodeWithText("Files").performClick()
+        awaitCalls(daemon, "daemon.list_files", 1)
+        awaitText("README.md")
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText("Files").performClick()
+        awaitCalls(daemon, "daemon.list_files", 2)
+        Thread.sleep(QUIET_MS)
+        assertEquals(2, calls(daemon, "daemon.list_files").size)
+        assertNull(calls(daemon, "daemon.list_files")[0]["path"])
+    }
+
+    @Test
+    fun theTreeShowsFoldersFirstAndATapOpensAFolder() {
+        openFiles()
+        awaitText("README.md")
+        assertTrue(compose.onAllNodesWithText("hello.kt").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("src").performClick()
+        awaitText("hello.kt")
+        compose.onNodeWithText("deep").assertIsDisplayed()
+        compose.onNodeWithText("src").performClick()
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithText("hello.kt").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun aFailedListingAndAnEmptyWorkspaceUseDesktopsCopy() {
+        val daemon = openChat(daemon = scripted().apply { failing = setOf("daemon.list_files") })
+        compose.onNodeWithText("Files").performClick()
+        awaitText("Could not load workspace files.")
+
+        daemon.failing = emptySet()
+        listing = """{"files":[],"totalFiles":0,"truncated":false}"""
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText("Files").performClick()
+        awaitText("No files in this workspace.")
+    }
+
+    @Test
+    fun aListingCutShortSaysSoAndATapListsThatFolder() {
+        listing = """{"files":["big/a.txt","top.txt"],"totalFiles":30000,"truncated":true}"""
+        folderListing = { path -> if (path == "big") """{"files":["big/a.txt","big/more/b.txt"],"totalFiles":2,"truncated":false}""" else """{"files":[]}""" }
+        val daemon = openFiles()
+        awaitText("Showing 2 of 30,000 files. Search to find the rest.")
+        compose.onNodeWithText("big").performClick()
+        awaitCalls(daemon, "daemon.list_files", 2)
+        assertEquals("big", calls(daemon, "daemon.list_files")[1]["path"]?.jsonPrimitive?.content)
+        awaitText("more")
+    }
+
+    @Test
+    fun searchAsksTheDaemonFor200AndATapOpensTheFile() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        awaitCalls(daemon, "daemon.search_files", 1)
+        val search = calls(daemon, "daemon.search_files").last()
+        assertEquals("hel", search["query"]?.jsonPrimitive?.content)
+        assertEquals(200, search["maxResults"]?.jsonPrimitive?.intOrNull)
+        awaitText("src/hello.kt")
+        compose.onNodeWithText("src/hello.kt").performClick()
+        awaitText("fun main() {}")
+        compose.onNodeWithText("1").assertIsDisplayed()
+    }
+
+    @Test
+    fun aFolderResultOpensItInTheTreeAndNoResultsSaySo() {
+        searchAnswer = """{"files":["src/deep/"],"totalFiles":4}"""
+        openFiles()
+        awaitText("README.md")
+        compose.onNodeWithText("Search files…").performTextInput("deep")
+        awaitText("src/deep/")
+        compose.onNodeWithText("src/deep/").performClick()
+        awaitText("deeper")
+        compose.onNodeWithText("hello.kt").assertIsDisplayed()
+
+        searchAnswer = """{"files":[],"totalFiles":4}"""
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextReplacement("zzz")
+        awaitText("No matching files")
+    }
+
+    @Test
+    fun aFailedSearchSaysTheFilesCouldNotLoad() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.search_files")
+        compose.onNodeWithText("Search files…").performTextInput("x")
+        awaitText("Could not load workspace files.")
+    }
+
+    @Test
+    fun theViewerNumbersEachLineAndBackReturnsToTheTree() {
+        disk["src/hello.kt"] = "fun main() {\n    println(1)\n}\n"
+        openFile()
+        awaitText("    println(1)")
+        compose.onNodeWithText("2").assertIsDisplayed()
+        compose.onNodeWithText("3").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("4").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("src/hello.kt").assertIsDisplayed()
+        compose.onNodeWithContentDescriptionText("Back to files").performClick()
+        awaitText("README.md")
+    }
+
+    @Test
+    fun aBinaryFileAndAFileOver1MBAreNotShown() {
+        binaries += "README.md"
+        sizes["docs/a.md"] = 1_000_001
+        val daemon = openFiles()
+        awaitText("README.md")
+        compose.onNodeWithText("README.md").performClick()
+        awaitText("This is a binary file and cannot be edited here.")
+        compose.onNodeWithContentDescriptionText("Back to files").performClick()
+        compose.onNodeWithText("docs").performClick()
+        awaitText("a.md")
+        compose.onNodeWithText("a.md").performClick()
+        awaitText("This file is too large to preview")
+        val reads = calls(daemon, "daemon.get_workspace_file_content").filter { it["filePath"]?.jsonPrimitive?.content == "docs/a.md" }
+        assertEquals(listOf(true), reads.map { it["metadataOnly"]?.jsonPrimitive?.booleanOrNull })
+    }
+
+    @Test
+    fun aFailedReadSaysTheFileCouldNotBePreviewed() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.get_workspace_file_content")
+        compose.onNodeWithText("README.md").performClick()
+        awaitText("We couldn’t preview this file")
+    }
+
+    @Test
+    fun editAndSaveSendsTheTextWithTheReadsFingerprint() {
+        val daemon = openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("fun main() { println(2) }\n")
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        val write = calls(daemon, "daemon.write_workspace_file_content").single()
+        assertEquals("src/hello.kt", write["filePath"]?.jsonPrimitive?.content)
+        assertEquals("fun main() { println(2) }\n", write["content"]?.jsonPrimitive?.content)
+        assertEquals(fingerprintOf("fun main() {}\n"), write["baseFingerprint"]?.jsonPrimitive?.content)
+        awaitText("fun main() { println(2) }")
+        compose.onNodeWithText("Edit").assertIsDisplayed()
+        assertEquals("fun main() { println(2) }\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    fun cancelLeavesTheFileAsItWas() {
+        val daemon = openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("thrown away")
+        compose.onNodeWithText("Cancel").performClick()
+        awaitText("fun main() {}")
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    fun aConflictKeepsTheTextAndOverwriteWritesItWithoutAFingerprint() {
+        val daemon = openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("File changed since the edit started")
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        compose.onNodeWithText("Reload").assertIsDisplayed()
+
+        daemon.errors = emptyMap()
+        compose.onNodeWithText("Overwrite").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 2)
+        val overwrite = calls(daemon, "daemon.write_workspace_file_content")[1]
+        assertEquals("mine\n", overwrite["content"]?.jsonPrimitive?.content)
+        assertNull(overwrite["baseFingerprint"])
+        awaitText("mine")
+        assertTrue(compose.onAllNodesWithText("File changed since the edit started").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun reloadPutsTheFileOnDiskInTheFieldAndTheNextSaveUsesItsFingerprint() {
+        val daemon = openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        disk["src/hello.kt"] = "changed on disk\n"
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("File changed since the edit started")
+
+        daemon.errors = emptyMap()
+        compose.onNodeWithText("Reload").performClick()
+        awaitGone("File changed since the edit started")
+        assertEquals("changed on disk\n", chat.files.editor.text.toString())
+        compose.onNodeWithText("Save").assertIsDisplayed()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("changed on disk\nplus mine\n")
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 2)
+        assertEquals(fingerprintOf("changed on disk\n"), calls(daemon, "daemon.write_workspace_file_content")[1]["baseFingerprint"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun anotherFailureShowsTheDaemonsMessageAndKeepsTheText() {
+        val daemon = openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to """{"code":-32603,"message":"Failed to stat file"}""")
+        compose.onNodeWithText("Save").performClick()
+        awaitText("Failed to stat file")
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        assertTrue(compose.onAllNodesWithText("Overwrite").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun offlineLocksSaveAndKeepsTheText() {
+        val daemon = openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        connections.value = emptyMap()
+        runBlocking { chat.status.await { it != ChatStatus.Ready } }
+        awaitText("Offline. Reconnect to save.")
+        compose.onNodeWithText("Save").performClick()
+        Thread.sleep(QUIET_MS)
+        compose.waitForIdle()
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+        assertEquals("mine\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun rotatingWhileEditingKeepsTheTextAndTheTab() {
+        lateinit var content: @Composable () -> Unit
+        val daemon = openFile { content = it }
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("half done")
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val recreated = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (savedInstanceState != null) (activity as ComponentActivity).setContent(content = content)
+            }
+
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        app.registerActivityLifecycleCallbacks(recreated)
+        cleanups += { app.unregisterActivityLifecycleCallbacks(recreated) }
+        val lists = calls(daemon, "daemon.list_files").size
+
+        compose.activityRule.scenario.recreate()
+        awaitText("half done")
+        compose.onNodeWithText("Save").assertIsDisplayed()
+        Thread.sleep(QUIET_MS)
+        assertEquals(lists, calls(daemon, "daemon.list_files").size)
+    }
+
+    @Test
+    fun at320dpWithDoubleTextTheEditBarKeepsCancelAndSave() {
+        disk["src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt"] = "val x = 1\n"
+        listing = """{"files":["src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt"],"totalFiles":1,"truncated":false}"""
+        searchAnswer = """{"files":["src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt"],"totalFiles":1}"""
+        openChat(width = 320, fontScale = 2f)
+        compose.onNodeWithText("Files").performScrollTo().performClick()
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextInput("fits")
+        awaitText("src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt")
+        compose.onNodeWithText("src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt").performClick()
+        awaitText("val x = 1")
+        compose.onNodeWithText("Edit").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Cancel").assertIsDisplayed()
+        compose.onNodeWithText("Save").assertIsDisplayed()
+    }
+
+    private lateinit var chat: ChatController
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+
+    private fun label(tab: ChatTab) = when (tab) {
+        ChatTab.Chat -> "Chat"
+        ChatTab.Changes -> "Changes"
+        ChatTab.Files -> "Files"
+        ChatTab.Terminal -> "Terminal"
+    }
+
+    private fun scripted() = ScriptedDaemon("[]", answerFor = ::answer)
+
+    private fun answer(method: String, params: JsonObject): String? = when (method) {
+        "daemon.list_files" -> params["path"]?.jsonPrimitive?.content?.let(folderListing) ?: listing
+        "daemon.search_files" -> searchAnswer
+        "daemon.get_workspace_file_content" -> {
+            val path = params.getValue("filePath").jsonPrimitive.content
+            val content = disk[path]
+            val size = sizes[path] ?: content?.length?.toLong() ?: 0
+            when {
+                content == null -> null
+                path in binaries -> """{"content":"","byteLength":$size,"encoding":"utf8","isBinary":true}"""
+                params["metadataOnly"]?.jsonPrimitive?.booleanOrNull == true -> """{"content":"","byteLength":$size,"encoding":"utf8"}"""
+                else -> """{"content":${JsonPrimitive(content)},"byteLength":$size,"encoding":"utf8","fingerprint":"${fingerprintOf(content)}"}"""
+            }
+        }
+        "daemon.write_workspace_file_content" -> {
+            val content = params.getValue("content").jsonPrimitive.content
+            disk[params.getValue("filePath").jsonPrimitive.content] = content
+            """{"byteLength":${content.length},"fingerprint":"${fingerprintOf(content)}"}"""
+        }
+        else -> null
+    }
+
+    private fun openChat(
+        daemon: ScriptedDaemon = scripted(),
+        width: Int = 360,
+        fontScale: Float = 1f,
+        capture: (@Composable () -> Unit) -> Unit = {},
+    ): ScriptedDaemon {
+        val connection = runBlocking { daemons.connect(daemon) }
+        connections.value = mapOf("box" to connection)
+        chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        cleanups += { chat.close() }
+        runBlocking { chat.status.await { it == ChatStatus.Ready } }
+        val content: @Composable () -> Unit = {
+            FactoryTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                    Column(Modifier.width(width.dp)) { ChatScreen(chat, "Title", onBack = {}) }
+                }
+            }
+        }
+        capture(content)
+        compose.setContent(content)
+        return daemon
+    }
+
+    private fun openFiles(capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
+        val daemon = openChat(capture = capture)
+        compose.onNodeWithText("Files").performClick()
+        awaitCalls(daemon, "daemon.list_files", 1)
+        return daemon
+    }
+
+    /** src/hello.kt open in the viewer. */
+    private fun openFile(capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
+        val daemon = openFiles(capture)
+        awaitText("src")
+        compose.onNodeWithText("src").performClick()
+        awaitText("hello.kt")
+        compose.onNodeWithText("hello.kt").performClick()
+        awaitText("fun main() {}")
+        return daemon
+    }
+
+    private fun calls(daemon: ScriptedDaemon, method: String) = daemon.calls.filter { it.first == method }.map { it.second }
+
+    /** Idles the UI first: Robolectric runs a click's effects only when the main looper idles. */
+    private fun awaitCalls(daemon: ScriptedDaemon, method: String, count: Int) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            compose.waitForIdle()
+            if (calls(daemon, method).size >= count) return
+            check(System.nanoTime() < deadline) { "expected $count $method calls, got ${calls(daemon, method)}" }
+            Thread.sleep(10)
+        }
+    }
+
+    private fun awaitText(text: String) = awaitUntil("\"$text\" to show") { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+
+    private fun awaitGone(text: String) = awaitUntil("\"$text\" to go") { compose.onAllNodesWithText(text).fetchSemanticsNodes().isEmpty() }
+
+    private fun awaitUntil(what: String, done: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            compose.waitForIdle()
+            if (done()) return
+            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
+            Thread.sleep(10)
+        }
+    }
+
+    private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onNodeWithContentDescriptionText(label: String) =
+        onNode(androidx.compose.ui.test.hasContentDescription(label))
+
+    private companion object {
+        const val QUIET_MS = 500L
+        const val CONFLICT = """{"code":-32006,"message":"File changed since the edit started","data":{"sessionId":"s1"}}"""
+
+        fun fingerprintOf(content: String) = "fp-${content.hashCode()}"
+    }
+}

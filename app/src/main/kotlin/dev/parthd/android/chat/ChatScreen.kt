@@ -403,7 +403,7 @@ fun ChatScreen(
     }
 }
 
-internal enum class ChatTab { Chat, Changes, Terminal }
+internal enum class ChatTab { Chat, Changes, Files, Terminal }
 
 /** Chat, Changes, and Terminal, with the uncommitted totals beside Changes once known. */
 @Composable
@@ -432,6 +432,7 @@ internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) 
                             when (tab) {
                                 ChatTab.Chat -> R.string.chat_tab_chat
                                 ChatTab.Changes -> R.string.chat_tab_changes
+                                ChatTab.Files -> R.string.chat_tab_terminal
                                 ChatTab.Terminal -> R.string.chat_tab_terminal
                             },
                         ),
