@@ -15,8 +15,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Box
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -170,24 +168,6 @@ class MainActivity : ComponentActivity() {
                         newSession = true
                     }
                     val online = machines.filter { it.status == MachineStatus.Online }
-                    val newMissionSheet: @Composable (String?, String?) -> Unit = { machineId, folder ->
-                        NewMissionSheet(
-                            visible = newMission,
-                            machines = online,
-                            folders = folders,
-                            state = creatingMission,
-                            onStart = app.newMission::start,
-                            onProceed = app.newMission::proceed,
-                            onBackToForm = app.newMission::acknowledge,
-                            onDismiss = {
-                                if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
-                                newMission = false
-                            },
-                            initialMachineId = machineId,
-                            initialFolder = folder,
-                            onCheckFolders = checkFolders,
-                        )
-                    }
                     AdaptiveNav(
                         stack = stack,
                         onBack = { navigate(stack.pop()) },
@@ -265,29 +245,23 @@ class MainActivity : ComponentActivity() {
                                     }
                                     key(current.machineId, current.sessionId) {
                                         val controller = app.chats.open(current.machineId, current.sessionId)
-                                        Box {
-                                            ChatScreen(
-                                                controller = controller,
-                                                fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
-                                                onBack = { close(screen) },
-                                                onStartMission = {
-                                                    if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
-                                                    missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
-                                                    newMission = true
-                                                },
-                                                onOpenSession = { forked -> navigate(stack.showSession(current.onSameMachine(forked))) },
-                                                machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
-                                                onArchived = {
-                                                    close(screen)
-                                                    app.sessions.refresh()
-                                                },
-                                                onSpecHandoff = { handoff -> navigate(stack.showSession(current.onSameMachine(handoff.sessionId))) },
-                                            )
-                                            val from = missionFrom
-                                            if (from != null && from.sessionId == current.sessionId) {
-                                                newMissionSheet(from.machineId, from.cwd)
-                                            }
-                                        }
+                                        ChatScreen(
+                                            controller = controller,
+                                            fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
+                                            onBack = { close(screen) },
+                                            onStartMission = {
+                                                if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                                missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
+                                                newMission = true
+                                            },
+                                            onOpenSession = { forked -> navigate(stack.showSession(current.onSameMachine(forked))) },
+                                            machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
+                                            onArchived = {
+                                                close(screen)
+                                                app.sessions.refresh()
+                                            },
+                                            onSpecHandoff = { handoff -> navigate(stack.showSession(current.onSameMachine(handoff.sessionId))) },
+                                        )
                                     }
                                 }
                                 is Screen.Mission -> {
@@ -319,21 +293,19 @@ class MainActivity : ComponentActivity() {
                                         val hide = app.missions.show()
                                         onStopOrDispose { hide() }
                                     }
-                                    Box {
-                                        MissionsScreen(
-                                            state = missions,
-                                            onBack = { close(screen) },
-                                            onMission = { navigate(stack.push(Screen.Mission(OpenSession(it.machineId, it.sessionId, it.title)))) },
-                                            onNewMission = {
-                                                if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
-                                                newMission = true
-                                            },
-                                            canStart = online.isNotEmpty(),
-                                            onRefresh = app.missions::refresh,
-                                            entry = missionsEntry,
-                                        )
-                                        newMissionSheet(null, null)
-                                    }
+                                    MissionsScreen(
+                                        state = missions,
+                                        onBack = { close(screen) },
+                                        onMission = { navigate(stack.push(Screen.Mission(OpenSession(it.machineId, it.sessionId, it.title)))) },
+                                        onNewMission = {
+                                            if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                            missionFrom = null
+                                            newMission = true
+                                        },
+                                        canStart = online.isNotEmpty(),
+                                        onRefresh = app.missions::refresh,
+                                        entry = missionsEntry,
+                                    )
                                 }
                                 Screen.AllSessions -> saved.SaveableStateProvider("all sessions") {
                                     AllSessionsScreen(
@@ -393,6 +365,23 @@ class MainActivity : ComponentActivity() {
                                 onCheckFolders = checkFolders,
                                 legacyOverrides = { machineId -> legacyOverrides[machineId] },
                                 onKeepLegacy = app.chats::keepLegacy,
+                            )
+                            // Drawn here rather than in its screen, so a Home tap beside it in two panes keeps the form.
+                            NewMissionSheet(
+                                visible = newMission,
+                                machines = online,
+                                folders = folders,
+                                state = creatingMission,
+                                onStart = app.newMission::start,
+                                onProceed = app.newMission::proceed,
+                                onBackToForm = app.newMission::acknowledge,
+                                onDismiss = {
+                                    if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
+                                    newMission = false
+                                },
+                                initialMachineId = missionFrom?.machineId,
+                                initialFolder = missionFrom?.cwd,
+                                onCheckFolders = checkFolders,
                             )
                         },
                     )

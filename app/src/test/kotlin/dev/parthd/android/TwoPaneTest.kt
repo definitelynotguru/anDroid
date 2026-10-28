@@ -6,6 +6,8 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
@@ -15,13 +17,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertAll
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -169,6 +172,17 @@ class TwoPaneTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun aSheetOverTheRightPaneKeepsItsFormWhenAHomeTapReplacesTheScreenUnderIt() {
+        stack = NavStack(listOf(Screen.Missions))
+        show(overlay = { BasicTextField(rememberTextFieldState(), Modifier.testTag("sheet field")) })
+        compose.onNodeWithTag("sheet field").performTextInput("Checkout redesign")
+        compose.onNodeWithText("Open s2").performClick()
+        compose.onNodeWithText("Session s2").assertIsDisplayed()
+        compose.onNodeWithTag("sheet field").assertTextEquals("Checkout redesign")
+    }
+
+    @Test
     @Config(qualifiers = "w900dp-h600dp")
     fun largeTextStillFitsBothPanes() {
         show(home = { RealHome() })
@@ -262,10 +276,11 @@ class TwoPaneTest {
     private fun show(
         chat: ChatController? = null,
         home: @Composable () -> Unit = { FakeHome() },
+        overlay: @Composable () -> Unit = {},
     ): @Composable () -> Unit {
         val content: @Composable () -> Unit = {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                FactoryTheme { Nav(chat, home) }
+                FactoryTheme { Nav(chat, home, overlay) }
             }
         }
         compose.setContent(content)
@@ -275,7 +290,7 @@ class TwoPaneTest {
 
     /** MainActivity's wiring in small, with a session keyed on its id. */
     @Composable
-    private fun Nav(chat: ChatController?, home: @Composable () -> Unit) {
+    private fun Nav(chat: ChatController?, home: @Composable () -> Unit, overlay: @Composable () -> Unit) {
         AdaptiveNav(
             stack = stack,
             onBack = { stack = stack.pop() },
@@ -291,6 +306,7 @@ class TwoPaneTest {
                 }
             },
             empty = { EmptyPane(onNewSession = {}, canStart = true) },
+            overlay = overlay,
         )
     }
 
