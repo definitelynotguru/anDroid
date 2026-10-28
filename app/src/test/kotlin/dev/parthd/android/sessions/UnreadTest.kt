@@ -169,12 +169,10 @@ class UnreadTest {
         val restarted = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
         restarted.await(s1, Unread)
 
-        val signedIn = MutableStateFlow(false)
+        val signedIn = MutableStateFlow(true)
         scope.launch { restarted.clearWhenSignedOut(signedIn) }
         settle()
-        assertEquals("a launch that starts signed out keeps the marks", Unread, restarted.statusOf(s1))
-        signedIn.value = true
-        settle()
+        assertEquals("a launch that starts signed in keeps the marks", Unread, restarted.statusOf(s1))
         signedIn.value = false
         restarted.await(s1, Idle)
         settle()
@@ -182,6 +180,18 @@ class UnreadTest {
         val afterSignOut = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
         settle()
         assertEquals(Idle, afterSignOut.statusOf(s1))
+    }
+
+    @Test
+    fun aLaunchThatStartsSignedOutClearsMarksALogOutLeftBehind() {
+        val storage = UnreadStorage.Memory(setOf(s1))
+        val unread = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), storage)
+        unread.await(s1, Unread)
+
+        scope.launch { unread.clearWhenSignedOut(MutableStateFlow(false)) }
+        unread.await(s1, Idle)
+        settle()
+        assertEquals(emptySet<SessionKey>(), storage.load())
     }
 
     @Test
