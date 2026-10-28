@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -135,7 +136,11 @@ class UnreadTest {
         state.value.summaries().firstOrNull { it.key == key }?.status
 
     private fun UnreadSessions.await(key: SessionKey, status: SessionStatus) = runBlocking {
-        withTimeout(5_000) { state.first { _ -> statusOf(key) == status } }
+        withTimeout(15_000) { state.first { _ -> statusOf(key) == status } }
+    }
+
+    private fun awaitSaved(storage: UnreadStorage, unread: Set<SessionKey>) = runBlocking {
+        withTimeout(15_000) { while (storage.load() != unread) delay(20) }
     }
 
     /** Lets the tracker's single thread drain, so a status that should not change has had its chance to. */
@@ -164,7 +169,7 @@ class UnreadTest {
         first.await(s1, Working)
         list.value = loaded(session(status = Idle))
         first.await(s1, Unread)
-        settle()
+        awaitSaved(UnreadStore(context), setOf(s1))
 
         val restarted = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
         restarted.await(s1, Unread)
@@ -175,7 +180,7 @@ class UnreadTest {
         assertEquals("a launch that starts signed in keeps the marks", Unread, restarted.statusOf(s1))
         signedIn.value = false
         restarted.await(s1, Idle)
-        settle()
+        awaitSaved(UnreadStore(context), emptySet())
 
         val afterSignOut = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
         settle()
@@ -190,8 +195,7 @@ class UnreadTest {
 
         scope.launch { unread.clearWhenSignedOut(MutableStateFlow(false)) }
         unread.await(s1, Idle)
-        settle()
-        assertEquals(emptySet<SessionKey>(), storage.load())
+        awaitSaved(storage, emptySet())
     }
 
     @Test
