@@ -73,6 +73,7 @@ dependencies {
     implementation(libs.lifecycle.process)
     implementation(libs.browser)
     implementation(libs.exifinterface)
+    implementation(libs.datastore.preferences)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.commonmark)
     implementation(libs.commonmark.tables)

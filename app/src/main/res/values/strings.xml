@@ -300,6 +300,16 @@
     <string name="api_key_hint">Create one in Factory under Settings, API Keys.</string>
     <string name="api_key_continue">Continue</string>
 
+    <string name="settings_title">Settings</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_dark_theme">Dark Theme</string>
+    <string name="settings_light_theme">Light Theme</string>
+    <string name="settings_preset">Preset</string>
+    <string name="settings_swatch" translatable="false">Aa</string>
+    <string name="settings_preferences">Preferences</string>
+    <string name="settings_disable_dynamic_statuses">Disable dynamic loading statuses</string>
+    <string name="settings_disable_dynamic_statuses_help">Choose whether Droid shows dynamic loading messages.</string>
+
     <string name="home_log_out">Log out</string>
     <string name="home_log_out_title">Log out?</string>
     <string name="home_log_out_body">You will need to sign in again to reach your machines and sessions.</string>

@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,8 +53,9 @@ import dev.parthd.android.missions.NewMissionState
 import dev.parthd.android.notify.Notifier
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.recentCwds
+import dev.parthd.android.settings.AppTheme
+import dev.parthd.android.settings.SettingsScreen
 import dev.parthd.android.signin.SignInScreen
-import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
@@ -76,7 +78,12 @@ class MainActivity : ComponentActivity() {
         val app = application as AnDroidApp
         val exporter = app.exporter
         setContent {
-            FactoryTheme {
+            val settings by app.settings.state.collectAsStateWithLifecycle()
+            // Nothing draws until the stored presets are read, so a picked theme never shows Midnight's screens first.
+            // Until then the launch window shows the static theme's page color, which Android draws before any app code runs.
+            val appSettings = settings ?: return@setContent
+            val dark = isSystemInDarkTheme()
+            AppTheme(appSettings, dark) {
                 val authState by app.auth.state.collectAsStateWithLifecycle()
                 if (authState is AuthState.SignedIn) {
                     val machines by app.machines.machines.collectAsStateWithLifecycle()
@@ -114,6 +121,7 @@ class MainActivity : ComponentActivity() {
                     val ready by app.machines.readyConnections.collectAsStateWithLifecycle()
                     // Kept under an open session, so Back from a session opened here returns to the list.
                     var allSessionsOpen by rememberSaveable { mutableStateOf(false) }
+                    var settingsOpen by rememberSaveable { mutableStateOf(false) }
                     val search by app.search.state.collectAsStateWithLifecycle()
                     // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
                     var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
@@ -306,6 +314,15 @@ class MainActivity : ComponentActivity() {
                             onAnswerPermission = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
                             onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
                         )
+                    } else if (settingsOpen) saved.SaveableStateProvider("settings") {
+                        BackHandler { settingsOpen = false }
+                        SettingsScreen(
+                            settings = appSettings,
+                            dark = dark,
+                            onPickPreset = { app.settings.pickPreset(it, dark) },
+                            onDisableDynamicLoadingStatuses = app.settings::setDisableDynamicLoadingStatuses,
+                            onBack = { settingsOpen = false },
+                        )
                     } else saved.SaveableStateProvider("home") {
                         Box {
                             HomeScreen(
@@ -367,6 +384,7 @@ class MainActivity : ComponentActivity() {
                                 inboxCount = pending.size,
                                 onInbox = { inboxOpen = true },
                                 onAllSessions = { allSessionsOpen = true },
+                                onSettings = { settingsOpen = true },
                             )
                             val selected = machines.firstOrNull { it.machine.id == openMachine }
                             MachineSheet(
