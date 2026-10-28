@@ -203,13 +203,7 @@ class UnreadTest {
     @Test
     fun aClearBeforeTheTrackerStartsIsStillSaved() {
         val storage = UnreadStorage.Memory(setOf(s1))
-        val started = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        scope.launch {
-            started.countDown()
-            release.await()
-        }
-        started.await()
+        val release = holdTheTracker()
         val unread = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), storage)
         runBlocking { unread.clearWhenSignedOut(flowOf(false)) }
         release.countDown()
@@ -230,5 +224,62 @@ class UnreadTest {
         assertEquals("the list from before the send still shows", Idle, unread.statusOf(s1))
         list.value = loaded(session(status = Idle, updatedAt = 160))
         unread.await(s1, Unread)
+    }
+
+    /** Holds the tracker's thread until the returned latch is released, so a test can change the list before the tracker runs. */
+    private fun holdTheTracker(): CountDownLatch {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        scope.launch {
+            started.countDown()
+            release.await()
+        }
+        started.await()
+        return release
+    }
+
+    @Test
+    fun aSessionTheFirstListShowsWorkingIsUnreadWhenItsTurnEndsBeforeTheTrackerRuns() {
+        val release = holdTheTracker()
+        val list = MutableStateFlow(loaded(session(status = Working)))
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        list.value = loaded(session(status = Idle))
+        release.countDown()
+        unread.await(s1, Unread)
+    }
+
+    @Test
+    fun aListThatLandsBetweenClosingAWorkingChatAndLeavingItsScreenKeepsTheLeaveMark() {
+        val list = MutableStateFlow(loaded(session(status = Idle, updatedAt = 100), session("s2", Idle, updatedAt = 50)))
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        unread.view(s1)
+        settle()
+        unread.closedWhileWorking(s1)
+        list.value = loaded(session(status = Idle, updatedAt = 100), session("s2", Idle, updatedAt = 70))
+        settle()
+        unread.view(null)
+        settle()
+        list.value = loaded(session(status = Idle, updatedAt = 160), session("s2", Idle, updatedAt = 70))
+        unread.await(s1, Unread)
+    }
+
+    @Test
+    fun aWorkingListThatLandsAfterSignOutLeavesNoMarkForTheNextAccount() {
+        val list = MutableStateFlow(loaded(session(status = Working)))
+        val signedIn = MutableStateFlow(true)
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        scope.launch { unread.clearWhenSignedOut(signedIn) }
+        settle()
+        signedIn.value = false
+        settle()
+        // A poll the old account sent before signing out answers late.
+        list.value = loaded(session(status = Working, updatedAt = 120))
+        settle()
+        list.value = SessionsState.NoMachine
+        settle()
+        signedIn.value = true
+        settle()
+        list.value = loaded(session(status = Idle, updatedAt = 200))
+        unread.await(s1, Idle)
     }
 }
