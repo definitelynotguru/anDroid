@@ -91,12 +91,13 @@ class UnreadSessions(
         current.copy(marks = current.marks.leftWorking(key, listed?.updatedAt))
     }
 
-    /** Clears the marks when a signed-in user signs out, not when a launch starts signed out. */
+    /**
+     * Clears the marks each time [signedIn] is false, so one account's marks never reach the next. A
+     * launch that starts signed out clears too, since a process that died after Log out may not have saved the clear.
+     */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
-        var was = false
         signedIn.collect { now ->
-            if (was && !now) snapshot.update { it.copy(marks = ReadMarks()) }
-            was = now
+            if (!now) snapshot.update { it.copy(marks = ReadMarks()) }
         }
     }
 }
