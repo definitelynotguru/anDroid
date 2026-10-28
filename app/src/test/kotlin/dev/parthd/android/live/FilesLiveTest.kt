@@ -8,7 +8,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -31,6 +33,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -147,12 +150,61 @@ class FilesLiveTest {
         capture("files-live-overwritten")
     }
 
+    @Test
+    fun lane6ShowHiddenFilesListsAndSearchesDotFiles() {
+        val (live, sessionId) = openFiles(extra = HIDDEN)
+        fun listed(showHidden: Boolean) = live.raw("daemon.list_files", buildJsonObject {
+            put("sessionId", sessionId)
+            put("showHidden", showHidden)
+        }).getValue("files").jsonArray.map { it.jsonPrimitive.content }.toSet()
+        val plain = listed(false)
+        val all = listed(true)
+        println("LIVE list_files showHidden=false ${plain.sorted()} showHidden=true ${all.sorted()}")
+        assertTrue("hidden files left out: $plain", plain.none { it in HIDDEN })
+        assertTrue("hidden files listed: $all", all.containsAll(HIDDEN.keys))
+        awaitText("README.md")
+        assertTrue(compose.onAllNodesWithText(".env.example").fetchSemanticsNodes().isEmpty())
+
+        compose.onNode(hasContentDescription("File visibility options")).performClick()
+        awaitText("Show hidden files")
+        compose.onNodeWithText("Show hidden files").performClick()
+        awaitText(".env.example")
+        awaitText(".github")
+        capture("files-live-hidden")
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextInput("ci.yml")
+        awaitText(".github/workflows/ci.yml")
+        val searched = live.raw("daemon.search_files", buildJsonObject {
+            put("sessionId", sessionId)
+            put("query", "ci.yml")
+        }).getValue("files").jsonArray.map { it.jsonPrimitive.content }
+        println("LIVE search_files ci.yml without showHidden $searched")
+    }
+
+    @Test
+    fun lane7LeavingWithAnUnsavedEditAsksAndSaveWritesTheFile() {
+        var left = false
+        val (live, _) = openFile(onBack = { left = true })
+        val file = File(live.folder, UTIL)
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("saved on the way out\n")
+        compose.onNodeWithText("Chat").performClick()
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        awaitText("Save changes before leaving this session?")
+        awaitText("Your edits to $UTIL are not saved.")
+        capture("files-live-leave-prompt")
+        assertFalse(left)
+        assertEquals(SEEDED.getValue(UTIL), file.readText())
+        compose.onNodeWithText("Save").performClick()
+        awaitUntil("the session to close") { left }
+        assertEquals("saved on the way out\n", file.readText())
+    }
+
     private lateinit var chat: ChatController
 
     /** A session in a seeded folder with the Files tab open and its first listing in. */
-    private fun openFiles(): Pair<LiveDaemon, String> {
+    private fun openFiles(extra: Map<String, String> = emptyMap(), onBack: () -> Unit = {}): Pair<LiveDaemon, String> {
         val live = LiveDaemon().also { opened = it }
-        SEEDED.forEach { (path, text) -> File(live.folder, path).apply { parentFile?.mkdirs() }.writeText(text) }
+        (SEEDED + extra).forEach { (path, text) -> File(live.folder, path).apply { parentFile?.mkdirs() }.writeText(text) }
         val sessionId = live.newSession("anDroid files lane").sessionId
         chat = live.chat(sessionId)
         cleanups += { chat.close() }
@@ -160,7 +212,7 @@ class FilesLiveTest {
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
         compose.setContent {
             FactoryTheme(dark = true) {
-                Box(Modifier.width(400.dp).background(FactoryTheme.colors.page)) { ChatScreen(chat, "Live files", onBack = {}) }
+                Box(Modifier.width(400.dp).background(FactoryTheme.colors.page)) { ChatScreen(chat, "Live files", onBack = onBack) }
             }
         }
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
@@ -170,8 +222,8 @@ class FilesLiveTest {
         return live to sessionId
     }
 
-    private fun openFile(): Pair<LiveDaemon, String> {
-        val opened = openFiles()
+    private fun openFile(onBack: () -> Unit = {}): Pair<LiveDaemon, String> {
+        val opened = openFiles(onBack = onBack)
         awaitText("src")
         compose.onNodeWithText("src").performClick()
         awaitText("util.kt")
@@ -186,9 +238,11 @@ class FilesLiveTest {
 
     private fun top(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
 
-    private fun capture(name: String) {
+    private fun capture(name: String) = save(name, compose.onRoot())
+
+    private fun save(name: String, node: SemanticsNodeInteraction) {
         compose.waitForIdle()
-        val bitmap: Bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val bitmap: Bitmap = node.captureToImage().asAndroidBitmap()
         val shots = checkNotNull(opened).shots.apply { mkdirs() }
         val file = File(shots, "$name.png")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -214,6 +268,7 @@ class FilesLiveTest {
     private companion object {
         const val UTIL = "src/util.kt"
         const val CONFLICT = "File changed since the edit started"
+        val HIDDEN = mapOf(".env.example" to "TOKEN=\n", ".github/workflows/ci.yml" to "on: push\n")
         val SEEDED = mapOf(
             "README.md" to "# Files lane\n",
             "build.gradle.kts" to "plugins { kotlin(\"jvm\") }\n",
