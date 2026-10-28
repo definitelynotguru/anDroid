@@ -91,7 +91,8 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState) 
                 val rows = remember(tree, state.expanded) { tree.rows(state.expanded) }
                 LazyColumn(Modifier.fillMaxSize()) {
                     if (state.truncated) {
-                        item(key = "truncated") {
+                        // Workspace paths never start with a slash, so this key cannot match a row's.
+                        item(key = "/truncated") {
                             BasicText(
                                 stringResource(R.string.files_truncated, state.shownFiles, state.totalFiles),
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -182,7 +183,7 @@ private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, 
     val colors = FactoryTheme.colors
     val locked = offline || open.saving
     ViewerBar(controller, open, locked)
-    open.saveError?.let {
+    (open.saveError ?: open.reloadFound?.let { unshownText(it) })?.let {
         BasicText(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), style = FactoryTheme.type.caption.copy(color = colors.errorText))
     }
     if (open.conflict) {
@@ -204,12 +205,18 @@ private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, 
     Box(Modifier.fillMaxWidth().weight(1f)) {
         when (val view = open.view) {
             FileView.Loading -> Spinner(Modifier.align(Alignment.Center))
-            FileView.Binary -> Message(stringResource(R.string.files_binary))
-            FileView.TooLarge -> Message(stringResource(R.string.files_too_large))
-            FileView.Unreadable -> Message(stringResource(R.string.files_unreadable))
             is FileView.Text -> if (open.editing) Editor(controller) else Lines(open.path, view.content)
+            else -> unshownText(view)?.let { Message(it) }
         }
     }
+}
+
+@Composable
+private fun unshownText(view: FileView): String? = when (view) {
+    FileView.Binary -> stringResource(R.string.files_binary)
+    FileView.TooLarge -> stringResource(R.string.files_too_large)
+    FileView.Unreadable -> stringResource(R.string.files_unreadable)
+    FileView.Loading, is FileView.Text -> null
 }
 
 @Composable

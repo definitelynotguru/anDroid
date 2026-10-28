@@ -52,6 +52,8 @@ data class OpenFile(
     /** The save met `-32006`: the file changed on disk after the edit started. */
     val conflict: Boolean = false,
     val saveError: String? = null,
+    /** What a Reload found in place of text, such as [FileView.TooLarge]. The edit and the prompt stay. */
+    val reloadFound: FileView? = null,
 )
 
 data class FilesState(
@@ -124,6 +126,7 @@ class FilesController(
                 _state.update {
                     it.copy(tree = tree, truncated = list.truncated, totalFiles = list.totalFiles ?: list.files.size, shownFiles = list.files.size)
                 }
+                _state.value.expanded.forEach(::listFolder)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -206,15 +209,20 @@ class FilesController(
                 record("get_workspace_file_content failed", e)
                 FileView.Unreadable
             }
-            val editing = keepEditing && view is FileView.Text && _state.value.open?.let { it.path == path && it.editing } == true
-            // The field belongs to the UI thread, which a click's own edits run on.
-            if (editing) withContext(Dispatchers.Main.immediate) { editor.replaceWith((view as FileView.Text).content) }
-            _state.update { state ->
-                val open = state.open?.takeIf { it.path == path } ?: return@update state
-                state.copy(open = open.copy(view = view, editing = editing, conflict = false, saveError = null))
+            val reloading = keepEditing && _state.value.open?.let { it.path == path && it.editing } == true
+            if (reloading && view !is FileView.Text) {
+                // The edit keeps its last text view, so Overwrite can still write it.
+                updateOpen(path) { it.copy(reloadFound = view) }
+                return@launch
             }
+            // The field belongs to the UI thread, which a click's own edits run on.
+            if (reloading) withContext(Dispatchers.Main.immediate) { editor.replaceWith((view as FileView.Text).content) }
+            updateOpen(path) { it.copy(view = view, editing = reloading, conflict = false, saveError = null, reloadFound = null) }
         }
     }
+
+    private fun updateOpen(path: String, change: (OpenFile) -> OpenFile) =
+        _state.update { state -> state.open?.takeIf { it.path == path }?.let { state.copy(open = change(it)) } ?: state }
 
     /** The size comes first, so a file too large to show is never downloaded. */
     private suspend fun fetch(path: String): FileView {
@@ -229,10 +237,10 @@ class FilesController(
         val open = _state.value.open ?: return
         val view = open.view as? FileView.Text ?: return
         editor.replaceWith(view.content)
-        _state.update { it.copy(open = open.copy(editing = true, conflict = false, saveError = null)) }
+        _state.update { it.copy(open = open.copy(editing = true, conflict = false, saveError = null, reloadFound = null)) }
     }
 
-    fun cancelEdit() = _state.update { state -> state.copy(open = state.open?.copy(editing = false, conflict = false, saveError = null)) }
+    fun cancelEdit() = _state.update { state -> state.copy(open = state.open?.copy(editing = false, conflict = false, saveError = null, reloadFound = null)) }
 
     /** Writes the edit with the fingerprint of the read it started from. */
     fun save() = write(withBase = true)
@@ -258,7 +266,7 @@ class FilesController(
             val change = try {
                 val base = view.fingerprint.takeIf { withBase }
                 val result = connection().call(DaemonMethods.WriteWorkspaceFileContent, WriteFileContentParams(sessionId, open.path, text, base))
-                fun(file: OpenFile) = file.copy(view = FileView.Text(text, result.fingerprint), editing = false, saving = false, conflict = false)
+                fun(file: OpenFile) = file.copy(view = FileView.Text(text, result.fingerprint), editing = false, saving = false, conflict = false, reloadFound = null)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -266,7 +274,7 @@ class FilesController(
                 val conflict = e is DaemonError && e.code == DaemonError.CONFLICT
                 fun(file: OpenFile) = if (conflict) file.copy(saving = false, conflict = true) else file.copy(saving = false, saveError = describe(e))
             }
-            _state.update { state -> state.copy(open = state.open?.takeIf { it.path == open.path }?.let(change) ?: state.open) }
+            updateOpen(open.path, change)
         }
     }
 
