@@ -1,18 +1,28 @@
 package dev.parthd.android
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -126,7 +136,8 @@ internal const val HOME_PANE_TAG = "home pane"
 internal const val DETAIL_PANE_TAG = "detail pane"
 
 /**
- * Home, the [stack]'s top screen, and [overlay], Home's sheets. Back pops the stack; with nothing open it leaves the app.
+ * Home, the [stack]'s top screen, and [overlay], Home's sheets. At 840dp and wider Home is a left pane and the rest draws to its
+ * right, [empty] when nothing is open. Back pops the stack; with nothing open it leaves the app.
  */
 @Composable
 internal fun AdaptiveNav(
@@ -138,15 +149,39 @@ internal fun AdaptiveNav(
     overlay: @Composable () -> Unit = {},
 ) {
     val top = stack.top
+    val twoPanes = LocalConfiguration.current.screenWidthDp >= TWO_PANES_MIN_WIDTH
     BackHandler(enabled = top != null, onBack = onBack)
+    // Each slot is called from one place at both widths, so its saved state (draft, tab, scroll) is found again after crossing 840dp.
     Box(Modifier.fillMaxSize()) {
-        if (top == null) Box(Modifier.fillMaxSize().testTag(HOME_PANE_TAG)) { home() }
-        Box(Modifier.fillMaxSize()) {
-            if (top != null) Box(Modifier.fillMaxSize().testTag(DETAIL_PANE_TAG)) { screen(top) }
-            overlay()
+        Row(Modifier.fillMaxSize()) {
+            if (twoPanes || top == null) {
+                Box(
+                    Modifier
+                        .then(if (twoPanes) Modifier.width(HomePaneWidth).consumeWindowInsets(endInsets) else Modifier.weight(1f))
+                        .fillMaxHeight()
+                        .testTag(HOME_PANE_TAG),
+                ) { home() }
+            }
+            if (twoPanes) Box(Modifier.width(PaneBorder).fillMaxHeight().background(FactoryTheme.colors.borderOuter))
+            val right = Modifier.weight(1f).fillMaxHeight().then(if (twoPanes) Modifier.consumeWindowInsets(startInsets) else Modifier)
+            if (top != null) {
+                Box(right.testTag(DETAIL_PANE_TAG)) { screen(top) }
+            } else if (twoPanes) {
+                Box(right.background(FactoryTheme.colors.page)) { empty() }
+            }
         }
+        Box(Modifier.fillMaxSize().padding(start = if (twoPanes) HomePaneWidth + PaneBorder else 0.dp)) { overlay() }
     }
 }
+
+/** Android's expanded width class starts here. */
+private const val TWO_PANES_MIN_WIDTH = 840
+private val HomePaneWidth = 320.dp
+private val PaneBorder = 1.dp
+
+// The pane on each side of the border keeps only the system insets on its own outer edge.
+private val endInsets @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.End)
+private val startInsets @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
 
 /** The right pane with nothing open. Desktop has no such pane, so the copy is ours. */
 @Composable

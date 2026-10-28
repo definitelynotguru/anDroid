@@ -584,7 +584,7 @@ internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
 internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String) {
     val list = rememberLazyListState()
     // Follows new output while the newest row is in view; scrolling up leaves the reader where they are.
-    var follow by remember { mutableStateOf(true) }
+    var follow by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(list) {
         snapshotFlow { Triple(list.isScrollInProgress, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
             .collect { (scrolling, index, offset) -> if (scrolling) follow = index == 0 && offset < 48 }

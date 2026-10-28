@@ -36,6 +36,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -175,7 +177,7 @@ fun HomeScreen(
                             SectionLabel(stringResource(R.string.home_resume), Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp))
                         }
                         item(key = "resume ${latest.machineId} ${latest.id}") {
-                            SessionRow(latest, now, onClick = { onSession(latest) }, indent = false)
+                            SessionRow(latest, now, onClick = { onSession(latest) }, indent = false, selected = selected(latest))
                         }
                     }
                     item(key = "machines label") {
@@ -242,7 +244,7 @@ fun HomeScreen(
                                 val open = group.key in expanded.value
                                 val shown = if (open) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
                                 items(shown, key = { "session ${group.machineId} ${it.id}" }) { session ->
-                                    SessionRow(session, now, onClick = { onSession(session) })
+                                    SessionRow(session, now, onClick = { onSession(session) }, selected = selected(session))
                                 }
                                 if (!open && group.sessions.size > SESSIONS_PER_PROJECT) {
                                     item(key = "more ${group.key}") {
@@ -380,12 +382,14 @@ internal fun SessionRow(
     indent: Boolean = true,
     machine: String? = null,
     at: Long = session.updatedAt,
+    selected: Boolean = false,
 ) {
     val colors = FactoryTheme.colors
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
+            .then(if (selected) Modifier.background(colors.selected, FactoryTheme.shapes.control).semantics { this.selected = true } else Modifier)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(start = if (indent) 26.dp else 4.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,

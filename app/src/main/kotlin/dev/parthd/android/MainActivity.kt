@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -93,18 +92,27 @@ class MainActivity : ComponentActivity() {
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
                     val sessions by app.sessions.state.collectAsStateWithLifecycle()
-                    var openSession by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
-                    val current = openSession
+                    var stack by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
+                    // Every move goes through here, so a screen that leaves the stack also ends its chat or search.
+                    val navigate = { next: NavStack ->
+                        for (gone in stack.closedBy(next)) when (gone) {
+                            is Screen.Session -> app.chats.close(gone.open.machineId, gone.open.sessionId)
+                            is Screen.Mission -> app.chats.close(gone.open.machineId, gone.open.sessionId)
+                            Screen.AllSessions -> app.search.clear()
+                            else -> Unit
+                        }
+                        stack = next
+                    }
+                    // A callback can land after its screen left the top, and must not close what replaced it.
+                    val close = { screen: Screen -> if (stack.top == screen) navigate(stack.pop()) }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
                         requestedSession.value = null
-                        if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return@LaunchedEffect
-                        current?.let { app.chats.close(it.machineId, it.sessionId) }
-                        openSession = target
+                        navigate(stack.showSession(target))
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
-                    // Keeps Home's scroll position and expanded projects while a session is open.
+                    // Keeps the scroll and expanded rows of Home and the list screens while a screen covers them.
                     val saved = rememberSaveableStateHolder()
                     var newSession by rememberSaveable { mutableStateOf(false) }
                     val creating by app.chats.creating.collectAsStateWithLifecycle()
@@ -112,19 +120,11 @@ class MainActivity : ComponentActivity() {
                     val legacyOverrides by app.chats.legacy.byMachine.collectAsStateWithLifecycle()
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
                     val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
-                    var missionsOpen by rememberSaveable { mutableStateOf(false) }
                     // Bumped on each opening of Mission Control, so it starts at the newest mission.
                     var missionsEntry by rememberSaveable { mutableIntStateOf(0) }
-                    // Kept under an open session, so Back from a session opened here returns to the inbox.
-                    var inboxOpen by rememberSaveable { mutableStateOf(false) }
                     val pending by app.approvals.pending.collectAsStateWithLifecycle()
                     val ready by app.machines.readyConnections.collectAsStateWithLifecycle()
-                    // Kept under an open session, so Back from a session opened here returns to the list.
-                    var allSessionsOpen by rememberSaveable { mutableStateOf(false) }
-                    var settingsOpen by rememberSaveable { mutableStateOf(false) }
                     val search by app.search.state.collectAsStateWithLifecycle()
-                    // A worker opened from a mission sits on top of it in openSession, so Back returns to the mission.
-                    var openMission by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     var newMission by rememberSaveable { mutableStateOf(false) }
                     // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
                     var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
@@ -140,24 +140,18 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(creatingMission) {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
-                            val session = openSession
-                            val landing = missionLanding(newMission, missionFrom, session)
+                            val created = OpenSession(it.machineId, it.sessionId, "")
+                            val landing = missionLanding(newMission, missionFrom, stack.session)
+                            missionsEntry++
                             when (landing) {
                                 MissionLanding.ListOnly -> app.missions.refresh()
-                                MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
-                                    app.chats.close(s.machineId, s.sessionId)
-                                    openSession = null
-                                }
-                                MissionLanding.Open -> Unit
+                                MissionLanding.OpenAndCloseOrigin -> navigate(stack.pop().landMission(created))
+                                MissionLanding.Open -> navigate(stack.landMission(created))
                             }
                             if (landing != MissionLanding.ListOnly) {
                                 newMission = false
                                 missionFrom = null
                             }
-                            val nav = MissionsNav(missionsOpen, missionsEntry, openMission).landed(landing, OpenSession(it.machineId, it.sessionId, ""))
-                            missionsOpen = nav.open
-                            missionsEntry = nav.entry
-                            openMission = nav.mission
                         }
                     }
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
@@ -168,13 +162,18 @@ class MainActivity : ComponentActivity() {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
                             newSession = false
-                            openSession = OpenSession(it.machineId, it.sessionId, "")
+                            navigate(stack.showSession(OpenSession(it.machineId, it.sessionId, "")))
                         }
                     }
+                    val startNewSession = {
+                        if (creating is NewSessionState.Failed) app.chats.acknowledge()
+                        newSession = true
+                    }
+                    val online = machines.filter { it.status == MachineStatus.Online }
                     val newMissionSheet: @Composable (String?, String?) -> Unit = { machineId, folder ->
                         NewMissionSheet(
                             visible = newMission,
-                            machines = machines.filter { it.status == MachineStatus.Online },
+                            machines = online,
                             folders = folders,
                             state = creatingMission,
                             onStart = app.newMission::start,
@@ -189,206 +188,194 @@ class MainActivity : ComponentActivity() {
                             onCheckFolders = checkFolders,
                         )
                     }
-                    val mission = openMission
-                    if (current != null) {
-                        val close = {
-                            app.chats.close(current.machineId, current.sessionId)
-                            openSession = null
-                        }
-                        BackHandler(onBack = close)
-                        val liveTitle = (sessions as? SessionsState.Loaded)?.groups
-                            ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
-                            ?.title
-                        LifecycleStartEffect(current.machineId) {
-                            val stop = app.machines.keepAwake(current.machineId)
-                            onStopOrDispose { stop() }
-                        }
-                        key(current.machineId, current.sessionId) {
-                            val controller = app.chats.open(current.machineId, current.sessionId)
-                            Box {
-                                ChatScreen(
-                                    controller = controller,
-                                    fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
-                                    onBack = close,
-                                    onStartMission = {
-                                        if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
-                                        missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
-                                        newMission = true
+                    AdaptiveNav(
+                        stack = stack,
+                        onBack = { navigate(stack.pop()) },
+                        home = {
+                            saved.SaveableStateProvider("home") {
+                                HomeScreen(
+                                    machines = machines,
+                                    loaded = loaded,
+                                    notice = notice,
+                                    onMachine = { openMachine = it },
+                                    onWake = app.machines::wake,
+                                    onRetry = {
+                                        app.machines.dismissNotice()
+                                        app.machines.refresh()
                                     },
-                                    onOpenSession = { forked ->
-                                        close()
-                                        openSession = current.onSameMachine(forked)
+                                    exportState = exportState,
+                                    exportOpenUnhandled = exportOpenUnhandled,
+                                    onExport = {
+                                        exportOpenUnhandled = false
+                                        if (needsStoragePermission()) {
+                                            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                        } else {
+                                            app.exportLogs()
+                                        }
                                     },
-                                    machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
-                                    onArchived = {
-                                        close()
+                                    onShareExport = { done ->
+                                        try {
+                                            startActivity(ExportIntents.shareIntent(done.contentUri))
+                                        } catch (e: ActivityNotFoundException) {
+                                            exportOpenUnhandled = true
+                                        }
+                                    },
+                                    onOpenExport = { done ->
+                                        try {
+                                            startActivity(ExportIntents.openIntent(done.contentUri))
+                                        } catch (e: ActivityNotFoundException) {
+                                            exportOpenUnhandled = true
+                                        }
+                                    },
+                                    onDismissExport = {
+                                        exportOpenUnhandled = false
+                                        exporter.dismiss()
+                                    },
+                                    onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
+                                    onLogOut = app.auth::signOut,
+                                    sessions = sessions,
+                                    onSession = { navigate(stack.fromHome(Screen.Session(OpenSession(it.machineId, it.id, it.title)))) },
+                                    onNewSession = startNewSession,
+                                    sessionsUpdatedAt = sessionsUpdatedAt,
+                                    refreshing = refreshing,
+                                    onRefresh = {
+                                        app.machines.refresh()
                                         app.sessions.refresh()
                                     },
-                                    onSpecHandoff = { handoff ->
-                                        app.chats.close(current.machineId, current.sessionId)
-                                        openSession = OpenSession(current.machineId, handoff.sessionId, "")
+                                    onMissions = {
+                                        missionsEntry++
+                                        navigate(stack.fromHome(Screen.Missions))
                                     },
+                                    inboxCount = pending.size,
+                                    onInbox = { navigate(stack.fromHome(Screen.Inbox)) },
+                                    onAllSessions = { navigate(stack.fromHome(Screen.AllSessions)) },
+                                    onSettings = { navigate(stack.fromHome(Screen.Settings)) },
+                                    selected = { row -> stack.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
                                 )
-                                val from = missionFrom
-                                if (from != null && from.sessionId == current.sessionId) {
-                                    newMissionSheet(from.machineId, from.cwd)
+                            }
+                        },
+                        screen = { screen ->
+                            when (screen) {
+                                is Screen.Session -> {
+                                    val current = screen.open
+                                    val liveTitle = loadedSessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId }?.title
+                                    LifecycleStartEffect(current.machineId) {
+                                        val stop = app.machines.keepAwake(current.machineId)
+                                        onStopOrDispose { stop() }
+                                    }
+                                    key(current.machineId, current.sessionId) {
+                                        val controller = app.chats.open(current.machineId, current.sessionId)
+                                        Box {
+                                            ChatScreen(
+                                                controller = controller,
+                                                fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
+                                                onBack = { close(screen) },
+                                                onStartMission = {
+                                                    if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                                    missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
+                                                    newMission = true
+                                                },
+                                                onOpenSession = { forked -> navigate(stack.showSession(current.onSameMachine(forked))) },
+                                                machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
+                                                onArchived = {
+                                                    close(screen)
+                                                    app.sessions.refresh()
+                                                },
+                                                onSpecHandoff = { handoff -> navigate(stack.showSession(current.onSameMachine(handoff.sessionId))) },
+                                            )
+                                            val from = missionFrom
+                                            if (from != null && from.sessionId == current.sessionId) {
+                                                newMissionSheet(from.machineId, from.cwd)
+                                            }
+                                        }
+                                    }
+                                }
+                                is Screen.Mission -> {
+                                    val mission = screen.open
+                                    val listed = (missions as? MissionsState.Loaded)?.missions?.firstOrNull { it.machineId == mission.machineId && it.sessionId == mission.sessionId }
+                                    LifecycleStartEffect(mission) {
+                                        val hide = app.missions.show()
+                                        val stop = app.machines.keepAwake(mission.machineId)
+                                        onStopOrDispose {
+                                            hide()
+                                            stop()
+                                        }
+                                    }
+                                    key(mission.machineId, mission.sessionId) {
+                                        MissionScreen(
+                                            controller = app.chats.open(mission.machineId, mission.sessionId),
+                                            listed = listed,
+                                            fallbackTitle = mission.title.ifEmpty { null },
+                                            waitOf = { worker -> missionWaits[mission.machineId to worker] },
+                                            onBack = { close(screen) },
+                                            onOpenWorker = { navigate(stack.push(Screen.Session(OpenSession(mission.machineId, it.sessionId, it.name)))) },
+                                            controls = remember { app.missions.controls(mission.machineId, mission.sessionId) },
+                                            onOpenSession = { navigate(stack.push(Screen.Session(mission.onSameMachine(it)))) },
+                                        )
+                                    }
+                                }
+                                Screen.Missions -> saved.SaveableStateProvider("missions") {
+                                    LifecycleStartEffect(Unit) {
+                                        val hide = app.missions.show()
+                                        onStopOrDispose { hide() }
+                                    }
+                                    Box {
+                                        MissionsScreen(
+                                            state = missions,
+                                            onBack = { close(screen) },
+                                            onMission = { navigate(stack.push(Screen.Mission(OpenSession(it.machineId, it.sessionId, it.title)))) },
+                                            onNewMission = {
+                                                if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                                newMission = true
+                                            },
+                                            canStart = online.isNotEmpty(),
+                                            onRefresh = app.missions::refresh,
+                                            entry = missionsEntry,
+                                        )
+                                        newMissionSheet(null, null)
+                                    }
+                                }
+                                Screen.AllSessions -> saved.SaveableStateProvider("all sessions") {
+                                    AllSessionsScreen(
+                                        sessions = sessions,
+                                        machines = machines,
+                                        search = search,
+                                        onSearch = app.search::search,
+                                        onRetry = app.search::retry,
+                                        onBack = { close(screen) },
+                                        onOpen = { machineId, sessionId, title -> navigate(stack.push(Screen.Session(OpenSession(machineId, sessionId, title)))) },
+                                    )
+                                }
+                                Screen.Inbox -> saved.SaveableStateProvider("inbox") {
+                                    InboxScreen(
+                                        pending = pending,
+                                        titleOf = { request -> loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title },
+                                        machineNameOf = { id -> machines.firstOrNull { it.machine.id == id }?.machine?.name },
+                                        online = { id -> id in ready },
+                                        onBack = { close(screen) },
+                                        onOpen = { request ->
+                                            val title = loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title
+                                            navigate(stack.push(Screen.Session(OpenSession(request.machineId, request.sessionId, title.orEmpty()))))
+                                        },
+                                        onAnswerPermission = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
+                                        onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
+                                    )
+                                }
+                                Screen.Settings -> saved.SaveableStateProvider("settings") {
+                                    SettingsScreen(
+                                        settings = appSettings,
+                                        dark = dark,
+                                        onPickPreset = { app.settings.pickPreset(it, dark) },
+                                        onDisableDynamicLoadingStatuses = app.settings::setDisableDynamicLoadingStatuses,
+                                        onBack = { close(screen) },
+                                    )
                                 }
                             }
-                        }
-                    } else if (mission != null) {
-                        val close = {
-                            app.chats.close(mission.machineId, mission.sessionId)
-                            openMission = null
-                        }
-                        BackHandler(onBack = close)
-                        val listed = (missions as? MissionsState.Loaded)?.missions?.firstOrNull { it.machineId == mission.machineId && it.sessionId == mission.sessionId }
-                        LifecycleStartEffect(mission) {
-                            val hide = app.missions.show()
-                            val stop = app.machines.keepAwake(mission.machineId)
-                            onStopOrDispose {
-                                hide()
-                                stop()
-                            }
-                        }
-                        key(mission.machineId, mission.sessionId) {
-                            MissionScreen(
-                                controller = app.chats.open(mission.machineId, mission.sessionId),
-                                listed = listed,
-                                fallbackTitle = mission.title.ifEmpty { null },
-                                waitOf = { worker -> missionWaits[mission.machineId to worker] },
-                                onBack = close,
-                                onOpenWorker = { openSession = OpenSession(mission.machineId, it.sessionId, it.name) },
-                                controls = remember { app.missions.controls(mission.machineId, mission.sessionId) },
-                                onOpenSession = { openSession = OpenSession(mission.machineId, it, "") },
-                            )
-                        }
-                    } else if (missionsOpen) saved.SaveableStateProvider("missions") {
-                        BackHandler { missionsOpen = false }
-                        LifecycleStartEffect(Unit) {
-                            val hide = app.missions.show()
-                            onStopOrDispose { hide() }
-                        }
-                        val online = machines.filter { it.status == MachineStatus.Online }
-                        Box {
-                            MissionsScreen(
-                                state = missions,
-                                onBack = { missionsOpen = false },
-                                onMission = { openMission = OpenSession(it.machineId, it.sessionId, it.title) },
-                                onNewMission = {
-                                    if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
-                                    newMission = true
-                                },
-                                canStart = online.isNotEmpty(),
-                                onRefresh = app.missions::refresh,
-                                entry = missionsEntry,
-                            )
-                            newMissionSheet(null, null)
-                        }
-                    } else if (allSessionsOpen) saved.SaveableStateProvider("all sessions") {
-                        val leave = {
-                            app.search.clear()
-                            allSessionsOpen = false
-                        }
-                        BackHandler(onBack = leave)
-                        AllSessionsScreen(
-                            sessions = sessions,
-                            machines = machines,
-                            search = search,
-                            onSearch = app.search::search,
-                            onRetry = app.search::retry,
-                            onBack = leave,
-                            onOpen = { machineId, sessionId, title -> openSession = OpenSession(machineId, sessionId, title) },
-                        )
-                    } else if (inboxOpen) saved.SaveableStateProvider("inbox") {
-                        BackHandler { inboxOpen = false }
-                        InboxScreen(
-                            pending = pending,
-                            titleOf = { request -> loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title },
-                            machineNameOf = { id -> machines.firstOrNull { it.machine.id == id }?.machine?.name },
-                            online = { id -> id in ready },
-                            onBack = { inboxOpen = false },
-                            onOpen = { request ->
-                                val title = loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title
-                                openSession = OpenSession(request.machineId, request.sessionId, title.orEmpty())
-                            },
-                            onAnswerPermission = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
-                            onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
-                        )
-                    } else if (settingsOpen) saved.SaveableStateProvider("settings") {
-                        BackHandler { settingsOpen = false }
-                        SettingsScreen(
-                            settings = appSettings,
-                            dark = dark,
-                            onPickPreset = { app.settings.pickPreset(it, dark) },
-                            onDisableDynamicLoadingStatuses = app.settings::setDisableDynamicLoadingStatuses,
-                            onBack = { settingsOpen = false },
-                        )
-                    } else saved.SaveableStateProvider("home") {
-                        Box {
-                            HomeScreen(
-                                machines = machines,
-                                loaded = loaded,
-                                notice = notice,
-                                onMachine = { openMachine = it },
-                                onWake = app.machines::wake,
-                                onRetry = {
-                                    app.machines.dismissNotice()
-                                    app.machines.refresh()
-                                },
-                                exportState = exportState,
-                                exportOpenUnhandled = exportOpenUnhandled,
-                                onExport = {
-                                    exportOpenUnhandled = false
-                                    if (needsStoragePermission()) {
-                                        storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                                    } else {
-                                        app.exportLogs()
-                                    }
-                                },
-                                onShareExport = { done ->
-                                    try {
-                                        startActivity(ExportIntents.shareIntent(done.contentUri))
-                                    } catch (e: ActivityNotFoundException) {
-                                        exportOpenUnhandled = true
-                                    }
-                                },
-                                onOpenExport = { done ->
-                                    try {
-                                        startActivity(ExportIntents.openIntent(done.contentUri))
-                                    } catch (e: ActivityNotFoundException) {
-                                        exportOpenUnhandled = true
-                                    }
-                                },
-                                onDismissExport = {
-                                    exportOpenUnhandled = false
-                                    exporter.dismiss()
-                                },
-                                onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
-                                onLogOut = app.auth::signOut,
-                                sessions = sessions,
-                                onSession = { openSession = OpenSession(it.machineId, it.id, it.title) },
-                                onNewSession = {
-                                    if (creating is NewSessionState.Failed) app.chats.acknowledge()
-                                    newSession = true
-                                },
-                                sessionsUpdatedAt = sessionsUpdatedAt,
-                                refreshing = refreshing,
-                                onRefresh = {
-                                    app.machines.refresh()
-                                    app.sessions.refresh()
-                                },
-                                onMissions = {
-                                    missionsEntry++
-                                    missionsOpen = true
-                                },
-                                inboxCount = pending.size,
-                                onInbox = { inboxOpen = true },
-                                onAllSessions = { allSessionsOpen = true },
-                                onSettings = { settingsOpen = true },
-                            )
-                            val selected = machines.firstOrNull { it.machine.id == openMachine }
+                        },
+                        empty = { EmptyPane(onNewSession = startNewSession, canStart = online.isNotEmpty()) },
+                        overlay = {
                             MachineSheet(
-                                machine = selected,
+                                machine = machines.firstOrNull { it.machine.id == openMachine },
                                 prefs = openMachine?.let(app.machines::prefsFor) ?: MachinePrefs(),
                                 endpoint = openMachine?.let(app.machines::endpointOf),
                                 onSave = { prefs -> openMachine?.let { app.machines.savePrefs(it, prefs) } },
@@ -396,7 +383,7 @@ class MainActivity : ComponentActivity() {
                             )
                             NewSessionSheet(
                                 visible = newSession,
-                                machines = machines.filter { it.status == MachineStatus.Online },
+                                machines = online,
                                 folders = folders,
                                 defaults = { machineId -> newSessionDefaults[machineId] },
                                 onLoadDefaults = app.chats::loadDefaults,
@@ -407,8 +394,8 @@ class MainActivity : ComponentActivity() {
                                 legacyOverrides = { machineId -> legacyOverrides[machineId] },
                                 onKeepLegacy = app.chats::keepLegacy,
                             )
-                        }
-                    }
+                        },
+                    )
                 } else {
                     SignInScreen(
                         state = authState,
@@ -496,13 +483,4 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
-}
-
-/** Mission Control's place on screen: whether it is open, its entry count, and the mission open over it. */
-internal data class MissionsNav(val open: Boolean, val entry: Int, val mission: OpenSession?)
-
-/** Mission Control once [created] lands. Each landing is a new entry, so the list starts at the newest mission, this one. */
-internal fun MissionsNav.landed(landing: MissionLanding, created: OpenSession): MissionsNav = when (landing) {
-    MissionLanding.ListOnly -> copy(entry = entry + 1)
-    MissionLanding.Open, MissionLanding.OpenAndCloseOrigin -> MissionsNav(open = true, entry = entry + 1, mission = created)
 }
