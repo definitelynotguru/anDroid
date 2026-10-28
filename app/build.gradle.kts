@@ -95,6 +95,8 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    // The whole Robolectric suite runs in one JVM, and Gradle's 512 MB default ran out of heap.
+    maxHeapSize = "1g"
     // A live run talks to the real Factory API, so a cached result would prove nothing.
     if (providers.environmentVariable("FACTORY_API_KEY").isPresent) {
         outputs.upToDateWhen { false }
