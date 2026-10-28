@@ -368,6 +368,8 @@ private fun ProjectRow(group: ProjectGroup) {
     }
 }
 
+internal fun statusDotTag(session: SessionSummary) = "status dot ${session.machineId} ${session.id}"
+
 @Composable
 internal fun SessionRow(
     session: SessionSummary,
@@ -402,7 +404,7 @@ internal fun SessionRow(
                 StatusDot(colors.accentFill)
                 BasicText(stringResource(R.string.session_status_waiting), style = FactoryTheme.type.caption.copy(color = colors.accentText))
             }
-            SessionStatus.Idle -> {}
+            SessionStatus.Unread, SessionStatus.Idle -> {}
         }
         machine?.let {
             BasicText(it, Modifier.padding(start = 8.dp).widthIn(max = 120.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -97,7 +97,7 @@ class TurnWatch(private val minTurnMillis: Long = MIN_TURN_MILLIS) {
             seen += key
             when (session.status) {
                 SessionStatus.Working, SessionStatus.WaitingForYou -> since.getOrPut(key) { now }
-                SessionStatus.Idle -> since.remove(key)?.let { started -> if (now - started >= minTurnMillis) finished += session }
+                SessionStatus.Unread, SessionStatus.Idle -> since.remove(key)?.let { started -> if (now - started >= minTurnMillis) finished += session }
             }
         }
         // A session gone from the list (its machine went offline) has no known end.

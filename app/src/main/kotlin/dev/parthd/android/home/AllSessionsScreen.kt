@@ -263,7 +263,7 @@ private fun statusLabel(status: SessionStatus): String = stringResource(
     when (status) {
         SessionStatus.Working -> R.string.session_status_working
         SessionStatus.WaitingForYou -> R.string.session_status_waiting
-        SessionStatus.Idle -> R.string.session_status_idle
+        SessionStatus.Unread, SessionStatus.Idle -> R.string.session_status_idle
     },
 )
 

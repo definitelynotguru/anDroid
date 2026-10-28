@@ -1,0 +1,192 @@
+package dev.parthd.android.home
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.Density
+import dev.parthd.android.debug.export.ExportState
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.sessions.SearchState
+import dev.parthd.android.sessions.SessionKey
+import dev.parthd.android.sessions.SessionStatus
+import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.UnreadSessions
+import dev.parthd.android.sessions.groupProjects
+import dev.parthd.android.sessions.key
+import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/** Unread as a user meets it: a turn ends off screen, the row says so, and opening the session reads it. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w360dp-h800dp-xxhdpi")
+class UnreadScreenTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+
+    @After
+    fun tearDown() = scope.cancel()
+
+    private val now = System.currentTimeMillis() / 1000
+
+    private fun session(id: String, title: String, status: SessionStatus, updatedAt: Long = now) =
+        SessionSummary(id, "box", title, status, "/work/app", updatedAt)
+
+    private fun loaded(vararg sessions: SessionSummary): SessionsState = SessionsState.Loaded(groupProjects(sessions.toList(), emptyMap()))
+
+    private val fix = session("s1", "Fix the login bug", SessionStatus.Working)
+    private val docs = session("s2", "Write the docs", SessionStatus.Idle, updatedAt = now - 600)
+    private val question = session("s3", "Answer the question", SessionStatus.WaitingForYou, updatedAt = now - 1_200)
+
+    private fun home(unread: UnreadSessions, fontScale: Float = 1f) = compose.setContent {
+        val sessions by unread.state.collectAsState()
+        CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+            FactoryTheme {
+                HomeScreen(
+                    machines = emptyList(), loaded = true, notice = null, onMachine = {}, onWake = {}, onRetry = {},
+                    exportState = ExportState.Idle, exportOpenUnhandled = false, onExport = {}, onShareExport = {},
+                    onOpenExport = {}, onDismissExport = {}, onShareDiagnostics = {}, onLogOut = {},
+                    sessions = sessions, onSession = { unread.view(it.key) }, onNewSession = {},
+                )
+            }
+        }
+    }
+
+    private fun allSessions(unread: UnreadSessions) = compose.setContent {
+        val sessions by unread.state.collectAsState()
+        FactoryTheme {
+            AllSessionsScreen(
+                sessions = sessions,
+                machines = listOf(MachineUi(Machine("box", "cachyos", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)),
+                search = SearchState.Idle,
+                onSearch = { _, _ -> },
+                onRetry = {},
+                onBack = {},
+                onOpen = { machineId, sessionId, _ -> unread.view(SessionKey(machineId, sessionId)) },
+            )
+        }
+    }
+
+    private fun count(text: String) = compose.onAllNodes(hasText(text), useUnmergedTree = true).fetchSemanticsNodes().size
+
+    private fun dots(session: SessionSummary) = compose.onAllNodesWithTag(statusDotTag(session), useUnmergedTree = true).fetchSemanticsNodes().size
+
+    /** The session [list] holds once its turn has ended, seen by the tracker as a user leaving it would. */
+    private fun endTurn(unread: UnreadSessions, list: MutableStateFlow<SessionsState>, vararg rest: SessionSummary) {
+        compose.waitUntil(5_000) { (unread.state.value as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }?.any { it.id == fix.id && it.status == SessionStatus.Working } == true }
+        list.value = loaded(fix.copy(status = SessionStatus.Idle), *rest)
+        compose.waitUntil(5_000) { count("Unread") > 0 }
+    }
+
+    @Test
+    fun aTurnThatEndsOffScreenShowsUnreadWithTheOrangeDotAndOpeningTheSessionReadsIt() {
+        val list = MutableStateFlow(loaded(fix, docs))
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        home(unread)
+        endTurn(unread, list, docs)
+
+        // Resume repeats the newest session, so its row and the project's both say it.
+        assertEquals(2, count("Unread"))
+        assertEquals(2, dots(fix))
+        assertEquals(0, dots(docs))
+        val dot = compose.onAllNodesWithTag(statusDotTag(fix), useUnmergedTree = true)[0].captureToImage().asAndroidBitmap()
+        assertEquals("the dot is desktop's accent orange", Color(0xFFFF5A00).toArgb(), dot.getPixel(dot.width / 2, dot.height / 2))
+
+        compose.onAllNodesWithText("Fix the login bug")[1].performClick()
+        compose.waitUntil(5_000) { count("Unread") == 0 }
+        assertEquals(0, dots(fix))
+
+        unread.view(null)
+        compose.waitForIdle()
+        Thread.sleep(200)
+        compose.waitForIdle()
+        assertEquals("closing a read session leaves it read", 0, count("Unread"))
+    }
+
+    @Test
+    fun allSessionsOffersUnreadBetweenWaitingAndIdleAndItListsOnlyUnreadSessions() {
+        val list = MutableStateFlow(loaded(fix, docs, question))
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        allSessions(unread)
+        endTurn(unread, list, docs, question)
+
+        // The chip row comes before the list, where rows say their status too.
+        val chips = listOf("Working", "Waiting for you", "Unread", "Idle").map { label ->
+            compose.onAllNodesWithText(label)[0].fetchSemanticsNode().boundsInRoot.left
+        }
+        assertEquals("chips sit in desktop's order", chips.sorted(), chips)
+
+        compose.onAllNodesWithText("Unread")[0].performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(1, count("Fix the login bug"))
+        assertEquals(0, count("Write the docs"))
+        assertEquals(0, count("Answer the question"))
+        assertEquals("the chip and the row", 2, count("Unread"))
+        assertEquals(1, dots(fix))
+
+        compose.onNodeWithText("Fix the login bug").performClick()
+        compose.waitUntil(5_000) { count("Fix the login bug") == 0 }
+        compose.onNodeWithText("No sessions match these filters.").assertIsDisplayed()
+
+        compose.onNodeWithText("Idle").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(1, count("Fix the login bug"))
+        assertEquals(1, count("Write the docs"))
+        assertEquals(0, count("Answer the question"))
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xxhdpi")
+    fun anUnreadRowKeepsItsTitleLabelAndAgeAt320dpAtFontScale13() = narrowRow(1.3f)
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xxhdpi")
+    fun anUnreadRowKeepsItsTitleLabelAndAgeAt320dpAtFontScale2() = narrowRow(2f)
+
+    private fun narrowRow(scale: Float) {
+        val list = MutableStateFlow(loaded(fix))
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        home(unread, fontScale = scale)
+        endTurn(unread, list)
+        val row = compose.onAllNodesWithText("Fix the login bug")[0]
+        row.assertIsDisplayed()
+        compose.onAllNodesWithText("Unread")[0].assertIsDisplayed()
+        compose.onAllNodesWithText("now")[0].assertIsDisplayed()
+        val title = row.fetchSemanticsNode().boundsInRoot
+        val label = compose.onAllNodesWithText("Unread")[0].fetchSemanticsNode().boundsInRoot
+        assertTrue("at $scale the label overlaps the title: $title $label", label.left >= title.right)
+        assertTrue("at $scale the title has no room: $title", title.width > 0f)
+    }
+}

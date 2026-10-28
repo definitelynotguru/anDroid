@@ -1,0 +1,200 @@
+package dev.parthd.android.sessions
+
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.sessions.SessionStatus.Idle
+import dev.parthd.android.sessions.SessionStatus.Unread
+import dev.parthd.android.sessions.SessionStatus.WaitingForYou
+import dev.parthd.android.sessions.SessionStatus.Working
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class UnreadTest {
+    private val thread = Dispatchers.Default.limitedParallelism(1)
+    private val scope = CoroutineScope(SupervisorJob() + thread)
+
+    @After
+    fun tearDown() = scope.cancel()
+
+    private fun session(id: String = "s1", status: SessionStatus, machine: String = "box", updatedAt: Long = 100, title: String = "Fix the login bug") =
+        SessionSummary(id, machine, title, status, "/work/app", updatedAt)
+
+    private val s1 = SessionKey("box", "s1")
+
+    private fun ReadMarks.after(vararg lists: List<SessionSummary>, viewing: SessionKey? = null) = lists.fold(this) { marks, list -> marks.next(list, viewing) }
+
+    @Test
+    fun aTurnSeenEndingOffScreenLeavesTheSessionUnread() {
+        val marks = ReadMarks().after(listOf(session(status = Working)), listOf(session(status = Idle)))
+        assertEquals(setOf(s1), marks.unread)
+    }
+
+    @Test
+    fun aTurnThatEndsWhileItsSessionIsOnScreenStaysRead() {
+        val marks = ReadMarks().after(listOf(session(status = Working)), listOf(session(status = Idle)), viewing = s1)
+        assertEquals(emptySet<SessionKey>(), marks.unread)
+    }
+
+    @Test
+    fun aSessionThatWaitedAndThenWentIdleOffScreenIsUnread() {
+        val marks = ReadMarks().after(listOf(session(status = WaitingForYou)), listOf(session(status = Idle)))
+        assertEquals(setOf(s1), marks.unread)
+    }
+
+    @Test
+    fun sessionsFirstSeenIdleAreNotUnread() {
+        val list = listOf(session("s1", Idle, updatedAt = 100), session("s2", Idle, updatedAt = 50), session("s3", Idle, machine = "aevum"))
+        val marks = ReadMarks().after(list, list)
+        assertEquals(emptySet<SessionKey>(), marks.unread)
+    }
+
+    @Test
+    fun aRenameOrArchiveThatMovesUpdatedAtMarksNothing() {
+        val marks = ReadMarks().after(
+            listOf(session(status = Idle, updatedAt = 100)),
+            listOf(session(status = Idle, updatedAt = 200, title = "Renamed")),
+            listOf(session(status = Idle, updatedAt = 300, title = "Renamed")),
+        )
+        assertEquals(emptySet<SessionKey>(), marks.unread)
+    }
+
+    @Test
+    fun theSameIdOnTwoMachinesIsReadSeparately() {
+        val aevum = SessionKey("aevum", "s1")
+        val working = listOf(session(status = Working), session(status = Working, machine = "aevum"))
+        val idle = listOf(session(status = Idle), session(status = Idle, machine = "aevum"))
+        val marks = ReadMarks().after(working, idle, viewing = s1)
+        assertEquals(setOf(aevum), marks.unread)
+    }
+
+    @Test
+    fun viewingAnUnreadSessionReadsIt() {
+        val unread = ReadMarks().after(listOf(session(status = Working)), listOf(session(status = Idle)))
+        val read = unread.next(listOf(session(status = Idle)), viewing = s1)
+        assertEquals(emptySet<SessionKey>(), read.unread)
+    }
+
+    @Test
+    fun aTurnThatEndsWhileItsMachineIsAwayIsUnreadWhenTheMachineReturns() {
+        val marks = ReadMarks().after(listOf(session(status = Working)), emptyList(), listOf(session(status = Idle)))
+        assertEquals(setOf(s1), marks.unread)
+    }
+
+    @Test
+    fun aReadSessionStaysReadThroughAReconnect() {
+        val read = ReadMarks()
+            .after(listOf(session(status = Working)), listOf(session(status = Idle)))
+            .next(listOf(session(status = Idle)), viewing = s1)
+        val afterReconnect = read.after(listOf(session(status = Idle)), emptyList(), listOf(session(status = Idle)), listOf(session(status = Idle, updatedAt = 400)))
+        assertEquals(emptySet<SessionKey>(), afterReconnect.unread)
+    }
+
+    @Test
+    fun workingAndWaitingShowOverUnreadAndAnOpenSessionIsRead() {
+        assertEquals(Working, shownStatus(Working, unread = true, open = false))
+        assertEquals(WaitingForYou, shownStatus(WaitingForYou, unread = true, open = false))
+        assertEquals(Unread, shownStatus(Idle, unread = true, open = false))
+        assertEquals(Idle, shownStatus(Idle, unread = true, open = true))
+        assertEquals(Idle, shownStatus(Idle, unread = false, open = false))
+    }
+
+    @Test
+    fun aChatLeftWhileItsTurnRunsIsUnreadOnceTheListShowsTheTurnEnded() {
+        val before = ReadMarks().next(listOf(session(status = Idle, updatedAt = 100)), viewing = s1)
+        val left = before.leftWorking(s1, updatedAt = 100)
+        val stale = left.next(listOf(session(status = Idle, updatedAt = 100)), viewing = null)
+        assertEquals("a list from before the send is not the turn's end", emptySet<SessionKey>(), stale.unread)
+        val ended = stale.next(listOf(session(status = Idle, updatedAt = 160)), viewing = null)
+        assertEquals(setOf(s1), ended.unread)
+    }
+
+    @Test
+    fun aChatLeftWhileWorkingAndOpenedAgainBeforeTheTurnEndsStaysRead() {
+        val left = ReadMarks().leftWorking(s1, updatedAt = 100)
+        val read = left.after(listOf(session(status = Idle, updatedAt = 160)), viewing = s1)
+        assertEquals(emptySet<SessionKey>(), read.after(listOf(session(status = Idle, updatedAt = 200))).unread)
+    }
+
+    private fun loaded(vararg sessions: SessionSummary): SessionsState = SessionsState.Loaded(groupProjects(sessions.toList(), emptyMap()))
+
+    private fun UnreadSessions.statusOf(key: SessionKey): SessionStatus? =
+        (state.value as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }?.firstOrNull { it.machineId == key.machineId && it.id == key.sessionId }?.status
+
+    private fun UnreadSessions.await(key: SessionKey, status: SessionStatus) = runBlocking {
+        withTimeout(5_000) { state.first { _ -> statusOf(key) == status } }
+    }
+
+    /** Lets the tracker's single thread drain, so a status that should not change has had its chance to. */
+    private fun settle() = runBlocking { repeat(20) { withContext(thread) { yield() } } }
+
+    @Test
+    fun aTurnThatEndsWhileTheAppIsAwayFromItsSessionOnScreenIsUnreadUntilTheAppReturns() {
+        val list = MutableStateFlow(loaded(session(status = Working)))
+        val foreground = MutableStateFlow(true)
+        val unread = UnreadSessions(scope, list, foreground)
+        unread.view(s1)
+        unread.await(s1, Working)
+        foreground.value = false
+        settle()
+        list.value = loaded(session(status = Idle))
+        unread.await(s1, Unread)
+        foreground.value = true
+        unread.await(s1, Idle)
+    }
+
+    @Test
+    fun marksSurviveARestartAndSigningOutClearsThem() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val list = MutableStateFlow(loaded(session(status = Working)))
+        val first = UnreadSessions(scope, list, MutableStateFlow(true), UnreadStore(context))
+        first.await(s1, Working)
+        list.value = loaded(session(status = Idle))
+        first.await(s1, Unread)
+        settle()
+
+        val restarted = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
+        restarted.await(s1, Unread)
+
+        val signedIn = MutableStateFlow(false)
+        scope.launch { restarted.clearWhenSignedOut(signedIn) }
+        settle()
+        assertEquals("a launch that starts signed out keeps the marks", Unread, restarted.statusOf(s1))
+        signedIn.value = true
+        settle()
+        signedIn.value = false
+        restarted.await(s1, Idle)
+        settle()
+
+        val afterSignOut = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
+        settle()
+        assertEquals(Idle, afterSignOut.statusOf(s1))
+    }
+
+    @Test
+    fun aChatClosedWhileItsTurnRunsShowsUnreadOnlyOnceAFreshListShowsItIdle() {
+        val list = MutableStateFlow(loaded(session(status = Idle, updatedAt = 100)))
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        unread.view(s1)
+        settle()
+        unread.closedWhileWorking(s1)
+        unread.view(null)
+        settle()
+        assertEquals("the list from before the send still shows", Idle, unread.statusOf(s1))
+        list.value = loaded(session(status = Idle, updatedAt = 160))
+        unread.await(s1, Unread)
+    }
+}

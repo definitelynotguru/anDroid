@@ -1047,6 +1047,7 @@ class ChatSessions(
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
     private val onTurnStarted: () -> Unit = {},
+    private val onLeftWorking: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
     private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
     private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
 ) {
