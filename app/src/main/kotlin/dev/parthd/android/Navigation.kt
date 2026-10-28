@@ -1,0 +1,163 @@
+package dev.parthd.android
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.theme.FactoryTheme
+
+/** A screen over Home. Home's own sheets are not screens; they draw over whatever is open. */
+internal sealed interface Screen {
+    data object Settings : Screen
+    data object Inbox : Screen
+    data object AllSessions : Screen
+    data object Missions : Screen
+    data class Mission(val open: OpenSession) : Screen
+    data class Session(val open: OpenSession) : Screen
+}
+
+/** The same screen, whatever title it has learned since it opened. */
+private fun Screen.sameAs(other: Screen): Boolean = when (this) {
+    is Screen.Session -> other is Screen.Session && open.sameSession(other.open)
+    is Screen.Mission -> other is Screen.Mission && open.sameSession(other.open)
+    else -> this == other
+}
+
+private fun OpenSession.sameSession(other: OpenSession) = machineId == other.machineId && sessionId == other.sessionId
+
+/**
+ * The screens over Home, bottom first. Empty is Home alone. One pane draws the top screen and two panes draw Home beside it,
+ * so crossing 840dp changes only the layout.
+ */
+@Immutable
+internal data class NavStack(val screens: List<Screen> = emptyList()) {
+    val top: Screen? get() = screens.lastOrNull()
+
+    /** The session on screen, which Home marks as selected. */
+    val session: OpenSession? get() = (top as? Screen.Session)?.open
+
+    /** A tap in Home replaces what is open. One pane shows Home only over an empty stack, so there it opens [screen] over Home. */
+    fun fromHome(screen: Screen): NavStack = if (screens.size == 1 && screens[0].sameAs(screen)) this else NavStack(listOf(screen))
+
+    /** A tap inside an open screen opens over it, so Back returns to it. */
+    fun push(screen: Screen): NavStack = NavStack(screens + screen)
+
+    fun pop(): NavStack = NavStack(screens.dropLast(1))
+
+    /** A started, forked, or handed-off session, or a notification's, replaces the session on top or opens over any other screen. */
+    fun showSession(open: OpenSession): NavStack {
+        val top = top
+        if (top is Screen.Session && top.open.sameSession(open)) return this
+        return NavStack((if (top is Screen.Session) screens.dropLast(1) else screens) + Screen.Session(open))
+    }
+
+    /** A created mission opens over Mission Control, which comes back under it when it was not open. */
+    fun landMission(created: OpenSession): NavStack {
+        val missions = screens.indexOf(Screen.Missions)
+        val under = if (missions >= 0) screens.take(missions + 1) else screens + Screen.Missions
+        return NavStack(under + Screen.Mission(created))
+    }
+
+    /** The screens here that [next] no longer holds, whose chats and searches end. */
+    fun closedBy(next: NavStack): List<Screen> = screens.filter { old -> next.screens.none { it.sameAs(old) } }
+
+    companion object {
+        /** Saved across rotation and process death as a flat list of strings, a kind and then a session's three fields. */
+        val Saver = Saver<NavStack, ArrayList<String>>(
+            save = { stack -> ArrayList(stack.screens.flatMap(::saved)) },
+            restore = { NavStack(restored(it)) },
+        )
+
+        private fun saved(screen: Screen): List<String> = when (screen) {
+            Screen.Settings -> listOf(SETTINGS)
+            Screen.Inbox -> listOf(INBOX)
+            Screen.AllSessions -> listOf(ALL_SESSIONS)
+            Screen.Missions -> listOf(MISSIONS)
+            is Screen.Mission -> listOf(MISSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
+            is Screen.Session -> listOf(SESSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
+        }
+
+        private fun restored(saved: List<String>): List<Screen> {
+            val screens = mutableListOf<Screen>()
+            var at = 0
+            while (at < saved.size) {
+                val kind = saved[at]
+                if (kind == MISSION || kind == SESSION) {
+                    val open = OpenSession(saved[at + 1], saved[at + 2], saved[at + 3])
+                    screens += if (kind == MISSION) Screen.Mission(open) else Screen.Session(open)
+                    at += 4
+                } else {
+                    screens += when (kind) {
+                        SETTINGS -> Screen.Settings
+                        INBOX -> Screen.Inbox
+                        ALL_SESSIONS -> Screen.AllSessions
+                        else -> Screen.Missions
+                    }
+                    at += 1
+                }
+            }
+            return screens
+        }
+
+        private const val SETTINGS = "settings"
+        private const val INBOX = "inbox"
+        private const val ALL_SESSIONS = "all sessions"
+        private const val MISSIONS = "missions"
+        private const val MISSION = "mission"
+        private const val SESSION = "session"
+    }
+}
+
+internal const val HOME_PANE_TAG = "home pane"
+internal const val DETAIL_PANE_TAG = "detail pane"
+
+/**
+ * Home, the [stack]'s top screen, and [overlay], Home's sheets. Back pops the stack; with nothing open it leaves the app.
+ */
+@Composable
+internal fun AdaptiveNav(
+    stack: NavStack,
+    onBack: () -> Unit,
+    home: @Composable () -> Unit,
+    screen: @Composable (Screen) -> Unit,
+    empty: @Composable () -> Unit,
+    overlay: @Composable () -> Unit = {},
+) {
+    val top = stack.top
+    BackHandler(enabled = top != null, onBack = onBack)
+    Box(Modifier.fillMaxSize()) {
+        if (top == null) Box(Modifier.fillMaxSize().testTag(HOME_PANE_TAG)) { home() }
+        Box(Modifier.fillMaxSize()) {
+            if (top != null) Box(Modifier.fillMaxSize().testTag(DETAIL_PANE_TAG)) { screen(top) }
+            overlay()
+        }
+    }
+}
+
+/** The right pane with nothing open. Desktop has no such pane, so the copy is ours. */
+@Composable
+internal fun EmptyPane(onNewSession: () -> Unit, canStart: Boolean) {
+    val colors = FactoryTheme.colors
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+    ) {
+        BasicText(stringResource(R.string.two_pane_empty), style = FactoryTheme.type.ui.copy(color = colors.textSecondary, textAlign = TextAlign.Center))
+        FactoryButton(stringResource(R.string.new_session), onNewSession, enabled = canStart)
+    }
+}

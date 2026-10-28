@@ -86,6 +86,8 @@ fun HomeScreen(
     inboxCount: Int = 0,
     onInbox: () -> Unit = {},
     onSettings: () -> Unit = {},
+    /** The session open beside Home, marked with the selected fill. */
+    selected: (SessionSummary) -> Boolean = { false },
 ) {
     val colors = FactoryTheme.colors
     var confirmLogOut by rememberSaveable { mutableStateOf(false) }

@@ -1,0 +1,74 @@
+package dev.parthd.android
+
+import androidx.compose.runtime.saveable.SaverScope
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Test
+
+class NavStackTest {
+    private val s1 = Screen.Session(OpenSession("box", "s1", "First"))
+    private val s2 = Screen.Session(OpenSession("box", "s2", "Second"))
+    private val mission = Screen.Mission(OpenSession("box", "m1", "Mission"))
+
+    @Test
+    fun aHomeTapReplacesEverythingOpen() {
+        val stack = NavStack(listOf(Screen.Inbox, s1))
+        assertEquals(NavStack(listOf(s2)), stack.fromHome(s2))
+        assertEquals(NavStack(listOf(Screen.Settings)), stack.fromHome(Screen.Settings))
+    }
+
+    @Test
+    fun aHomeTapOnTheScreenAlreadyOpenKeepsIt() {
+        val stack = NavStack(listOf(s1))
+        assertSame(stack, stack.fromHome(Screen.Session(OpenSession("box", "s1", ""))))
+    }
+
+    @Test
+    fun aTapInsideOpensOverAndBackReturns() {
+        val stack = NavStack(listOf(Screen.Inbox)).push(s1)
+        assertEquals(NavStack(listOf(Screen.Inbox, s1)), stack)
+        assertEquals(NavStack(listOf(Screen.Inbox)), stack.pop())
+        assertEquals(NavStack(), stack.pop().pop())
+    }
+
+    @Test
+    fun aStartedSessionReplacesTheSessionOnTop() {
+        assertEquals(NavStack(listOf(Screen.Inbox, s2)), NavStack(listOf(Screen.Inbox, s1)).showSession(s2.open))
+    }
+
+    @Test
+    fun aStartedSessionOpensOverAnyOtherScreen() {
+        assertEquals(NavStack(listOf(Screen.Missions, s2)), NavStack(listOf(Screen.Missions)).showSession(s2.open))
+        assertEquals(NavStack(listOf(s2)), NavStack().showSession(s2.open))
+    }
+
+    @Test
+    fun aNotificationForTheSessionOnTopChangesNothing() {
+        val stack = NavStack(listOf(s1))
+        assertSame(stack, stack.showSession(OpenSession("box", "s1", "")))
+    }
+
+    @Test
+    fun aCreatedMissionLandsOverMissionControl() {
+        val created = OpenSession("box", "m2", "")
+        assertEquals(NavStack(listOf(Screen.Missions, Screen.Mission(created))), NavStack(listOf(Screen.Missions)).landMission(created))
+        assertEquals(NavStack(listOf(Screen.Missions, Screen.Mission(created))), NavStack(listOf(Screen.Missions, mission, s1)).landMission(created))
+        assertEquals(NavStack(listOf(Screen.Inbox, Screen.Missions, Screen.Mission(created))), NavStack(listOf(Screen.Inbox)).landMission(created))
+    }
+
+    @Test
+    fun closedByListsTheScreensTheNextStackDropped() {
+        val stack = NavStack(listOf(Screen.AllSessions, s1))
+        assertEquals(listOf(Screen.AllSessions, s1), stack.closedBy(stack.fromHome(s2)))
+        assertEquals(listOf(s1), stack.closedBy(stack.pop()))
+        // The session stays open, so its chat is not closed and opened again.
+        assertEquals(listOf(Screen.AllSessions), stack.closedBy(stack.fromHome(Screen.Session(OpenSession("box", "s1", "")))))
+    }
+
+    @Test
+    fun theStackSurvivesSavingAsStrings() {
+        val stack = NavStack(listOf(Screen.Inbox, Screen.AllSessions, Screen.Settings, Screen.Missions, mission, s1))
+        val saved = with(NavStack.Saver) { SaverScope { true }.save(stack) }!!
+        assertEquals(stack, NavStack.Saver.restore(saved))
+    }
+}

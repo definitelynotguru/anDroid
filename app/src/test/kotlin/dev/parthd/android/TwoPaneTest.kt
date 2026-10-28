@@ -1,0 +1,381 @@
+package dev.parthd.android
+
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertAll
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatController
+import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.android.debug.export.ExportState
+import dev.parthd.android.home.HomeScreen
+import dev.parthd.android.sessions.ProjectGroup
+import dev.parthd.android.sessions.SessionStatus
+import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+class TwoPaneTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+    private val cleanups = mutableListOf<() -> Unit>()
+    private var stack by mutableStateOf(NavStack())
+    private var fontScale by mutableStateOf(1f)
+
+    @After
+    fun tearDown() {
+        cleanups.asReversed().forEach { it() }
+        scope.cancel()
+        daemons.close()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun at1280dpHomeIsA320dpPaneBesideTheOpenScreen() = assertTwoPanes(1280)
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun at900dpHomeIsA320dpPaneBesideTheOpenScreen() = assertTwoPanes(900)
+
+    @Test
+    @Config(qualifiers = "w839dp-h600dp")
+    fun at839dpTheOpenScreenFillsTheWindow() = assertOnePane(839)
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun at411dpTheOpenScreenFillsTheWindow() = assertOnePane(411)
+
+    @Test
+    @Config(qualifiers = "w360dp-h740dp")
+    fun at360dpTheOpenScreenFillsTheWindow() = assertOnePane(360)
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun at320dpTheOpenScreenFillsTheWindow() = assertOnePane(320)
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun twoPanesWithNothingOpenShowTheEmptyPaneBesideHome() {
+        show()
+        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed().assertWidthIsEqualTo(320.dp)
+        compose.onNodeWithText(EMPTY).assertIsDisplayed()
+        compose.onNodeWithText("New session").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w839dp-h600dp")
+    fun onePaneWithNothingOpenShowsHomeAlone() {
+        show()
+        compose.onNodeWithTag(HOME_PANE_TAG).assertWidthIsEqualTo(839.dp)
+        assertTrue(compose.onAllNodesWithText(EMPTY).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun backInTwoPanesClosesTheTopScreenThenLeavesTheApp() {
+        stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
+        show()
+        compose.onNodeWithText("Session s1").assertIsDisplayed()
+        back()
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        back()
+        compose.onNodeWithText(EMPTY).assertIsDisplayed()
+        assertFalse("Back with nothing open must leave the app", backIsHandled())
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun backInOnePaneClosesTheTopScreenThenLeavesTheApp() {
+        stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
+        show()
+        compose.onNodeWithText("Session s1").assertIsDisplayed()
+        back()
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+        back()
+        compose.onNodeWithText("Home list").assertIsDisplayed()
+        assertFalse("Back with nothing open must leave the app", backIsHandled())
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun aHomeTapInTwoPanesReplacesTheRightPaneSoBackDoesNotReturnToIt() {
+        stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
+        show()
+        compose.onNodeWithText("Open s2").performClick()
+        compose.onNodeWithText("Session s2").assertIsDisplayed()
+        back()
+        compose.onNodeWithText(EMPTY).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun largeTextStillFitsBothPanes() {
+        show(home = { RealHome() })
+        for (scale in listOf(1.3f, 2.0f)) {
+            fontScale = scale
+            compose.waitForIdle()
+            compose.onNodeWithTag(HOME_PANE_TAG).assertWidthIsEqualTo(320.dp)
+            compose.onAllNodesWithText("New session").assertAll(SemanticsMatcher("on screen") { it.boundsInRoot.width > 0 })
+            compose.onNodeWithText(EMPTY).assertIsDisplayed()
+            compose.onNodeWithText("Add the Changes tab").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun largeTextStillFitsOnePaneAt320dp() {
+        show(home = { RealHome() })
+        for (scale in listOf(1.3f, 2.0f)) {
+            fontScale = scale
+            compose.waitForIdle()
+            compose.onNodeWithTag(HOME_PANE_TAG).assertWidthIsEqualTo(320.dp)
+            compose.onNodeWithText("Add the Changes tab").assertIsDisplayed()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun homeMarksTheSessionInTheRightPaneAsSelected() {
+        show(home = { RealHome(selected = { it.id == "s2" }) })
+        // s2 is the newest, so it shows under Resume and under its project.
+        compose.onAllNodesWithText("Fix the login race").assertAll(isSelected())
+        assertEquals(2, compose.onAllNodesWithText("Fix the login race").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Add the Changes tab").assert(!isSelected())
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun crossingTo600dpKeepsTheSessionItsDraftAndItsScroll() {
+        val chat = openChat()
+        stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Thread"))))
+        val content = show(chat = chat)
+        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextInput("half a thought")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Message 0"))
+        compose.onNodeWithText("Message 0").assertIsDisplayed()
+
+        cross("w600dp-h900dp", content)
+
+        assertTrue("one pane at 600dp", compose.onAllNodesWithTag(HOME_PANE_TAG).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("half a thought").assertIsDisplayed()
+        compose.onNodeWithText("Message 0").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w600dp-h900dp")
+    fun crossingTo1280dpKeepsTheSessionItsTabAndItsDraft() {
+        val chat = openChat()
+        stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Thread"))))
+        val content = show(chat = chat)
+        compose.onNode(hasSetTextAction()).performTextInput("half a thought")
+        compose.onNodeWithText("Changes").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isNotEmpty() }
+
+        cross("w1280dp-h800dp", content)
+
+        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText("half a thought").assertIsDisplayed()
+    }
+
+    private fun assertTwoPanes(width: Int) {
+        stack = NavStack(listOf(Screen.Inbox))
+        show()
+        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed().assertWidthIsEqualTo(320.dp)
+        compose.onNodeWithText("Home list").assertIsDisplayed()
+        compose.onNodeWithTag(DETAIL_PANE_TAG).assertIsDisplayed()
+            .assertLeftPositionInRootIsEqualTo(321.dp)
+            .assertWidthIsEqualTo((width - 321).dp)
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+    }
+
+    private fun assertOnePane(width: Int) {
+        stack = NavStack(listOf(Screen.Inbox))
+        show()
+        assertTrue("Home must not show beside a screen", compose.onAllNodesWithTag(HOME_PANE_TAG).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithTag(DETAIL_PANE_TAG).assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(width.dp)
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+    }
+
+    private fun show(
+        chat: ChatController? = null,
+        home: @Composable () -> Unit = { FakeHome() },
+    ): @Composable () -> Unit {
+        val content: @Composable () -> Unit = {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FactoryTheme { Nav(chat, home) }
+            }
+        }
+        compose.setContent(content)
+        compose.waitForIdle()
+        return content
+    }
+
+    /** MainActivity's wiring in small, with a session keyed on its id. */
+    @Composable
+    private fun Nav(chat: ChatController?, home: @Composable () -> Unit) {
+        AdaptiveNav(
+            stack = stack,
+            onBack = { stack = stack.pop() },
+            home = home,
+            screen = { screen ->
+                when (screen) {
+                    is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
+                        if (chat != null) ChatScreen(chat, screen.open.title, onBack = { stack = stack.pop() })
+                        else BasicText("Session ${screen.open.sessionId}")
+                    }
+                    Screen.Inbox -> BasicText("Inbox screen")
+                    else -> BasicText("Other screen")
+                }
+            },
+            empty = { EmptyPane(onNewSession = {}, canStart = true) },
+        )
+    }
+
+    @Composable
+    private fun FakeHome() {
+        Column {
+            BasicText("Home list")
+            BasicText("Open s2", Modifier.clickable { stack = stack.fromHome(Screen.Session(OpenSession("box", "s2", ""))) })
+        }
+    }
+
+    @Composable
+    private fun RealHome(selected: (SessionSummary) -> Boolean = { false }) {
+        val now = System.currentTimeMillis() / 1000
+        val sessions = listOf(
+            SessionSummary("s2", "box", "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
+            SessionSummary("s1", "box", "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
+        )
+        HomeScreen(
+            machines = emptyList(),
+            loaded = true,
+            notice = null,
+            onMachine = {},
+            onWake = {},
+            onRetry = {},
+            exportState = ExportState.Idle,
+            exportOpenUnhandled = false,
+            onExport = {},
+            onShareExport = {},
+            onOpenExport = {},
+            onDismissExport = {},
+            onShareDiagnostics = {},
+            onLogOut = {},
+            sessions = SessionsState.Loaded(listOf(ProjectGroup("box", null, "/work/app", "app", sessions))),
+            onSession = {},
+            onNewSession = {},
+            selected = selected,
+        )
+    }
+
+    private fun openChat(): ChatController {
+        val messages = (0 until 40).joinToString(",", "[", "]") { """{"id":"m$it","role":"user","content":[{"type":"text","text":"Message $it"}]}""" }
+        val daemon = ScriptedDaemon(messages, gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}""")
+        val connection = runBlocking { daemons.connect(daemon) }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        cleanups += { chat.close() }
+        runBlocking { chat.status.await { it == ChatStatus.Ready } }
+        return chat
+    }
+
+    /** Resizes the window past 840dp the way Android does: a configuration change that recreates the activity. */
+    private fun cross(qualifiers: String, content: @Composable () -> Unit) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val recreated = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (savedInstanceState != null) (activity as ComponentActivity).setContent(content = content)
+            }
+
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        app.registerActivityLifecycleCallbacks(recreated)
+        cleanups += { app.unregisterActivityLifecycleCallbacks(recreated) }
+        RuntimeEnvironment.setQualifiers(qualifiers)
+        compose.activityRule.scenario.recreate()
+        compose.waitForIdle()
+    }
+
+    private fun back() {
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+    }
+
+    private fun backIsHandled(): Boolean {
+        var handled = false
+        compose.runOnUiThread { handled = compose.activity.onBackPressedDispatcher.hasEnabledCallbacks() }
+        return handled
+    }
+
+    private companion object {
+        val OPEN = OpenSession("box", "s1", "")
+        const val EMPTY = "Open a session from the list, or start a new one."
+    }
+}
