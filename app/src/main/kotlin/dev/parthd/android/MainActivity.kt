@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val settings by app.settings.state.collectAsStateWithLifecycle()
             // Nothing draws until the stored presets are read, so a picked theme never shows Midnight's screens first.
+            // Until then the launch window shows the static theme's page color, which Android draws before any app code runs.
             val appSettings = settings ?: return@setContent
             val dark = isSystemInDarkTheme()
             AppTheme(appSettings, dark) {
