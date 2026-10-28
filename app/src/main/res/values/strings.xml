@@ -368,7 +368,10 @@
     <string name="files_list_failed">Could not load workspace files.</string>
     <string name="files_empty">No files in this workspace.</string>
     <string name="files_no_results">No matching files</string>
-    <string name="files_truncated">Showing %1$,d of %2$,d files. Search to find the rest.</string>
+    <plurals name="files_truncated">
+        <item quantity="one">Showing %1$,d of %2$,d file. Search to find the rest.</item>
+        <item quantity="other">Showing %1$,d of %2$,d files. Search to find the rest.</item>
+    </plurals>
     <string name="files_back">Back to files</string>
     <string name="files_edit">Edit</string>
     <string name="files_saving">Saving…</string>

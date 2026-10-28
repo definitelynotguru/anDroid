@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -94,7 +95,7 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState) 
                         // Workspace paths never start with a slash, so this key cannot match a row's.
                         item(key = "/truncated") {
                             BasicText(
-                                stringResource(R.string.files_truncated, state.shownFiles, state.totalFiles),
+                                pluralStringResource(R.plurals.files_truncated, state.totalFiles, state.shownFiles, state.totalFiles),
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                                 style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                             )
