@@ -3,7 +3,6 @@ package dev.parthd.android.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
-/** A preset's five values for one mode, as desktop's appearance settings hold them. */
 @Immutable
 data class Palette(val accent: Color, val background: Color, val foreground: Color, val bubble: Color, val contrast: Int)
 
@@ -21,7 +20,7 @@ const val MIDNIGHT = "midnight"
 private const val LOW_CONTRAST = 50
 private const val HIGH_CONTRAST = 75
 
-/** Midnight's values are the raw v2 tokens, and presets for one mode only fall back to them in the other. */
+/** Presets for one mode only fall back to Midnight in the other, as desktop's do. */
 internal val MidnightLight = Palette(Color(0xFFFF5A00), Color(0xFFFFFFFF), Color(0xFF1D1A18), Color(0xFFE4E2E1), LOW_CONTRAST)
 internal val MidnightDark = Palette(Color(0xFFFF5A00), Color(0xFF060505), Color(0xFFFDFCFB), Color(0xFF282523), LOW_CONTRAST)
 
@@ -69,7 +68,6 @@ private val Midnight = AppearancePresets.single { it.id == MIDNIGHT }
 
 fun presetById(id: String): AppearancePreset = AppearancePresets.firstOrNull { it.id == id } ?: Midnight
 
-/** The preset id for each system mode. Desktop keeps one per mode, and the theme follows the system between them. */
 @Immutable
 data class Appearance(val light: String = MIDNIGHT, val dark: String = MIDNIGHT) {
     fun preset(dark: Boolean): AppearancePreset = presetById(if (dark) this.dark else light)
@@ -80,7 +78,6 @@ data class Appearance(val light: String = MIDNIGHT, val dark: String = MIDNIGHT)
         return if (dark) Appearance(light = if (other) id else light, dark = id) else Appearance(light = id, dark = if (other) id else this.dark)
     }
 
-    /** The presets a mode offers, as desktop lists them: those it allows, plus the one in use. */
     fun choices(dark: Boolean): List<AppearancePreset> {
         val current = if (dark) this.dark else light
         return AppearancePresets.filter { it.id == current || it.allows(dark) }

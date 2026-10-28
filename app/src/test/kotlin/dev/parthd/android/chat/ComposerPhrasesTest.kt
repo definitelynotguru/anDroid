@@ -12,7 +12,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** Desktop's "Disable dynamic loading statuses" reaches the composer's status line through the app theme. */
 @RunWith(RobolectricTestRunner::class)
 class ComposerPhrasesTest {
     @get:Rule val compose = createComposeRule()

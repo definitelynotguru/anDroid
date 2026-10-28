@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
  * keeps the raw v2 tokens, and success, warning, error, and link colors never change.
  */
 fun presetColors(preset: AppearancePreset, dark: Boolean): FactoryColors {
-    val raw = if (dark) DarkFactoryColors else LightFactoryColors
+    val raw = factoryColors(dark)
     val midnight = if (dark) MidnightDark else MidnightLight
     val p = preset.palette(dark)
     var c = raw

@@ -125,7 +125,6 @@ fun Spinner(modifier: Modifier = Modifier, style: TextStyle = FactoryTheme.type.
     BasicText(BRAILLE[frame].toString(), modifier, style)
 }
 
-/** A labelled switch row with help text, 48dp to the touch. */
 @Composable
 fun SwitchRow(label: String, help: String, checked: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
     val colors = FactoryTheme.colors

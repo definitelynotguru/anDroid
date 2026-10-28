@@ -32,7 +32,7 @@ data class AppSettings(
     val disableDynamicLoadingStatuses: Boolean = false,
 )
 
-/** The app's own settings in DataStore. [state] is null until the file has been read once. */
+/** [state] is null until the file has been read once. */
 class SettingsStore(private val store: DataStore<Preferences>, private val scope: CoroutineScope) {
     val state: StateFlow<AppSettings?> = store.data
         .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
@@ -70,10 +70,8 @@ class SettingsStore(private val store: DataStore<Preferences>, private val scope
     }
 }
 
-/** Whether the composer's status line rotates desktop's phrases. */
 val LocalRotatePhrases = compositionLocalOf { true }
 
-/** [FactoryTheme] in the picked preset, with the settings the screens read. */
 @Composable
 fun AppTheme(settings: AppSettings, dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     FactoryTheme(dark = dark, appearance = settings.appearance) {

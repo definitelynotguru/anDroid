@@ -37,10 +37,6 @@ import dev.parthd.android.ui.components.SwitchRow
 import dev.parthd.android.ui.theme.AppearancePreset
 import dev.parthd.android.ui.theme.FactoryTheme
 
-/**
- * Desktop's appearance theme for the system's current mode, and its "Disable dynamic loading
- * statuses" switch. [dark] says which mode the system is in, so which preset list shows.
- */
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
@@ -106,7 +102,6 @@ private fun PresetRow(preset: AppearancePreset, dark: Boolean, selected: Boolean
     }
 }
 
-/** Desktop's swatch: "Aa" in the preset's accent on its background. */
 @Composable
 private fun Swatch(preset: AppearancePreset, dark: Boolean) {
     val palette = preset.palette(dark)
