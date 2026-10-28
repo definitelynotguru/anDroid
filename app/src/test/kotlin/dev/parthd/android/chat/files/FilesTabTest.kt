@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -32,9 +33,12 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.OpenSession
+import dev.parthd.android.SessionRoute
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ChatTab
 import dev.parthd.android.chat.DaemonHarness
@@ -80,9 +84,14 @@ class FilesTabTest {
     /** The files on the scripted machine's disk, by workspace path. */
     private val disk = ConcurrentHashMap(mapOf("src/hello.kt" to "fun main() {}\n", "README.md" to "# probe\n", "docs/a.md" to "# a\n", "src/deep/deeper/x.py" to "print(1)\n"))
     private var listing = """{"files":["src/deep/deeper/x.py","src/hello.kt","docs/a.md","README.md"],"totalFiles":4,"truncated":false}"""
+    /** The root listing asked with showHidden, when it differs from [listing]. */
+    private var hiddenListing: String? = null
     private var folderListing: (String) -> String = { """{"files":[],"totalFiles":0,"truncated":false}""" }
     private var searchAnswer = """{"files":["src/hello.kt"],"totalFiles":4}"""
     private val sizes = ConcurrentHashMap<String, Long>()
+
+    /** Sizes the full read reports, for a file that grew after its metadataOnly read. */
+    private val fullSizes = ConcurrentHashMap<String, Long>()
     private val binaries = mutableSetOf<String>()
 
     @After
@@ -553,6 +562,196 @@ class FilesTabTest {
         }
     }
 
+    @Test
+    fun leavingFromAnotherTabWithAnUnsavedEditAsksAndCancelStaysOnTheEdit() {
+        editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Your edits to src/hello.kt are not saved.").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+        pressBack()
+        awaitGone(LEAVE_TITLE)
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        pressBack()
+        awaitText(LEAVE_TITLE)
+    }
+
+    @Test
+    fun theHeaderBackWithAnUnsavedEditAsksAndDiscardLeavesWithoutWriting() {
+        val daemon = editInSessionRoute()
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Back")).performClick()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitText(HOME)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+        assertEquals("fun main() {}\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    fun saveInTheLeavePromptWritesTheEditThenLeaves() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Save").performClick()
+        awaitText(HOME)
+        val write = calls(daemon, "daemon.write_workspace_file_content").single()
+        assertEquals("mine\n", write["content"]?.jsonPrimitive?.content)
+        assertEquals(fingerprintOf("fun main() {}\n"), write["baseFingerprint"]?.jsonPrimitive?.content)
+        assertEquals("mine\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    fun aFailedSaveInTheLeavePromptStaysAndLeavesTheConflictOnTheFilesTab() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("Could not save your edits. Try again or cancel.")
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Cancel").performClick()
+        awaitText("File changed since the edit started")
+        assertEquals("mine\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun anEditThatChangesNothingLeavesWithoutAsking() {
+        openSessionRoute()
+        compose.onNodeWithText("Files").performClick()
+        openHello()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        pressBack()
+        awaitText(HOME)
+    }
+
+    @Test
+    fun aFolderReplyFromAnOlderListingIsDropped() {
+        listing = """{"files":["foo/a.txt","top.txt"],"totalFiles":30000,"truncated":true}"""
+        val old = """{"files":["foo/a.txt","foo/b.txt"],"totalFiles":2,"truncated":false}"""
+        folderListing = { old }
+        val daemon = openFiles()
+        awaitText("foo")
+        val held = CountDownLatch(1)
+        cleanups += { held.countDown() }
+        daemon.deferUntil = { method, params -> held.takeIf { method == "daemon.list_files" && params["path"] != null } }
+        compose.onNodeWithText("foo").performClick()
+        awaitCalls(daemon, "daemon.list_files", 2)
+
+        // foo is now a file, and its relisting answers empty before the old folder reply lands.
+        daemon.deferUntil = { _, _ -> null }
+        listing = """{"files":["foo","top.txt"],"totalFiles":30000,"truncated":true}"""
+        folderListing = { """{"files":[]}""" }
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText("Files").performClick()
+        awaitCalls(daemon, "daemon.list_files", 4)
+        awaitText("top.txt")
+        folderListing = { old }
+        held.countDown()
+        Thread.sleep(QUIET_MS)
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodesWithText("foo").fetchSemanticsNodes().size)
+        assertTrue(compose.onAllNodesWithText("b.txt").fetchSemanticsNodes().isEmpty())
+        assertEquals(setOf("foo", "top.txt"), chat.files.state.value.tree?.files)
+    }
+
+    @Test
+    fun aFailedSearchRunsAgainAfterAReconnect() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.search_files")
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        awaitText("Could not load workspace files.")
+        disconnect()
+        daemon.failing = emptySet()
+        reconnect(daemon)
+        awaitText("src/hello.kt")
+    }
+
+    @Test
+    fun aSearchTypedOfflineWaitsForTheConnection() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        disconnect()
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        idleFor(QUIET_MS)
+        assertTrue(compose.onAllNodesWithText("Could not load workspace files.").fetchSemanticsNodes().isEmpty())
+        assertEquals(0, calls(daemon, "daemon.search_files").size)
+        reconnect(daemon)
+        awaitText("src/hello.kt")
+        assertEquals(listOf("hel"), calls(daemon, "daemon.search_files").map { it["query"]?.jsonPrimitive?.content })
+    }
+
+    @Test
+    fun aFileThatFailedToReadOfflineIsReadAgainAfterAReconnect() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        disconnect()
+        compose.onNodeWithText("README.md").performClick()
+        awaitText("We couldn’t preview this file")
+        reconnect(daemon)
+        awaitText("# probe")
+        compose.onNodeWithText("Edit").assertIsDisplayed()
+    }
+
+    @Test
+    fun showHiddenFilesAsksForThemInTheTreeFoldersAndSearch() {
+        listing = """{"files":["big/a.txt","top.txt"],"totalFiles":30000,"truncated":true}"""
+        hiddenListing = """{"files":[".env.example","big/a.txt","top.txt"],"totalFiles":30001,"truncated":true}"""
+        folderListing = { path -> if (path == "big") """{"files":["big/a.txt"],"totalFiles":1,"truncated":false}""" else """{"files":[]}""" }
+        val daemon = openFiles()
+        awaitText("top.txt")
+        assertTrue(compose.onAllNodesWithText(".env.example").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("big").performClick()
+        awaitCalls(daemon, "daemon.list_files", 2)
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextInput("env")
+        awaitCalls(daemon, "daemon.search_files", 1)
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextReplacement("")
+        awaitText("top.txt")
+
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("File visibility options")).performClick()
+        compose.onNodeWithText("Show hidden files").performClick()
+        awaitText(".env.example")
+        awaitCalls(daemon, "daemon.list_files", 4)
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextInput("env")
+        awaitCalls(daemon, "daemon.search_files", 2)
+        val lists = calls(daemon, "daemon.list_files").map { it["path"]?.jsonPrimitive?.content to it["showHidden"]?.jsonPrimitive?.booleanOrNull }
+        assertEquals(listOf(null to false, "big" to false, null to true, "big" to true), lists)
+        assertEquals(listOf(false, true), calls(daemon, "daemon.search_files").map { it["showHidden"]?.jsonPrimitive?.booleanOrNull })
+    }
+
+    @Test
+    fun anEmptyTreeOffersShowHiddenFiles() {
+        listing = """{"files":[],"totalFiles":0,"truncated":false}"""
+        hiddenListing = """{"files":[".gitignore"],"totalFiles":1,"truncated":false}"""
+        val daemon = openFiles()
+        awaitText("No files in this workspace.")
+        compose.onNodeWithText("Show hidden files").performClick()
+        awaitText(".gitignore")
+        assertEquals(true, calls(daemon, "daemon.list_files").last()["showHidden"]?.jsonPrimitive?.booleanOrNull)
+    }
+
+    @Test
+    fun aFileThatGrewPast1MBBeforeTheFullReadIsNotShown() {
+        fullSizes["README.md"] = 1_000_001
+        openFiles()
+        awaitText("README.md")
+        compose.onNodeWithText("README.md").performClick()
+        awaitText("This file is too large to preview")
+        assertTrue(compose.onAllNodesWithText("# probe").fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText("Edit").fetchSemanticsNodes().isEmpty())
+    }
+
     private lateinit var chat: ChatController
     private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
 
@@ -566,7 +765,9 @@ class FilesTabTest {
     private fun scripted() = ScriptedDaemon("[]", answerFor = ::answer)
 
     private fun answer(method: String, params: JsonObject): String? = when (method) {
-        "daemon.list_files" -> params["path"]?.jsonPrimitive?.content?.let(folderListing) ?: listing
+        "daemon.list_files" -> params["path"]?.jsonPrimitive?.content?.let(folderListing)
+            ?: hiddenListing?.takeIf { params["showHidden"]?.jsonPrimitive?.booleanOrNull == true }
+            ?: listing
         "daemon.search_files" -> searchAnswer
         "daemon.get_workspace_file_content" -> {
             val path = params.getValue("filePath").jsonPrimitive.content
@@ -577,7 +778,7 @@ class FilesTabTest {
                 // As measured, a metadataOnly answer flags no binary file; only the full read does.
                 params["metadataOnly"]?.jsonPrimitive?.booleanOrNull == true -> """{"content":"","byteLength":$size,"encoding":"utf8"}"""
                 path in binaries -> """{"content":"","byteLength":$size,"encoding":"utf8","isBinary":true}"""
-                else -> """{"content":${JsonPrimitive(content)},"byteLength":$size,"encoding":"utf8","fingerprint":"${fingerprintOf(content)}"}"""
+                else -> """{"content":${JsonPrimitive(content)},"byteLength":${fullSizes[path] ?: size},"encoding":"utf8","fingerprint":"${fingerprintOf(content)}"}"""
             }
         }
         "daemon.write_workspace_file_content" -> {
@@ -629,6 +830,67 @@ class FilesTabTest {
         return daemon
     }
 
+    private var routed by mutableStateOf<OpenSession?>(null)
+
+    /** The session in MainActivity's [SessionRoute], over a stand-in for Home, so Back and the header's back really close it. */
+    private fun openSessionRoute(): ScriptedDaemon {
+        val daemon = scripted()
+        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
+        cleanups += { chats.close("box", SESSION) }
+        routed = OpenSession("box", SESSION, "Title")
+        compose.setContent {
+            FactoryTheme {
+                Column(Modifier.width(360.dp)) {
+                    val session = routed
+                    if (session == null) {
+                        BasicText(HOME)
+                    } else {
+                        SessionRoute(chats, session, onClosed = { routed = null }) { controller, close ->
+                            chat = controller
+                            ChatScreen(controller, "Title", onBack = close)
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        runBlocking { chat.status.await { it == ChatStatus.Ready } }
+        return daemon
+    }
+
+    /** src/hello.kt open in [openSessionRoute] with "mine" typed over it. */
+    private fun editInSessionRoute(): ScriptedDaemon {
+        val daemon = openSessionRoute()
+        compose.onNodeWithText("Files").performClick()
+        openHello()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        return daemon
+    }
+
+    private fun openHello() {
+        awaitText("src")
+        compose.onNodeWithText("src").performClick()
+        awaitText("hello.kt")
+        compose.onNodeWithText("hello.kt").performClick()
+        awaitText(disk.getValue("src/hello.kt").lineSequence().first())
+    }
+
+    private fun pressBack() {
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+    }
+
+    private fun disconnect() {
+        connections.value = emptyMap()
+        runBlocking { chat.status.await { it != ChatStatus.Ready } }
+    }
+
+    private fun reconnect(daemon: ScriptedDaemon) {
+        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+    }
+
     private fun calls(daemon: ScriptedDaemon, method: String) = daemon.calls.filter { it.first == method }.map { it.second }
 
     /** Idles the UI first: Robolectric runs a click's effects only when the main looper idles. */
@@ -638,6 +900,15 @@ class FilesTabTest {
             compose.waitForIdle()
             if (calls(daemon, method).size >= count) return
             check(System.nanoTime() < deadline) { "expected $count $method calls, got ${calls(daemon, method)}" }
+            Thread.sleep(10)
+        }
+    }
+
+    /** Keeps idling the UI, since the search delay only runs out while it idles. */
+    private fun idleFor(ms: Long) {
+        val deadline = System.nanoTime() + ms * 1_000_000
+        while (System.nanoTime() < deadline) {
+            compose.waitForIdle()
             Thread.sleep(10)
         }
     }
@@ -661,6 +932,8 @@ class FilesTabTest {
 
     private companion object {
         const val QUIET_MS = 500L
+        const val HOME = "Home stand-in"
+        const val LEAVE_TITLE = "Save changes before leaving this session?"
         const val CONFLICT = """{"code":-32006,"message":"File changed since the edit started","data":{"sessionId":"s1"}}"""
 
         fun fingerprintOf(content: String) = "fp-${content.hashCode()}"

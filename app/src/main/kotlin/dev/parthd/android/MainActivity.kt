@@ -33,7 +33,9 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
+import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.debug.export.ExportIntents
@@ -183,11 +185,6 @@ class MainActivity : ComponentActivity() {
                     }
                     val mission = openMission
                     if (current != null) {
-                        val close = {
-                            app.chats.close(current.machineId, current.sessionId)
-                            openSession = null
-                        }
-                        BackHandler(onBack = close)
                         val liveTitle = (sessions as? SessionsState.Loaded)?.groups
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                             ?.title
@@ -195,8 +192,7 @@ class MainActivity : ComponentActivity() {
                             val stop = app.machines.keepAwake(current.machineId)
                             onStopOrDispose { stop() }
                         }
-                        key(current.machineId, current.sessionId) {
-                            val controller = app.chats.open(current.machineId, current.sessionId)
+                        SessionRoute(app.chats, current, onClosed = { openSession = null }) { controller, close ->
                             Box {
                                 ChatScreen(
                                     controller = controller,
@@ -470,6 +466,22 @@ internal data class OpenSession(val machineId: String, val sessionId: String, va
 }
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
+
+/** The open [session]'s screen. Back and [screen]'s `close` drop its controller, then call [onClosed]. */
+@Composable
+internal fun SessionRoute(
+    chats: ChatSessions,
+    session: OpenSession,
+    onClosed: () -> Unit,
+    screen: @Composable (controller: ChatController, close: () -> Unit) -> Unit,
+) {
+    val close = {
+        chats.close(session.machineId, session.sessionId)
+        onClosed()
+    }
+    BackHandler(onBack = close)
+    key(session.machineId, session.sessionId) { screen(chats.open(session.machineId, session.sessionId), close) }
+}
 
 internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }
 
