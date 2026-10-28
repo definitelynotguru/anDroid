@@ -1,6 +1,5 @@
 package dev.parthd.android.chat.files
 
-/** One row of the tree as drawn: a folder or a file, at its depth under the workspace root. */
 data class TreeRow(val path: String, val name: String, val depth: Int, val folder: Boolean, val open: Boolean)
 
 /**

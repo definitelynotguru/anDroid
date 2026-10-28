@@ -31,7 +31,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
 
-/** What the viewer shows for the open file. */
 sealed interface FileView {
     data object Loading : FileView
 
@@ -57,7 +56,6 @@ data class OpenFile(
 
 data class FilesState(
     val tree: FileTree? = null,
-    val loading: Boolean = false,
     val listFailed: Boolean = false,
     /** The daemon stopped the listing short; [totalFiles] is how many there are. */
     val truncated: Boolean = false,
@@ -117,20 +115,20 @@ class FilesController(
 
     private fun loadTree() {
         listing?.cancel()
-        _state.update { it.copy(loading = true, listFailed = false) }
+        _state.update { it.copy(listFailed = false) }
         listing = scope.launch {
             try {
                 val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId))
                 val tree = withContext(Dispatchers.Default) { FileTree(list.files) }
                 listed.clear()
                 _state.update {
-                    it.copy(tree = tree, loading = false, truncated = list.truncated, totalFiles = list.totalFiles ?: list.files.size, shownFiles = list.files.size)
+                    it.copy(tree = tree, truncated = list.truncated, totalFiles = list.totalFiles ?: list.files.size, shownFiles = list.files.size)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 record("list_files failed", e)
-                _state.update { it.copy(loading = false, listFailed = true) }
+                _state.update { it.copy(listFailed = true) }
             }
         }
     }
@@ -206,7 +204,7 @@ class FilesController(
                 throw e
             } catch (e: Exception) {
                 record("get_workspace_file_content failed", e)
-                if (TOO_LARGE.containsMatchIn(e.message.orEmpty())) FileView.TooLarge else FileView.Unreadable
+                FileView.Unreadable
             }
             val editing = keepEditing && view is FileView.Text && _state.value.open?.let { it.path == path && it.editing } == true
             // The field belongs to the UI thread, which a click's own edits run on.
@@ -287,8 +285,5 @@ class FilesController(
 
         /** Larger files read "This file is too large to preview" instead of loading into the phone. */
         const val MAX_PREVIEW_BYTES = 1_000_000L
-
-        /** How newer daemons refuse a file over their own preview size, as desktop matches it. */
-        private val TOO_LARGE = Regex("exceeds \\d+\\s*mb preview cap", RegexOption.IGNORE_CASE)
     }
 }
