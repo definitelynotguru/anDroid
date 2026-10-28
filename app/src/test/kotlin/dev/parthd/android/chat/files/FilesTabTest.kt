@@ -21,6 +21,8 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -624,6 +626,28 @@ class FilesTabTest {
         compose.onNodeWithText("Cancel").performClick()
         awaitText("File changed since the edit started")
         assertEquals("mine\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun theLeavePromptLocksSaveWhileAReloadWaits() {
+        val daemon = editInSessionRoute()
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("File changed since the edit started")
+        daemon.errors = emptyMap()
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.get_workspace_file_content" } }
+        cleanups += { held.countDown() }
+        val reads = calls(daemon, "daemon.get_workspace_file_content").size
+        compose.onNodeWithText("Reload").performClick()
+        awaitCalls(daemon, "daemon.get_workspace_file_content", reads + 1)
+        compose.onNodeWithText("Chat").performClick()
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        daemon.deferUntil = { _, _ -> null }
+        held.countDown()
+        awaitUntil("Save to unlock") { compose.onAllNodes(hasText("Save") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
     }
 
     @Test
