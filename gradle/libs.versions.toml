@@ -10,6 +10,7 @@ kotlinxCoroutines = "1.11.0"
 lifecycle = "2.11.0"
 browser = "1.10.0"
 exifinterface = "1.4.1"
+datastore = "1.1.7"
 annotation = "1.9.1"
 robolectric = "4.17"
 androidxTestCore = "1.7.0"
@@ -38,6 +39,7 @@ lifecycle-process = { module = "androidx.lifecycle:lifecycle-process", version.r
 browser = { module = "androidx.browser:browser", version.ref = "browser" }
 androidx-annotation = { module = "androidx.annotation:annotation", version.ref = "annotation" }
 exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
+datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 androidx-test-core = { module = "androidx.test:core", version.ref = "androidxTestCore" }
 commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }

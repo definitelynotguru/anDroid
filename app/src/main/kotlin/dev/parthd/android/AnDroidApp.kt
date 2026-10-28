@@ -3,6 +3,7 @@ package dev.parthd.android
 import android.app.Application
 import android.os.Build
 import androidx.core.content.pm.PackageInfoCompat
+import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -35,6 +36,7 @@ import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.UnreadStore
+import dev.parthd.android.settings.SettingsStore
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +77,8 @@ class AnDroidApp : Application() {
         private set
     lateinit var notifier: Notifier
         private set
+    lateinit var settings: SettingsStore
+        private set
 
     private val foreground = MutableStateFlow(false)
 
@@ -99,6 +103,7 @@ class AnDroidApp : Application() {
         journal = debugJournal
         CrashReporter(debugJournal).install()
         debug.record(Category.App, "process started")
+        settings = SettingsStore.open(CoroutineScope(SupervisorJob() + Dispatchers.IO)) { preferencesDataStoreFile("settings") }
         val client = OkHttpClient.Builder().eventListenerFactory(HttpEventListener(debug)).build()
         NetworkMonitor(this, debug).start()
         auth = AuthController(

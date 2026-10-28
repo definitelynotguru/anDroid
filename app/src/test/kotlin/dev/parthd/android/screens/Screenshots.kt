@@ -11,6 +11,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.android.ui.theme.FactoryTheme
 import java.io.File
 import ru.noties.jlatexmath.JLatexMathAndroid
@@ -23,6 +24,7 @@ import androidx.test.core.app.ApplicationProvider
 fun ComposeContentTestRule.screenshot(
     name: String,
     dark: Boolean = true,
+    appearance: Appearance = Appearance(),
     dir: File = File("build/screenshots"),
     prepare: ComposeContentTestRule.() -> Unit = {},
     content: @Composable () -> Unit,
@@ -30,7 +32,7 @@ fun ComposeContentTestRule.screenshot(
     // The library's init provider does not run under Robolectric.
     JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
     setContent {
-        FactoryTheme(dark = dark) {
+        FactoryTheme(dark = dark, appearance = appearance) {
             Box(Modifier.width(400.dp).background(FactoryTheme.colors.page)) { content() }
         }
     }
