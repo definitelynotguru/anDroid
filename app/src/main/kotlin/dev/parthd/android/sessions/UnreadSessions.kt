@@ -64,7 +64,9 @@ class UnreadSessions(
 
     private val open = MutableStateFlow<SessionKey?>(null)
     private val loaded = storage.load()
-    private val snapshot = MutableStateFlow(Snapshot(sessions.value, null, ReadMarks(unread = loaded)))
+
+    // The first list is read now, so a session it shows working counts even when its turn ends before the collector starts.
+    private val snapshot = MutableStateFlow(Snapshot(sessions.value, null, ReadMarks(unread = loaded).next(sessions.value.summaries(), viewing = null)))
 
     val state: StateFlow<SessionsState> = snapshot.map { it.shown }.stateIn(scope, SharingStarted.Eagerly, snapshot.value.shown)
 
