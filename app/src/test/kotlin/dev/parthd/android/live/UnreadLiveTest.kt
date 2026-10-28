@@ -29,6 +29,7 @@ import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.key
+import dev.parthd.android.sessions.summaries
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
@@ -259,7 +260,7 @@ class UnreadLiveTest {
     }
 
     private fun statusOf(lane: Lane, key: SessionKey): SessionStatus? =
-        (lane.unread.state.value as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }?.firstOrNull { it.key == key }?.status
+        lane.unread.state.value.summaries().firstOrNull { it.key == key }?.status
 
     @Composable
     private fun home(lane: Lane) {

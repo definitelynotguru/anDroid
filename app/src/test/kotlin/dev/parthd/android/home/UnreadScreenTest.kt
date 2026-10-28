@@ -31,6 +31,7 @@ import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.groupProjects
 import dev.parthd.android.sessions.key
+import dev.parthd.android.sessions.summaries
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -105,7 +106,7 @@ class UnreadScreenTest {
 
     /** The session [list] holds once its turn has ended, seen by the tracker as a user leaving it would. */
     private fun endTurn(unread: UnreadSessions, list: MutableStateFlow<SessionsState>, vararg rest: SessionSummary) {
-        compose.waitUntil(5_000) { (unread.state.value as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }?.any { it.id == fix.id && it.status == SessionStatus.Working } == true }
+        compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == fix.id && it.status == SessionStatus.Working } }
         list.value = loaded(fix.copy(status = SessionStatus.Idle), *rest)
         compose.waitUntil(5_000) { count("Unread") > 0 }
     }

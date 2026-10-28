@@ -132,7 +132,7 @@ class UnreadTest {
     private fun loaded(vararg sessions: SessionSummary): SessionsState = SessionsState.Loaded(groupProjects(sessions.toList(), emptyMap()))
 
     private fun UnreadSessions.statusOf(key: SessionKey): SessionStatus? =
-        (state.value as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }?.firstOrNull { it.machineId == key.machineId && it.id == key.sessionId }?.status
+        state.value.summaries().firstOrNull { it.key == key }?.status
 
     private fun UnreadSessions.await(key: SessionKey, status: SessionStatus) = runBlocking {
         withTimeout(5_000) { state.first { _ -> statusOf(key) == status } }
