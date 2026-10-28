@@ -2,6 +2,7 @@ package dev.parthd.android.chat.files
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -60,6 +61,13 @@ data class OpenFile(
     val reloadFound: FileView? = null,
 )
 
+/**
+ * A way out of the session held by the unsaved-edit prompt. It lives with the controller, so a
+ * rotation keeps it and a save that lands while no screen waits still lets the session go.
+ * [failed] is the prompt's own Save not writing the edit. [go] lets the screen take [exit].
+ */
+data class PendingLeave(val exit: SessionExit, val failed: Boolean = false, val go: Boolean = false)
+
 data class FilesState(
     val tree: FileTree? = null,
     val listFailed: Boolean = false,
@@ -76,6 +84,7 @@ data class FilesState(
     val offline: Boolean = true,
     /** Desktop's "Show hidden files", sent as `showHidden` on every listing and search. */
     val showHidden: Boolean = false,
+    val leave: PendingLeave? = null,
 )
 
 /**
@@ -241,6 +250,7 @@ class FilesController(
     fun close() {
         reading?.cancel()
         _state.update { it.copy(open = null) }
+        settleLeave()
     }
 
     /** After a reconnect, a file shown but not edited is read again when its read never landed. */
@@ -269,6 +279,7 @@ class FilesController(
             // The field belongs to the UI thread, which a click's own edits run on.
             if (keep) withContext(Dispatchers.Main.immediate) { editor.replaceWith((view as FileView.Text).content) }
             updateOpen(path) { it.copy(view = view, editing = keep, reloading = false, conflict = false, saveError = null, reloadFound = null) }
+            settleLeave()
         }
     }
 
@@ -297,9 +308,12 @@ class FilesController(
     }
 
     /** Waits out a save, whose answer may still need the edit. */
-    fun cancelEdit() = _state.update { state ->
-        val open = state.open?.takeUnless { it.saving } ?: return@update state
-        state.copy(open = open.copy(editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null))
+    fun cancelEdit() {
+        _state.update { state ->
+            val open = state.open?.takeUnless { it.saving } ?: return@update state
+            state.copy(open = open.copy(editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null))
+        }
+        settleLeave()
     }
 
     /** Writes the edit with the fingerprint of the read it started from. */
@@ -319,10 +333,55 @@ class FilesController(
         return open.editing && editor.text.toString() != view.content
     }
 
-    /** [save], then whether the edit was written. */
-    suspend fun saveAndWait(): Boolean {
-        write(withBase = true)?.join() ?: return false
-        return _state.value.open?.editing == false
+    /**
+     * True when [exit] may go now. Otherwise the prompt holds it, and a newer request replaces it, until
+     * [stay], [discardAndLeave], or the edit is saved or left with nothing to save.
+     */
+    fun requestLeave(exit: SessionExit): Boolean {
+        if (!hasUnsavedEdit()) return true
+        _state.update { it.copy(leave = PendingLeave(exit)) }
+        // A save may have landed between the check and the update.
+        settleLeave()
+        return false
+    }
+
+    fun stay() = _state.update { it.copy(leave = null) }
+
+    fun discardAndLeave() {
+        cancelEdit()
+        _state.update { state -> state.leave?.let { state.copy(leave = it.copy(go = true)) } ?: state }
+    }
+
+    /** Writes the edit like [save]; the held way out goes once it lands. */
+    fun saveAndLeave() {
+        _state.update { state -> state.leave?.let { state.copy(leave = it.copy(failed = false)) } ?: state }
+        val job = write(withBase = true) ?: return settleLeave(saveFailed = true)
+        scope.launch {
+            job.join()
+            settleLeave(saveFailed = true)
+        }
+    }
+
+    /** The held way out once it may go, handed out once. */
+    fun takeLeave(): SessionExit? {
+        while (true) {
+            val state = _state.value
+            val leave = state.leave?.takeIf { it.go } ?: return null
+            if (_state.compareAndSet(state, state.copy(leave = null))) return leave.exit
+        }
+    }
+
+    /** Lets a held way out go once nothing is left to save. */
+    private fun settleLeave(saveFailed: Boolean = false) {
+        val clean = !hasUnsavedEdit()
+        _state.update { state ->
+            val leave = state.leave?.takeUnless { it.go } ?: return@update state
+            when {
+                clean -> state.copy(leave = leave.copy(go = true))
+                saveFailed -> state.copy(leave = leave.copy(failed = true))
+                else -> state
+            }
+        }
     }
 
     /** After a conflict, puts the file on disk in the field. */
@@ -353,6 +412,7 @@ class FilesController(
                 fun(file: OpenFile) = if (conflict) file.copy(saving = false, conflict = true) else file.copy(saving = false, saveError = describe(e))
             }
             updateOpen(open.path, change)
+            settleLeave()
         }
     }
 

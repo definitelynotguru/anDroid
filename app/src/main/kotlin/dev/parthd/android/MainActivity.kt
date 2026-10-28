@@ -138,27 +138,37 @@ class MainActivity : ComponentActivity() {
                     // A folder not checked yet stays suggested; only one its machine reports missing goes.
                     val folders = { ui: MachineUi -> suggested(ui).filter { folderChecks[ui.machine.id to it] != false } }
                     val checkFolders = { ui: MachineUi -> app.folders.check(ui.machine.id, suggested(ui)) }
+                    val landMission = { landing: MissionLanding, created: OpenSession ->
+                        val nav = MissionsNav(missionsOpen, missionsEntry, openMission).landed(landing, created)
+                        missionsOpen = nav.open
+                        missionsEntry = nav.entry
+                        openMission = nav.mission
+                    }
                     LaunchedEffect(creatingMission) {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
                             val session = openSession
                             val landing = missionLanding(newMission, missionFrom, session)
-                            when (landing) {
-                                MissionLanding.ListOnly -> app.missions.refresh()
-                                MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
-                                    app.chats.close(s.machineId, s.sessionId)
-                                    openSession = null
-                                }
-                                MissionLanding.Open -> Unit
-                            }
+                            val created = OpenSession(it.machineId, it.sessionId, "")
                             if (landing != MissionLanding.ListOnly) {
                                 newMission = false
                                 missionFrom = null
                             }
-                            val nav = MissionsNav(missionsOpen, missionsEntry, openMission).landed(landing, OpenSession(it.machineId, it.sessionId, ""))
-                            missionsOpen = nav.open
-                            missionsEntry = nav.entry
-                            openMission = nav.mission
+                            when (landing) {
+                                MissionLanding.ListOnly -> {
+                                    app.missions.refresh()
+                                    landMission(landing, created)
+                                }
+                                // The origin's ChatScreen lands the mission through onLeave once its unsaved-edit prompt lets it go.
+                                MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
+                                    if (app.chats.mayLeave(s, SessionExit.Open(created.machineId, created.sessionId, mission = true))) {
+                                        app.chats.close(s.machineId, s.sessionId)
+                                        openSession = null
+                                        landMission(landing, created)
+                                    }
+                                }
+                                MissionLanding.Open -> landMission(landing, created)
+                            }
                         }
                     }
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
@@ -222,6 +232,11 @@ class MainActivity : ComponentActivity() {
                                     onSpecHandoff = { handoff ->
                                         app.chats.close(current.machineId, current.sessionId)
                                         openSession = OpenSession(current.machineId, handoff.sessionId, "")
+                                    },
+                                    onLeave = { exit ->
+                                        close()
+                                        val target = OpenSession(exit.machineId, exit.sessionId, "")
+                                        if (exit.mission) landMission(MissionLanding.OpenAndCloseOrigin, target) else openSession = target
                                     },
                                 )
                                 val from = missionFrom
@@ -484,13 +499,16 @@ internal data class OpenSession(val machineId: String, val sessionId: String, va
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
 
-/** Whether [session] may give way to [exit] now. */
-internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = true
+/** Whether [session] may give way to [exit] now. If not, its unsaved-edit prompt holds [exit] and the screen takes it later. */
+internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = open(session.machineId, session.sessionId).files.requestLeave(exit)
 
-/** Opens a notification's [target] in place of [current]. */
+/** Opens a notification's [target] in place of [current], once [current] may go. */
 internal fun ChatSessions.openFromNotification(current: OpenSession?, target: OpenSession, show: (OpenSession) -> Unit) {
     if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return
-    current?.let { close(it.machineId, it.sessionId) }
+    if (current != null) {
+        if (!mayLeave(current, SessionExit.Open(target.machineId, target.sessionId))) return
+        close(current.machineId, current.sessionId)
+    }
     show(target)
 }
 

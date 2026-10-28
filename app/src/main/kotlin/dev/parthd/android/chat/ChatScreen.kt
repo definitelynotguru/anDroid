@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -120,11 +121,28 @@ fun ChatScreen(
     LaunchedEffect(controller) {
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
-    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
+    var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
+    val exitTo by rememberUpdatedState<(SessionExit) -> Unit> { exit ->
+        when (exit) {
+            SessionExit.Back -> onBack()
+            SessionExit.Fork -> controller.fork()
+            SessionExit.Archive -> controller.archive()
+            is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
+            is SessionExit.Handoff -> onSpecHandoff?.invoke(exit.handoff)
+            is SessionExit.Open -> onLeave(exit)
+        }
+    }
+    val leaveFor: (SessionExit) -> Unit = { if (controller.files.requestLeave(it)) exitTo(it) }
+    LaunchedEffect(controller) {
+        controller.files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
+            if (go) controller.files.takeLeave()?.let { exitTo(it) }
+        }
+    }
+    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { leaveFor(SessionExit.Forked(it)) } }
     LaunchedEffect(controller) { controller.archived.collect { onArchived() } }
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
-    if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { onSpecHandoff(it) } }
+    if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { leaveFor(SessionExit.Handoff(it)) } }
     val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
     // A notice holds only while the draft is what it was when the notice came.
     var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
@@ -135,7 +153,6 @@ fun ChatScreen(
         }
     }
 
-    var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     var gitMenu by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
@@ -154,8 +171,7 @@ fun ChatScreen(
     }
     val editingFile by remember(controller) { controller.files.state.map { it.open?.editing == true }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
-    var leaving by rememberSaveable { mutableStateOf(false) }
-    val leave = { if (controller.files.hasUnsavedEdit()) leaving = true else onBack() }
+    val leave = { leaveFor(SessionExit.Back) }
     BackHandler(enabled = editingFile && !embedded, onBack = leave)
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
@@ -374,8 +390,8 @@ fun ChatScreen(
                             renameField.setTextAndPlaceCursorAtEnd(state.title.orEmpty())
                             sessionSheet = SessionSheet.Rename
                         }
-                        SessionAction.Fork -> controller.fork()
-                        SessionAction.Archive -> controller.archive()
+                        SessionAction.Fork -> leaveFor(SessionExit.Fork)
+                        SessionAction.Archive -> leaveFor(SessionExit.Archive)
                         SessionAction.CopyId -> copy(controller.sessionId)
                         SessionAction.CopyDirectory -> state.cwd?.let(copy)
                         SessionAction.Details -> sessionSheet = SessionSheet.Details
@@ -423,18 +439,7 @@ fun ChatScreen(
                 exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
             },
         )
-        LeaveWithEditSheet(
-            controller.files,
-            visible = leaving,
-            onStay = {
-                leaving = false
-                tab = ChatTab.Files
-            },
-            onLeave = {
-                leaving = false
-                onBack()
-            },
-        )
+        LeaveWithEditSheet(controller.files, onStay = { tab = ChatTab.Files })
     }
 }
 

@@ -31,7 +31,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -64,7 +63,6 @@ import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal const val FILE_EDITOR_TAG = "file-editor"
@@ -164,32 +162,32 @@ private fun VisibilityMenu(showHidden: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
-/** Desktop's unsaved-edit prompt, asked before the session closes over an edit. [onLeave] follows a Discard or a landed Save. */
+/** Desktop's unsaved-edit prompt, shown while [FilesController.requestLeave] holds a way out. [onStay] follows a Cancel. */
 @Composable
-fun LeaveWithEditSheet(controller: FilesController, visible: Boolean, onStay: () -> Unit, onLeave: () -> Unit) {
+fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
     val saving = state.open?.saving == true
-    var failed by remember(visible) { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-    BottomSheet(visible, onDismiss = { if (!saving) onStay() }) {
+    val leave = state.leave
+    val stay = {
+        controller.stay()
+        onStay()
+    }
+    BottomSheet(leave != null && !leave.go, onDismiss = { if (!saving) stay() }) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicText(stringResource(R.string.files_leave_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             BasicText(stringResource(R.string.files_leave_body, state.open?.path.orEmpty()), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
-            if (failed) BasicText(stringResource(R.string.files_leave_failed), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            if (leave?.failed == true) BasicText(stringResource(R.string.files_leave_failed), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             FlowRow(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FactoryButton(stringResource(R.string.cancel), onStay, style = ButtonStyle.Secondary, enabled = !saving)
-                FactoryButton(stringResource(R.string.files_discard), onLeave, style = ButtonStyle.Secondary, enabled = !saving)
+                FactoryButton(stringResource(R.string.cancel), stay, style = ButtonStyle.Secondary, enabled = !saving)
+                FactoryButton(stringResource(R.string.files_discard), controller::discardAndLeave, style = ButtonStyle.Secondary, enabled = !saving)
                 FactoryButton(
                     stringResource(if (saving) R.string.files_saving else R.string.save),
-                    {
-                        failed = false
-                        scope.launch { if (controller.saveAndWait()) onLeave() else failed = true }
-                    },
+                    controller::saveAndLeave,
                     enabled = !saving && state.open?.reloading != true && !state.offline,
                 )
             }
