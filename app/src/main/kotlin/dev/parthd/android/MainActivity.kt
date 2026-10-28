@@ -39,6 +39,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
+import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.HomeScreen
@@ -101,9 +102,7 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
                         requestedSession.value = null
-                        if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return@LaunchedEffect
-                        current?.let { app.chats.close(it.machineId, it.sessionId) }
-                        openSession = target
+                        app.chats.openFromNotification(current, target) { openSession = it }
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps Home's scroll position and expanded projects while a session is open.
@@ -484,6 +483,16 @@ internal data class OpenSession(val machineId: String, val sessionId: String, va
 }
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
+
+/** Whether [session] may give way to [exit] now. */
+internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = true
+
+/** Opens a notification's [target] in place of [current]. */
+internal fun ChatSessions.openFromNotification(current: OpenSession?, target: OpenSession, show: (OpenSession) -> Unit) {
+    if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return
+    current?.let { close(it.machineId, it.sessionId) }
+    show(target)
+}
 
 /** The open [session]'s screen. Back and [screen]'s `close` drop its controller, then call [onClosed]. */
 @Composable

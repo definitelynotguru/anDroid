@@ -96,6 +96,8 @@ fun ChatScreen(
     onArchived: () -> Unit = onBack,
     /** Opens the session a spec approved in a new chat made. Without it, the spec bar offers no new chat. */
     onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
+    /** Opens what took this session's place once the leave prompt let it go, such as a notification's session. */
+    onLeave: (SessionExit.Open) -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()

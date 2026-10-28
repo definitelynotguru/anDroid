@@ -35,6 +35,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.OpenSession
 import dev.parthd.android.SessionRoute
+import dev.parthd.android.mayLeave
+import dev.parthd.android.onSameMachine
+import dev.parthd.android.openFromNotification
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
@@ -44,12 +47,14 @@ import dev.parthd.android.chat.ChatTab
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.Tabs
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.changes.ChangesState
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +65,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -626,6 +632,165 @@ class FilesTabTest {
     }
 
     @Test
+    fun aNotificationForAnotherSessionAsksAndCancelKeepsTheSessionAndTheEdit() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        notifyFor("s2")
+        awaitText(LEAVE_TITLE)
+        assertEquals(SESSION, routed?.sessionId)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        assertEquals(SESSION, routed?.sessionId)
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        assertEquals(0, closes)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    fun saveInANotificationsPromptWritesFirstThenOpensThatSession() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        notifyFor("s2")
+        awaitText(LEAVE_TITLE)
+        val held = holdWrites(daemon)
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        idleFor(QUIET_MS)
+        assertEquals(SESSION, routed?.sessionId)
+        held.countDown()
+        awaitText("Opened s2")
+        assertEquals("mine\n", disk["src/hello.kt"])
+        assertEquals(listOf(SessionExit.Open("box", "s2")), left)
+        assertEquals(1, closes)
+    }
+
+    @Test
+    fun discardInANotificationsPromptOpensThatSessionWithoutWriting() {
+        val daemon = editInSessionRoute()
+        notifyFor("s2")
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitText("Opened s2")
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+        assertEquals("fun main() {}\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    fun aRotationKeepsANotificationsPromptAndItsDestination() {
+        lateinit var content: @Composable () -> Unit
+        val daemon = editInSessionRoute(capture = { content = it })
+        keepOnRecreate { content }
+        compose.onNodeWithText("Chat").performClick()
+        notifyFor("s2")
+        awaitText(LEAVE_TITLE)
+        compose.activityRule.scenario.recreate()
+        awaitText(LEAVE_TITLE)
+        val held = holdWrites(daemon)
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        compose.activityRule.scenario.recreate()
+        held.countDown()
+        awaitText("Opened s2")
+        assertEquals(listOf(SessionExit.Open("box", "s2")), left)
+        assertEquals(1, closes)
+    }
+
+    @Test
+    fun forkFromTheMenuAsksBeforeTheDaemonForksAndCancelForksNothing() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        openMenu("Fork")
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        idleFor(QUIET_MS)
+        assertEquals(0, calls(daemon, "daemon.fork_session").size)
+        assertEquals(SESSION, routed?.sessionId)
+
+        compose.onNodeWithText("Chat").performClick()
+        openMenu("Fork")
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("Opened forked")
+        val methods = daemon.calls.map { it.first }
+        assertTrue(methods.indexOf("daemon.write_workspace_file_content") < methods.indexOf("daemon.fork_session"))
+        assertEquals("mine\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    fun archiveFromTheMenuAsksBeforeTheDaemonArchives() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        openMenu("Archive")
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        idleFor(QUIET_MS)
+        assertEquals(0, calls(daemon, "daemon.archive_session").size)
+        assertEquals("mine\n", chat.files.editor.text.toString())
+
+        compose.onNodeWithText("Chat").performClick()
+        openMenu("Archive")
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitText(HOME)
+        assertEquals(1, calls(daemon, "daemon.archive_session").size)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    fun aSlashForkAsksOnceTheForkExists() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        compose.runOnUiThread { chat.submit("/fork") }
+        awaitCalls(daemon, "daemon.fork_session", 1)
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        assertEquals(SESSION, routed?.sessionId)
+        assertEquals("mine\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun aSpecApprovedInANewChatAsksOnceTheNewSessionExistsAndSaveOpensIt() {
+        val daemon = editInSessionRoute()
+        cleanups += { chats.close("box", "s-new") }
+        compose.onNodeWithText("Chat").performClick()
+        daemon.request(
+            "req-1",
+            "daemon.request_permission",
+            """{"sessionId":"$SESSION","toolUses":[{"toolUse":{"id":"t1","name":"ExitSpecMode","input":{}},"confirmationType":"exit_spec_mode",
+                "details":{"type":"exit_spec_mode","plan":"## Plan","supportsClientStartedHandoff":true,"contextSavingsPercent":40}}],
+                "options":[{"label":"","value":"proceed_once"},{"label":"","value":"proceed_new_session_medium"},{"label":"","value":"cancel"}]}""",
+        )
+        runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
+        assertTrue(chat.answer("req-1", PermissionAnswer("proceed_new_session_medium", clientStartsHandoffSession = true)))
+        val handoffId = daemon.responses.poll(5, java.util.concurrent.TimeUnit.SECONDS)!!
+            .getValue("result").jsonObject.getValue("specHandoffId").jsonPrimitive.content
+        daemon.notify("""{"type":"spec_handoff_session_created","newSessionId":"s-new","initialPrompt":"Implement the approved spec","timestamp":1,"specHandoffId":"$handoffId"}""")
+        awaitText(LEAVE_TITLE)
+        assertEquals(SESSION, routed?.sessionId)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("Opened s-new")
+        assertEquals("mine\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    fun aMissionStartedFromTheSessionAsksAndSaveHandsTheMissionBack() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        val now = mutableListOf<Boolean>()
+        compose.runOnUiThread { now += chats.mayLeave(routed!!, SessionExit.Open("box", "m1", mission = true)) }
+        assertEquals(listOf(false), now)
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("Opened m1")
+        assertEquals(listOf(SessionExit.Open("box", "m1", mission = true)), left)
+        assertEquals(1, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
     fun aSaveStartedBeforeBackLeavesOnceItLands() {
         val daemon = editInSessionRoute()
         val held = CountDownLatch(1)
@@ -857,6 +1022,8 @@ class FilesTabTest {
                 else -> """{"content":${JsonPrimitive(content)},"byteLength":${fullSizes[path] ?: size},"encoding":"utf8","fingerprint":"${fingerprintOf(content)}"}"""
             }
         }
+        "daemon.fork_session" -> """{"newSessionId":"forked"}"""
+        "daemon.archive_session" -> """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}"""
         "daemon.write_workspace_file_content" -> {
             val content = params.getValue("content").jsonPrimitive.content
             disk[params.getValue("filePath").jsonPrimitive.content] = content
@@ -910,12 +1077,17 @@ class FilesTabTest {
 
     /** How often the routed session closed. */
     private var closes = 0
+    private lateinit var chats: ChatSessions
+
+    /** Each way out the routed ChatScreen handed back to the app. */
+    private val left = mutableListOf<SessionExit.Open>()
 
     /** The session in MainActivity's [SessionRoute], over a stand-in for Home, so Back and the header's back really close it. */
     private fun openSessionRoute(width: Int = 360, fontScale: Float = 1f, capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
         val daemon = scripted()
         connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
+        this.chats = chats
         cleanups += { chats.close("box", SESSION) }
         routed = OpenSession("box", SESSION, "Title")
         val content: @Composable () -> Unit = {
@@ -925,6 +1097,8 @@ class FilesTabTest {
                         val session = routed
                         if (session == null) {
                             BasicText(HOME)
+                        } else if (session.sessionId != SESSION) {
+                            BasicText("Opened ${session.sessionId}")
                         } else {
                             SessionRoute(
                                 chats,
@@ -935,7 +1109,26 @@ class FilesTabTest {
                                 },
                             ) { controller, close ->
                                 chat = controller
-                                ChatScreen(controller, "Title", onBack = close)
+                                // The same ways out as MainActivity's.
+                                ChatScreen(
+                                    controller,
+                                    "Title",
+                                    onBack = close,
+                                    onOpenSession = { forked ->
+                                        close()
+                                        routed = session.onSameMachine(forked)
+                                    },
+                                    onArchived = close,
+                                    onSpecHandoff = { handoff ->
+                                        close()
+                                        routed = OpenSession(session.machineId, handoff.sessionId, "")
+                                    },
+                                    onLeave = { exit ->
+                                        left += exit
+                                        close()
+                                        routed = OpenSession(exit.machineId, exit.sessionId, "")
+                                    },
+                                )
                             }
                         }
                     }
@@ -965,6 +1158,26 @@ class FilesTabTest {
         awaitText("hello.kt")
         compose.onNodeWithText("hello.kt").performClick()
         awaitText(disk.getValue("src/hello.kt").lineSequence().first())
+    }
+
+    /** A notification for [sessionId] tapped, as MainActivity hands it over. */
+    private fun notifyFor(sessionId: String) {
+        compose.runOnUiThread { chats.openFromNotification(routed, OpenSession("box", sessionId, "")) { routed = it } }
+        compose.waitForIdle()
+    }
+
+    private fun openMenu(item: String) {
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Session menu")).performClick()
+        awaitText(item)
+        compose.onNodeWithText(item).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun holdWrites(daemon: ScriptedDaemon): CountDownLatch {
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.write_workspace_file_content" } }
+        cleanups += { held.countDown() }
+        return held
     }
 
     /** Sets [content] again on each Activity a rotation recreates, as MainActivity's onCreate does. */
