@@ -15,7 +15,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -26,6 +30,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
@@ -61,6 +66,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 
 @RunWith(RobolectricTestRunner::class)
 class FilesTabTest {
@@ -271,6 +277,80 @@ class FilesTabTest {
         awaitText("This file is too large to preview")
         val reads = calls(daemon, "daemon.get_workspace_file_content").filter { it["filePath"]?.jsonPrimitive?.content == "docs/a.md" }
         assertEquals(listOf(true), reads.map { it["metadataOnly"]?.jsonPrimitive?.booleanOrNull })
+    }
+
+    @Test
+    fun aBinaryFileIsFoundOnTheFullReadAndCannotBeEdited() {
+        binaries += "README.md"
+        val daemon = openFiles()
+        awaitText("README.md")
+        compose.onNodeWithText("README.md").performClick()
+        awaitText("This is a binary file and cannot be edited here.")
+        assertTrue(compose.onAllNodesWithText("Edit").fetchSemanticsNodes().isEmpty())
+        val reads = calls(daemon, "daemon.get_workspace_file_content").filter { it["filePath"]?.jsonPrimitive?.content == "README.md" }
+        assertEquals(listOf(true, null), reads.map { it["metadataOnly"]?.jsonPrimitive?.booleanOrNull })
+    }
+
+    @Test
+    fun theTabListsAgainWhenTheAppComesBackToTheFront() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        Thread.sleep(QUIET_MS)
+        assertEquals(1, calls(daemon, "daemon.list_files").size)
+        listing = """{"files":["new.md"],"totalFiles":1,"truncated":false}"""
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        awaitCalls(daemon, "daemon.list_files", 2)
+        awaitText("new.md")
+    }
+
+    @Test
+    fun aSaveInFlightLocksTheFieldAndCancelSoTheConflictPromptStillWorks() {
+        val daemon = openFile()
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.write_workspace_file_content" } }
+        cleanups += { held.countDown() }
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        compose.onNodeWithText("Saving…").assertIsNotEnabled()
+        compose.onNodeWithText("Cancel").assertIsNotEnabled()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, false))
+        chat.files.cancelEdit()
+        held.countDown()
+        awaitText("File changed since the edit started")
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        daemon.deferUntil = { _, _ -> null }
+        daemon.errors = emptyMap()
+        compose.onNodeWithText("Reload").performClick()
+        awaitGone("File changed since the edit started")
+        assertEquals("fun main() {}\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun aReloadInFlightLocksTheFieldSoNoTypingIsLost() {
+        val daemon = openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("File changed since the edit started")
+        daemon.errors = emptyMap()
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.get_workspace_file_content" } }
+        cleanups += { held.countDown() }
+        val reads = calls(daemon, "daemon.get_workspace_file_content").size
+        compose.onNodeWithText("Reload").performClick()
+        awaitCalls(daemon, "daemon.get_workspace_file_content", reads + 1)
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, false))
+        for (label in listOf("Save", "Reload", "Overwrite")) compose.onNodeWithText(label).assertIsNotEnabled()
+        daemon.deferUntil = { _, _ -> null }
+        held.countDown()
+        awaitGone("File changed since the edit started")
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, true))
+        compose.onNodeWithText("Save").assertIsEnabled()
     }
 
     @Test
@@ -494,8 +574,9 @@ class FilesTabTest {
             val size = sizes[path] ?: content?.length?.toLong() ?: 0
             when {
                 content == null -> null
-                path in binaries -> """{"content":"","byteLength":$size,"encoding":"utf8","isBinary":true}"""
+                // As measured, a metadataOnly answer flags no binary file; only the full read does.
                 params["metadataOnly"]?.jsonPrimitive?.booleanOrNull == true -> """{"content":"","byteLength":$size,"encoding":"utf8"}"""
+                path in binaries -> """{"content":"","byteLength":$size,"encoding":"utf8","isBinary":true}"""
                 else -> """{"content":${JsonPrimitive(content)},"byteLength":$size,"encoding":"utf8","fingerprint":"${fingerprintOf(content)}"}"""
             }
         }
