@@ -457,7 +457,7 @@ class FilesTabTest {
         compose.onNodeWithText("src").performClick()
         awaitText("hello.kt")
         compose.onNodeWithText("hello.kt").performClick()
-        awaitText("fun main() {}")
+        awaitText(disk.getValue("src/hello.kt").lineSequence().first())
         return daemon
     }
 

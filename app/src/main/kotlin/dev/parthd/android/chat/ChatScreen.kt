@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -62,6 +63,7 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.diff.diffStat
+import dev.parthd.android.chat.files.FilesPane
 import dev.parthd.android.chat.terminal.TerminalPane
 import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
@@ -136,7 +138,13 @@ fun ChatScreen(
     // A rotation stops and disposes the screen and then restores the same tab, so it keeps Changes shown.
     LifecycleStartEffect(tab) {
         controller.showChanges(tab == ChatTab.Changes)
-        onStopOrDispose { if (activity?.isChangingConfigurations != true) controller.showChanges(false) }
+        controller.files.show(tab == ChatTab.Files)
+        onStopOrDispose {
+            if (activity?.isChangingConfigurations != true) {
+                controller.showChanges(false)
+                controller.files.show(false)
+            }
+        }
     }
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
@@ -162,6 +170,10 @@ fun ChatScreen(
                     onOpenMenu = { gitMenu = true },
                     modifier = Modifier.weight(1f),
                 )
+                return@Column
+            }
+            if (tab == ChatTab.Files) {
+                FilesPane(controller.files, Modifier.fillMaxWidth().weight(1f))
                 return@Column
             }
             if (tab == ChatTab.Terminal) {
@@ -405,12 +417,12 @@ fun ChatScreen(
 
 internal enum class ChatTab { Chat, Changes, Files, Terminal }
 
-/** Chat, Changes, and Terminal, with the uncommitted totals beside Changes once known. */
+/** Chat, Changes, Files, and Terminal, with the uncommitted totals beside Changes once known. Scrolls when they do not fit. */
 @Composable
 internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -> Unit) {
     val colors = FactoryTheme.colors
     val diff = changes.diff
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
         ChatTab.entries.forEach { tab ->
             val active = tab == selected
             // Intrinsic width, so the indicator's fillMaxWidth spans this tab rather than the whole row.
@@ -432,7 +444,7 @@ internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) 
                             when (tab) {
                                 ChatTab.Chat -> R.string.chat_tab_chat
                                 ChatTab.Changes -> R.string.chat_tab_changes
-                                ChatTab.Files -> R.string.chat_tab_terminal
+                                ChatTab.Files -> R.string.chat_tab_files
                                 ChatTab.Terminal -> R.string.chat_tab_terminal
                             },
                         ),
