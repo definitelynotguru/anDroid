@@ -190,7 +190,7 @@ fun LeaveWithEditSheet(controller: FilesController, visible: Boolean, onStay: ()
                         failed = false
                         scope.launch { if (controller.saveAndWait()) onLeave() else failed = true }
                     },
-                    enabled = !saving && !state.offline,
+                    enabled = !saving && state.open?.reloading != true && !state.offline,
                 )
             }
         }
