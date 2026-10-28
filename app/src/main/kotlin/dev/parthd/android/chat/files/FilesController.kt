@@ -99,7 +99,12 @@ class FilesController(
     /** The search box, kept here for the same reason. */
     val searchField = TextFieldState()
 
-    private val shown = MutableStateFlow(false)
+    /**
+     * Which opening of the tab shows, or null while it is hidden. A Boolean would let a quick leave and
+     * return reach the collector as one unchanged value, since a StateFlow keeps only the latest.
+     */
+    private val shown = MutableStateFlow<Int?>(null)
+    private var openings = 0
     private val queries = MutableStateFlow("")
 
     private val hidden = MutableStateFlow(false)
@@ -122,7 +127,7 @@ class FilesController(
             }
         }
         scope.launch {
-            combine(shown, connected, hidden) { shown, ready, hidden -> hidden.takeIf { shown && ready } }
+            combine(shown, connected, hidden) { opening, ready, hidden -> (opening to hidden).takeIf { opening != null && ready } }
                 .distinctUntilChanged()
                 .collect { if (it != null) loadTree() }
         }
@@ -133,7 +138,7 @@ class FilesController(
     }
 
     fun show(shown: Boolean) {
-        this.shown.value = shown
+        this.shown.update { if (!shown) null else it ?: ++openings }
     }
 
     fun showHidden(show: Boolean) {
