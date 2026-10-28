@@ -190,10 +190,11 @@ class UnreadLiveTest {
     @Test
     fun lane04AChatLeftWhileItsTurnRunsIsUnreadEvenWhenTheListNeverShowedTheTurn() {
         val live = live()
+        val title = title()
+        // Made before the list starts, so its first poll lists the session.
+        val key = SessionKey(LIVE_MACHINE, live.newSession(title).sessionId)
         // Slower than the turn, so only the chat can have seen it working.
         val lane = lane(live, interval = 60.seconds)
-        val title = title()
-        val key = SessionKey(LIVE_MACHINE, live.newSession(title).sessionId)
         val chats = ChatSessions(scope, lane.connections, live.credentials, live.broker, onLeftWorking = { machineId, sessionId -> lane.unread.closedWhileWorking(SessionKey(machineId, sessionId)) })
         cleanups += { chats.close(key.machineId, key.sessionId) }
         compose.waitUntil(LOAD_MS) { statusOf(lane, key) == SessionStatus.Idle }
