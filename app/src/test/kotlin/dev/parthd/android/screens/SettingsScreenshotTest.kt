@@ -7,6 +7,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
@@ -67,7 +69,12 @@ class SettingsScreenshotTest {
         return "#%06x".format(bitmap.getPixel(bitmap.width - 2, bitmap.height - 2) and 0xFFFFFF)
     }
 
-    private fun settings(name: String, appearance: Appearance, dark: Boolean) = compose.screenshot(name, dark = dark, appearance = appearance) {
+    private fun settings(name: String, appearance: Appearance, dark: Boolean, bottom: Boolean = false) = compose.screenshot(
+        name,
+        dark = dark,
+        appearance = appearance,
+        prepare = { if (bottom) onNodeWithText("Disable dynamic loading statuses").performScrollTo() },
+    ) {
         Box(Modifier.size(400.dp, 800.dp)) { SettingsScreen(AppSettings(appearance), dark = dark, onPickPreset = {}, onDisableDynamicLoadingStatuses = {}, onBack = {}) }
     }
 
@@ -76,6 +83,8 @@ class SettingsScreenshotTest {
     @Test fun settingsMidnightLight() = settings("settings-midnight-light", Appearance(), dark = false)
 
     @Test fun settingsDraculaDark() = settings("settings-dracula-dark", dracula, dark = true)
+
+    @Test fun settingsDraculaDarkPreferences() = settings("settings-dracula-dark-preferences", dracula, dark = true, bottom = true)
 
     private fun home(name: String, appearance: Appearance, dark: Boolean) = compose.screenshot(name, dark = dark, appearance = appearance) {
         val now = System.currentTimeMillis() / 1000

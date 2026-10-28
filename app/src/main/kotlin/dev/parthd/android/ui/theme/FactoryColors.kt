@@ -3,7 +3,7 @@ package dev.parthd.android.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
-/** Factory Desktop "Core UI v2" semantic tokens. Values come from SPEC.md. */
+/** Factory Desktop "Core UI v2" semantic tokens. Values come from SPEC.md, and are Midnight's; [presetColors] derives the rest. */
 @Immutable
 data class FactoryColors(
     val page: Color,
@@ -32,6 +32,9 @@ data class FactoryColors(
     val codeBackground: Color,
     val link: Color,
     val isDark: Boolean,
+    val userBubble: Color = selected,
+    val userBubbleBorder: Color = bubbleBorder(selected, textPrimary),
+    val userBubbleText: Color = textPrimary,
 )
 
 val LightFactoryColors = FactoryColors(

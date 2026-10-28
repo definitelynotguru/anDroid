@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.dp
 
@@ -31,9 +32,11 @@ object FactoryTheme {
 fun factoryColors(dark: Boolean): FactoryColors = if (dark) DarkFactoryColors else LightFactoryColors
 
 @Composable
-fun FactoryTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun FactoryTheme(dark: Boolean = isSystemInDarkTheme(), appearance: Appearance = Appearance(), content: @Composable () -> Unit) {
+    val preset = appearance.preset(dark)
+    val colors = remember(preset, dark) { presetColors(preset, dark) }
     CompositionLocalProvider(
-        LocalFactoryColors provides factoryColors(dark),
+        LocalFactoryColors provides colors,
         LocalFactoryType provides DefaultFactoryType,
         LocalFactoryShapes provides FactoryShapes(),
         content = content,

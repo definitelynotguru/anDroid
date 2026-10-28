@@ -85,6 +85,7 @@ fun HomeScreen(
     onAllSessions: () -> Unit = {},
     inboxCount: Int = 0,
     onInbox: () -> Unit = {},
+    onSettings: () -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     var confirmLogOut by rememberSaveable { mutableStateOf(false) }
@@ -113,6 +114,7 @@ fun HomeScreen(
                     style = FactoryTheme.type.title.copy(color = colors.textPrimary),
                     maxLines = 1,
                 )
+                FactoryButton(stringResource(R.string.settings_title), onSettings, style = ButtonStyle.Text)
                 FactoryButton(stringResource(R.string.home_log_out), { confirmLogOut = true }, style = ButtonStyle.Text)
             }
             // Pulled left by the text buttons' inner padding, so their labels line up with the title.

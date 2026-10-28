@@ -53,7 +53,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.ClipEntry
@@ -158,7 +157,7 @@ fun TranscriptRow(item: TranscriptItem) {
 private fun UserMessage(item: TranscriptItem.UserMessage) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
-    val bubble = colors.selected
+    val bubble = colors.userBubble
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
@@ -175,13 +174,13 @@ private fun UserMessage(item: TranscriptItem.UserMessage) {
                 .fillMaxWidth()
                 .alpha(if (item.pending) 0.6f else 1f)
                 .background(bubble, shape)
-                .border(1.dp, lerp(bubble, colors.textPrimary, 0.08f), shape)
+                .border(1.dp, colors.userBubbleBorder, shape)
                 .combinedClickable(onClick = {}, onLongClick = { menu = true })
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (item.images.isNotEmpty() || item.files.isNotEmpty()) MessageAttachments(item.images, item.files)
-            if (item.text.isNotEmpty()) Markdown(item.text, FactoryTheme.type.body.copy(color = colors.textPrimary))
+            if (item.text.isNotEmpty()) Markdown(item.text, FactoryTheme.type.body.copy(color = colors.userBubbleText))
         }
         if (menu) {
             Popup(

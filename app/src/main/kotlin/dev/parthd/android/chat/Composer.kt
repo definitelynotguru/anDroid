@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
 import dev.parthd.android.chat.markdown.Markdown
 import dev.parthd.android.missions.MODE_MISSION
+import dev.parthd.android.settings.LocalRotatePhrases
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
@@ -120,7 +121,7 @@ internal fun Composer(
     onSend: () -> Unit,
     onStop: () -> Unit,
     controls: @Composable RowScope.() -> Unit,
-    rotatePhrases: Boolean = true,
+    rotatePhrases: Boolean = LocalRotatePhrases.current,
     answer: (@Composable () -> Unit)? = null,
     attachments: (@Composable () -> Unit)? = null,
     noImagesModel: String? = null,
