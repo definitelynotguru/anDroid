@@ -79,7 +79,7 @@ data class Appearance(val light: String = MIDNIGHT, val dark: String = MIDNIGHT)
     }
 
     fun choices(dark: Boolean): List<AppearancePreset> {
-        val current = if (dark) this.dark else light
+        val current = preset(dark).id
         return AppearancePresets.filter { it.id == current || it.allows(dark) }
     }
 }
