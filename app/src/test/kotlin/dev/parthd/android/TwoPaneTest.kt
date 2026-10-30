@@ -26,8 +26,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -45,6 +47,8 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.NewSessionSheet
+import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
@@ -53,6 +57,13 @@ import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.home.HomeScreen
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachinePrefs
+import dev.parthd.android.machines.MachineSheet
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.ProjectGroup
 import dev.parthd.android.sessions.SearchState
 import dev.parthd.android.sessions.SessionSearch
@@ -304,6 +315,49 @@ class TwoPaneTest {
         assertEquals(SearchState.Idle, search.state.value)
     }
 
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun aMachineTapBesideAnOpenNewSessionSheetShowsOnlyTheMachineSheet() {
+        val sheets = HomeSheets()
+        show(
+            home = { RealHome(machines = listOf(MACHINE), onMachine = { sheets.show(HomeSheet.Machine(it)) }, onNewSession = { sheets.show(HomeSheet.NewSession) }) },
+            overlay = { Sheets(sheets) },
+        )
+        compose.onNode(hasText("New session") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
+        compose.onNodeWithText("Start session").assertIsDisplayed()
+
+        compose.onNode(hasText("Workstation") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
+
+        compose.onNodeWithText("Connection").assertIsDisplayed()
+        compose.onNodeWithText("Start session").assertDoesNotExist()
+        back()
+        compose.onNodeWithText("Connection").assertDoesNotExist()
+        assertFalse("Back with no sheet and nothing open must leave the app", backIsHandled())
+    }
+
+    /** Home's machine and New session sheets, as MainActivity draws them. */
+    @Composable
+    private fun Sheets(sheets: HomeSheets) {
+        val machineId = sheets.machineId
+        MachineSheet(
+            machine = listOf(MACHINE).firstOrNull { it.machine.id == machineId },
+            prefs = MachinePrefs(),
+            endpoint = null,
+            onSave = {},
+            onDismiss = { machineId?.let { sheets.close(HomeSheet.Machine(it)) } },
+        )
+        NewSessionSheet(
+            visible = sheets.open == HomeSheet.NewSession,
+            machines = listOf(MACHINE),
+            folders = { emptyList() },
+            defaults = { null },
+            onLoadDefaults = {},
+            state = NewSessionState.Idle,
+            onStart = { _, _, _ -> },
+            onDismiss = { sheets.close(HomeSheet.NewSession) },
+        )
+    }
+
     private fun assertTwoPanes(width: Int) {
         stack = NavStack(listOf(Screen.Inbox))
         show()
@@ -374,17 +428,22 @@ class TwoPaneTest {
     }
 
     @Composable
-    private fun RealHome(selected: (SessionSummary) -> Boolean = { false }) {
+    private fun RealHome(
+        selected: (SessionSummary) -> Boolean = { false },
+        machines: List<MachineUi> = emptyList(),
+        onMachine: (String) -> Unit = {},
+        onNewSession: () -> Unit = {},
+    ) {
         val now = System.currentTimeMillis() / 1000
         val sessions = listOf(
             SessionSummary("s2", "box", "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
             SessionSummary("s1", "box", "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
         )
         HomeScreen(
-            machines = emptyList(),
+            machines = machines,
             loaded = true,
             notice = null,
-            onMachine = {},
+            onMachine = onMachine,
             onWake = {},
             onRetry = {},
             exportState = ExportState.Idle,
@@ -397,7 +456,7 @@ class TwoPaneTest {
             onLogOut = {},
             sessions = SessionsState.Loaded(listOf(ProjectGroup("box", null, "/work/app", "app", sessions))),
             onSession = {},
-            onNewSession = {},
+            onNewSession = onNewSession,
             selected = selected,
         )
     }
@@ -447,6 +506,7 @@ class TwoPaneTest {
 
     private companion object {
         val OPEN = OpenSession("box", "s1", "")
+        val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
         const val EMPTY = "Open a session from the list, or start a new one."
     }
 }

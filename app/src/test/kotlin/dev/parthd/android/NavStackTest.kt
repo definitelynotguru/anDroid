@@ -2,6 +2,7 @@ package dev.parthd.android
 
 import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Test
 
@@ -102,6 +103,33 @@ class NavStackTest {
         val ended = mutableListOf<String>()
         assertSame(to, from.moveTo(to, { machine, session -> ended += "chat $machine $session" }, { ended += "search" }))
         return ended
+    }
+
+    @Test
+    fun aSheetOpenedBesideAnotherReplacesIt() {
+        val sheets = HomeSheets()
+        sheets.show(HomeSheet.NewSession)
+        sheets.show(HomeSheet.Machine("box"))
+        assertEquals(HomeSheet.Machine("box"), sheets.open)
+        assertEquals("box", sheets.machineId)
+    }
+
+    @Test
+    fun aReplacedSheetCannotCloseItsReplacement() {
+        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        // New session's started session lands after a machine tap replaced its sheet.
+        sheets.close(HomeSheet.NewSession)
+        assertEquals(HomeSheet.Machine("box"), sheets.open)
+        sheets.close(HomeSheet.Machine("box"))
+        assertNull(sheets.open)
+    }
+
+    @Test
+    fun theOpenSheetSurvivesSavingAsStrings() {
+        for (sheet in listOf(null, HomeSheet.Machine("box"), HomeSheet.NewSession, HomeSheet.NewMission)) {
+            val saved = with(HomeSheets.Saver) { SaverScope { true }.save(HomeSheets(sheet)) }!!
+            assertEquals(sheet, HomeSheets.Saver.restore(saved)?.open)
+        }
     }
 
     @Test

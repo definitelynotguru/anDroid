@@ -19,7 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -145,6 +149,61 @@ internal fun NavStack.moveTo(next: NavStack, closeChat: (machineId: String, sess
         else -> Unit
     }
     return next
+}
+
+/** One of the sheets Home opens over what is open. */
+internal sealed interface HomeSheet {
+    data class Machine(val id: String) : HomeSheet
+    data object NewSession : HomeSheet
+    data object NewMission : HomeSheet
+}
+
+/**
+ * The Home sheet on screen, one at a time. In two panes Home stays tappable beside an open sheet, so a sheet opened from it
+ * replaces the open one rather than opening under its scrim.
+ */
+@Stable
+internal class HomeSheets(open: HomeSheet? = null) {
+    var open by mutableStateOf(open)
+        private set
+
+    val machineId: String? get() = (open as? HomeSheet.Machine)?.id
+
+    fun show(sheet: HomeSheet) {
+        if (open == null) open = sheet
+    }
+
+    /** Closes [sheet] only while it is the one open, so a sheet another replaced cannot close its replacement. */
+    fun close(sheet: HomeSheet) {
+        if (open == sheet) open = null
+    }
+
+    companion object {
+        val Saver = Saver<HomeSheets, ArrayList<String>>(
+            save = { sheets ->
+                when (val sheet = sheets.open) {
+                    null -> arrayListOf()
+                    is HomeSheet.Machine -> arrayListOf(MACHINE, sheet.id)
+                    HomeSheet.NewSession -> arrayListOf(NEW_SESSION)
+                    HomeSheet.NewMission -> arrayListOf(NEW_MISSION)
+                }
+            },
+            restore = { saved ->
+                HomeSheets(
+                    when (saved.firstOrNull()) {
+                        MACHINE -> HomeSheet.Machine(saved[1])
+                        NEW_SESSION -> HomeSheet.NewSession
+                        NEW_MISSION -> HomeSheet.NewMission
+                        else -> null
+                    },
+                )
+            },
+        )
+
+        private const val MACHINE = "machine"
+        private const val NEW_SESSION = "new session"
+        private const val NEW_MISSION = "new mission"
+    }
 }
 
 internal const val HOME_PANE_TAG = "home pane"
