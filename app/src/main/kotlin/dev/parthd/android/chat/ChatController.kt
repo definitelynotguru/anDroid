@@ -477,10 +477,11 @@ class ChatController(
      * Desktop's rewind: `daemon.execute_rewind` with no files, so changed files stay as they are, into a
      * session under this one's title. The daemon leaves this session as it was, so it is archived with
      * force, and an archive that fails leaves it listed. False, sending nothing, unless the session is
-     * loaded and idle, [message] has been echoed, and no rewind runs.
+     * loaded and idle with no compaction running, [message] has been echoed, and no rewind runs.
      */
     fun rewind(message: TranscriptItem.UserMessage): Boolean {
-        if (message.pending || _status.value != ChatStatus.Ready || session.value.working) return false
+        // An in-place compaction sends no working state, so it is checked on its own.
+        if (message.pending || _status.value != ChatStatus.Ready || session.value.working || _compaction.value == Compaction.Running) return false
         if (_rewind.getAndUpdate { if (it == Rewind.Running) it else Rewind.Running } == Rewind.Running) return false
         scope.launch {
             try {

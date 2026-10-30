@@ -90,7 +90,9 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
 }
 
 /** [machineId]'s subagent sessions, stored or live. */
-fun subagentKeys(machineId: String, available: List<AvailableSession>, opened: List<OpenedSession>): Set<SessionKey> = emptySet()
+fun subagentKeys(machineId: String, available: List<AvailableSession>, opened: List<OpenedSession>): Set<SessionKey> =
+    (available.filter { it.callingSessionId != null }.map { it.sessionId } + opened.filter { it.callingSessionId != null }.map { it.sessionId })
+        .mapTo(mutableSetOf()) { SessionKey(machineId, it) }
 
 data class ProjectGroup(
     val machineId: String,

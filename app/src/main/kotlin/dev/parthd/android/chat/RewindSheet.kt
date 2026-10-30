@@ -31,9 +31,10 @@ class RewindOffer(val blocked: String?, val start: (TranscriptItem.UserMessage) 
 internal fun rewindable(state: SessionState): Boolean = state.mission == null && missionRole(state.settings?.tags.orEmpty()) == null
 
 /** Whether an open session may offer rewind. Not one opened from its mission, one [listed] as a mission's, or a [subagent]'s. */
-internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?, subagent: Boolean = false): Boolean = !fromMission && listed?.missionRole == null
+internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?, subagent: Boolean = false): Boolean =
+    !fromMission && !subagent && listed?.missionRole == null
 
-/** Desktop's "Rewind Conversation" confirm step, over the message it goes back to. */
+/** Desktop's "Rewind Conversation" confirm step, over the message it goes back to. While [blocked] says why, Rewind stays dim. */
 @Composable
 internal fun ColumnScope.RewindConfirm(message: String, rewind: Rewind, blocked: String?, onCancel: () -> Unit, onRewind: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -54,10 +55,12 @@ internal fun ColumnScope.RewindConfirm(message: String, rewind: Rewind, blocked:
         if (rewind is Rewind.Failed) {
             BasicText(stringResource(R.string.chat_rewind_failed, rewind.message), style = FactoryTheme.type.caption.copy(color = colors.errorText))
         }
+        // A turn that starts after the sheet opens would make the controller refuse the tap without a word.
+        if (blocked != null && !running) BasicText(blocked, style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
         // Wraps rather than overflows, so both buttons stay on a narrow screen with large text.
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             FactoryButton(stringResource(R.string.cancel), onCancel, style = ButtonStyle.Text, enabled = !running)
-            FactoryButton(stringResource(if (running) R.string.chat_rewind_running else R.string.chat_rewind_button), onRewind, enabled = !running)
+            FactoryButton(stringResource(if (running) R.string.chat_rewind_running else R.string.chat_rewind_button), onRewind, enabled = !running && blocked == null)
         }
     }
 }

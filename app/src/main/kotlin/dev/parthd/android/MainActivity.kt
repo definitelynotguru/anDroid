@@ -213,6 +213,7 @@ class MainActivity : ComponentActivity() {
                         val listed = (sessions as? SessionsState.Loaded)?.groups
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                         val liveTitle = listed?.title
+                        val subagent = (sessions as? SessionsState.Loaded)?.subagents.orEmpty().contains(SessionKey(current.machineId, current.sessionId))
                         LifecycleStartEffect(current.machineId) {
                             val stop = app.machines.keepAwake(current.machineId)
                             onStopOrDispose { stop() }
@@ -246,8 +247,8 @@ class MainActivity : ComponentActivity() {
                                         val target = OpenSession(exit.machineId, exit.sessionId, "")
                                         if (exit.mission) landMission(MissionLanding.OpenAndCloseOrigin, target) else openSession = target
                                     },
-                                    // Desktop hides rewind on mission sessions, so a worker gets none whether opened from its mission or the list.
-                                    onRewound = if (rewindOffered(fromMission = mission != null, listed)) {
+                                    // Desktop hides rewind on mission and subagent sessions, so a worker gets none whether opened from its mission or the list.
+                                    onRewound = if (rewindOffered(fromMission = mission != null, listed, subagent)) {
                                         { rewound ->
                                             app.chats.rewound(current.machineId, current.sessionId, rewound)
                                             openSession = current.onSameMachine(rewound.sessionId)

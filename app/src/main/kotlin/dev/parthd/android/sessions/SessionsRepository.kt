@@ -100,7 +100,8 @@ class SessionsRepository(
                     val machine = known.getValue(id)
                     mergeSessions(id, machine.available, machine.opened)
                 }
-                SessionsState.Loaded(groupProjects(sessions, names))
+                val subagents = answered.flatMapTo(mutableSetOf()) { id -> known.getValue(id).let { subagentKeys(id, it.available, it.opened) } }
+                SessionsState.Loaded(groupProjects(sessions, names), subagents)
             }
         }
     }.stateIn(scope, SharingStarted.Eagerly, SessionsState.NoMachine)

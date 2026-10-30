@@ -163,7 +163,7 @@ fun ChatScreen(
         RewindOffer(
             blocked = when {
                 status != ChatStatus.Ready -> stringResource(R.string.session_action_not_ready)
-                state.working -> stringResource(R.string.chat_rewind_idle_only)
+                state.working || compaction == Compaction.Running -> stringResource(R.string.chat_rewind_idle_only)
                 else -> null
             },
             start = { rewindKey = it.key },
