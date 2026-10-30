@@ -986,7 +986,10 @@ private const val REWIND_PREVIEW_LENGTH = 160
 /** Desktop's preview of the message a rewind goes back to: whitespace collapsed, cut at 160 characters. */
 internal fun rewindPreview(text: String): String {
     val collapsed = text.replace(Regex("\\s+"), " ").trim()
-    return if (collapsed.length > REWIND_PREVIEW_LENGTH) collapsed.take(REWIND_PREVIEW_LENGTH) + "\u2026" else collapsed
+    if (collapsed.length <= REWIND_PREVIEW_LENGTH) return collapsed
+    // Cutting between a surrogate pair would leave half an emoji.
+    val end = if (collapsed[REWIND_PREVIEW_LENGTH - 1].isHighSurrogate()) REWIND_PREVIEW_LENGTH - 1 else REWIND_PREVIEW_LENGTH
+    return collapsed.take(end) + "\u2026"
 }
 
 sealed interface NewSessionState {

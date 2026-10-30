@@ -41,6 +41,7 @@ import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.SessionExit
+import dev.parthd.android.chat.rewindOffered
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.HomeScreen
@@ -209,9 +210,9 @@ class MainActivity : ComponentActivity() {
                     val onScreen = (current ?: mission)?.let { SessionKey(it.machineId, it.sessionId) }
                     ReportOnScreen(app.unread, onScreen)
                     if (current != null) {
-                        val liveTitle = (sessions as? SessionsState.Loaded)?.groups
+                        val listed = (sessions as? SessionsState.Loaded)?.groups
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
-                            ?.title
+                        val liveTitle = listed?.title
                         LifecycleStartEffect(current.machineId) {
                             val stop = app.machines.keepAwake(current.machineId)
                             onStopOrDispose { stop() }
@@ -245,8 +246,8 @@ class MainActivity : ComponentActivity() {
                                         val target = OpenSession(exit.machineId, exit.sessionId, "")
                                         if (exit.mission) landMission(MissionLanding.OpenAndCloseOrigin, target) else openSession = target
                                     },
-                                    // A worker opened from its mission gets none, as desktop hides rewind on workers.
-                                    onRewound = if (mission == null) {
+                                    // Desktop hides rewind on mission sessions, so a worker gets none whether opened from its mission or the list.
+                                    onRewound = if (rewindOffered(fromMission = mission != null, listed)) {
                                         { rewound ->
                                             app.chats.rewound(current.machineId, current.sessionId, rewound)
                                             openSession = current.onSameMachine(rewound.sessionId)

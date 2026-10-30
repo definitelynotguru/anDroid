@@ -1,5 +1,6 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.missions.missionRole
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.OpenedSession
 
@@ -70,6 +71,7 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
             cwd = open?.cwd ?: session.cwd,
             updatedAt = open?.updatedAt ?: session.updatedAt,
             activityAt = maxOf(open?.updatedAt ?: session.updatedAt, session.updatedAt),
+            missionRole = missionRole(session) ?: open?.let { missionRole(it.tags) },
         )
     }
     val storedIds = available.map { it.sessionId }.toSet()
@@ -81,6 +83,7 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
             status = sessionStatus(open.workingState, open.pendingPermissionRequestCount, open.pendingAskUserRequestCount),
             cwd = open.cwd,
             updatedAt = open.updatedAt,
+            missionRole = missionRole(open.tags),
         )
     }
     return merged + onlyOpened

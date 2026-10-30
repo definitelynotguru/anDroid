@@ -31,7 +31,7 @@ class RewindOffer(val blocked: String?, val start: (TranscriptItem.UserMessage) 
 internal fun rewindable(state: SessionState): Boolean = state.mission == null && missionRole(state.settings?.tags.orEmpty()) == null
 
 /** Whether a session opened from the list may offer rewind. Not one opened from its mission, nor one [listed] as a mission's. */
-internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?): Boolean = !fromMission
+internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?): Boolean = !fromMission && listed?.missionRole == null
 
 /** Desktop's "Rewind Conversation" confirm step, over the message it goes back to. */
 @Composable
