@@ -94,6 +94,19 @@ class NavStackTest {
     }
 
     @Test
+    fun aHomeTapOnAMissionsOwnSessionKeepsItsChat() {
+        val stack = NavStack(listOf(Screen.Missions, mission))
+        assertEquals(emptyList<String>(), ended(stack, stack.fromHome(Screen.Session(mission.open))))
+    }
+
+    @Test
+    fun theSessionOnScreenIsTheTopSessionOrMission() {
+        assertEquals(mission.open, NavStack(listOf(Screen.Missions, mission)).session)
+        assertEquals(s1.open, NavStack(listOf(mission, s1)).session)
+        assertNull(NavStack(listOf(mission, Screen.Inbox)).session)
+    }
+
+    @Test
     fun leavingAScreenWithNothingOpenEndsNothing() {
         val stack = NavStack(listOf(Screen.Inbox))
         assertEquals(emptyList<String>(), ended(stack, stack.pop()))
@@ -112,6 +125,14 @@ class NavStackTest {
         sheets.show(HomeSheet.Machine("box"))
         assertEquals(HomeSheet.Machine("box"), sheets.open)
         assertEquals("box", sheets.machineId)
+    }
+
+    @Test
+    fun showingASheetReturnsTheOneItReplaced() {
+        val sheets = HomeSheets()
+        assertNull(sheets.show(HomeSheet.NewMission))
+        assertEquals(HomeSheet.NewMission, sheets.show(HomeSheet.Machine("box")))
+        assertNull(sheets.show(HomeSheet.Machine("box")))
     }
 
     @Test

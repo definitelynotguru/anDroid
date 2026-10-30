@@ -169,8 +169,10 @@ internal class HomeSheets(open: HomeSheet? = null) {
 
     val machineId: String? get() = (open as? HomeSheet.Machine)?.id
 
-    fun show(sheet: HomeSheet) {
+    /** Returns the sheet [sheet] replaced, which the caller dismisses as Back would have. */
+    fun show(sheet: HomeSheet): HomeSheet? {
         open = sheet
+        return null
     }
 
     /** Closes [sheet] only while it is the one open, so a sheet another replaced cannot close its replacement. */

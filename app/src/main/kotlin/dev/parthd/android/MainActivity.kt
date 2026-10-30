@@ -157,7 +157,7 @@ class MainActivity : ComponentActivity() {
                             navigate(stack.showSession(OpenSession(it.machineId, it.sessionId, "")))
                         }
                     }
-                    val startNewSession = {
+                    val startNewSession: () -> Unit = {
                         if (creating is NewSessionState.Failed) app.chats.acknowledge()
                         sheets.show(HomeSheet.NewSession)
                     }
