@@ -4,8 +4,10 @@ import dev.parthd.android.missions.MISSION_TAG
 import dev.parthd.android.missions.ROLE_ORCHESTRATOR
 import dev.parthd.android.missions.ROLE_WORKER
 import dev.parthd.android.sessions.SessionKey
+import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.mergeSessions
 import dev.parthd.android.sessions.subagentKeys
+import dev.parthd.android.sessions.withUnread
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.OpenedSession
 import dev.parthd.protocol.SessionTag
@@ -227,6 +229,13 @@ class RewindTest {
         assertEquals(setOf(SessionKey("box", "child"), SessionKey("box", "live child")), keys)
         assertFalse(rewindOffered(fromMission = false, listed = null, subagent = true))
         assertTrue(rewindOffered(fromMission = false, listed = null, subagent = false))
+    }
+
+    @Test
+    fun aSubagentStaysKnownWhileAnotherSessionIsUnread() {
+        val loaded = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey("box", "child")))
+        val shown = loaded.withUnread(setOf(SessionKey("box", "other")), viewing = null) as SessionsState.Loaded
+        assertEquals(setOf(SessionKey("box", "child")), shown.subagents)
     }
 
     @Test
