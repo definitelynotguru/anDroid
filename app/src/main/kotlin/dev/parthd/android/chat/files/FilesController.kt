@@ -353,10 +353,8 @@ class FilesController(
 
     fun stay() = _state.update { it.copy(leave = null) }
 
-    fun discardAndLeave() {
-        cancelEdit()
-        _state.update { state -> state.leave?.let { state.copy(leave = it.copy(go = true)) } ?: state }
-    }
+    /** Drops the edit, which lets the held way out go. While a save waits, the edit stays and so does the prompt. */
+    fun discardAndLeave() = cancelEdit()
 
     /** Writes the edit like [save]; the held way out goes once it lands. */
     fun saveAndLeave() {
