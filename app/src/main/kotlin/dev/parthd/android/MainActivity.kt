@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,9 +34,12 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
+import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
+import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.HomeScreen
@@ -103,7 +107,7 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
                         requestedSession.value = null
-                        navigate(stack.showSession(target))
+                        app.chats.openInPlace((stack.top as? Screen.Session)?.open, target) { navigate(stack.showSession(it)) }
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps the scroll and expanded rows of Home and the list screens while a screen covers them.
@@ -141,7 +145,12 @@ class MainActivity : ComponentActivity() {
                             missionsEntry++
                             when (landing) {
                                 MissionLanding.ListOnly -> app.missions.refresh()
-                                MissionLanding.OpenAndCloseOrigin -> navigate(stack.pop().landMission(created))
+                                // The origin's ChatScreen lands the mission through onLeave once its unsaved-edit prompt lets it go.
+                                MissionLanding.OpenAndCloseOrigin -> stack.session?.let { origin ->
+                                    if (app.chats.mayLeave(origin, SessionExit.Open(created.machineId, created.sessionId, mission = true))) {
+                                        navigate(stack.pop().landMission(created))
+                                    }
+                                }
                                 MissionLanding.Open -> navigate(stack.landMission(created))
                             }
                             if (landing != MissionLanding.ListOnly) {
@@ -157,8 +166,10 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
+                            val fromSheet = sheets.open == HomeSheet.NewSession
                             sheets.close(HomeSheet.NewSession)
-                            navigate(stack.showSession(OpenSession(it.machineId, it.sessionId, "")))
+                            val created = OpenSession(it.machineId, it.sessionId, "")
+                            app.chats.landNewSession(fromSheet, (stack.top as? Screen.Session)?.open, created, list = app.sessions::refresh) { navigate(stack.showSession(it)) }
                         }
                     }
                     val startNewSession = {
@@ -260,6 +271,10 @@ class MainActivity : ComponentActivity() {
                                                 app.sessions.refresh()
                                             },
                                             onSpecHandoff = { handoff -> navigate(stack.showSession(current.onSameMachine(handoff.sessionId))) },
+                                            onLeave = { exit ->
+                                                val target = OpenSession(exit.machineId, exit.sessionId, "")
+                                                navigate(if (exit.mission) stack.close(screen).landMission(target) else stack.showSession(target))
+                                            },
                                         )
                                     }
                                 }
@@ -475,6 +490,40 @@ internal data class OpenSession(val machineId: String, val sessionId: String, va
 }
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
+
+/** Whether [session] may give way to [exit] now. If not, its unsaved-edit prompt holds [exit] and the screen takes it later. */
+internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = open(session.machineId, session.sessionId).files.requestLeave(exit)
+
+/** Opens [target] in place of [current], once [current] may go. */
+internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession, show: (OpenSession) -> Unit) {
+    if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return
+    if (current != null) {
+        if (!mayLeave(current, SessionExit.Open(target.machineId, target.sessionId))) return
+        close(current.machineId, current.sessionId)
+    }
+    show(target)
+}
+
+/** A session New session made opens in place of [current], once [current] may go. One whose sheet was dismissed while it started is only listed. */
+internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
+    if (sheetOpen) openInPlace(current, created, show) else list()
+}
+
+/** The open [session]'s screen. Back and [screen]'s `close` drop its controller, then call [onClosed]. */
+@Composable
+internal fun SessionRoute(
+    chats: ChatSessions,
+    session: OpenSession,
+    onClosed: () -> Unit,
+    screen: @Composable (controller: ChatController, close: () -> Unit) -> Unit,
+) {
+    val close = {
+        chats.close(session.machineId, session.sessionId)
+        onClosed()
+    }
+    BackHandler(onBack = close)
+    key(session.machineId, session.sessionId) { screen(chats.open(session.machineId, session.sessionId), close) }
+}
 
 internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }
 
