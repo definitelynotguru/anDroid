@@ -25,6 +25,8 @@ data class SessionSummary(
     val updatedAt: Long,
     /** Unix epoch seconds. The later of the stored and live times, which the Activity filter reads. */
     val activityAt: Long = updatedAt,
+    /** `orchestrator` or `worker` for a mission session, from the list's tags. */
+    val missionRole: String? = null,
 )
 
 /** Desktop's Activity filter buckets, in rolling 24-hour days. */

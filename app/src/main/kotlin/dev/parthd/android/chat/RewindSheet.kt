@@ -17,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
 import dev.parthd.android.missions.missionRole
+import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -28,6 +29,9 @@ class RewindOffer(val blocked: String?, val start: (TranscriptItem.UserMessage) 
 
 /** Desktop hides rewind on mission orchestrators and their workers. */
 internal fun rewindable(state: SessionState): Boolean = state.mission == null && missionRole(state.settings?.tags.orEmpty()) == null
+
+/** Whether a session opened from the list may offer rewind. Not one opened from its mission, nor one [listed] as a mission's. */
+internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?): Boolean = !fromMission
 
 /** Desktop's "Rewind Conversation" confirm step, over the message it goes back to. */
 @Composable

@@ -1,5 +1,12 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.missions.MISSION_TAG
+import dev.parthd.android.missions.ROLE_ORCHESTRATOR
+import dev.parthd.android.missions.ROLE_WORKER
+import dev.parthd.android.sessions.mergeSessions
+import dev.parthd.protocol.AvailableSession
+import dev.parthd.protocol.OpenedSession
+import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -179,6 +186,35 @@ class RewindTest {
         assertEquals(161, preview.length)
         assertEquals("word ".repeat(32).take(160) + "\u2026", preview)
         assertEquals("x".repeat(160), rewindPreview("x".repeat(160)))
+    }
+
+    @Test
+    fun thePreviewCutNeverSplitsACharacter() {
+        val preview = rewindPreview("x".repeat(159) + "\uD83D\uDE00 and more")
+        assertEquals("x".repeat(159) + "\u2026", preview)
+        assertEquals("x".repeat(158) + "\uD83D\uDE00\u2026", rewindPreview("x".repeat(158) + "\uD83D\uDE00 and more"))
+    }
+
+    @Test
+    fun aSessionTheListMarksAsAMissionsOffersNoRewind() {
+        fun tag(role: String) = SessionTag(MISSION_TAG, mapOf("role" to role, "missionId" to "m"))
+        val listed = mergeSessions(
+            "box",
+            listOf(
+                AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(ROLE_WORKER))),
+                AvailableSession(sessionId = "orchestrator", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR))),
+                AvailableSession(sessionId = "typed", updatedAt = 1, decompSessionType = ROLE_WORKER),
+                AvailableSession(sessionId = "plain", updatedAt = 1),
+            ),
+            listOf(OpenedSession(sessionId = "live worker", updatedAt = 2, workingState = "idle", tags = listOf(tag(ROLE_WORKER)))),
+        ).associateBy { it.id }
+        assertFalse(rewindOffered(fromMission = false, listed["worker"]))
+        assertFalse(rewindOffered(fromMission = false, listed["orchestrator"]))
+        assertFalse(rewindOffered(fromMission = false, listed["typed"]))
+        assertFalse(rewindOffered(fromMission = false, listed["live worker"]))
+        assertTrue(rewindOffered(fromMission = false, listed["plain"]))
+        assertTrue(rewindOffered(fromMission = false, null))
+        assertFalse(rewindOffered(fromMission = true, listed["plain"]))
     }
 
     private companion object {

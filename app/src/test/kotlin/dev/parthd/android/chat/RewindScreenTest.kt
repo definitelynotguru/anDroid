@@ -3,6 +3,7 @@ package dev.parthd.android.chat
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -177,6 +179,23 @@ class RewindScreenTest {
         compose.onNodeWithText("Rewind Conversation").assertExists()
         compose.onNodeWithText("Rewind").assertIsEnabled()
         assertTrue(rewound.isEmpty())
+    }
+
+    @Test
+    fun aFailureClosedWithTheSheetDoesNotShowOnTheNextOne() {
+        show(daemon(failing = setOf(REWIND)))
+
+        openSheet()
+        compose.onNodeWithText("Rewind").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Failed to rewind conversation", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Rewind Conversation").fetchSemanticsNodes().isEmpty() }
+
+        longPress("First question")
+        compose.onNodeWithText(ITEM).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(REWIND_PREVIEW_TAG, useUnmergedTree = true).assert(hasText("First question"))
+        compose.onAllNodes(hasText("Failed to rewind conversation", substring = true)).assertCountEquals(0)
     }
 
     @Test
