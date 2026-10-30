@@ -132,6 +132,13 @@ class UnreadTest {
         assertEquals(emptySet<SessionKey>(), read.after(listOf(session(status = Idle, updatedAt = 200))).unread)
     }
 
+    @Test
+    fun aChatLeftWhileWorkingBeforeItsSessionIsListedIsUnreadWhenTheFirstListShowsItIdle() {
+        // A session made on this phone whose turn is shorter than one poll is first listed already idle.
+        val left = ReadMarks().leftWorking(s1, updatedAt = null)
+        assertEquals(setOf(s1), left.after(listOf(session(status = Idle, updatedAt = 160))).unread)
+    }
+
     private fun loaded(vararg sessions: SessionSummary): SessionsState = SessionsState.Loaded(groupProjects(sessions.toList(), emptyMap()))
 
     private fun UnreadSessions.statusOf(key: SessionKey): SessionStatus? =
@@ -222,6 +229,19 @@ class UnreadTest {
         unread.view(null)
         settle()
         assertEquals("the list from before the send still shows", Idle, unread.statusOf(s1))
+        list.value = loaded(session(status = Idle, updatedAt = 160))
+        unread.await(s1, Unread)
+    }
+
+    @Test
+    fun aChatClosedWhileItsTurnRunsBeforeTheListLoadsIsUnreadOnceTheListShowsItIdle() {
+        val list = MutableStateFlow<SessionsState>(SessionsState.Loading)
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        unread.view(s1)
+        settle()
+        unread.closedWhileWorking(s1)
+        unread.view(null)
+        settle()
         list.value = loaded(session(status = Idle, updatedAt = 160))
         unread.await(s1, Unread)
     }
