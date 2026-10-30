@@ -335,21 +335,6 @@ class ChatController(
     @Volatile
     private var missionFolder: String? = null
 
-    init {
-        scope.launch {
-            combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
-                .collectLatest { connection ->
-                    if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
-                }
-        }
-        // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
-        scope.launch {
-            combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
-                .distinctUntilChanged()
-                .collect { settled -> if (settled) changes.refresh(statsOnly = true) }
-        }
-    }
-
     /** The Changes tab fetches hunks only while it shows with the app in front; otherwise refreshes are stats only. */
     fun showChanges(visible: Boolean) = changes.show(visible)
 
@@ -870,6 +855,22 @@ class ChatController(
         missionSettingsLost(connection, sessionId).value = MissionSettingsLoss(describe(checkNotNull(failure)))
     }
 
+    // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
+    init {
+        scope.launch {
+            combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
+                .collectLatest { connection ->
+                    if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
+                }
+        }
+        // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
+        scope.launch {
+            combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
+                .distinctUntilChanged()
+                .collect { settled -> if (settled) changes.refresh(statsOnly = true) }
+        }
+    }
+
     companion object {
         const val PUT_BACK_TRIES = 3
         val PUT_BACK_RETRY = 1.seconds
@@ -1047,6 +1048,7 @@ class ChatSessions(
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
     private val onTurnStarted: () -> Unit = {},
+    private val onLeftWorking: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
     private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
     private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
 ) {
@@ -1133,7 +1135,10 @@ class ChatSessions(
     fun close(machineId: String, sessionId: String) = synchronized(open) {
         background -= machineId to sessionId
         open.remove(machineId to sessionId)
-    }?.close()
+    }?.let { chat ->
+        if (chat.state.value.working) onLeftWorking(machineId, sessionId)
+        chat.close()
+    }
 
     /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
     fun openInBackground(machineId: String, sessionId: String): ChatController = synchronized(open) {

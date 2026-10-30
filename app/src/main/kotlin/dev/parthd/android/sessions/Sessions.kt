@@ -3,8 +3,8 @@ package dev.parthd.android.sessions
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.OpenedSession
 
-/** Desktop's sidebar statuses, minus Unread, which needs local read tracking. */
-enum class SessionStatus { Working, WaitingForYou, Idle }
+/** Desktop's sidebar statuses. The daemon's list gives the first three; Unread is the phone's own, from [UnreadSessions]. */
+enum class SessionStatus { Working, WaitingForYou, Unread, Idle }
 
 /** States observed live: idle, thinking, streaming_assistant_message, executing_tool, waiting_for_tool_confirmation. */
 fun sessionStatus(workingState: String?, pendingPermissions: Int, pendingQuestions: Int): SessionStatus = when {

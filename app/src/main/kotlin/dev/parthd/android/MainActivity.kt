@@ -18,6 +18,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -51,7 +52,9 @@ import dev.parthd.android.missions.MissionsState
 import dev.parthd.android.missions.NewMissionSheet
 import dev.parthd.android.missions.NewMissionState
 import dev.parthd.android.notify.Notifier
+import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.settings.AppTheme
 import dev.parthd.android.settings.SettingsScreen
@@ -92,7 +95,7 @@ class MainActivity : ComponentActivity() {
                     var openMachine by rememberSaveable { mutableStateOf<String?>(null) }
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
-                    val sessions by app.sessions.state.collectAsStateWithLifecycle()
+                    val sessions by app.unread.state.collectAsStateWithLifecycle()
                     var openSession by rememberSaveable(stateSaver = OpenSession.Saver) { mutableStateOf<OpenSession?>(null) }
                     val current = openSession
                     val requested by requestedSession.collectAsStateWithLifecycle()
@@ -190,6 +193,9 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     val mission = openMission
+                    // A worker opened from a mission sits on top of it, so it is the one on screen.
+                    val onScreen = (current ?: mission)?.let { SessionKey(it.machineId, it.sessionId) }
+                    ReportOnScreen(app.unread, onScreen)
                     if (current != null) {
                         val close = {
                             app.chats.close(current.machineId, current.sessionId)
@@ -464,6 +470,18 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val NOTIFICATION_PREFS = "notifications"
         const val ASKED = "asked"
+    }
+}
+
+/**
+ * Tells [unread] which session is on screen, and that none is once this leaves the composition, so a
+ * destroyed Activity keeps no session read. A recreated one reports its restored screen again.
+ */
+@Composable
+internal fun ReportOnScreen(unread: UnreadSessions, key: SessionKey?) {
+    DisposableEffect(unread, key) {
+        unread.view(key)
+        onDispose { unread.view(null) }
     }
 }
 
