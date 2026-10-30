@@ -35,9 +35,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.OpenSession
 import dev.parthd.android.SessionRoute
+import dev.parthd.android.landNewSession
 import dev.parthd.android.mayLeave
 import dev.parthd.android.onSameMachine
-import dev.parthd.android.openFromNotification
+import dev.parthd.android.openInPlace
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
@@ -857,6 +858,120 @@ class FilesTabTest {
     }
 
     @Test
+    fun anEditStartedWhileArchiveWaitsAsksAgainOnceTheSessionIsArchived() {
+        val daemon = editInSessionRoute()
+        val held = holdArchives(daemon)
+        compose.onNodeWithText("Chat").performClick()
+        openMenu("Archive")
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.archive_session", 1)
+        compose.onNodeWithText("Files").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("again\n")
+        compose.onNodeWithText("Chat").performClick()
+        held.countDown()
+        awaitText(LEAVE_TITLE)
+        assertEquals(0, closes)
+        compose.onNodeWithText("Discard").performClick()
+        awaitText(HOME)
+        assertEquals(1, calls(daemon, "daemon.archive_session").size)
+        assertEquals("mine\n", disk["src/hello.kt"])
+        assertEquals(1, closes)
+    }
+
+    @Test
+    fun anEditStartedAfterArchiveFromACleanViewerAsksAndCancelKeepsIt() {
+        val daemon = openSessionRoute()
+        compose.onNodeWithText("Files").performClick()
+        openHello()
+        val held = holdArchives(daemon)
+        openMenu("Archive")
+        awaitCalls(daemon, "daemon.archive_session", 1)
+        assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        compose.onNodeWithText("Chat").performClick()
+        held.countDown()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        idleFor(QUIET_MS)
+        assertEquals(SESSION, routed?.sessionId)
+        assertEquals(0, closes)
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        assertEquals(1, calls(daemon, "daemon.archive_session").size)
+    }
+
+    @Test
+    fun aSaveStartedBeforeBackThatFailsSaysSoInThePrompt() {
+        val daemon = editInSessionRoute()
+        daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
+        val held = holdWrites(daemon)
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        held.countDown()
+        awaitText(LEAVE_FAILED)
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+        assertEquals(0, closes)
+        assertEquals("mine\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun aDiscardQueuedBehindThePromptsSaveLeavesOnlyOnceTheSaveLands() {
+        val daemon = editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        val held = holdWrites(daemon)
+        // Two taps that land before the prompt recomposes reach both callbacks, with Discard not yet locked.
+        compose.runOnUiThread {
+            chat.files.saveAndLeave()
+            chat.files.discardAndLeave()
+        }
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        idleFor(QUIET_MS)
+        assertEquals(SESSION, routed?.sessionId)
+        assertEquals(0, closes)
+        held.countDown()
+        awaitText(HOME)
+        assertEquals("mine\n", disk["src/hello.kt"])
+        assertEquals(1, closes)
+    }
+
+    @Test
+    fun aNewSessionWhoseSheetWasClosedIsOnlyListed() {
+        editInSessionRoute()
+        var listed = 0
+        compose.runOnUiThread { chats.landNewSession(sheetOpen = false, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { routed = it } }
+        idleFor(QUIET_MS)
+        assertEquals(1, listed)
+        assertEquals(SESSION, routed?.sessionId)
+        assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        assertEquals(0, closes)
+    }
+
+    @Test
+    fun aNewSessionThatLandsOverAnUnsavedEditAsksAndSaveOpensIt() {
+        editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        var listed = 0
+        compose.runOnUiThread { chats.landNewSession(sheetOpen = true, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { routed = it } }
+        awaitText(LEAVE_TITLE)
+        assertEquals(SESSION, routed?.sessionId)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("Opened s-new")
+        assertEquals(listOf(SessionExit.Open("box", "s-new")), left)
+        assertEquals("mine\n", disk["src/hello.kt"])
+        assertEquals(0, listed)
+        assertEquals(1, closes)
+    }
+
+    @Test
     fun at320dpWithDoubleTextTheLeavePromptKeepsItsThreeButtons() {
         editInSessionRoute(width = 320, fontScale = 2f)
         compose.onNodeWithText("Chat").performScrollTo().performClick()
@@ -1162,7 +1277,7 @@ class FilesTabTest {
 
     /** A notification for [sessionId] tapped, as MainActivity hands it over. */
     private fun notifyFor(sessionId: String) {
-        compose.runOnUiThread { chats.openFromNotification(routed, OpenSession("box", sessionId, "")) { routed = it } }
+        compose.runOnUiThread { chats.openInPlace(routed, OpenSession("box", sessionId, "")) { routed = it } }
         compose.waitForIdle()
     }
 
@@ -1176,6 +1291,13 @@ class FilesTabTest {
     private fun holdWrites(daemon: ScriptedDaemon): CountDownLatch {
         val held = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.write_workspace_file_content" } }
+        cleanups += { held.countDown() }
+        return held
+    }
+
+    private fun holdArchives(daemon: ScriptedDaemon): CountDownLatch {
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.archive_session" } }
         cleanups += { held.countDown() }
         return held
     }

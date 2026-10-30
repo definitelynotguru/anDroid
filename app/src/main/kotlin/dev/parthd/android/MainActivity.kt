@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
                         requestedSession.value = null
-                        app.chats.openFromNotification(current, target) { openSession = it }
+                        app.chats.openInPlace(current, target) { openSession = it }
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps Home's scroll position and expanded projects while a session is open.
@@ -178,8 +178,9 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
+                            val sheetOpen = newSession
                             newSession = false
-                            openSession = OpenSession(it.machineId, it.sessionId, "")
+                            app.chats.landNewSession(sheetOpen, openSession, OpenSession(it.machineId, it.sessionId, ""), list = app.sessions::refresh) { openSession = it }
                         }
                     }
                     val newMissionSheet: @Composable (String?, String?) -> Unit = { machineId, folder ->
@@ -502,14 +503,19 @@ internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineI
 /** Whether [session] may give way to [exit] now. If not, its unsaved-edit prompt holds [exit] and the screen takes it later. */
 internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = open(session.machineId, session.sessionId).files.requestLeave(exit)
 
-/** Opens a notification's [target] in place of [current], once [current] may go. */
-internal fun ChatSessions.openFromNotification(current: OpenSession?, target: OpenSession, show: (OpenSession) -> Unit) {
+/** Opens [target] in place of [current], once [current] may go. */
+internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession, show: (OpenSession) -> Unit) {
     if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return
     if (current != null) {
         if (!mayLeave(current, SessionExit.Open(target.machineId, target.sessionId))) return
         close(current.machineId, current.sessionId)
     }
     show(target)
+}
+
+/** Where a session New session made leads. */
+internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
+    show(created)
 }
 
 /** The open [session]'s screen. Back and [screen]'s `close` drop its controller, then call [onClosed]. */
