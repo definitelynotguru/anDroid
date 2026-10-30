@@ -89,6 +89,9 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
     return merged + onlyOpened
 }
 
+/** [machineId]'s subagent sessions, stored or live. */
+fun subagentKeys(machineId: String, available: List<AvailableSession>, opened: List<OpenedSession>): Set<SessionKey> = emptySet()
+
 data class ProjectGroup(
     val machineId: String,
     /** Set only when sessions from more than one machine are listed, so same-named folders can be told apart. */

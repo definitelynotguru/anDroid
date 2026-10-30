@@ -37,7 +37,8 @@ sealed interface SessionsState {
     data object Loading : SessionsState
 
     /** May be empty: connected machines with no sessions. */
-    data class Loaded(val groups: List<ProjectGroup>) : SessionsState
+    /** [subagents] are the subagent sessions [groups] leaves out. */
+    data class Loaded(val groups: List<ProjectGroup>, val subagents: Set<SessionKey> = emptySet()) : SessionsState
 }
 
 /**

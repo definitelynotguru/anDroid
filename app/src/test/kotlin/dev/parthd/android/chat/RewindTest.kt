@@ -3,7 +3,9 @@ package dev.parthd.android.chat
 import dev.parthd.android.missions.MISSION_TAG
 import dev.parthd.android.missions.ROLE_ORCHESTRATOR
 import dev.parthd.android.missions.ROLE_WORKER
+import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.mergeSessions
+import dev.parthd.android.sessions.subagentKeys
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.OpenedSession
 import dev.parthd.protocol.SessionTag
@@ -26,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class RewindTest {
     private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -193,6 +196,37 @@ class RewindTest {
         val preview = rewindPreview("x".repeat(159) + "\uD83D\uDE00 and more")
         assertEquals("x".repeat(159) + "\u2026", preview)
         assertEquals("x".repeat(158) + "\uD83D\uDE00\u2026", rewindPreview("x".repeat(158) + "\uD83D\uDE00 and more"))
+    }
+
+    @Test
+    fun aRewindWaitsForAnInPlaceCompaction() = runBlocking {
+        val daemon = daemon("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}""")
+        val answering = CountDownLatch(1)
+        daemon.beforeAnswer = { method -> if (method == "daemon.compact_session") answering.await(5, TimeUnit.SECONDS) }
+        val chat = ready(daemon)
+
+        assertEquals(Submitted.Sent, chat.submit("/compress"))
+        chat.compaction.await { it == Compaction.Running }
+        assertFalse(chat.rewind(chat.second()))
+        answering.countDown()
+        chat.compaction.await { it is Compaction.Done }
+        assertTrue(daemon.calls.none { it.first == REWIND })
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun aSubagentsSessionOffersNoRewind() {
+        val keys = subagentKeys(
+            "box",
+            listOf(
+                AvailableSession(sessionId = "child", updatedAt = 1, callingSessionId = "parent"),
+                AvailableSession(sessionId = "plain", updatedAt = 1),
+            ),
+            listOf(OpenedSession(sessionId = "live child", updatedAt = 2, workingState = "executing_tool", callingSessionId = "parent")),
+        )
+        assertEquals(setOf(SessionKey("box", "child"), SessionKey("box", "live child")), keys)
+        assertFalse(rewindOffered(fromMission = false, listed = null, subagent = true))
+        assertTrue(rewindOffered(fromMission = false, listed = null, subagent = false))
     }
 
     @Test

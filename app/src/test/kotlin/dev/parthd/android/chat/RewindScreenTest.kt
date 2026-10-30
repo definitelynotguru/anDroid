@@ -199,6 +199,22 @@ class RewindScreenTest {
     }
 
     @Test
+    fun aTurnThatStartsWhileTheSheetIsOpenDimsRewindAndSaysWhy() {
+        val daemon = daemon()
+        show(daemon)
+        openSheet()
+
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(IDLE_ONLY).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Rewind").assertIsNotEnabled()
+        compose.onNodeWithText("Cancel").assertIsEnabled()
+
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(IDLE_ONLY).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Rewind").assertIsEnabled()
+    }
+
+    @Test
     fun whileTheRewindRunsBothButtonsAreDim() {
         val held = CountDownLatch(1)
         val daemon = daemon().apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
@@ -261,6 +277,7 @@ class RewindScreenTest {
 
     private companion object {
         const val REWIND = "daemon.execute_rewind"
+        const val IDLE_ONLY = "Rewind is only available while Droid is idle."
         const val ITEM = "Rewind conversation to this message"
         const val CONFIRM = "Are you sure you want to rewind to this message? Changed files will not be reverted."
         const val SECOND = "Second question"

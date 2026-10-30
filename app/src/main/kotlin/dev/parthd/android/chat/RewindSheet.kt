@@ -30,12 +30,12 @@ class RewindOffer(val blocked: String?, val start: (TranscriptItem.UserMessage) 
 /** Desktop hides rewind on mission orchestrators and their workers. */
 internal fun rewindable(state: SessionState): Boolean = state.mission == null && missionRole(state.settings?.tags.orEmpty()) == null
 
-/** Whether a session opened from the list may offer rewind. Not one opened from its mission, nor one [listed] as a mission's. */
-internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?): Boolean = !fromMission && listed?.missionRole == null
+/** Whether an open session may offer rewind. Not one opened from its mission, one [listed] as a mission's, or a [subagent]'s. */
+internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?, subagent: Boolean = false): Boolean = !fromMission && listed?.missionRole == null
 
 /** Desktop's "Rewind Conversation" confirm step, over the message it goes back to. */
 @Composable
-internal fun ColumnScope.RewindConfirm(message: String, rewind: Rewind, onCancel: () -> Unit, onRewind: () -> Unit) {
+internal fun ColumnScope.RewindConfirm(message: String, rewind: Rewind, blocked: String?, onCancel: () -> Unit, onRewind: () -> Unit) {
     val colors = FactoryTheme.colors
     val running = rewind == Rewind.Running
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {

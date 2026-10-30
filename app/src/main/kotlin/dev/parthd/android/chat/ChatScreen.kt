@@ -463,7 +463,7 @@ fun ChatScreen(
         val asking by remember(controller) { controller.files.state.map { it.leave?.go == false }.distinctUntilChanged() }
             .collectAsStateWithLifecycle(false)
         BottomSheet(rewinding != null && !asking, onDismiss = closeRewind) {
-            rewinding?.let { message -> RewindConfirm(message.text, rewind, onCancel = closeRewind, onRewind = { leaveFor(SessionExit.Rewind(message)) }) }
+            rewinding?.let { message -> RewindConfirm(message.text, rewind, rewindOffer?.blocked, onCancel = closeRewind, onRewind = { leaveFor(SessionExit.Rewind(message)) }) }
         }
         GitActionSheet(
             visible = gitMenu && tab == ChatTab.Changes,
