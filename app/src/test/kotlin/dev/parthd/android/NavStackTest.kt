@@ -100,7 +100,7 @@ class NavStackTest {
 
     private fun ended(from: NavStack, to: NavStack): List<String> {
         val ended = mutableListOf<String>()
-        from.closedBy(to).forEach { gone -> end(gone, { machine, session -> ended += "chat $machine $session" }, { ended += "search" }) }
+        assertSame(to, from.moveTo(to, { machine, session -> ended += "chat $machine $session" }, { ended += "search" }))
         return ended
     }
 

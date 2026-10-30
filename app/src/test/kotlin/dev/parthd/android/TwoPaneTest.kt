@@ -44,6 +44,7 @@ import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
@@ -53,10 +54,13 @@ import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.home.HomeScreen
 import dev.parthd.android.sessions.ProjectGroup
+import dev.parthd.android.sessions.SearchState
+import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -66,6 +70,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -84,6 +89,14 @@ class TwoPaneTest {
     private val cleanups = mutableListOf<() -> Unit>()
     private var stack by mutableStateOf(NavStack())
     private var fontScale by mutableStateOf(1f)
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
+    private val search = SessionSearch(scope, connections)
+
+    /** As MainActivity moves, so a screen that leaves ends its chat or search. */
+    private fun move(next: NavStack) {
+        stack = stack.moveTo(next, chats::close, search::clear)
+    }
 
     @After
     fun tearDown() {
@@ -273,6 +286,24 @@ class TwoPaneTest {
         compose.onNodeWithText("half a thought").assertIsDisplayed()
     }
 
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun backClosesTheSessionsChatAndAHomeTapClearsTheSearchItReplaced() {
+        stack = NavStack(listOf(Screen.AllSessions, Screen.Session(OPEN)))
+        show()
+        val chat = chats.open("box", "s1")
+        compose.runOnUiThread { search.search("login") }
+
+        back()
+        compose.onNodeWithText("All sessions screen").assertIsDisplayed()
+        assertNotSame("Back must close the chat it left", chat, chats.open("box", "s1"))
+        assertTrue(search.state.value is SearchState.Results)
+
+        compose.onNodeWithText("Open s2").performClick()
+        compose.onNodeWithText("Session s2").assertIsDisplayed()
+        assertEquals(SearchState.Idle, search.state.value)
+    }
+
     private fun assertTwoPanes(width: Int) {
         stack = NavStack(listOf(Screen.Inbox))
         show()
@@ -312,15 +343,20 @@ class TwoPaneTest {
     private fun Nav(chat: ChatController?, home: @Composable () -> Unit, overlay: @Composable () -> Unit) {
         AdaptiveNav(
             stack = stack,
-            onBack = { stack = stack.pop() },
+            onBack = { move(stack.pop()) },
             home = home,
             screen = { screen ->
                 when (screen) {
                     is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
-                        if (chat != null) ChatScreen(chat, screen.open.title, onBack = { stack = stack.pop() })
-                        else BasicText("Session ${screen.open.sessionId}")
+                        if (chat != null) {
+                            ChatScreen(chat, screen.open.title, onBack = { move(stack.pop()) })
+                        } else {
+                            chats.open(screen.open.machineId, screen.open.sessionId)
+                            BasicText("Session ${screen.open.sessionId}")
+                        }
                     }
                     Screen.Inbox -> BasicText("Inbox screen")
+                    Screen.AllSessions -> BasicText("All sessions screen")
                     else -> BasicText("Other screen")
                 }
             },
@@ -333,7 +369,7 @@ class TwoPaneTest {
     private fun FakeHome() {
         Column {
             BasicText("Home list")
-            BasicText("Open s2", Modifier.clickable { stack = stack.fromHome(Screen.Session(OpenSession("box", "s2", ""))) })
+            BasicText("Open s2", Modifier.clickable { move(stack.fromHome(Screen.Session(OpenSession("box", "s2", "")))) })
         }
     }
 

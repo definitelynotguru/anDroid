@@ -92,15 +92,7 @@ class MainActivity : ComponentActivity() {
                     val sessions by app.sessions.state.collectAsStateWithLifecycle()
                     var stack by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
                     // Every move goes through here, so a screen that leaves the stack also ends its chat or search.
-                    val navigate = { next: NavStack ->
-                        for (gone in stack.closedBy(next)) when (gone) {
-                            is Screen.Session -> app.chats.close(gone.open.machineId, gone.open.sessionId)
-                            is Screen.Mission -> app.chats.close(gone.open.machineId, gone.open.sessionId)
-                            Screen.AllSessions -> app.search.clear()
-                            else -> Unit
-                        }
-                        stack = next
-                    }
+                    val navigate = { next: NavStack -> stack = stack.moveTo(next, app.chats::close, app.search::clear) }
                     val close = { screen: Screen -> navigate(stack.close(screen)) }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
