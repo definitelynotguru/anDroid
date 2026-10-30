@@ -15,6 +15,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -48,7 +50,9 @@ import dev.parthd.android.missions.MissionsState
 import dev.parthd.android.missions.NewMissionSheet
 import dev.parthd.android.missions.NewMissionState
 import dev.parthd.android.notify.Notifier
+import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.settings.AppTheme
 import dev.parthd.android.settings.SettingsScreen
@@ -90,7 +94,7 @@ class MainActivity : ComponentActivity() {
                     val openMachine = sheets.machineId
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
-                    val sessions by app.sessions.state.collectAsStateWithLifecycle()
+                    val sessions by app.unread.state.collectAsStateWithLifecycle()
                     var stack by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
                     // Every move goes through here, so a screen that leaves the stack also ends its chat or search.
                     val navigate = { next: NavStack -> stack = stack.moveTo(next, app.chats::close, app.search::clear) }
@@ -157,6 +161,13 @@ class MainActivity : ComponentActivity() {
                         if (creating is NewSessionState.Failed) app.chats.acknowledge()
                         sheets.show(HomeSheet.NewSession)
                     }
+                    // The top screen is the one on screen, a worker opened over its mission included.
+                    val onScreen = when (val top = stack.top) {
+                        is Screen.Session -> top.open
+                        is Screen.Mission -> top.open
+                        else -> null
+                    }?.let { SessionKey(it.machineId, it.sessionId) }
+                    ReportOnScreen(app.unread, onScreen)
                     val online = machines.filter { it.status == MachineStatus.Online }
                     AdaptiveNav(
                         stack = stack,
@@ -430,6 +441,18 @@ class MainActivity : ComponentActivity() {
     private companion object {
         const val NOTIFICATION_PREFS = "notifications"
         const val ASKED = "asked"
+    }
+}
+
+/**
+ * Tells [unread] which session is on screen, and that none is once this leaves the composition, so a
+ * destroyed Activity keeps no session read. A recreated one reports its restored screen again.
+ */
+@Composable
+internal fun ReportOnScreen(unread: UnreadSessions, key: SessionKey?) {
+    DisposableEffect(unread, key) {
+        unread.view(key)
+        onDispose { unread.view(null) }
     }
 }
 
