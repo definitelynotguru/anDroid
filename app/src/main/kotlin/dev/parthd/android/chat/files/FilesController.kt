@@ -68,6 +68,8 @@ data class OpenFile(
  */
 data class PendingLeave(val exit: SessionExit, val failed: Boolean = false, val go: Boolean = false)
 
+private data class SearchAsk(val query: String, val showHidden: Boolean, val revision: Int)
+
 data class FilesState(
     val tree: FileTree? = null,
     val listFailed: Boolean = false,
@@ -114,7 +116,9 @@ class FilesController(
      */
     private val shown = MutableStateFlow<Int?>(null)
     private var openings = 0
-    private val queries = MutableStateFlow("")
+
+    /** Numbered for the same reason as [shown], so a search back to the last query or visibility still runs. */
+    private val searches = MutableStateFlow(SearchAsk("", showHidden = false, revision = 0))
 
     private val hidden = MutableStateFlow(false)
 
@@ -141,8 +145,8 @@ class FilesController(
                 .collect { if (it != null) loadTree() }
         }
         scope.launch {
-            combine(queries, connected, hidden) { query, ready, hidden -> Triple(query, ready, hidden) }
-                .collectLatest { (query, ready, hidden) -> if (ready) runSearch(query, hidden) }
+            combine(searches, connected) { ask, ready -> ask.takeIf { ready } }
+                .collectLatest { ask -> if (ask != null) runSearch(ask) }
         }
     }
 
@@ -151,8 +155,10 @@ class FilesController(
     }
 
     fun showHidden(show: Boolean) {
-        _state.update { if (it.showHidden == show) it else it.copy(showHidden = show, results = null, searchFailed = false) }
+        if (hidden.value == show) return
+        _state.update { it.copy(showHidden = show, results = null, searchFailed = false) }
         hidden.value = show
+        searches.update { it.copy(showHidden = show, revision = it.revision + 1) }
     }
 
     private fun loadTree() {
@@ -215,21 +221,21 @@ class FilesController(
     fun search(query: String) {
         if (query == _state.value.query) return
         _state.update { it.copy(query = query, results = null, searchFailed = false) }
-        queries.value = query
+        searches.update { it.copy(query = query, revision = it.revision + 1) }
     }
 
-    private suspend fun runSearch(query: String, showHidden: Boolean) {
-        if (query.isBlank()) return
+    private suspend fun runSearch(ask: SearchAsk) {
+        if (ask.query.isBlank()) return
         delay(SEARCH_DELAY_MS)
         val (files, failed) = try {
-            connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, query, maxResults = SEARCH_LIMIT, showHidden = showHidden)).files to false
+            connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, ask.query, maxResults = SEARCH_LIMIT, showHidden = ask.showHidden)).files to false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             record("search_files failed", e)
             emptyList<String>() to true
         }
-        _state.update { if (it.query == query) it.copy(results = files, searchFailed = failed) else it }
+        _state.update { if (searches.value.revision == ask.revision) it.copy(results = files, searchFailed = failed) else it }
     }
 
     /** A folder result opens that folder in the tree; a file result opens the file. */
