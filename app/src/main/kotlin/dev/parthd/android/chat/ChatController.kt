@@ -20,6 +20,7 @@ import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ExecuteRewindParams
 import dev.parthd.protocol.ForkSessionParams
 import dev.parthd.protocol.GetSessionMessagesParams
 import dev.parthd.protocol.InitializeSessionParams
@@ -469,11 +470,43 @@ class ChatController(
         }
     }
 
-    fun rewind(message: TranscriptItem.UserMessage): Boolean = false
+    /**
+     * Desktop's rewind: `daemon.execute_rewind` with no files, so changed files stay as they are, into a
+     * session under this one's title. The daemon leaves this session as it was, so it is archived with
+     * force, and an archive that fails leaves it listed. False, sending nothing, unless the session is
+     * loaded and idle, [message] has been echoed, and no rewind runs.
+     */
+    fun rewind(message: TranscriptItem.UserMessage): Boolean {
+        if (message.pending || _status.value != ChatStatus.Ready || session.value.working) return false
+        if (_rewind.getAndUpdate { if (it == Rewind.Running) it else Rewind.Running } == Rewind.Running) return false
+        scope.launch {
+            try {
+                val connection = connection()
+                val title = session.value.title?.takeIf { it.isNotBlank() } ?: UNTITLED
+                val created = connection.call(DaemonMethods.ExecuteRewind, ExecuteRewindParams(sessionId, message.key, forkTitle = title)).newSessionId
+                optional("archive_session") { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId, force = true)) }
+                    ?.takeIf { it.success }
+                    ?.let { onArchived(it.archivedAt) }
+                _rewind.value = Rewind.Idle
+                _rewinds.send(Rewound(created, message.text))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "execute_rewind failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                _rewind.value = Rewind.Failed(describe(e))
+            }
+        }
+        return true
+    }
 
-    fun dismissRewindFailure() {}
+    fun dismissRewindFailure() {
+        _rewind.update { if (it is Rewind.Failed) Rewind.Idle else it }
+    }
 
-    fun prefill(text: String) {}
+    /** Puts [text] in the composer, as a refused send does. */
+    fun prefill(text: String) {
+        _unsentTexts.trySend(text)
+    }
 
     /**
      * `daemon.archive_session` without `force`, so the daemon refuses a session whose turn is still
@@ -907,6 +940,9 @@ class ChatController(
         const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
         const val FAILED_TO_RENAME = "Failed to rename session"
         const val FAILED_TO_ARCHIVE = "Failed to archive session"
+
+        /** Desktop's fork title for a session with none. */
+        const val UNTITLED = "Untitled"
     }
 }
 
@@ -942,7 +978,13 @@ sealed interface Rewind {
 /** A session a rewind made, and the text of the message it was rewound to. */
 data class Rewound(val sessionId: String, val text: String)
 
-internal fun rewindPreview(text: String): String = text
+private const val REWIND_PREVIEW_LENGTH = 160
+
+/** Desktop's preview of the message a rewind goes back to: whitespace collapsed, cut at 160 characters. */
+internal fun rewindPreview(text: String): String {
+    val collapsed = text.replace(Regex("\\s+"), " ").trim()
+    return if (collapsed.length > REWIND_PREVIEW_LENGTH) collapsed.take(REWIND_PREVIEW_LENGTH) + "\u2026" else collapsed
+}
 
 sealed interface NewSessionState {
     data object Idle : NewSessionState
@@ -1169,7 +1211,11 @@ class ChatSessions(
         chat.close()
     }
 
-    fun rewound(machineId: String, from: String, rewound: Rewound) {}
+    /** Closes the chat a rewind came [from] and opens the session it made with the message in its composer. */
+    fun rewound(machineId: String, from: String, rewound: Rewound) {
+        close(machineId, from)
+        open(machineId, rewound.sessionId).prefill(rewound.text)
+    }
 
     /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
     fun openInBackground(machineId: String, sessionId: String): ChatController = synchronized(open) {

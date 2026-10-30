@@ -118,6 +118,29 @@ fun ChatScreen(
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
     if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { onSpecHandoff(it) } }
+    val rewind by controller.rewind.collectAsStateWithLifecycle()
+    // The key of the message the rewind sheet is open for.
+    var rewindKey by rememberSaveable { mutableStateOf<String?>(null) }
+    if (onRewound != null) {
+        LaunchedEffect(controller) {
+            controller.rewinds.collect {
+                rewindKey = null
+                onRewound(it)
+            }
+        }
+    }
+    val rewindOffer = if (onRewound != null && rewindable(state)) {
+        RewindOffer(
+            blocked = when {
+                status != ChatStatus.Ready -> stringResource(R.string.session_action_not_ready)
+                state.working -> stringResource(R.string.chat_rewind_idle_only)
+                else -> null
+            },
+            start = { rewindKey = it.key },
+        )
+    } else {
+        null
+    }
     val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
     // A notice holds only while the draft is what it was when the notice came.
     var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
@@ -181,7 +204,7 @@ fun ChatScreen(
                         style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
                     )
                 } else {
-                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState)
+                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState, rewindOffer)
                 }
             }
             Column(
@@ -385,6 +408,17 @@ fun ChatScreen(
                 null -> Unit
             }
         }
+        val rewinding = state.items.firstOrNull { it.key == rewindKey } as? TranscriptItem.UserMessage
+        val closeRewind = {
+            // Desktop's modal cannot be closed while the rewind runs.
+            if (rewind != Rewind.Running) {
+                rewindKey = null
+                controller.dismissRewindFailure()
+            }
+        }
+        BottomSheet(rewinding != null, onDismiss = closeRewind) {
+            rewinding?.let { message -> RewindConfirm(message.text, rewind, onCancel = closeRewind, onRewind = { controller.rewind(message) }) }
+        }
         GitActionSheet(
             visible = gitMenu && tab == ChatTab.Changes,
             state = changes,
@@ -582,7 +616,7 @@ internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
 }
 
 @Composable
-internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String) {
+internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String, rewind: RewindOffer? = null) {
     val list = rememberLazyListState()
     // Follows new output while the newest row is in view; scrolling up leaves the reader where they are.
     var follow by remember { mutableStateOf(true) }
@@ -620,7 +654,7 @@ internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, worki
                 }
             }
         }
-        items(items.asReversed(), key = { it.key }) { TranscriptRow(it) }
+        items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
     }
 }
 

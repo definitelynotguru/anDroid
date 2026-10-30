@@ -103,7 +103,7 @@ class RewindScreenTest {
         compose.waitForIdle()
         compose.onNodeWithText("Rewind Conversation").assertExists()
         compose.onNodeWithText(CONFIRM).assertExists()
-        compose.onNodeWithTag("rewind preview").assert(hasText(SECOND))
+        compose.onNodeWithTag("rewind preview", useUnmergedTree = true).assert(hasText(SECOND))
         assertTrue(daemon.calls.none { it.first == REWIND })
 
         compose.onNodeWithText("Rewind").performClick()

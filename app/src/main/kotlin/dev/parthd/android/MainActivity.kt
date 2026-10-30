@@ -234,6 +234,16 @@ class MainActivity : ComponentActivity() {
                                         app.chats.close(current.machineId, current.sessionId)
                                         openSession = OpenSession(current.machineId, handoff.sessionId, "")
                                     },
+                                    // A worker opened from its mission gets none, as desktop hides rewind on workers.
+                                    onRewound = if (mission == null) {
+                                        { rewound ->
+                                            app.chats.rewound(current.machineId, current.sessionId, rewound)
+                                            openSession = current.onSameMachine(rewound.sessionId)
+                                            app.sessions.refresh()
+                                        }
+                                    } else {
+                                        null
+                                    },
                                 )
                                 val from = missionFrom
                                 if (from != null && from.sessionId == current.sessionId) {

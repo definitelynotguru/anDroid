@@ -7,6 +7,7 @@ import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionTag
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -91,7 +92,11 @@ enum class MissionFilter(val label: String, val empty: String) {
 /** Desktop's mission role for a session, from its type, its mission tag, or a legacy or v2 tag. */
 internal fun missionRole(session: AvailableSession): String? {
     session.decompSessionType?.takeIf { it == ROLE_ORCHESTRATOR || it == ROLE_WORKER }?.let { return it }
-    val tags = session.tags
+    return missionRole(session.tags)
+}
+
+/** Desktop's mission role from a session's tags alone. */
+internal fun missionRole(tags: List<SessionTag>): String? {
     // Any worker mark wins, so a session tagged both ways never lists as a mission of its own.
     val roles = tags.filter { it.name == MISSION_TAG }.mapNotNull { it.metadata?.get("role") }
     if (ROLE_WORKER in roles) return ROLE_WORKER
