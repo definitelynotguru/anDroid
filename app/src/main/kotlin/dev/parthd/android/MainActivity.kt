@@ -510,7 +510,9 @@ internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession
 internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen, hold: (Screen) -> Unit, navigate: (NavStack) -> Unit) {
     val next = stack.fromHome(screen)
     val session = (stack.top as? Screen.Session)?.open
-    if (session != null && next != stack && !mayLeave(session, SessionExit.Home)) hold(screen) else navigate(next)
+    // A tap on the session already open only drops the screens under it, so its edit stays.
+    val stays = (screen as? Screen.Session)?.open?.let { it.machineId == session?.machineId && it.sessionId == session.sessionId } == true
+    if (session != null && !stays && !mayLeave(session, SessionExit.Home)) hold(screen) else navigate(next)
 }
 
 /** A session New session made opens in place of [current], once [current] may go. One whose sheet was dismissed while it started is only listed. */
