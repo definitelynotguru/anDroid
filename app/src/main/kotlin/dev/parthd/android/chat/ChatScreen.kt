@@ -459,7 +459,10 @@ fun ChatScreen(
                 controller.dismissRewindFailure()
             }
         }
-        BottomSheet(rewinding != null, onDismiss = closeRewind) {
+        // A rewind held by the leave prompt hides behind it, so only one sheet asks at a time.
+        val asking by remember(controller) { controller.files.state.map { it.leave?.go == false }.distinctUntilChanged() }
+            .collectAsStateWithLifecycle(false)
+        BottomSheet(rewinding != null && !asking, onDismiss = closeRewind) {
             rewinding?.let { message -> RewindConfirm(message.text, rewind, onCancel = closeRewind, onRewind = { leaveFor(SessionExit.Rewind(message)) }) }
         }
         GitActionSheet(
@@ -478,7 +481,13 @@ fun ChatScreen(
                 exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
             },
         )
-        LeaveWithEditSheet(controller.files, onStay = { tab = ChatTab.Files })
+        LeaveWithEditSheet(
+            controller.files,
+            onStay = {
+                tab = ChatTab.Files
+                closeRewind()
+            },
+        )
     }
 }
 
