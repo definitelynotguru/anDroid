@@ -4,6 +4,9 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.State
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertIsEnabled
@@ -97,16 +100,20 @@ class RewindLiveTest {
         }
     }
 
-    private fun show(chat: ChatController, onRewound: ((Rewound) -> Unit)?) {
+    private fun show(chat: ChatController, onRewound: ((Rewound) -> Unit)?) = show(mutableStateOf(chat), onRewound)
+
+    /** Shows whichever chat [shown] holds, as MainActivity swaps the open session. */
+    private fun show(shown: State<ChatController>, onRewound: ((Rewound) -> Unit)?) {
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
         compose.setContent {
             FactoryTheme {
                 Box(Modifier.width(400.dp).background(FactoryTheme.colors.page)) {
-                    ChatScreen(chat, "Rewind lane", onBack = {}, onRewound = onRewound)
+                    val chat = shown.value
+                    key(chat.sessionId) { ChatScreen(chat, "Rewind lane", onBack = {}, onRewound = onRewound) }
                 }
             }
         }
-        compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
+        compose.waitUntil(LOAD_MS) { shown.value.status.value == ChatStatus.Ready }
         compose.waitForIdle()
     }
 
@@ -154,9 +161,12 @@ class RewindLiveTest {
         val chat = app.chats.open(LIVE_MACHINE, id).also { cleanups += { app.chats.close(LIVE_MACHINE, id) } }
         val made = ConcurrentLinkedQueue<Rewound>()
         archiveAfterwards(live, made)
-        show(chat) { rewound ->
+        val shown = mutableStateOf(chat)
+        show(shown) { rewound ->
             made += rewound
+            cleanups += { app.chats.close(LIVE_MACHINE, rewound.sessionId) }
             app.chats.rewound(LIVE_MACHINE, id, rewound)
+            shown.value = app.chats.open(LIVE_MACHINE, rewound.sessionId)
         }
         turn(chat, FIRST, answers = 1)
         turn(chat, SECOND, answers = 2)
@@ -190,8 +200,9 @@ class RewindLiveTest {
         assertNull(listed["archivedAt"]?.jsonPrimitive?.content)
         compose.waitUntil(CALL_MS) { daemonSession(live, id)?.get("archivedAt")?.jsonPrimitive?.content != null }
 
-        val next = app.chats.open(LIVE_MACHINE, rewound.sessionId).also { cleanups += { app.chats.close(LIVE_MACHINE, rewound.sessionId) } }
-        show(next, onRewound = {})
+        val next = shown.value
+        assertEquals(rewound.sessionId, next.sessionId)
+        compose.waitUntil(LOAD_MS) { next.status.value == ChatStatus.Ready }
         compose.waitUntil(CALL_MS) { compose.onAllNodes(hasSetTextAction() and hasText(SECOND)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(FIRST).assertExists()
         shot(live, "rewind-live-new-session")
