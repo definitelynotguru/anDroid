@@ -1046,6 +1046,21 @@ class FilesTabTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun tappingTheOpenSessionInHomeOverAnotherScreenKeepsTheEditWithoutAsking() {
+        val daemon = editInSessionRoute(width = 1280)
+        compose.runOnUiThread { stack = NavStack(listOf(Screen.Inbox) + stack.screens) }
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText(TAP_ROUTED).performClick()
+        idleFor(QUIET_MS)
+        assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
+        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", SESSION, "Title"))), stack.screens)
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        assertEquals(0, closes)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
     fun anEditThatChangesNothingLeavesWithoutAsking() {
         openSessionRoute()
         compose.onNodeWithText("Files").performClick()
@@ -1292,6 +1307,7 @@ class FilesTabTest {
                                     BasicText(HOME)
                                     BasicText(TAP_SETTINGS, Modifier.clickable { tapInHome(Screen.Settings) })
                                     BasicText(TAP_S2, Modifier.clickable { tapInHome(Screen.Session(OpenSession("box", "s2", ""))) })
+                                    BasicText(TAP_ROUTED, Modifier.clickable { tapInHome(Screen.Session(OpenSession("box", SESSION, "Title"))) })
                                 }
                             },
                             screen = { screen -> RoutedScreen(screen) },
@@ -1462,6 +1478,7 @@ class FilesTabTest {
         const val HOME = "Home stand-in"
         const val TAP_SETTINGS = "Settings in Home"
         const val TAP_S2 = "s2 in Home"
+        const val TAP_ROUTED = "The routed session in Home"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
         const val LEAVE_FAILED = "Could not save your edits. Try again or cancel."
         const val CONFLICT = """{"code":-32006,"message":"File changed since the edit started","data":{"sessionId":"s1"}}"""
