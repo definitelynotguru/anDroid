@@ -86,7 +86,8 @@ class MainActivity : ComponentActivity() {
                     val machines by app.machines.machines.collectAsStateWithLifecycle()
                     val loaded by app.machines.loaded.collectAsStateWithLifecycle()
                     val notice by app.machines.notice.collectAsStateWithLifecycle()
-                    var openMachine by rememberSaveable { mutableStateOf<String?>(null) }
+                    val sheets = rememberSaveable(saver = HomeSheets.Saver) { HomeSheets() }
+                    val openMachine = sheets.machineId
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
                     val sessions by app.sessions.state.collectAsStateWithLifecycle()
@@ -103,7 +104,6 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps the scroll and expanded rows of Home and the list screens while a screen covers them.
                     val saved = rememberSaveableStateHolder()
-                    var newSession by rememberSaveable { mutableStateOf(false) }
                     val creating by app.chats.creating.collectAsStateWithLifecycle()
                     val newSessionDefaults by app.chats.defaults.collectAsStateWithLifecycle()
                     val legacyOverrides by app.chats.legacy.byMachine.collectAsStateWithLifecycle()
@@ -114,7 +114,6 @@ class MainActivity : ComponentActivity() {
                     val pending by app.approvals.pending.collectAsStateWithLifecycle()
                     val ready by app.machines.readyConnections.collectAsStateWithLifecycle()
                     val search by app.search.state.collectAsStateWithLifecycle()
-                    var newMission by rememberSaveable { mutableStateOf(false) }
                     // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
                     var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
                     val missions by app.missions.state.collectAsStateWithLifecycle()
@@ -130,7 +129,7 @@ class MainActivity : ComponentActivity() {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
                             val created = OpenSession(it.machineId, it.sessionId, "")
-                            val landing = missionLanding(newMission, missionFrom, stack.session)
+                            val landing = missionLanding(sheets.open == HomeSheet.NewMission, missionFrom, stack.session)
                             missionsEntry++
                             when (landing) {
                                 MissionLanding.ListOnly -> app.missions.refresh()
@@ -138,25 +137,25 @@ class MainActivity : ComponentActivity() {
                                 MissionLanding.Open -> navigate(stack.landMission(created))
                             }
                             if (landing != MissionLanding.ListOnly) {
-                                newMission = false
+                                sheets.close(HomeSheet.NewMission)
                                 missionFrom = null
                             }
                         }
                     }
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
-                    val sheetOpen = openMachine != null || newSession || newMission
+                    val sheetOpen = sheets.open != null
                     // Keyed on the export too, so one that finishes while a sheet is open is hidden as well.
                     LaunchedEffect(sheetOpen, exportState) { if (sheetOpen) exporter.dismiss() }
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
-                            newSession = false
+                            sheets.close(HomeSheet.NewSession)
                             navigate(stack.showSession(OpenSession(it.machineId, it.sessionId, "")))
                         }
                     }
                     val startNewSession = {
                         if (creating is NewSessionState.Failed) app.chats.acknowledge()
-                        newSession = true
+                        sheets.show(HomeSheet.NewSession)
                     }
                     val online = machines.filter { it.status == MachineStatus.Online }
                     AdaptiveNav(
@@ -168,7 +167,7 @@ class MainActivity : ComponentActivity() {
                                     machines = machines,
                                     loaded = loaded,
                                     notice = notice,
-                                    onMachine = { openMachine = it },
+                                    onMachine = { sheets.show(HomeSheet.Machine(it)) },
                                     onWake = app.machines::wake,
                                     onRetry = {
                                         app.machines.dismissNotice()
@@ -243,7 +242,7 @@ class MainActivity : ComponentActivity() {
                                             onStartMission = {
                                                 if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
                                                 missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
-                                                newMission = true
+                                                sheets.show(HomeSheet.NewMission)
                                             },
                                             onOpenSession = { forked -> navigate(stack.showSession(current.onSameMachine(forked))) },
                                             machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
@@ -291,7 +290,7 @@ class MainActivity : ComponentActivity() {
                                         onNewMission = {
                                             if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
                                             missionFrom = null
-                                            newMission = true
+                                            sheets.show(HomeSheet.NewMission)
                                         },
                                         canStart = online.isNotEmpty(),
                                         onRefresh = app.missions::refresh,
@@ -342,24 +341,24 @@ class MainActivity : ComponentActivity() {
                                 prefs = openMachine?.let(app.machines::prefsFor) ?: MachinePrefs(),
                                 endpoint = openMachine?.let(app.machines::endpointOf),
                                 onSave = { prefs -> openMachine?.let { app.machines.savePrefs(it, prefs) } },
-                                onDismiss = { openMachine = null },
+                                onDismiss = { openMachine?.let { sheets.close(HomeSheet.Machine(it)) } },
                             )
                             NewSessionSheet(
-                                visible = newSession,
+                                visible = sheets.open == HomeSheet.NewSession,
                                 machines = online,
                                 folders = folders,
                                 defaults = { machineId -> newSessionDefaults[machineId] },
                                 onLoadDefaults = app.chats::loadDefaults,
                                 state = creating,
                                 onStart = app.chats::create,
-                                onDismiss = { newSession = false },
+                                onDismiss = { sheets.close(HomeSheet.NewSession) },
                                 onCheckFolders = checkFolders,
                                 legacyOverrides = { machineId -> legacyOverrides[machineId] },
                                 onKeepLegacy = app.chats::keepLegacy,
                             )
                             // Drawn here rather than in its screen, so a Home tap beside it in two panes keeps the form.
                             NewMissionSheet(
-                                visible = newMission,
+                                visible = sheets.open == HomeSheet.NewMission,
                                 machines = online,
                                 folders = folders,
                                 state = creatingMission,
@@ -368,7 +367,7 @@ class MainActivity : ComponentActivity() {
                                 onBackToForm = app.newMission::acknowledge,
                                 onDismiss = {
                                     if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
-                                    newMission = false
+                                    sheets.close(HomeSheet.NewMission)
                                 },
                                 initialMachineId = missionFrom?.machineId,
                                 initialFolder = missionFrom?.cwd,
