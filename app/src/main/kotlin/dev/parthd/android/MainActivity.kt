@@ -124,6 +124,10 @@ class MainActivity : ComponentActivity() {
                     val missionWaits by app.missions.waits.collectAsStateWithLifecycle()
                     val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
                     val folderChecks by app.folders.known.collectAsStateWithLifecycle()
+                    // A sheet a Home tap replaces is dismissed as Back would dismiss it.
+                    val showSheet = { sheet: HomeSheet ->
+                        if (sheets.show(sheet) == HomeSheet.NewMission && creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
+                    }
                     val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                     val suggested = { ui: MachineUi -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() }
                     // A folder not checked yet stays suggested; only one its machine reports missing goes.
@@ -157,17 +161,11 @@ class MainActivity : ComponentActivity() {
                             navigate(stack.showSession(OpenSession(it.machineId, it.sessionId, "")))
                         }
                     }
-                    val startNewSession: () -> Unit = {
+                    val startNewSession = {
                         if (creating is NewSessionState.Failed) app.chats.acknowledge()
-                        sheets.show(HomeSheet.NewSession)
+                        showSheet(HomeSheet.NewSession)
                     }
-                    // The top screen is the one on screen, a worker opened over its mission included.
-                    val onScreen = when (val top = stack.top) {
-                        is Screen.Session -> top.open
-                        is Screen.Mission -> top.open
-                        else -> null
-                    }?.let { SessionKey(it.machineId, it.sessionId) }
-                    ReportOnScreen(app.unread, onScreen)
+                    ReportOnScreen(app.unread, stack.session?.let { SessionKey(it.machineId, it.sessionId) })
                     val online = machines.filter { it.status == MachineStatus.Online }
                     AdaptiveNav(
                         stack = stack,
@@ -178,7 +176,7 @@ class MainActivity : ComponentActivity() {
                                     machines = machines,
                                     loaded = loaded,
                                     notice = notice,
-                                    onMachine = { sheets.show(HomeSheet.Machine(it)) },
+                                    onMachine = { showSheet(HomeSheet.Machine(it)) },
                                     onWake = app.machines::wake,
                                     onRetry = {
                                         app.machines.dismissNotice()
@@ -253,7 +251,7 @@ class MainActivity : ComponentActivity() {
                                             onStartMission = {
                                                 if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
                                                 missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
-                                                sheets.show(HomeSheet.NewMission)
+                                                showSheet(HomeSheet.NewMission)
                                             },
                                             onOpenSession = { forked -> navigate(stack.showSession(current.onSameMachine(forked))) },
                                             machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
@@ -301,7 +299,7 @@ class MainActivity : ComponentActivity() {
                                         onNewMission = {
                                             if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
                                             missionFrom = null
-                                            sheets.show(HomeSheet.NewMission)
+                                            showSheet(HomeSheet.NewMission)
                                         },
                                         canStart = online.isNotEmpty(),
                                         onRefresh = app.missions::refresh,

@@ -62,8 +62,12 @@ private fun OpenSession.sameSession(other: OpenSession) = machineId == other.mac
 internal data class NavStack(val screens: List<Screen> = emptyList()) {
     val top: Screen? get() = screens.lastOrNull()
 
-    /** The session on screen, which Home marks as selected. */
-    val session: OpenSession? get() = (top as? Screen.Session)?.open
+    /** The session on screen, a mission's included, which Home marks as selected and which counts as read. */
+    val session: OpenSession? get() = when (val top = top) {
+        is Screen.Session -> top.open
+        is Screen.Mission -> top.open
+        else -> null
+    }
 
     /** A tap in Home replaces what is open. One pane shows Home only over an empty stack, so there it opens [screen] over Home. */
     fun fromHome(screen: Screen): NavStack = if (screens.size == 1 && screens[0].sameAs(screen)) this else NavStack(listOf(screen))
@@ -142,13 +146,20 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
 
 /** Moves to [next] and ends what each screen leaving the stack held open: a session's or a mission's chat, or All sessions' search. */
 internal fun NavStack.moveTo(next: NavStack, closeChat: (machineId: String, sessionId: String) -> Unit, clearSearch: () -> Unit): NavStack {
-    for (gone in closedBy(next)) when (gone) {
-        is Screen.Session -> closeChat(gone.open.machineId, gone.open.sessionId)
-        is Screen.Mission -> closeChat(gone.open.machineId, gone.open.sessionId)
-        Screen.AllSessions -> clearSearch()
-        else -> Unit
+    // A mission and a session screen for one session share its chat, so the chat ends only when neither stays.
+    val kept = next.screens.mapNotNull { it.chat }.toSet()
+    for (gone in closedBy(next)) {
+        val chat = gone.chat
+        if (chat != null && chat !in kept) closeChat(chat.machineId, chat.sessionId)
+        if (gone == Screen.AllSessions) clearSearch()
     }
     return next
+}
+
+private val Screen.chat: OpenSession? get() = when (this) {
+    is Screen.Session -> open.copy(title = "")
+    is Screen.Mission -> open.copy(title = "")
+    else -> null
 }
 
 /** One of the sheets Home opens over what is open. */
@@ -171,8 +182,9 @@ internal class HomeSheets(open: HomeSheet? = null) {
 
     /** Returns the sheet [sheet] replaced, which the caller dismisses as Back would have. */
     fun show(sheet: HomeSheet): HomeSheet? {
+        val replaced = open?.takeIf { it != sheet }
         open = sheet
-        return null
+        return replaced
     }
 
     /** Closes [sheet] only while it is the one open, so a sheet another replaced cannot close its replacement. */
