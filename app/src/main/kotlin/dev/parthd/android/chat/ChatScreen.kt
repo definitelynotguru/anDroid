@@ -127,6 +127,7 @@ fun ChatScreen(
             SessionExit.Back -> onBack()
             SessionExit.Fork -> controller.fork()
             SessionExit.Archive -> controller.archive()
+            SessionExit.Archived -> onArchived()
             is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
             is SessionExit.Handoff -> onSpecHandoff?.invoke(exit.handoff)
             is SessionExit.Open -> onLeave(exit)
@@ -139,7 +140,7 @@ fun ChatScreen(
         }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { leaveFor(SessionExit.Forked(it)) } }
-    LaunchedEffect(controller) { controller.archived.collect { onArchived() } }
+    LaunchedEffect(controller) { controller.archived.collect { leaveFor(SessionExit.Archived) } }
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
     if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { leaveFor(SessionExit.Handoff(it)) } }

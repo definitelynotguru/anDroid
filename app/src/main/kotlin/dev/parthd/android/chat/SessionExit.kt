@@ -10,6 +10,9 @@ sealed interface SessionExit {
     /** The session menu's Archive, asked before the daemon archives. */
     data object Archive : SessionExit
 
+    /** The daemon archived the session. Asked again, since an edit may have started while it waited. */
+    data object Archived : SessionExit
+
     /** A fork `/fork` made, asked once it exists. */
     data class Forked(val sessionId: String) : SessionExit
 
