@@ -176,6 +176,16 @@ class ChatController(
     /** One item when the daemon archived this session, for the screen to close. */
     val archived: Flow<Unit> = _archived.receiveAsFlow()
 
+    private val _rewind = MutableStateFlow<Rewind>(Rewind.Idle)
+
+    /** The rewind sheet's progress. */
+    val rewind: StateFlow<Rewind> = _rewind.asStateFlow()
+
+    private val _rewinds = Channel<Rewound>(Channel.UNLIMITED)
+
+    /** Each session a rewind made, for the screen to open. */
+    val rewinds: Flow<Rewound> = _rewinds.receiveAsFlow()
+
     private val _handoffs = Channel<SpecHandoff>(Channel.UNLIMITED)
 
     /** Each session the daemon made for a spec approved in a new chat, for the screen to open. */
@@ -458,6 +468,12 @@ class ChatController(
             }
         }
     }
+
+    fun rewind(message: TranscriptItem.UserMessage): Boolean = false
+
+    fun dismissRewindFailure() {}
+
+    fun prefill(text: String) {}
 
     /**
      * `daemon.archive_session` without `force`, so the daemon refuses a session whose turn is still
@@ -915,6 +931,19 @@ internal fun describe(e: Exception): String = when (e) {
     else -> e.message ?: e.javaClass.simpleName
 }
 
+sealed interface Rewind {
+    data object Idle : Rewind
+
+    data object Running : Rewind
+
+    data class Failed(val message: String) : Rewind
+}
+
+/** A session a rewind made, and the text of the message it was rewound to. */
+data class Rewound(val sessionId: String, val text: String)
+
+internal fun rewindPreview(text: String): String = text
+
 sealed interface NewSessionState {
     data object Idle : NewSessionState
 
@@ -1139,6 +1168,8 @@ class ChatSessions(
         if (chat.state.value.working) onLeftWorking(machineId, sessionId)
         chat.close()
     }
+
+    fun rewound(machineId: String, from: String, rewound: Rewound) {}
 
     /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
     fun openInBackground(machineId: String, sessionId: String): ChatController = synchronized(open) {

@@ -90,6 +90,7 @@ fun ChatScreen(
     onArchived: () -> Unit = onBack,
     /** Opens the session a spec approved in a new chat made. Without it, the spec bar offers no new chat. */
     onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
+    onRewound: ((Rewound) -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
