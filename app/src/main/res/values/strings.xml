@@ -373,7 +373,32 @@
 
     <string name="chat_tab_chat">Chat</string>
     <string name="chat_tab_changes">Changes</string>
+    <string name="chat_tab_files">Files</string>
     <string name="chat_tab_terminal">Terminal</string>
+    <string name="files_search">Search files…</string>
+    <string name="files_list_failed">Could not load workspace files.</string>
+    <string name="files_empty">No files in this workspace.</string>
+    <string name="files_no_results">No matching files</string>
+    <plurals name="files_truncated">
+        <item quantity="one">Showing %1$,d of %2$,d file. Search to find the rest.</item>
+        <item quantity="other">Showing %1$,d of %2$,d files. Search to find the rest.</item>
+    </plurals>
+    <string name="files_back">Back to files</string>
+    <string name="files_edit">Edit</string>
+    <string name="files_saving">Saving…</string>
+    <string name="files_binary">This is a binary file and cannot be edited here.</string>
+    <string name="files_too_large">This file is too large to preview</string>
+    <string name="files_unreadable">We couldn’t preview this file</string>
+    <string name="files_conflict">File changed since the edit started</string>
+    <string name="files_reload">Reload</string>
+    <string name="files_overwrite">Overwrite</string>
+    <string name="files_offline">Offline. Reconnect to save.</string>
+    <string name="files_visibility">File visibility options</string>
+    <string name="files_show_hidden">Show hidden files</string>
+    <string name="files_leave_title">Save changes before leaving this session?</string>
+    <string name="files_leave_body">Your edits to %1$s are not saved.</string>
+    <string name="files_leave_failed">Could not save your edits. Try again or cancel.</string>
+    <string name="files_discard">Discard</string>
     <string name="terminal_tab">Terminal %1$d</string>
     <string name="terminal_exited">(exited)</string>
     <string name="terminal_create">Create new terminal</string>

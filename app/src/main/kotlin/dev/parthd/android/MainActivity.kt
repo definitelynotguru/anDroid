@@ -35,9 +35,12 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
+import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
+import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.HomeScreen
@@ -102,9 +105,7 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
                         requestedSession.value = null
-                        if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return@LaunchedEffect
-                        current?.let { app.chats.close(it.machineId, it.sessionId) }
-                        openSession = target
+                        app.chats.openInPlace(current, target) { openSession = it }
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps Home's scroll position and expanded projects while a session is open.
@@ -140,27 +141,37 @@ class MainActivity : ComponentActivity() {
                     // A folder not checked yet stays suggested; only one its machine reports missing goes.
                     val folders = { ui: MachineUi -> suggested(ui).filter { folderChecks[ui.machine.id to it] != false } }
                     val checkFolders = { ui: MachineUi -> app.folders.check(ui.machine.id, suggested(ui)) }
+                    val landMission = { landing: MissionLanding, created: OpenSession ->
+                        val nav = MissionsNav(missionsOpen, missionsEntry, openMission).landed(landing, created)
+                        missionsOpen = nav.open
+                        missionsEntry = nav.entry
+                        openMission = nav.mission
+                    }
                     LaunchedEffect(creatingMission) {
                         (creatingMission as? NewMissionState.Created)?.let {
                             app.newMission.acknowledge()
                             val session = openSession
                             val landing = missionLanding(newMission, missionFrom, session)
-                            when (landing) {
-                                MissionLanding.ListOnly -> app.missions.refresh()
-                                MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
-                                    app.chats.close(s.machineId, s.sessionId)
-                                    openSession = null
-                                }
-                                MissionLanding.Open -> Unit
-                            }
+                            val created = OpenSession(it.machineId, it.sessionId, "")
                             if (landing != MissionLanding.ListOnly) {
                                 newMission = false
                                 missionFrom = null
                             }
-                            val nav = MissionsNav(missionsOpen, missionsEntry, openMission).landed(landing, OpenSession(it.machineId, it.sessionId, ""))
-                            missionsOpen = nav.open
-                            missionsEntry = nav.entry
-                            openMission = nav.mission
+                            when (landing) {
+                                MissionLanding.ListOnly -> {
+                                    app.missions.refresh()
+                                    landMission(landing, created)
+                                }
+                                // The origin's ChatScreen lands the mission through onLeave once its unsaved-edit prompt lets it go.
+                                MissionLanding.OpenAndCloseOrigin -> session?.let { s ->
+                                    if (app.chats.mayLeave(s, SessionExit.Open(created.machineId, created.sessionId, mission = true))) {
+                                        app.chats.close(s.machineId, s.sessionId)
+                                        openSession = null
+                                        landMission(landing, created)
+                                    }
+                                }
+                                MissionLanding.Open -> landMission(landing, created)
+                            }
                         }
                     }
                     // The export banner would otherwise sit under the sheet's scrim, still readable.
@@ -170,8 +181,9 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
                             app.chats.acknowledge()
+                            val sheetOpen = newSession
                             newSession = false
-                            openSession = OpenSession(it.machineId, it.sessionId, "")
+                            app.chats.landNewSession(sheetOpen, openSession, OpenSession(it.machineId, it.sessionId, ""), list = app.sessions::refresh) { openSession = it }
                         }
                     }
                     val newMissionSheet: @Composable (String?, String?) -> Unit = { machineId, folder ->
@@ -197,11 +209,6 @@ class MainActivity : ComponentActivity() {
                     val onScreen = (current ?: mission)?.let { SessionKey(it.machineId, it.sessionId) }
                     ReportOnScreen(app.unread, onScreen)
                     if (current != null) {
-                        val close = {
-                            app.chats.close(current.machineId, current.sessionId)
-                            openSession = null
-                        }
-                        BackHandler(onBack = close)
                         val liveTitle = (sessions as? SessionsState.Loaded)?.groups
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                             ?.title
@@ -209,8 +216,7 @@ class MainActivity : ComponentActivity() {
                             val stop = app.machines.keepAwake(current.machineId)
                             onStopOrDispose { stop() }
                         }
-                        key(current.machineId, current.sessionId) {
-                            val controller = app.chats.open(current.machineId, current.sessionId)
+                        SessionRoute(app.chats, current, onClosed = { openSession = null }) { controller, close ->
                             Box {
                                 ChatScreen(
                                     controller = controller,
@@ -233,6 +239,11 @@ class MainActivity : ComponentActivity() {
                                     onSpecHandoff = { handoff ->
                                         app.chats.close(current.machineId, current.sessionId)
                                         openSession = OpenSession(current.machineId, handoff.sessionId, "")
+                                    },
+                                    onLeave = { exit ->
+                                        close()
+                                        val target = OpenSession(exit.machineId, exit.sessionId, "")
+                                        if (exit.mission) landMission(MissionLanding.OpenAndCloseOrigin, target) else openSession = target
                                     },
                                 )
                                 val from = missionFrom
@@ -506,6 +517,40 @@ internal data class OpenSession(val machineId: String, val sessionId: String, va
 }
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
+
+/** Whether [session] may give way to [exit] now. If not, its unsaved-edit prompt holds [exit] and the screen takes it later. */
+internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = open(session.machineId, session.sessionId).files.requestLeave(exit)
+
+/** Opens [target] in place of [current], once [current] may go. */
+internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession, show: (OpenSession) -> Unit) {
+    if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return
+    if (current != null) {
+        if (!mayLeave(current, SessionExit.Open(target.machineId, target.sessionId))) return
+        close(current.machineId, current.sessionId)
+    }
+    show(target)
+}
+
+/** A session New session made opens in place of [current], once [current] may go. One whose sheet was dismissed while it started is only listed. */
+internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
+    if (sheetOpen) openInPlace(current, created, show) else list()
+}
+
+/** The open [session]'s screen. Back and [screen]'s `close` drop its controller, then call [onClosed]. */
+@Composable
+internal fun SessionRoute(
+    chats: ChatSessions,
+    session: OpenSession,
+    onClosed: () -> Unit,
+    screen: @Composable (controller: ChatController, close: () -> Unit) -> Unit,
+) {
+    val close = {
+        chats.close(session.machineId, session.sessionId)
+        onClosed()
+    }
+    BackHandler(onBack = close)
+    key(session.machineId, session.sessionId) { screen(chats.open(session.machineId, session.sessionId), close) }
+}
 
 internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }
 
