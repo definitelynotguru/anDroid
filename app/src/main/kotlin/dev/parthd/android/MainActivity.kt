@@ -513,9 +513,9 @@ internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession
     show(target)
 }
 
-/** Where a session New session made leads. */
+/** A session New session made opens in place of [current], once [current] may go. One whose sheet was dismissed while it started is only listed. */
 internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
-    show(created)
+    if (sheetOpen) openInPlace(current, created, show) else list()
 }
 
 /** The open [session]'s screen. Back and [screen]'s `close` drop its controller, then call [onClosed]. */
