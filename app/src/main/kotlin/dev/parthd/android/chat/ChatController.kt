@@ -5,6 +5,7 @@ import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
+import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -205,6 +206,8 @@ class ChatController(
     val unsentTexts: Flow<String> = _unsentTexts.receiveAsFlow()
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
+
+    val files = FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = scope, debug = debug)
 
     val terminals = TerminalController(
         sessionId,

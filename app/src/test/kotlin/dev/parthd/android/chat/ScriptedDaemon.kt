@@ -22,10 +22,10 @@ import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 internal const val SESSION = "s1"
@@ -67,9 +67,16 @@ internal class ScriptedDaemon(
     @Volatile
     var afterAnswer: (method: String) -> Unit = {}
 
-    /** A latch a request waits for on its own thread before it is handled, so the requests after it are handled first. */
+    /**
+     * A latch a request waits for on its own thread before it is handled, so the requests after it are handled first.
+     * The reply waits as long as the latch does, however slow the run, and [DaemonHarness.close] releases any still held.
+     */
     @Volatile
     var deferUntil: (method: String, params: JsonObject) -> CountDownLatch? = { _, _ -> null }
+
+    private val held = ConcurrentHashMap.newKeySet<CountDownLatch>()
+
+    fun releaseHeld() = held.forEach { it.countDown() }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
         val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
@@ -90,8 +97,9 @@ internal class ScriptedDaemon(
         if (deferred == null) {
             answer(webSocket, frame, id, method, params)
         } else {
-            thread {
-                deferred.await(5, TimeUnit.SECONDS)
+            held += deferred
+            thread(isDaemon = true) {
+                deferred.await()
                 answer(webSocket, frame, id, method, params)
             }
         }
@@ -196,12 +204,14 @@ internal val syntheticCredentials = CredentialSource { Credential.ApiKey("synthe
 /** Serves each [ScriptedDaemon] from its own MockWebServer and connects to it as machine "box". */
 internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseable {
     private val servers = mutableListOf<MockWebServer>()
+    private val daemons = mutableListOf<ScriptedDaemon>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val client = OkHttpClient()
 
     /** [sockets] is how many times the connection may open its socket, reconnects included. */
     suspend fun connect(daemon: ScriptedDaemon, sockets: Int = 1): DaemonConnection {
         val server = MockWebServer().also { servers += it }
+        daemons += daemon
         repeat(sockets) { server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build()) }
         server.start()
         val connection = DaemonConnection(
@@ -217,6 +227,7 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
     }
 
     override fun close() {
+        daemons.forEach { it.releaseHeld() }
         scope.cancel()
         servers.forEach { it.close() }
     }

@@ -1,11 +1,13 @@
 package dev.parthd.android.chat
 
 import android.content.ClipData
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -62,6 +65,8 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.diff.diffStat
+import dev.parthd.android.chat.files.FilesPane
+import dev.parthd.android.chat.files.LeaveWithEditSheet
 import dev.parthd.android.chat.terminal.TerminalPane
 import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
@@ -71,6 +76,8 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** The chat column caps at desktop's width. */
@@ -90,6 +97,9 @@ fun ChatScreen(
     onArchived: () -> Unit = onBack,
     /** Opens the session a spec approved in a new chat made. Without it, the spec bar offers no new chat. */
     onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
+    /** Opens what took this session's place once the leave prompt let it go, such as a notification's session. */
+    onLeave: (SessionExit.Open) -> Unit = {},
+    /** Opens the session a rewind made. Without it, a user message offers no rewind. */
     onRewound: ((Rewound) -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
@@ -113,11 +123,31 @@ fun ChatScreen(
     LaunchedEffect(controller) {
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
-    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
-    LaunchedEffect(controller) { controller.archived.collect { onArchived() } }
+    var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
+    val exitTo by rememberUpdatedState<(SessionExit) -> Unit> { exit ->
+        when (exit) {
+            SessionExit.Back -> onBack()
+            SessionExit.Fork -> controller.fork()
+            SessionExit.Archive -> controller.archive()
+            SessionExit.Archived -> onArchived()
+            is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
+            is SessionExit.Handoff -> onSpecHandoff?.invoke(exit.handoff)
+            is SessionExit.Open -> onLeave(exit)
+            is SessionExit.Rewind -> controller.rewind(exit.message)
+            is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
+        }
+    }
+    val leaveFor: (SessionExit) -> Unit = { if (controller.files.requestLeave(it)) exitTo(it) }
+    LaunchedEffect(controller) {
+        controller.files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
+            if (go) controller.files.takeLeave()?.let { exitTo(it) }
+        }
+    }
+    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { leaveFor(SessionExit.Forked(it)) } }
+    LaunchedEffect(controller) { controller.archived.collect { leaveFor(SessionExit.Archived) } }
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
-    if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { onSpecHandoff(it) } }
+    if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { leaveFor(SessionExit.Handoff(it)) } }
     val rewind by controller.rewind.collectAsStateWithLifecycle()
     // The key of the message the rewind sheet is open for.
     var rewindKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -125,7 +155,7 @@ fun ChatScreen(
         LaunchedEffect(controller) {
             controller.rewinds.collect {
                 rewindKey = null
-                onRewound(it)
+                leaveFor(SessionExit.RewoundTo(it))
             }
         }
     }
@@ -151,7 +181,6 @@ fun ChatScreen(
         }
     }
 
-    var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     var gitMenu by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
@@ -160,8 +189,18 @@ fun ChatScreen(
     // A rotation stops and disposes the screen and then restores the same tab, so it keeps Changes shown.
     LifecycleStartEffect(tab) {
         controller.showChanges(tab == ChatTab.Changes)
-        onStopOrDispose { if (activity?.isChangingConfigurations != true) controller.showChanges(false) }
+        controller.files.show(tab == ChatTab.Files)
+        onStopOrDispose {
+            if (activity?.isChangingConfigurations != true) {
+                controller.showChanges(false)
+                controller.files.show(false)
+            }
+        }
     }
+    val editingFile by remember(controller) { controller.files.state.map { it.open?.editing == true }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(false)
+    val leave = { leaveFor(SessionExit.Back) }
+    BackHandler(enabled = editingFile && !embedded, onBack = leave)
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
             requestUrl(changes.diff)?.let(uriHandler::openUri)
@@ -173,7 +212,7 @@ fun ChatScreen(
     Box(Modifier.fillMaxSize().background(colors.page)) {
         Column(Modifier.fillMaxSize().safeDrawingPadding()) {
             val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
-            if (!embedded) TopBar(title, state.workingState, onBack, onMenu = { sessionSheet = SessionSheet.Menu })
+            if (!embedded) TopBar(title, state.workingState, leave, onMenu = { sessionSheet = SessionSheet.Menu })
             StatusBanner(status, onRetry = controller::retry)
             if (!embedded) Tabs(tab, changes, onSelect = { tab = it })
             if (tab == ChatTab.Changes) {
@@ -186,6 +225,10 @@ fun ChatScreen(
                     onOpenMenu = { gitMenu = true },
                     modifier = Modifier.weight(1f),
                 )
+                return@Column
+            }
+            if (tab == ChatTab.Files) {
+                FilesPane(controller.files, Modifier.fillMaxWidth().weight(1f))
                 return@Column
             }
             if (tab == ChatTab.Terminal) {
@@ -375,8 +418,8 @@ fun ChatScreen(
                             renameField.setTextAndPlaceCursorAtEnd(state.title.orEmpty())
                             sessionSheet = SessionSheet.Rename
                         }
-                        SessionAction.Fork -> controller.fork()
-                        SessionAction.Archive -> controller.archive()
+                        SessionAction.Fork -> leaveFor(SessionExit.Fork)
+                        SessionAction.Archive -> leaveFor(SessionExit.Archive)
                         SessionAction.CopyId -> copy(controller.sessionId)
                         SessionAction.CopyDirectory -> state.cwd?.let(copy)
                         SessionAction.Details -> sessionSheet = SessionSheet.Details
@@ -417,7 +460,7 @@ fun ChatScreen(
             }
         }
         BottomSheet(rewinding != null, onDismiss = closeRewind) {
-            rewinding?.let { message -> RewindConfirm(message.text, rewind, onCancel = closeRewind, onRewind = { controller.rewind(message) }) }
+            rewinding?.let { message -> RewindConfirm(message.text, rewind, onCancel = closeRewind, onRewind = { leaveFor(SessionExit.Rewind(message)) }) }
         }
         GitActionSheet(
             visible = gitMenu && tab == ChatTab.Changes,
@@ -435,17 +478,18 @@ fun ChatScreen(
                 exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
             },
         )
+        LeaveWithEditSheet(controller.files, onStay = { tab = ChatTab.Files })
     }
 }
 
-internal enum class ChatTab { Chat, Changes, Terminal }
+internal enum class ChatTab { Chat, Changes, Files, Terminal }
 
-/** Chat, Changes, and Terminal, with the uncommitted totals beside Changes once known. */
+/** Chat, Changes, Files, and Terminal, with the uncommitted totals beside Changes once known. Scrolls when they do not fit. */
 @Composable
 internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -> Unit) {
     val colors = FactoryTheme.colors
     val diff = changes.diff
-    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
         ChatTab.entries.forEach { tab ->
             val active = tab == selected
             // Intrinsic width, so the indicator's fillMaxWidth spans this tab rather than the whole row.
@@ -467,6 +511,7 @@ internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) 
                             when (tab) {
                                 ChatTab.Chat -> R.string.chat_tab_chat
                                 ChatTab.Changes -> R.string.chat_tab_changes
+                                ChatTab.Files -> R.string.chat_tab_files
                                 ChatTab.Terminal -> R.string.chat_tab_terminal
                             },
                         ),

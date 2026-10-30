@@ -40,7 +40,7 @@ internal fun syntaxLanguage(name: String): SyntaxLanguage? =
     if (name.isBlank()) null else languages[name.lowercase()] ?: SyntaxLanguage.DEFAULT
 
 /** Highlighting a huge block costs more than it helps on a phone. */
-private const val MAX_HIGHLIGHT_LINES = 2_000
+internal const val MAX_HIGHLIGHT_LINES = 2_000
 
 private fun Color.rgb(): Int = toArgb() and 0xFFFFFF
 
