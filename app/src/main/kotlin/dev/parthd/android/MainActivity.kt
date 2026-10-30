@@ -10,7 +10,6 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,7 +33,6 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
-import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionSheet
@@ -103,6 +101,9 @@ class MainActivity : ComponentActivity() {
                     // Every move goes through here, so a screen that leaves the stack also ends its chat or search.
                     val navigate = { next: NavStack -> stack = stack.moveTo(next, app.chats::close, app.search::clear) }
                     val close = { screen: Screen -> navigate(stack.close(screen)) }
+                    // The screen a tap in Home asked for while the session beside it asks about an unsaved edit.
+                    var homeTap by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
+                    val fromHome = { screen: Screen -> app.chats.openFromHome(stack, screen, hold = { homeTap = NavStack(listOf(it)) }, navigate = navigate) }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
@@ -224,7 +225,7 @@ class MainActivity : ComponentActivity() {
                                     onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
                                     onLogOut = app.auth::signOut,
                                     sessions = sessions,
-                                    onSession = { navigate(stack.fromHome(Screen.Session(OpenSession(it.machineId, it.id, it.title)))) },
+                                    onSession = { fromHome(Screen.Session(OpenSession(it.machineId, it.id, it.title))) },
                                     onNewSession = startNewSession,
                                     sessionsUpdatedAt = sessionsUpdatedAt,
                                     refreshing = refreshing,
@@ -234,12 +235,12 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onMissions = {
                                         missionsEntry++
-                                        navigate(stack.fromHome(Screen.Missions))
+                                        fromHome(Screen.Missions)
                                     },
                                     inboxCount = pending.size,
-                                    onInbox = { navigate(stack.fromHome(Screen.Inbox)) },
-                                    onAllSessions = { navigate(stack.fromHome(Screen.AllSessions)) },
-                                    onSettings = { navigate(stack.fromHome(Screen.Settings)) },
+                                    onInbox = { fromHome(Screen.Inbox) },
+                                    onAllSessions = { fromHome(Screen.AllSessions) },
+                                    onSettings = { fromHome(Screen.Settings) },
                                     selected = { row -> stack.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
                                 )
                             }
@@ -275,6 +276,7 @@ class MainActivity : ComponentActivity() {
                                                 val target = OpenSession(exit.machineId, exit.sessionId, "")
                                                 navigate(if (exit.mission) stack.close(screen).landMission(target) else stack.showSession(target))
                                             },
+                                            onHome = { homeTap.top?.let { navigate(stack.fromHome(it)) } },
                                         )
                                     }
                                 }
@@ -494,35 +496,24 @@ internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineI
 /** Whether [session] may give way to [exit] now. If not, its unsaved-edit prompt holds [exit] and the screen takes it later. */
 internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = open(session.machineId, session.sessionId).files.requestLeave(exit)
 
-/** Opens [target] in place of [current], once [current] may go. */
+/** Opens [target] in place of [current], once [current] may go. [show] moves the stack, which ends [current]'s chat. */
 internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession, show: (OpenSession) -> Unit) {
     if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return
-    if (current != null) {
-        if (!mayLeave(current, SessionExit.Open(target.machineId, target.sessionId))) return
-        close(current.machineId, current.sessionId)
-    }
+    if (current != null && !mayLeave(current, SessionExit.Open(target.machineId, target.sessionId))) return
     show(target)
+}
+
+/**
+ * A tap in Home. In two panes it replaces the session beside Home, which first asks about an unsaved file edit; [hold] keeps
+ * [screen] until the session's ChatScreen opens it through `onHome`.
+ */
+internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen, hold: (Screen) -> Unit, navigate: (NavStack) -> Unit) {
+    navigate(stack.fromHome(screen))
 }
 
 /** A session New session made opens in place of [current], once [current] may go. One whose sheet was dismissed while it started is only listed. */
 internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
     if (sheetOpen) openInPlace(current, created, show) else list()
-}
-
-/** The open [session]'s screen. Back and [screen]'s `close` drop its controller, then call [onClosed]. */
-@Composable
-internal fun SessionRoute(
-    chats: ChatSessions,
-    session: OpenSession,
-    onClosed: () -> Unit,
-    screen: @Composable (controller: ChatController, close: () -> Unit) -> Unit,
-) {
-    val close = {
-        chats.close(session.machineId, session.sessionId)
-        onClosed()
-    }
-    BackHandler(onBack = close)
-    key(session.machineId, session.sessionId) { screen(chats.open(session.machineId, session.sessionId), close) }
 }
 
 internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }

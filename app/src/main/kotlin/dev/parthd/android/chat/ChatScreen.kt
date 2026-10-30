@@ -99,6 +99,8 @@ fun ChatScreen(
     onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
     /** Opens what took this session's place once the leave prompt let it go, such as a notification's session. */
     onLeave: (SessionExit.Open) -> Unit = {},
+    /** Opens what a tap in Home asked for, once the leave prompt let this session go. */
+    onHome: () -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
@@ -131,6 +133,7 @@ fun ChatScreen(
             is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
             is SessionExit.Handoff -> onSpecHandoff?.invoke(exit.handoff)
             is SessionExit.Open -> onLeave(exit)
+            SessionExit.Home -> onHome()
         }
     }
     val leaveFor: (SessionExit) -> Unit = { if (controller.files.requestLeave(it)) exitTo(it) }
