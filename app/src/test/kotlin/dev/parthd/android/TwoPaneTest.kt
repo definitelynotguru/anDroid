@@ -328,10 +328,10 @@ class TwoPaneTest {
 
         compose.onNode(hasText("Workstation") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
 
-        compose.onNodeWithText("Connection").assertIsDisplayed()
+        compose.onNodeWithText("CONNECTION").assertIsDisplayed()
         compose.onNodeWithText("Start session").assertDoesNotExist()
         back()
-        compose.onNodeWithText("Connection").assertDoesNotExist()
+        compose.onNodeWithText("CONNECTION").assertDoesNotExist()
         assertFalse("Back with no sheet and nothing open must leave the app", backIsHandled())
     }
 
