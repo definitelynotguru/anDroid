@@ -361,11 +361,7 @@ class FilesController(
     /** Writes the edit like [save]; the held way out goes once it lands. */
     fun saveAndLeave() {
         _state.update { state -> state.leave?.let { state.copy(leave = it.copy(failed = false)) } ?: state }
-        val job = write(withBase = true) ?: return settleLeave(saveFailed = true)
-        scope.launch {
-            job.join()
-            settleLeave(saveFailed = true)
-        }
+        if (!write(withBase = true)) settleLeave(saveFailed = true)
     }
 
     /** The held way out once it may go, handed out once. */
@@ -398,28 +394,31 @@ class FilesController(
         read(open.path, keepEditing = true)
     }
 
-    private fun write(withBase: Boolean): Job? {
+    /** False when the edit cannot be written now. A held way out learns whether the write landed, whichever Save started it. */
+    private fun write(withBase: Boolean): Boolean {
         val current = _state.value
-        val open = current.open ?: return null
-        val view = open.view as? FileView.Text ?: return null
-        if (!open.editing || open.saving || open.reloading || current.offline) return null
+        val open = current.open ?: return false
+        val view = open.view as? FileView.Text ?: return false
+        if (!open.editing || open.saving || open.reloading || current.offline) return false
         val text = editor.text.toString()
         _state.update { it.copy(open = open.copy(saving = true, saveError = null)) }
-        return scope.launch {
-            val change = try {
+        scope.launch {
+            val failed = try {
                 val base = view.fingerprint.takeIf { withBase }
                 val result = connection().call(DaemonMethods.WriteWorkspaceFileContent, WriteFileContentParams(sessionId, open.path, text, base))
-                fun(file: OpenFile) = file.copy(view = FileView.Text(text, result.fingerprint), editing = false, saving = false, conflict = false, reloadFound = null)
+                updateOpen(open.path) { it.copy(view = FileView.Text(text, result.fingerprint), editing = false, saving = false, conflict = false, reloadFound = null) }
+                false
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 record("write_workspace_file_content failed", e)
                 val conflict = e is DaemonError && e.code == DaemonError.CONFLICT
-                fun(file: OpenFile) = if (conflict) file.copy(saving = false, conflict = true) else file.copy(saving = false, saveError = describe(e))
+                updateOpen(open.path) { if (conflict) it.copy(saving = false, conflict = true) else it.copy(saving = false, saveError = describe(e)) }
+                true
             }
-            updateOpen(open.path, change)
-            settleLeave()
+            settleLeave(saveFailed = failed)
         }
+        return true
     }
 
     private fun record(message: String, e: Exception) =
