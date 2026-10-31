@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 enum class ToolStatus { Pending, Running, Done, Error, Cancelled }
@@ -74,6 +75,10 @@ data class MessageImage(val data: String, val mediaType: String)
 data class MessageFile(val name: String?, val mediaType: String?)
 
 internal fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
+
+/** Desktop hides a message only when the flag is the JSON boolean true. */
+private val JsonObject.hiddenFromUserViews: Boolean
+    get() = (this["hiddenFromUserViews"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
 
 private fun JsonObject.blocks(): List<JsonObject> = (this["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 
@@ -233,6 +238,7 @@ private fun strip(text: String, open: String, close: String): String {
  * message keeps its text untrimmed so later deltas continue it exactly.
  */
 internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Boolean = false): List<TranscriptItem> {
+    if (message.hiddenFromUserViews) return emptyList()
     val id = message.string("id") ?: fallbackId
     val blocks = message.blocks()
     return when (message.string("role")) {
