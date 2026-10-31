@@ -217,6 +217,48 @@ class RewindTest {
     }
 
     @Test
+    fun aTurnThatStartsDuringTheRewindKeepsTheSourceAndStillOpensTheNewSession() = runBlocking {
+        val held = CountDownLatch(1)
+        val daemon = daemon().apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
+        val archived = mutableListOf<String>()
+        val chat = ready(daemon, onArchived = { archived += it })
+
+        assertTrue(chat.rewind(chat.second()))
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        held.countDown()
+        assertEquals(Rewound("s-rewound", "Second question"), withTimeout(5_000) { chat.rewinds.first() })
+        assertTrue(daemon.calls.none { it.first == ARCHIVE })
+        assertTrue(archived.isEmpty())
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun aCompactionThatStartsDuringTheRewindKeepsTheSource() = runBlocking {
+        val held = CountDownLatch(1)
+        val compacting = CountDownLatch(1)
+        val daemon = daemon("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}""").apply {
+            deferUntil = { method, _ ->
+                when (method) {
+                    REWIND -> held
+                    "daemon.compact_session" -> compacting
+                    else -> null
+                }
+            }
+        }
+        val chat = ready(daemon)
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Submitted.Sent, chat.submit("/compress"))
+        chat.compaction.await { it == Compaction.Running }
+        held.countDown()
+        assertEquals("s-rewound", withTimeout(5_000) { chat.rewinds.first() }.sessionId)
+        assertTrue(daemon.calls.none { it.first == ARCHIVE })
+        compacting.countDown()
+        chat.compaction.await { it is Compaction.Done }
+    }
+
+    @Test
     fun aSubagentsSessionOffersNoRewind() {
         val keys = subagentKeys(
             "box",
