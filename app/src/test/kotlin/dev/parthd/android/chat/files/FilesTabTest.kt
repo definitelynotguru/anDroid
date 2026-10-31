@@ -42,6 +42,7 @@ import dev.parthd.android.Screen
 import dev.parthd.android.moveTo
 import dev.parthd.android.openFromHome
 import dev.parthd.android.landNewSession
+import dev.parthd.android.logOut
 import dev.parthd.android.mayLeave
 import dev.parthd.android.onSameMachine
 import dev.parthd.android.openInPlace
@@ -76,6 +77,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -84,6 +86,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 
 @RunWith(RobolectricTestRunner::class)
@@ -1061,6 +1064,73 @@ class FilesTabTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun inTwoPanesLogOutBesideAnUnsavedEditAsksAndCancelKeepsTheSessionSignedIn() {
+        val daemon = editInSessionRoute(width = 1280)
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText(TAP_LOG_OUT).performClick()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        idleFor(QUIET_MS)
+        assertEquals(emptyList<String>(), events.toList())
+        assertEquals(SESSION, routed?.sessionId)
+        assertEquals("mine\n", chat.files.editor.text.toString())
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun inTwoPanesLogOutBesideAnUnsavedEditSignsOutOnceSaveWritesTheEdit() {
+        val daemon = editInSessionRoute(width = 1280)
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText(TAP_LOG_OUT).performClick()
+        awaitText(LEAVE_TITLE)
+        val held = holdWrites(daemon)
+        compose.onNodeWithText("Save").performClick()
+        awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        idleFor(QUIET_MS)
+        assertEquals(emptyList<String>(), events.toList())
+        held.countDown()
+        awaitUntil("the sign-out") { SIGNED_OUT in events }
+        assertEquals(listOf("closed $SESSION", SIGNED_OUT), events.toList())
+        assertEquals(NavStack(), stack)
+        assertEquals("mine\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun inTwoPanesLogOutBesideAnUnsavedEditSignsOutOnDiscardWithoutWriting() {
+        val daemon = editInSessionRoute(width = 1280)
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText(TAP_LOG_OUT).performClick()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitUntil("the sign-out") { SIGNED_OUT in events }
+        assertEquals(listOf("closed $SESSION", SIGNED_OUT), events.toList())
+        assertEquals(NavStack(), stack)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+        assertEquals("fun main() {}\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun inTwoPanesLogOutClosesEveryOpenSessionAndMissionChatBeforeSigningOut() {
+        openSessionRoute(width = 1280)
+        val missionChat = chats.open("box", "m1")
+        cleanups += { chats.close("box", "m1") }
+        val sessionChat = chat
+        compose.runOnUiThread { stack = NavStack(listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m1", ""))) + stack.screens) }
+        compose.waitForIdle()
+        compose.onNodeWithText(TAP_LOG_OUT).performClick()
+        awaitUntil("the sign-out") { SIGNED_OUT in events }
+        assertEquals(listOf("closed m1", "closed $SESSION", SIGNED_OUT), events.toList())
+        assertEquals(NavStack(), stack)
+        assertNotSame("the mission's chat must close", missionChat, chats.open("box", "m1"))
+        assertNotSame("the session's chat must close", sessionChat, chats.open("box", SESSION))
+    }
+
+    @Test
     fun anEditThatChangesNothingLeavesWithoutAsking() {
         openSessionRoute()
         compose.onNodeWithText("Files").performClick()
@@ -1280,8 +1350,15 @@ class FilesTabTest {
     /** Each way out the routed ChatScreen handed back to the app. */
     private val left = mutableListOf<SessionExit.Open>()
 
+    /** Each chat [navigate] closed and each sign-out, in order. */
+    private val events = CopyOnWriteArrayList<String>()
+
+    /** Home's Log out, as MainActivity hands it over. */
+    private fun logOut() = chats.logOut(stack, ::navigate) { events += SIGNED_OUT }
+
     private fun navigate(next: NavStack) {
         stack = stack.moveTo(next, closeChat = { machineId, sessionId ->
+            events += "closed $sessionId"
             if (sessionId == SESSION) closes++
             chats.close(machineId, sessionId)
         }, clearSearch = {})
@@ -1308,6 +1385,7 @@ class FilesTabTest {
                                     BasicText(TAP_SETTINGS, Modifier.clickable { tapInHome(Screen.Settings) })
                                     BasicText(TAP_S2, Modifier.clickable { tapInHome(Screen.Session(OpenSession("box", "s2", ""))) })
                                     BasicText(TAP_ROUTED, Modifier.clickable { tapInHome(Screen.Session(OpenSession("box", SESSION, "Title"))) })
+                                    BasicText(TAP_LOG_OUT, Modifier.clickable { logOut() })
                                 }
                             },
                             screen = { screen -> RoutedScreen(screen) },
@@ -1353,6 +1431,7 @@ class FilesTabTest {
                     navigate(if (exit.mission) stack.close(screen).landMission(target) else stack.showSession(target))
                 },
                 onHome = { homeTap?.let { navigate(stack.fromHome(it)) } },
+                onLogOut = ::logOut,
             )
         }
     }
@@ -1479,6 +1558,8 @@ class FilesTabTest {
         const val TAP_SETTINGS = "Settings in Home"
         const val TAP_S2 = "s2 in Home"
         const val TAP_ROUTED = "The routed session in Home"
+        const val TAP_LOG_OUT = "Log out in Home"
+        const val SIGNED_OUT = "signed out"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
         const val LEAVE_FAILED = "Could not save your edits. Try again or cancel."
         const val CONFLICT = """{"code":-32006,"message":"File changed since the edit started","data":{"sessionId":"s1"}}"""

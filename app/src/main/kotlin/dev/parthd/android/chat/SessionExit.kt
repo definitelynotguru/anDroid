@@ -23,4 +23,7 @@ sealed interface SessionExit {
 
     /** A tap in Home beside the session, in two panes, opens another screen in its place. */
     data object Home : SessionExit
+
+    /** Home's Log out, beside the session in two panes. */
+    data object LogOut : SessionExit
 }

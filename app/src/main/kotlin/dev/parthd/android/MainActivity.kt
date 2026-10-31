@@ -515,6 +515,8 @@ internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen, hold: (S
     if (session != null && !stays && !mayLeave(session, SessionExit.Home)) hold(screen) else navigate(next)
 }
 
+internal fun ChatSessions.logOut(stack: NavStack, navigate: (NavStack) -> Unit, signOut: () -> Unit) = signOut()
+
 /** A session New session made opens in place of [current], once [current] may go. One whose sheet was dismissed while it started is only listed. */
 internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
     if (sheetOpen) openInPlace(current, created, show) else list()
