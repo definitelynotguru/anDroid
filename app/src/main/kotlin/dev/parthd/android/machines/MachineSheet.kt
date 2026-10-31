@@ -85,7 +85,8 @@ fun MachineSheet(
     visible.targetState = machine != null
     var shown by remember { mutableStateOf(machine) }
     if (machine != null) shown = machine
-    BackHandler(enabled = machine != null, onBack = onDismiss)
+    // Registered as it shows, so Back reaches the sheet on top even when a handler under it was composed later.
+    if (machine != null) BackHandler(onBack = onDismiss)
 
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
