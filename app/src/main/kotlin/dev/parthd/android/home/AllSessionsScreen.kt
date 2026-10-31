@@ -216,7 +216,7 @@ fun AllSessionsScreen(
                     if (search.cloudCapped.isNotEmpty()) {
                         item(key = "cloud capped") {
                             BasicText(
-                                stringResource(R.string.all_sessions_cloud_capped, SessionSearch.HOSTED_LIMIT, search.cloudCapped.sorted().joinToString { names[it] ?: it }),
+                                pluralStringResource(R.plurals.all_sessions_cloud_capped, SessionSearch.HOSTED_LIMIT, SessionSearch.HOSTED_LIMIT, search.cloudCapped.sorted().joinToString { names[it] ?: it }),
                                 Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                                 style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                             )
