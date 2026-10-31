@@ -475,8 +475,8 @@ class ChatController(
 
     /**
      * Desktop's rewind: `daemon.execute_rewind` with no files, so changed files stay as they are, into a
-     * session under this one's title. The daemon leaves this session as it was, so it is archived with
-     * force. An archive that fails, or a turn or compaction that started meanwhile, leaves it listed.
+     * session under this one's title. The daemon leaves this session as it was, so it is archived. An
+     * archive the daemon refuses, or a compaction that started meanwhile, leaves it listed.
      * False, sending nothing, unless the session is loaded and idle with no compaction running,
      * [message] has been echoed, and no rewind runs.
      */
@@ -489,9 +489,10 @@ class ChatController(
                 val connection = connection()
                 val title = session.value.title?.takeIf { it.isNotBlank() } ?: UNTITLED
                 val created = connection.call(DaemonMethods.ExecuteRewind, ExecuteRewindParams(sessionId, message.key, forkTitle = title)).newSessionId
-                // The daemon accepts a turn while the rewind runs, and a forced archive would end it.
-                if (!session.value.working && _compaction.value != Compaction.Running) {
-                    optional("archive_session") { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId, force = true)) }
+                // Desktop archives with force. Without it the daemon refuses a session whose turn runs
+                // (-32006), which the cached working state cannot rule out once a reconnect delays the call.
+                if (_compaction.value != Compaction.Running) {
+                    optional("archive_session") { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId)) }
                         ?.takeIf { it.success }
                         ?.let { onArchived(it.archivedAt) }
                 }
