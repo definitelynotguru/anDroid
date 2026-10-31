@@ -32,7 +32,10 @@ import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ArchiveSessionParams
+import dev.parthd.protocol.ArchiveSessionResult
+import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ExecuteRewindParams
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -252,6 +255,73 @@ class RewindLiveTest {
         println("LIVE refused rewind: ${failure.message}")
         assertNotNull(failure.message)
         assertTrue(made.isEmpty())
+        assertNull(daemonSession(live, id)?.get("archivedAt")?.jsonPrimitive?.content)
+    }
+
+    /** What the source's plain `archive_session` answered: the result, or the error the call threw. */
+    private fun plainArchive(live: LiveDaemon, id: String): Result<ArchiveSessionResult> =
+        runCatching { runBlocking { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id), LiveDaemon.CALL_TIMEOUT) } }
+
+    private fun describe(result: Result<ArchiveSessionResult>) = result.fold(
+        { "result success=${it.success} archivedAt=${it.archivedAt}" },
+        { if (it is DaemonError) "error code=${it.code} message=${it.message} data=${it.data}" else "error ${it::class.simpleName}: ${it.message}" },
+    )
+
+    private fun rewindRaw(live: LiveDaemon, id: String, message: TranscriptItem.UserMessage, made: MutableCollection<Rewound>): String {
+        val created = runBlocking {
+            live.connection.call(DaemonMethods.ExecuteRewind, ExecuteRewindParams(id, message.key, forkTitle = "anDroid rewind probe"), LiveDaemon.CALL_TIMEOUT)
+        }.newSessionId
+        made += Rewound(created, message.text)
+        return created
+    }
+
+    @Test
+    fun lane04APlainArchiveRightAfterARewindArchivesTheIdleSource() {
+        val live = live()
+        val app = app(live)
+        val id = live.newSession("anDroid rewind plain archive lane").sessionId
+        val chat = app.chats.open(LIVE_MACHINE, id).also { cleanups += { app.chats.close(LIVE_MACHINE, id) } }
+        val made = ConcurrentLinkedQueue<Rewound>()
+        archiveAfterwards(live, made)
+        show(chat) { made += it }
+        turn(chat, FIRST, answers = 1)
+        turn(chat, SECOND, answers = 2)
+        val second = chat.state.value.items.filterIsInstance<TranscriptItem.UserMessage>().single { it.text == SECOND }
+
+        val created = rewindRaw(live, id, second, made)
+        val archive = plainArchive(live, id)
+        println("LIVE plain archive right after execute_rewind on an idle source: ${describe(archive)}")
+        println("LIVE source listed after: ${daemonSession(live, id)?.let { "archivedAt=${it["archivedAt"]}" }} new=$created")
+        val archived = archive.getOrThrow()
+        assertTrue(archived.success)
+        assertEquals(archived.archivedAt, daemonSession(live, id)?.get("archivedAt")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun lane05APlainArchiveIsRefusedWhileTheSourceRunsATurn() {
+        val live = live()
+        val app = app(live)
+        val id = live.newSession("anDroid rewind busy archive lane").sessionId
+        val chat = app.chats.open(LIVE_MACHINE, id).also { cleanups += { app.chats.close(LIVE_MACHINE, id) } }
+        val made = ConcurrentLinkedQueue<Rewound>()
+        archiveAfterwards(live, made)
+        show(chat) { made += it }
+        turn(chat, FIRST, answers = 1)
+        val first = chat.state.value.items.filterIsInstance<TranscriptItem.UserMessage>().single { it.text == FIRST }
+        cleanups += { chat.stop() }
+        assertTrue(chat.send("Run the shell command `sleep 45` and nothing else."))
+        compose.waitUntil(TURN_MS) { chat.state.value.working }
+        val opened = live.raw("daemon.list_opened_sessions").getValue("sessions").jsonArray.map { it.jsonObject }
+            .firstOrNull { it["sessionId"]?.jsonPrimitive?.content == id }
+        println("LIVE source while busy: workingState=${opened?.get("workingState")} app working=${chat.state.value.working}")
+
+        val created = rewindRaw(live, id, first, made)
+        val archive = plainArchive(live, id)
+        println("LIVE plain archive after execute_rewind on a working source: ${describe(archive)}")
+        println("LIVE source listed after: ${daemonSession(live, id)?.let { "archivedAt=${it["archivedAt"]}" }} new=$created app working=${chat.state.value.working}")
+        val refusal = archive.exceptionOrNull() as? DaemonError
+        assertEquals(-32006, refusal?.code)
+        assertEquals("Session is still working", refusal?.message)
         assertNull(daemonSession(live, id)?.get("archivedAt")?.jsonPrimitive?.content)
     }
 

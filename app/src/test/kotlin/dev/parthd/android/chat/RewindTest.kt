@@ -32,6 +32,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RewindTest {
     private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -44,10 +45,16 @@ class RewindTest {
         daemons.close()
     }
 
-    private fun daemon(vararg answers: Pair<String, String>, failing: Set<String> = emptySet(), loadExtra: String = "") = ScriptedDaemon(
+    private fun daemon(
+        vararg answers: Pair<String, String>,
+        failing: Set<String> = emptySet(),
+        loadExtra: String = "",
+        errors: Map<String, String> = emptyMap(),
+    ) = ScriptedDaemon(
         TWO_TURNS,
         loadExtra = loadExtra,
         failing = failing,
+        errors = errors,
         answers = mapOf(REWIND to REWOUND, ARCHIVE to ARCHIVED) + answers,
     )
 
@@ -62,7 +69,7 @@ class RewindTest {
     private fun ChatController.second() = state.value.items.filterIsInstance<TranscriptItem.UserMessage>().single { it.key == "u2" }
 
     @Test
-    fun rewindAsksForTheMessageWithNoFilesUnderTheSessionTitleThenArchivesTheSourceWithForce() = runBlocking {
+    fun rewindAsksForTheMessageWithNoFilesUnderTheSessionTitleThenArchivesTheSourceWithoutForce() = runBlocking {
         val daemon = daemon()
         val archived = mutableListOf<String>()
         val chat = ready(daemon, onArchived = { archived += it })
@@ -79,7 +86,7 @@ class RewindTest {
         assertTrue(methods.indexOf(REWIND) < methods.indexOf(ARCHIVE))
         val archive = daemon.calls.single { it.first == ARCHIVE }.second
         assertEquals(SESSION, archive.getValue("sessionId").jsonPrimitive.content)
-        assertEquals("true", archive.getValue("force").jsonPrimitive.content)
+        assertNull(archive["force"])
         assertEquals(listOf("2026-10-30T12:00:00Z"), archived)
         assertEquals(Rewind.Idle, chat.rewind.value)
     }
@@ -220,7 +227,7 @@ class RewindTest {
     @Test
     fun aTurnThatStartsDuringTheRewindKeepsTheSourceAndStillOpensTheNewSession() = runBlocking {
         val held = CountDownLatch(1)
-        val daemon = daemon().apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
+        val daemon = daemon(errors = mapOf(ARCHIVE to STILL_WORKING)).apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
         val archived = mutableListOf<String>()
         val chat = ready(daemon, onArchived = { archived += it })
 
@@ -229,7 +236,51 @@ class RewindTest {
         chat.state.await { it.working }
         held.countDown()
         assertEquals(Rewound("s-rewound", "Second question"), withTimeout(5_000) { chat.rewinds.first() })
-        assertTrue(daemon.calls.none { it.first == ARCHIVE })
+        assertNull(daemon.calls.single { it.first == ARCHIVE }.second["force"])
+        assertTrue(archived.isEmpty())
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun aPlainArchiveTheDaemonRefusesKeepsTheSourceListedAndStillOpensTheNewSession() = runBlocking {
+        // A turn from another client the phone has not heard of yet: only the daemon knows the source is busy.
+        val daemon = daemon(errors = mapOf(ARCHIVE to STILL_WORKING))
+        val archived = mutableListOf<String>()
+        val chat = ready(daemon, onArchived = { archived += it })
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Rewound("s-rewound", "Second question"), withTimeout(5_000) { chat.rewinds.first() })
+        val archive = daemon.calls.single { it.first == ARCHIVE }.second
+        assertEquals(SESSION, archive.getValue("sessionId").jsonPrimitive.content)
+        assertNull(archive["force"])
+        assertTrue(archived.isEmpty())
+        assertEquals(Rewind.Idle, chat.rewind.value)
+        assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
+    }
+
+    @Test
+    fun aTurnThatStartsWhileTheConnectionIsDownAfterTheRewindIsNeverForceArchived() = runBlocking {
+        val dropped = AtomicBoolean(false)
+        val daemon = daemon()
+        daemon.afterAnswer = { method ->
+            if (method == REWIND && dropped.compareAndSet(false, true)) {
+                // A desktop turn starts on the source while the phone is away.
+                daemon.errors = mapOf(ARCHIVE to STILL_WORKING)
+                checkNotNull(daemon.socket).close(1001, null)
+            }
+        }
+        daemon.answerFor = { method, _ -> WORKING_LOAD.takeIf { method == LOAD && dropped.get() } }
+        val archived = mutableListOf<String>()
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon, sockets = 2)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope, onArchived = { archived += it })
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.items.isNotEmpty() }
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Rewound("s-rewound", "Second question"), withTimeout(10_000) { chat.rewinds.first() })
+        chat.state.await { it.working }
+        val archives = daemon.calls.filter { it.first == ARCHIVE }.map { it.second }
+        assertTrue("archive_session went out with force: $archives", archives.none { it["force"]?.jsonPrimitive?.content == "true" })
         assertTrue(archived.isEmpty())
         assertEquals(Rewind.Idle, chat.rewind.value)
     }
@@ -328,11 +379,17 @@ class RewindTest {
     private companion object {
         const val REWIND = "daemon.execute_rewind"
         const val ARCHIVE = "daemon.archive_session"
+        const val LOAD = "daemon.load_session"
+
+        /** droid 1.1.0's answer to a plain archive_session on a session whose turn runs (measured). */
+        const val STILL_WORKING = """{"code":-32006,"message":"Session is still working","data":{"sessionId":"$SESSION","value":"thinking"}}"""
         const val REWOUND = """{"newSessionId":"s-rewound","restoredCount":0,"deletedCount":0,"failedRestoreCount":0,"failedDeleteCount":0}"""
         const val ARCHIVED = """{"success":true,"archivedAt":"2026-10-30T12:00:00Z"}"""
         const val TWO_TURNS = """[{"id":"u1","role":"user","content":[{"type":"text","text":"First question"}]},
             {"id":"a1","role":"assistant","content":[{"type":"text","text":"First answer"}]},
             {"id":"u2","role":"user","content":[{"type":"text","text":"Second question"}]},
             {"id":"a2","role":"assistant","content":[{"type":"text","text":"Second answer"}]}]"""
+        const val WORKING_LOAD = """{"session":{"messages":$TWO_TURNS,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high"},""" +
+            """"isAgentLoopInProgress":true,"workingState":"executing_tool"}"""
     }
 }
