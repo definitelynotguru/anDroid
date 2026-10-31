@@ -268,11 +268,11 @@ class HostedSearchTest {
         val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
         val search = search(ready, cloud)
         search.search("flaky")
-        search.done { it.cloudCapped == setOf("aevum") }
+        search.done { it.cloudCapped == setOf("cachyos", "aevum") }
 
         ready.value = mapOf("aevum" to connect(aevum))
         val done = search.done { aevum.searches() == 1 && it.matches.none { m -> m.sessionId == "x0" } }
-        assertEquals(emptySet<String>(), done.cloudCapped)
+        assertEquals(setOf("cachyos"), done.cloudCapped)
         assertEquals(listOf("s9" to "aevum"), done.matches.map { it.sessionId to it.machineId })
     }
 
