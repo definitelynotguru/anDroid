@@ -20,4 +20,10 @@ sealed interface SessionExit {
 
     /** Another session opens in this one's place: a notification's, or a [mission] started from here. */
     data class Open(val machineId: String, val sessionId: String, val mission: Boolean = false) : SessionExit
+
+    /** A tap in Home beside the session, in two panes, opens another screen in its place. */
+    data object Home : SessionExit
+
+    /** Home's Log out, beside the session in two panes. */
+    data object LogOut : SessionExit
 }

@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -18,7 +19,7 @@ import ru.noties.jlatexmath.JLatexMathAndroid
 import androidx.test.core.app.ApplicationProvider
 
 /**
- * Renders [content] at a phone's width and writes it to `[dir]/[name].png` for review.
+ * Renders [content] at [width], a phone's by default, and writes it to `[dir]/[name].png` for review.
  * [prepare] runs after the first composition, for taps that put the content in the state to capture.
  */
 fun ComposeContentTestRule.screenshot(
@@ -26,6 +27,7 @@ fun ComposeContentTestRule.screenshot(
     dark: Boolean = true,
     appearance: Appearance = Appearance(),
     dir: File = File("build/screenshots"),
+    width: Dp = 400.dp,
     prepare: ComposeContentTestRule.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
@@ -33,7 +35,7 @@ fun ComposeContentTestRule.screenshot(
     JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
     setContent {
         FactoryTheme(dark = dark, appearance = appearance) {
-            Box(Modifier.width(400.dp).background(FactoryTheme.colors.page)) { content() }
+            Box(Modifier.width(width).background(FactoryTheme.colors.page)) { content() }
         }
     }
     waitForIdle()

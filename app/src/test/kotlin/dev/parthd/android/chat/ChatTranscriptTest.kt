@@ -114,6 +114,26 @@ class ChatTranscriptTest {
     }
 
     @Test
+    fun aReaderInScrollbackStaysThereAcrossRecreation() {
+        var items by mutableStateOf<List<TranscriptItem>>(messages(60))
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            FactoryTheme { Box(Modifier.size(360.dp, 640.dp)) { Transcript(items, showWorking = false, workingState = SessionState.IDLE) } }
+        }
+        repeat(3) { compose.onNodeWithTag(TRANSCRIPT_TAG).performTouchInput { swipeDown() } }
+        compose.onNodeWithText("Message 59").assertIsNotDisplayed()
+        compose.onNodeWithText("Message 0").assertIsDisplayed()
+
+        restoration.emulateSavedInstanceStateRestore()
+        items = items + TranscriptItem.AssistantText("a1/0", "a1", "Newest reply", streaming = true)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Message 0").assertIsDisplayed()
+        compose.onNodeWithText("Message 59").assertIsNotDisplayed()
+        compose.onNodeWithText("Newest reply").assertIsNotDisplayed()
+    }
+
+    @Test
     fun theHeaderSkipsPlaceholderTitles() {
         val items = listOf(TranscriptItem.UserMessage("u1", "\n  Fix the login race\nand add a test"))
         assertEquals("Live", headerTitle("Live", "Listed", items))

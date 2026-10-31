@@ -50,7 +50,8 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scrollable: Boolean = t
     val colors = FactoryTheme.colors
     val shown = remember { MutableTransitionState(false) }
     shown.targetState = visible
-    BackHandler(enabled = visible, onBack = onDismiss)
+    // Registered as it shows, so Back reaches the sheet on top even when a handler under it was composed later.
+    if (visible) BackHandler(onBack = onDismiss)
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(visibleState = shown, enter = fadeIn(tween(162)), exit = fadeOut(tween(126))) {
             Box(
