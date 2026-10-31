@@ -1,6 +1,8 @@
 package dev.parthd.android.chat
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -9,6 +11,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -19,12 +22,21 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.sessions.SessionKey
+import dev.parthd.android.sessions.SessionsRepository
+import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.groupProjects
+import dev.parthd.android.sessions.mergeSessions
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.AvailableSession
+import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -38,6 +50,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CountDownLatch
 
 // Native graphics, so text has its real width.
+@OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w360dp-h800dp-xxhdpi")
@@ -49,12 +62,27 @@ class RewindScreenTest {
     private val daemons = DaemonHarness(broker)
     private val opened = mutableListOf<ChatController>()
     private val rewound = mutableListOf<Rewound>()
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
     @After
     fun tearDown() {
         opened.forEach { it.close() }
+        listScope.cancel()
         daemons.close()
         scope.cancel()
+    }
+
+    /** The app's session lists, answered once the returned latch opens, with this session [asSubagent] or plain. */
+    private fun heldLists(daemon: ScriptedDaemon, asSubagent: Boolean): Pair<SessionsRepository, CountDownLatch> {
+        val held = CountDownLatch(1)
+        val calling = if (asSubagent) ""","callingSessionId":"parent"""" else ""
+        daemon.answers += mapOf(
+            "daemon.list_opened_sessions" to """{"sessions":[{"sessionId":"$SESSION","updatedAt":2,"workingState":"idle"$calling}]}""",
+            "daemon.list_available_sessions" to """{"sessions":[{"sessionId":"$SESSION","updatedAt":1$calling}],"hasMore":false}""",
+        )
+        daemon.deferUntil = { method, _ -> held.takeIf { method in LISTS } }
+        return SessionsRepository(listScope, connections, MutableStateFlow(emptyMap())) to held
     }
 
     private fun daemon(loadExtra: String = "", settings: String = "", failing: Set<String> = emptySet()) = ScriptedDaemon(
@@ -67,16 +95,21 @@ class RewindScreenTest {
         ),
     )
 
-    private fun show(daemon: ScriptedDaemon, fontScale: Float = 1f, offerRewind: Boolean = true): ChatController {
-        val connection = runBlocking { daemons.connect(daemon) }
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
+    /** [sessions] are the lists the rewind gate reads, as MainActivity's; without them the gate is open. */
+    private fun show(daemon: ScriptedDaemon, fontScale: Float = 1f, offerRewind: Boolean = true, sessions: StateFlow<SessionsState>? = null): ChatController {
+        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope).also { opened += it }
         runBlocking {
             chat.status.await { it == ChatStatus.Ready }
             chat.state.await { it.items.isNotEmpty() && it.settings != null }
         }
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                FactoryTheme { ChatScreen(chat, "Fix the build", onBack = {}, onRewound = if (offerRewind) ({ rewound += it }) else null) }
+                val gate = sessions?.let {
+                    val listed by it.collectAsState()
+                    rewindGate(fromMission = false, listed, SessionKey("box", SESSION))
+                } ?: RewindGate.On
+                FactoryTheme { ChatScreen(chat, "Fix the build", onBack = {}, onRewound = if (offerRewind) ({ rewound += it }) else null, rewindGate = gate) }
             }
         }
         compose.waitForIdle()
@@ -215,6 +248,61 @@ class RewindScreenTest {
     }
 
     @Test
+    fun rewindStaysDimUntilTheListsShowAPlainSession() {
+        val daemon = daemon()
+        val (lists, held) = heldLists(daemon, asSubagent = false)
+        show(daemon, sessions = lists.state)
+
+        longPress(SECOND)
+        compose.onNodeWithText(NOT_READY).assertExists()
+        compose.onNodeWithText(ITEM).assertIsNotEnabled()
+        held.countDown()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(ITEM) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(NOT_READY).assertDoesNotExist()
+    }
+
+    @Test
+    fun aSubagentTheListsShowLateNeverOffersRewind() {
+        val daemon = daemon()
+        val (lists, held) = heldLists(daemon, asSubagent = true)
+        show(daemon, sessions = lists.state)
+
+        longPress(SECOND)
+        compose.onNodeWithText(NOT_READY).assertExists()
+        compose.onNodeWithText(ITEM).assertIsNotEnabled()
+        held.countDown()
+        compose.waitUntil(5_000) { lists.state.value is SessionsState.Loaded && compose.onAllNodesWithText(ITEM).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Copy message").assertExists()
+        assertTrue(daemon.calls.none { it.first == REWIND })
+    }
+
+    @Test
+    fun theSheetClosesWhenTheListsShowASubagent() {
+        val daemon = daemon()
+        val sessions = MutableStateFlow(PLAIN)
+        show(daemon, sessions = sessions)
+        openSheet()
+
+        sessions.value = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey("box", SESSION)))
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Rewind Conversation").fetchSemanticsNodes().isEmpty() }
+        assertTrue(daemon.calls.none { it.first == REWIND })
+    }
+
+    @Test
+    fun theSheetDimsRewindWhileTheListsReload() {
+        val sessions = MutableStateFlow(PLAIN)
+        show(daemon(), sessions = sessions)
+        openSheet()
+
+        sessions.value = SessionsState.Loading
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(NOT_READY).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Rewind").assertIsNotEnabled()
+        sessions.value = PLAIN
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(NOT_READY).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithText("Rewind").assertIsEnabled()
+    }
+
+    @Test
     fun whileTheRewindRunsBothButtonsAreDim() {
         val held = CountDownLatch(1)
         val daemon = daemon().apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
@@ -278,6 +366,9 @@ class RewindScreenTest {
     private companion object {
         const val REWIND = "daemon.execute_rewind"
         const val IDLE_ONLY = "Rewind is only available while Droid is idle."
+        const val NOT_READY = "Available once the session loads"
+        val LISTS = setOf("daemon.list_opened_sessions", "daemon.list_available_sessions")
+        val PLAIN: SessionsState = SessionsState.Loaded(groupProjects(mergeSessions("box", listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)), emptyList()), emptyMap()))
         const val ITEM = "Rewind conversation to this message"
         const val CONFIRM = "Are you sure you want to rewind to this message? Changed files will not be reverted."
         const val SECOND = "Second question"

@@ -48,6 +48,7 @@ import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ChatTab
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.RewindGate
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionExit
@@ -760,6 +761,22 @@ class FilesTabTest {
     }
 
     @Test
+    fun aRewindTheLeavePromptHeldDoesNotRunOnceTheListsShowASubagent() {
+        transcript = ONE_TURN
+        val daemon = editInSessionRoute()
+        openRewind()
+        compose.onNodeWithText("Rewind").performClick()
+        awaitText(LEAVE_TITLE)
+        rewindGate = RewindGate.Off
+        compose.waitForIdle()
+        compose.onNodeWithText("Discard").performClick()
+        awaitGone(LEAVE_TITLE)
+        idleFor(QUIET_MS)
+        assertEquals(0, calls(daemon, REWIND).size)
+        assertTrue(compose.onAllNodesWithText(REWIND_TITLE).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun saveInARewindsLeavePromptWritesTheEditThenRewinds() {
         transcript = ONE_TURN
         val daemon = editInSessionRoute()
@@ -1228,6 +1245,9 @@ class FilesTabTest {
 
     private var routed by mutableStateOf<OpenSession?>(null)
 
+    /** What MainActivity's session lists say of the routed session's rewind. */
+    private var rewindGate by mutableStateOf(RewindGate.On)
+
     /** How often the routed session closed. */
     private var closes = 0
     private lateinit var chats: ChatSessions
@@ -1285,6 +1305,7 @@ class FilesTabTest {
                                         chats.rewound(session.machineId, session.sessionId, rewound)
                                         routed = session.onSameMachine(rewound.sessionId)
                                     },
+                                    rewindGate = rewindGate,
                                 )
                             }
                         }

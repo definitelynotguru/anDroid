@@ -101,6 +101,7 @@ fun ChatScreen(
     onLeave: (SessionExit.Open) -> Unit = {},
     /** Opens the session a rewind made. Without it, a user message offers no rewind. */
     onRewound: ((Rewound) -> Unit)? = null,
+    rewindGate: RewindGate = RewindGate.On,
 ) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
@@ -159,7 +160,7 @@ fun ChatScreen(
             }
         }
     }
-    val rewindOffer = if (onRewound != null && rewindable(state)) {
+    val rewindOffer = if (onRewound != null && rewindGate != RewindGate.Off && rewindable(state)) {
         RewindOffer(
             blocked = when {
                 status != ChatStatus.Ready -> stringResource(R.string.session_action_not_ready)

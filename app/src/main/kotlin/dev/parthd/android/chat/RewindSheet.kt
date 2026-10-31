@@ -17,7 +17,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
 import dev.parthd.android.missions.missionRole
+import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.key
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -33,6 +36,16 @@ internal fun rewindable(state: SessionState): Boolean = state.mission == null &&
 /** Whether an open session may offer rewind. Not one opened from its mission, one [listed] as a mission's, or a [subagent]'s. */
 internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?, subagent: Boolean = false): Boolean =
     !fromMission && !subagent && listed?.missionRole == null
+
+/** Whether an open session may rewind: [Off] for a mission's or a subagent's, [Unknown] until the session lists show which it is. */
+enum class RewindGate { Off, Unknown, On }
+
+internal fun rewindGate(fromMission: Boolean, sessions: SessionsState, key: SessionKey): RewindGate {
+    val loaded = sessions as? SessionsState.Loaded
+    val listed = loaded?.groups?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.key == key } }
+    val subagent = loaded?.subagents.orEmpty().contains(key)
+    return if (rewindOffered(fromMission, listed, subagent)) RewindGate.On else RewindGate.Off
+}
 
 /** Desktop's "Rewind Conversation" confirm step, over the message it goes back to. While [blocked] says why, Rewind stays dim. */
 @Composable

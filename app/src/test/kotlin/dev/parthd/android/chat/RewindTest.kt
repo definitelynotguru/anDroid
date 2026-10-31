@@ -5,6 +5,7 @@ import dev.parthd.android.missions.ROLE_ORCHESTRATOR
 import dev.parthd.android.missions.ROLE_WORKER
 import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.groupProjects
 import dev.parthd.android.sessions.mergeSessions
 import dev.parthd.android.sessions.subagentKeys
 import dev.parthd.android.sessions.withUnread
@@ -271,6 +272,28 @@ class RewindTest {
         assertEquals(setOf(SessionKey("box", "child"), SessionKey("box", "live child")), keys)
         assertFalse(rewindOffered(fromMission = false, listed = null, subagent = true))
         assertTrue(rewindOffered(fromMission = false, listed = null, subagent = false))
+    }
+
+    @Test
+    fun rewindWaitsForTheListsToShowAPlainSession() {
+        val key = SessionKey("box", SESSION)
+        fun loaded(available: List<AvailableSession>, opened: List<OpenedSession> = emptyList()) =
+            SessionsState.Loaded(groupProjects(mergeSessions("box", available, opened), emptyMap()), subagentKeys("box", available, opened))
+        val plain = loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)))
+
+        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, SessionsState.NoMachine, key))
+        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, SessionsState.Loading, key))
+        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = "other", updatedAt = 1))), key))
+        assertEquals(RewindGate.On, rewindGate(fromMission = false, plain, key))
+        assertEquals(RewindGate.On, rewindGate(fromMission = false, loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle"))), key))
+        assertEquals(RewindGate.Off, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, callingSessionId = "parent"))), key))
+        assertEquals(
+            RewindGate.Off,
+            rewindGate(fromMission = false, loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle", callingSessionId = "parent"))), key),
+        )
+        assertEquals(RewindGate.Off, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, decompSessionType = ROLE_WORKER))), key))
+        assertEquals(RewindGate.Off, rewindGate(fromMission = true, plain, key))
+        assertEquals(RewindGate.Off, rewindGate(fromMission = true, SessionsState.Loading, key))
     }
 
     @Test
