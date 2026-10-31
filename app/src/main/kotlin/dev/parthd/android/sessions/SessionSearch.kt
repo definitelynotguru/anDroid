@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.OkHttpClient
 import java.io.IOException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -52,9 +53,10 @@ interface HostedSessionSearch {
 /** [HostedSessionSearch] through the REST API with the signed-in credential. */
 class RestHostedSearch(
     private val credentials: CredentialSource,
-    private val restFor: (String) -> FactoryRest,
+    private val client: OkHttpClient,
+    private val baseUrl: String = "https://api.factory.ai",
 ) : HostedSessionSearch {
-    private suspend fun rest(): FactoryRest = restFor(credentials.freshCredential(forceRefresh = false)?.bearer ?: throw IOException("Not signed in."))
+    private suspend fun rest(): FactoryRest = FactoryRest(credentials.freshCredential(forceRefresh = false)?.bearer ?: throw IOException("Not signed in."), client, baseUrl)
 
     override suspend fun search(query: String, limit: Int): SearchSessionsResult = rest().searchSessions(query, limit)
 
@@ -73,6 +75,8 @@ sealed interface SearchState {
         val failed: Set<String> = emptySet(),
         /** Answered [SessionSearch.LIMIT_SESSIONS] sessions, so more may match. */
         val capped: Set<String> = emptySet(),
+        /** Covered by a hosted answer of [SessionSearch.HOSTED_LIMIT] sessions, which can leave out their older matches. */
+        val cloudCapped: Set<String> = emptySet(),
     ) : SearchState
 }
 
@@ -355,6 +359,9 @@ class SessionSearch(
         val SEARCH_TIMEOUT = 60.seconds
         const val LIMIT_SESSIONS = 50
         const val CONTEXT_CHARS = 80
+
+        /** The most the hosted search answers. */
+        const val HOSTED_LIMIT = 100
 
         /** Desktop's minimum for its cloud search; the API answers 400 below it. */
         const val MIN_HOSTED_QUERY = 3

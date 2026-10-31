@@ -312,6 +312,14 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    fun aMachineTheHostedSearchMayHaveCutShortIsNamed() {
+        val match = SearchMatch("aevum", "c1", "Deploy notes", 1_000, "a flaky deploy")
+        show(search = SearchState.Results("flaky", listOf(match), asked = setOf("aevum"), cloudCapped = setOf("aevum")))
+        compose.onNodeWithText("Hosted search stops at the newest 100 matches, so aevum may have more.").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Showing the first 50 matches on aevum.").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun withNoMachineToAskTheSearchSaysSo() {
         show(search = SearchState.Results("flaky"))
         compose.onNodeWithText("No machine is connected, so nothing was searched.").assertIsDisplayed()

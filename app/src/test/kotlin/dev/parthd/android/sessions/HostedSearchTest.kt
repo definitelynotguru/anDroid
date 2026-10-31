@@ -15,17 +15,20 @@ import dev.parthd.protocol.SessionHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import kotlin.time.Duration.Companion.milliseconds
 
 class HostedSearchTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -60,9 +63,11 @@ class HostedSearchTest {
         val lookups: MutableList<String> = Collections.synchronizedList(mutableListOf())
         @Volatile var failing = false
         @Volatile var gate: CountDownLatch? = null
+        @Volatile var hanging = false
 
         override suspend fun search(query: String, limit: Int): SearchSessionsResult {
             queries += query to limit
+            if (hanging) awaitCancellation()
             gate?.let { withContext(Dispatchers.IO) { it.await() } }
             if (failing) throw FactoryRestException(500, "{}")
             return FrameCodec.json.decodeFromString(SearchSessionsResult.serializer(), answer)
@@ -104,7 +109,7 @@ class HostedSearchTest {
         assertEquals("…a flaky build…", done.matches.first().snippet)
         assertEquals("Deploy notes", done.matches.first().title)
         assertEquals(4_000L, done.matches.first().updatedAt)
-        assertEquals(listOf("flaky" to 50), cloud.queries)
+        assertEquals(listOf("flaky" to SessionSearch.HOSTED_LIMIT), cloud.queries)
         assertEquals(setOf("cachyos", "aevum"), done.asked)
         assertEquals(emptySet<String>(), done.failed)
         assertEquals(emptySet<String>(), done.capped)
@@ -184,8 +189,18 @@ class HostedSearchTest {
     }
 
     @Test
-    fun aFailedLookupFailsTheCloudSearch() = runBlocking {
+    fun aFailedLookupLeavesOutOnlyItsSession() = runBlocking {
         val cloud = cloud(Triple("c1", "Deploy notes", 4_000L), Triple("gone", "Deleted", 1L))
+        val search = search(MutableStateFlow(emptyMap()), cloud)
+        search.search("flaky")
+        val done = search.done { it.matches.isNotEmpty() || it.failed.isNotEmpty() }
+        assertEquals(emptySet<String>(), done.failed)
+        assertEquals(listOf("c1" to "aevum"), done.matches.map { it.sessionId to it.machineId })
+    }
+
+    @Test
+    fun aCloudSearchWhoseEveryLookupFailsNamesItsMachinesFailed() = runBlocking {
+        val cloud = cloud(Triple("gone", "Deleted", 1L), Triple("lost", "Deleted too", 2L))
         val search = search(MutableStateFlow(emptyMap()), cloud)
         search.search("flaky")
         val done = search.done { it.failed.isNotEmpty() }
@@ -194,13 +209,93 @@ class HostedSearchTest {
     }
 
     @Test
-    fun aCloudAnswerAtTheLimitMarksEachMachineItCoveredCapped() = runBlocking {
-        val many = Array(SessionSearch.LIMIT_SESSIONS) { Triple("x$it", "Chat $it", it.toLong()) }
+    fun aCloudAnswerAtTheLimitNamesEachMachineItCoveredAsCloudCapped() = runBlocking {
+        val many = Array(SessionSearch.HOSTED_LIMIT) { Triple("x$it", "Chat $it", it.toLong()) }
         val cloud = Cloud(hits(*many), many.associate { it.first to SessionHost(hostId = "h-aevum") })
         val search = search(MutableStateFlow(mapOf("cachyos" to connect(cachyos))), cloud)
         search.search("flaky")
-        val done = search.done { it.matches.size == SessionSearch.LIMIT_SESSIONS + 1 }
-        assertEquals(setOf("aevum"), done.capped)
+        val done = search.done { it.matches.size == SessionSearch.HOSTED_LIMIT + 1 }
+        assertEquals(listOf("flaky" to SessionSearch.HOSTED_LIMIT), cloud.queries)
+        assertEquals(setOf("aevum"), done.cloudCapped)
+        assertEquals(emptySet<String>(), done.capped)
+    }
+
+    @Test
+    fun aMachineTheCloudTakesOverIsNotNamedFailedWhileTheCloudSearches() = runBlocking {
+        val cloud = usual
+        val gate = CountDownLatch(1)
+        cloud.gate = gate
+        val held = CountDownLatch(1)
+        aevum.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
+        val ready = MutableStateFlow(mapOf("aevum" to connect(aevum)))
+        val search = search(ready, cloud)
+        search.search("flaky")
+        withTimeout(5_000) { while (aevum.searches() == 0) delay(10) }
+
+        ready.value = emptyMap()
+        delay(500)
+        val waiting = search.state.value as SearchState.Results
+        assertEquals(setOf("cachyos", "aevum"), waiting.searching)
+        assertEquals(emptySet<String>(), waiting.failed)
+        gate.countDown()
+        val done = search.done()
+        assertEquals(listOf("c1" to "aevum", "c4" to "cachyos", "c2" to "aevum"), done.matches.map { it.sessionId to it.machineId })
+    }
+
+    @Test
+    fun aCloudSearchPastTheTimeoutNamesItsMachinesFailed() = runBlocking {
+        val cloud = usual
+        cloud.hanging = true
+        val search = SessionSearch(scope, MutableStateFlow(emptyMap()), timeout = 200.milliseconds, machines = listed, hosted = cloud)
+        search.search("flaky")
+        val done = search.done { it.failed.isNotEmpty() }
+        assertEquals(setOf("cachyos", "aevum"), done.failed)
+        assertEquals(emptyList<SearchMatch>(), done.matches)
+    }
+
+    @Test
+    fun machinesListedAfterTheSearchStartsAreSearchedInTheCloud() = runBlocking {
+        val cloud = usual
+        val machines = MutableStateFlow(emptyList<Machine>())
+        val search = SessionSearch(scope, MutableStateFlow(emptyMap()), machines = machines, hosted = cloud)
+        search.search("flaky")
+        delay(200)
+        assertEquals(emptyList<Pair<String, Int>>(), cloud.queries)
+        assertEquals(emptySet<String>(), (search.state.value as SearchState.Results).asked)
+
+        machines.value = listed.value
+        val done = search.done { it.matches.size == 3 }
+        assertEquals(setOf("cachyos", "aevum"), done.asked)
+        assertEquals(1, cloud.queries.size)
+    }
+
+    @Test
+    fun aCloudAnswerForAReplacedQueryNeverLands() = runBlocking {
+        val cloud = usual
+        val gate = CountDownLatch(1)
+        cloud.gate = gate
+        val search = search(MutableStateFlow(mapOf("cachyos" to connect(cachyos))), cloud)
+        search.search("flaky")
+        withTimeout(5_000) { while (cloud.queries.isEmpty()) delay(10) }
+
+        search.search("fl")
+        search.done()
+        gate.countDown()
+        delay(300)
+        val shown = search.state.value as SearchState.Results
+        assertEquals("fl", shown.query)
+        assertEquals(listOf("s1" to "cachyos"), shown.matches.map { it.sessionId to it.machineId })
+        assertEquals(setOf("cachyos"), shown.asked)
+    }
+
+    @Test
+    fun aThreeCharacterQueryIsSentToTheCloud() = runBlocking {
+        val cloud = usual
+        val search = search(MutableStateFlow(mapOf("cachyos" to connect(cachyos))), cloud)
+        search.search("fla")
+        val done = search.done { it.matches.size == 3 }
+        assertEquals(listOf("fla" to SessionSearch.HOSTED_LIMIT), cloud.queries)
+        assertEquals(listOf("c1" to "aevum", "s1" to "cachyos", "c2" to "aevum"), done.matches.map { it.sessionId to it.machineId })
     }
 
     @Test

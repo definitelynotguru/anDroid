@@ -131,7 +131,7 @@ class AnDroidApp : Application() {
             connections = machines.readyConnections,
             debug = debug,
             machines = machines.machines.map { list -> list.map { it.machine } }.stateIn(appScope, SharingStarted.Eagerly, emptyList()),
-            hosted = RestHostedSearch(auth) { FactoryRest(it, client) },
+            hosted = RestHostedSearch(auth, client),
         )
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             search.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn })
