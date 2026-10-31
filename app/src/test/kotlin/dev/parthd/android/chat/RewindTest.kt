@@ -235,7 +235,7 @@ class RewindTest {
     }
 
     @Test
-    fun aCompactionThatStartsDuringTheRewindKeepsTheSource() = runBlocking {
+    fun aCompactionThatStartsDuringTheRewindKeepsTheSource() = runBlocking<Unit> {
         val held = CountDownLatch(1)
         val compacting = CountDownLatch(1)
         val daemon = daemon("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}""").apply {
