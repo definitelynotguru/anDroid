@@ -4,7 +4,10 @@ import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.android.machines.Machine
 import dev.parthd.protocol.SearchSessionsParams
+import dev.parthd.protocol.SearchSessionsResult
+import dev.parthd.protocol.SessionHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -28,6 +31,13 @@ data class SearchMatch(
     val updatedAt: Long?,
     val snippet: String?,
 )
+
+/** Factory's hosted search, for the machines with no Ready connection. */
+interface HostedSessionSearch {
+    suspend fun search(query: String, limit: Int): SearchSessionsResult
+
+    suspend fun hostOf(sessionId: String): SessionHost
+}
 
 sealed interface SearchState {
     data object Idle : SearchState
@@ -54,6 +64,8 @@ class SessionSearch(
     private val connections: StateFlow<Map<String, DaemonConnection>>,
     private val debug: DebugLog = DebugLog.None,
     private val timeout: Duration = SEARCH_TIMEOUT,
+    private val machines: StateFlow<List<Machine>> = MutableStateFlow(emptyList()),
+    private val hosted: HostedSessionSearch? = null,
 ) {
     private val _state = MutableStateFlow<SearchState>(SearchState.Idle)
     val state: StateFlow<SearchState> = _state.asStateFlow()
