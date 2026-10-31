@@ -262,6 +262,50 @@ class HostedSearchTest {
     }
 
     @Test
+    fun aMachineThatBecomesReadyAfterACappedCloudAnswerLosesTheCloudCappedNote() = runBlocking {
+        val many = Array(SessionSearch.HOSTED_LIMIT) { Triple("x$it", "Chat $it", it.toLong()) }
+        val cloud = Cloud(hits(*many), many.associate { it.first to SessionHost(hostId = "h-aevum") })
+        val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val search = search(ready, cloud)
+        search.search("flaky")
+        search.done { it.cloudCapped == setOf("aevum") }
+
+        ready.value = mapOf("aevum" to connect(aevum))
+        val done = search.done { aevum.searches() == 1 && it.matches.none { m -> m.sessionId == "x0" } }
+        assertEquals(emptySet<String>(), done.cloudCapped)
+        assertEquals(listOf("s9" to "aevum"), done.matches.map { it.sessionId to it.machineId })
+    }
+
+    @Test
+    fun aRenamedCloudMatchKeepsItsNewTitleWhenItsMachineShowsTheCloudAgain() = runBlocking {
+        val cloud = usual
+        val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val search = search(ready, cloud)
+        search.search("flaky")
+        search.done { it.matches.size == 3 }
+        search.renamed("aevum", "c1", "Renamed deploy")
+
+        ready.value = mapOf("aevum" to connect(aevum))
+        search.done { aevum.searches() == 1 && it.matches.none { m -> m.sessionId == "c1" } }
+        ready.value = emptyMap()
+        val done = search.done { it.matches.any { m -> m.sessionId == "c1" } }
+        assertEquals("Renamed deploy", done.matches.single { it.sessionId == "c1" }.title)
+    }
+
+    @Test
+    fun aHostedAnswerWithNoSessionsIsAnsweredNotFailed() = runBlocking {
+        val cloud = cloud()
+        val search = search(MutableStateFlow(emptyMap()), cloud)
+        search.search("flaky")
+        val done = search.done()
+        assertEquals(1, cloud.queries.size)
+        assertEquals(setOf("cachyos", "aevum"), done.asked)
+        assertEquals(emptySet<String>(), done.failed)
+        assertEquals(emptySet<String>(), done.cloudCapped)
+        assertEquals(emptyList<SearchMatch>(), done.matches)
+    }
+
+    @Test
     fun aMachineTheCloudTakesOverIsNotNamedFailedWhileTheCloudSearches() = runBlocking {
         val cloud = usual
         val gate = CountDownLatch(1)
