@@ -60,6 +60,13 @@ import dev.parthd.android.chat.Tabs
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.changes.ChangesState
 import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachinePrefs
+import dev.parthd.android.machines.MachineSheet
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
@@ -1131,6 +1138,23 @@ class FilesTabTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun inTwoPanesBackClosesAHomeSheetOverAnUnsavedEditBeforeItAsks() {
+        val daemon = editInSessionRoute(width = 1280, openedAfterHome = true)
+        compose.runOnUiThread { machineSheet = true }
+        awaitText("CONNECTION")
+        pressBack()
+        awaitGone("CONNECTION")
+        idleFor(QUIET_MS)
+        assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
+        assertEquals(SESSION, routed?.sessionId)
+
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
     fun anEditThatChangesNothingLeavesWithoutAsking() {
         openSessionRoute()
         compose.onNodeWithText("Files").performClick()
@@ -1364,14 +1388,26 @@ class FilesTabTest {
         }, clearSearch = {})
     }
 
-    /** The session in MainActivity's [AdaptiveNav], over a stand-in for Home, so Back and the header's back really close it. */
-    private fun openSessionRoute(width: Int = 360, fontScale: Float = 1f, capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
+    /** Whether Home's machine sheet shows over [openSessionRoute]. */
+    private var machineSheet by mutableStateOf(false)
+
+    /**
+     * The session in MainActivity's [AdaptiveNav], over a stand-in for Home, so Back and the header's back really close it.
+     * [openedAfterHome] opens it once Home and its sheets are on screen, as a session tapped after launch is.
+     */
+    private fun openSessionRoute(
+        width: Int = 360,
+        fontScale: Float = 1f,
+        openedAfterHome: Boolean = false,
+        capture: (@Composable () -> Unit) -> Unit = {},
+    ): ScriptedDaemon {
         val daemon = scripted()
         connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
         this.chats = chats
         cleanups += { chats.close("box", SESSION) }
-        stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Title"))))
+        val routedStack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Title"))))
+        stack = if (openedAfterHome) NavStack() else routedStack
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
@@ -1390,6 +1426,15 @@ class FilesTabTest {
                             },
                             screen = { screen -> RoutedScreen(screen) },
                             empty = {},
+                            overlay = {
+                                MachineSheet(
+                                    machine = MACHINE.takeIf { machineSheet },
+                                    prefs = MachinePrefs(),
+                                    endpoint = null,
+                                    onSave = {},
+                                    onDismiss = { machineSheet = false },
+                                )
+                            },
                         )
                     }
                 }
@@ -1398,6 +1443,10 @@ class FilesTabTest {
         capture(content)
         compose.setContent(content)
         compose.waitForIdle()
+        if (openedAfterHome) {
+            compose.runOnUiThread { stack = routedStack }
+            compose.waitForIdle()
+        }
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         return daemon
     }
@@ -1436,8 +1485,13 @@ class FilesTabTest {
         }
     }
     /** src/hello.kt open in [openSessionRoute] with "mine" typed over it. */
-    private fun editInSessionRoute(width: Int = 360, fontScale: Float = 1f, capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
-        val daemon = openSessionRoute(width, fontScale, capture)
+    private fun editInSessionRoute(
+        width: Int = 360,
+        fontScale: Float = 1f,
+        openedAfterHome: Boolean = false,
+        capture: (@Composable () -> Unit) -> Unit = {},
+    ): ScriptedDaemon {
+        val daemon = openSessionRoute(width, fontScale, openedAfterHome, capture)
         compose.onNodeWithText("Files").performScrollTo().performClick()
         openHello()
         compose.onNodeWithText("Edit").performClick()
@@ -1559,6 +1613,7 @@ class FilesTabTest {
         const val TAP_S2 = "s2 in Home"
         const val TAP_ROUTED = "The routed session in Home"
         const val TAP_LOG_OUT = "Log out in Home"
+        val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
         const val SIGNED_OUT = "signed out"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
         const val LEAVE_FAILED = "Could not save your edits. Try again or cancel."
