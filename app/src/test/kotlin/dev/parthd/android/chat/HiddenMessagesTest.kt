@@ -1,0 +1,111 @@
+package dev.parthd.android.chat
+
+import dev.parthd.android.chat.TranscriptItem.AssistantText
+import dev.parthd.android.chat.TranscriptItem.Interrupted
+import dev.parthd.android.chat.TranscriptItem.ToolRun
+import dev.parthd.android.chat.TranscriptItem.UserMessage
+import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.LoadSessionResult
+import dev.parthd.protocol.SessionEvent
+import dev.parthd.protocol.SessionSettings
+import dev.parthd.protocol.ToolUse
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class HiddenMessagesTest {
+    private fun load(messages: String) = initialState(
+        FrameCodec.json.decodeFromString(
+            LoadSessionResult.serializer(),
+            """{"session":{"messages":[$messages]},"settings":{"modelId":"glm-5.3-flash","reasoningEffort":"high"},"workingState":"idle"}""",
+        ),
+    )
+
+    private fun message(json: String) = FrameCodec.json.parseToJsonElement(json) as JsonObject
+
+    @Test
+    fun loadedMessagesHiddenFromUserViewsShowNoRowWhateverTheirRole() {
+        val state = load(
+            """
+            {"id":"u1","role":"user","content":[{"type":"text","text":"Fix the parser"}]},
+            {"id":"u2","role":"user","visibility":"both","hiddenFromUserViews":true,"content":[{"type":"text","text":"Hidden question"}]},
+            {"id":"a1","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"text","text":"Hidden answer"},{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]},
+            {"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"ok"}]},
+            {"id":"s1","role":"system","hiddenFromUserViews":true,"content":[{"type":"text","text":"Request interrupted by user"}]},
+            {"id":"a2","role":"assistant","content":[{"type":"text","text":"Done"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf(UserMessage("u1", "Fix the parser"), AssistantText("a2/0", "a2", "Done", streaming = false)), state.items)
+    }
+
+    @Test
+    fun onlyAJsonTrueHidesAMessage() {
+        val state = load(
+            """
+            {"id":"u1","role":"user","hiddenFromUserViews":false,"content":[{"type":"text","text":"Flag false"}]},
+            {"id":"u2","role":"user","hiddenFromUserViews":"true","content":[{"type":"text","text":"Flag as a string"}]},
+            {"id":"a1","role":"assistant","hiddenFromUserViews":false,"content":[{"type":"text","text":"Shown answer"}]},
+            {"id":"s1","role":"system","hiddenFromUserViews":null,"content":[{"type":"text","text":"Request cancelled by user"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(
+            listOf(
+                UserMessage("u1", "Flag false"),
+                UserMessage("u2", "Flag as a string"),
+                AssistantText("a1/0", "a1", "Shown answer", streaming = false),
+                Interrupted("interrupted/s1"),
+            ),
+            state.items,
+        )
+    }
+
+    @Test
+    fun streamedMessagesHiddenFromUserViewsShowNoRowWhateverTheirRole() {
+        val start = SessionState(items = listOf(UserMessage("u1", "Fix the parser")), settings = SessionSettings("glm-5.3-flash", "high"))
+        val events = listOf(
+            SessionEvent.CreateMessage("s", message("""{"id":"u2","role":"user","hiddenFromUserViews":true,"content":[{"type":"text","text":"Hidden question"}]}""")),
+            SessionEvent.AssistantTextDelta("s", "a1", 0, "Hidden "),
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", message("""{"command":"make"}"""))),
+            SessionEvent.CreateMessage(
+                "s",
+                message(
+                    """{"id":"a1","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"text","text":"Hidden answer"},""" +
+                        """{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}""",
+                ),
+            ),
+            SessionEvent.CreateMessage("s", message("""{"id":"s1","role":"system","hiddenFromUserViews":true,"content":[{"type":"text","text":"Request interrupted by user"}]}""")),
+            SessionEvent.CreateMessage("s", message("""{"id":"a2","role":"assistant","content":[{"type":"text","text":"Done"}]}""")),
+        )
+
+        val state = events.fold(start, ::reduce)
+
+        assertEquals(listOf(UserMessage("u1", "Fix the parser"), AssistantText("a2/0", "a2", "Done", streaming = false)), state.items)
+    }
+
+    @Test
+    fun aHiddenUserMessageStillLeavesTheQueue() {
+        val start = SessionState(workingState = "thinking", queued = listOf(QueuedMessage("u2", "Hidden question")))
+
+        val state = reduce(start, SessionEvent.CreateMessage("s", message("""{"id":"u2","role":"user","hiddenFromUserViews":true,"content":[{"type":"text","text":"Hidden question"}]}""")))
+
+        assertEquals(emptyList<TranscriptItem>(), state.items)
+        assertEquals(emptyList<QueuedMessage>(), state.queued)
+    }
+
+    @Test
+    fun aHiddenTodoWriteDoesNotSetThePlan() {
+        val state = load(
+            """
+            {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [completed] Read"}}]},
+            {"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"ok"}]},
+            {"id":"a2","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"tool_use","id":"t2","name":"TodoWrite","input":{"todos":"1. [in_progress] Hidden step"}}]},
+            {"id":"r2","role":"tool","content":[{"type":"tool_result","toolUseId":"t2","isError":false,"content":"ok"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf(PlanStep("Read", PlanStep.COMPLETED)), state.plan)
+        assertEquals(listOf("t1"), state.items.filterIsInstance<ToolRun>().map { it.key })
+    }
+}
