@@ -476,8 +476,9 @@ class ChatController(
     /**
      * Desktop's rewind: `daemon.execute_rewind` with no files, so changed files stay as they are, into a
      * session under this one's title. The daemon leaves this session as it was, so it is archived with
-     * force, and an archive that fails leaves it listed. False, sending nothing, unless the session is
-     * loaded and idle with no compaction running, [message] has been echoed, and no rewind runs.
+     * force. An archive that fails, or a turn or compaction that started meanwhile, leaves it listed.
+     * False, sending nothing, unless the session is loaded and idle with no compaction running,
+     * [message] has been echoed, and no rewind runs.
      */
     fun rewind(message: TranscriptItem.UserMessage): Boolean {
         // An in-place compaction sends no working state, so it is checked on its own.
@@ -488,9 +489,12 @@ class ChatController(
                 val connection = connection()
                 val title = session.value.title?.takeIf { it.isNotBlank() } ?: UNTITLED
                 val created = connection.call(DaemonMethods.ExecuteRewind, ExecuteRewindParams(sessionId, message.key, forkTitle = title)).newSessionId
-                optional("archive_session") { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId, force = true)) }
-                    ?.takeIf { it.success }
-                    ?.let { onArchived(it.archivedAt) }
+                // The daemon accepts a turn while the rewind runs, and a forced archive would end it.
+                if (!session.value.working && _compaction.value != Compaction.Running) {
+                    optional("archive_session") { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId, force = true)) }
+                        ?.takeIf { it.success }
+                        ?.let { onArchived(it.archivedAt) }
+                }
                 _rewind.value = Rewind.Idle
                 _rewinds.send(Rewound(created, message.text))
             } catch (e: CancellationException) {
