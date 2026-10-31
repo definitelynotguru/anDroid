@@ -169,8 +169,11 @@ class SessionSearch(
         }
     }
 
-    /** Shows [title] on the session's match now. Any thread. */
+    /** Shows [title] on the session's match now, and later when its machine shows the hosted answer again. Any thread. */
     fun renamed(machineId: String, sessionId: String, title: String) = synchronized(lock) {
+        (cloud as? Cloud.Answered)?.let { answer ->
+            cloud = Cloud.Answered(answer.found.map { (match, host) -> (if (match.sessionId == sessionId) match.copy(title = title) else match) to host }, answer.capped)
+        }
         update { results -> results.copy(matches = results.matches.map { if (it.machineId == machineId && it.sessionId == sessionId) it.copy(title = title) else it }) }
     }
 
