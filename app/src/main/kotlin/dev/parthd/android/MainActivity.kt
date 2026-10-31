@@ -41,7 +41,7 @@ import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.SessionExit
-import dev.parthd.android.chat.rewindOffered
+import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.HomeScreen
@@ -213,7 +213,6 @@ class MainActivity : ComponentActivity() {
                         val listed = (sessions as? SessionsState.Loaded)?.groups
                             ?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId } }
                         val liveTitle = listed?.title
-                        val subagent = (sessions as? SessionsState.Loaded)?.subagents.orEmpty().contains(SessionKey(current.machineId, current.sessionId))
                         LifecycleStartEffect(current.machineId) {
                             val stop = app.machines.keepAwake(current.machineId)
                             onStopOrDispose { stop() }
@@ -247,16 +246,13 @@ class MainActivity : ComponentActivity() {
                                         val target = OpenSession(exit.machineId, exit.sessionId, "")
                                         if (exit.mission) landMission(MissionLanding.OpenAndCloseOrigin, target) else openSession = target
                                     },
-                                    // Desktop hides rewind on mission and subagent sessions, so a worker gets none whether opened from its mission or the list.
-                                    onRewound = if (rewindOffered(fromMission = mission != null, listed, subagent)) {
-                                        { rewound ->
-                                            app.chats.rewound(current.machineId, current.sessionId, rewound)
-                                            openSession = current.onSameMachine(rewound.sessionId)
-                                            app.sessions.refresh()
-                                        }
-                                    } else {
-                                        null
+                                    onRewound = { rewound ->
+                                        app.chats.rewound(current.machineId, current.sessionId, rewound)
+                                        openSession = current.onSameMachine(rewound.sessionId)
+                                        app.sessions.refresh()
                                     },
+                                    // Desktop hides rewind on mission and subagent sessions, so a worker gets none whether opened from its mission or the list.
+                                    rewindGate = rewindGate(fromMission = mission != null, sessions, SessionKey(current.machineId, current.sessionId)),
                                 )
                                 val from = missionFrom
                                 if (from != null && from.sessionId == current.sessionId) {

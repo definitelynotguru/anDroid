@@ -41,10 +41,11 @@ internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?, subage
 enum class RewindGate { Off, Unknown, On }
 
 internal fun rewindGate(fromMission: Boolean, sessions: SessionsState, key: SessionKey): RewindGate {
-    val loaded = sessions as? SessionsState.Loaded
-    val listed = loaded?.groups?.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.key == key } }
-    val subagent = loaded?.subagents.orEmpty().contains(key)
-    return if (rewindOffered(fromMission, listed, subagent)) RewindGate.On else RewindGate.Off
+    if (fromMission) return RewindGate.Off
+    val loaded = sessions as? SessionsState.Loaded ?: return RewindGate.Unknown
+    if (key in loaded.subagents) return RewindGate.Off
+    val listed = loaded.groups.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.key == key } } ?: return RewindGate.Unknown
+    return if (rewindOffered(fromMission = false, listed)) RewindGate.On else RewindGate.Off
 }
 
 /** Desktop's "Rewind Conversation" confirm step, over the message it goes back to. While [blocked] says why, Rewind stays dim. */

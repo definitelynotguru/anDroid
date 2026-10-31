@@ -101,6 +101,7 @@ fun ChatScreen(
     onLeave: (SessionExit.Open) -> Unit = {},
     /** Opens the session a rewind made. Without it, a user message offers no rewind. */
     onRewound: ((Rewound) -> Unit)? = null,
+    /** What the session lists say of a rewind here. A rewind already running still lands through [onRewound] when this turns Off. */
     rewindGate: RewindGate = RewindGate.On,
 ) {
     val colors = FactoryTheme.colors
@@ -125,6 +126,22 @@ fun ChatScreen(
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
+    val rewind by controller.rewind.collectAsStateWithLifecycle()
+    // The key of the message the rewind sheet is open for.
+    var rewindKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val rewindOffer = if (onRewound != null && rewindGate != RewindGate.Off && rewindable(state)) {
+        RewindOffer(
+            blocked = when {
+                status != ChatStatus.Ready || rewindGate == RewindGate.Unknown -> stringResource(R.string.session_action_not_ready)
+                state.working || compaction == Compaction.Running -> stringResource(R.string.chat_rewind_idle_only)
+                else -> null
+            },
+            start = { rewindKey = it.key },
+        )
+    } else {
+        null
+    }
+    val rewindReady = rewindOffer != null && rewindOffer.blocked == null
     val exitTo by rememberUpdatedState<(SessionExit) -> Unit> { exit ->
         when (exit) {
             SessionExit.Back -> onBack()
@@ -134,7 +151,8 @@ fun ChatScreen(
             is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
             is SessionExit.Handoff -> onSpecHandoff?.invoke(exit.handoff)
             is SessionExit.Open -> onLeave(exit)
-            is SessionExit.Rewind -> controller.rewind(exit.message)
+            // The leave prompt may have held it while the lists showed this session cannot rewind.
+            is SessionExit.Rewind -> if (rewindReady) controller.rewind(exit.message)
             is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
         }
     }
@@ -149,9 +167,6 @@ fun ChatScreen(
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
     if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { leaveFor(SessionExit.Handoff(it)) } }
-    val rewind by controller.rewind.collectAsStateWithLifecycle()
-    // The key of the message the rewind sheet is open for.
-    var rewindKey by rememberSaveable { mutableStateOf<String?>(null) }
     if (onRewound != null) {
         LaunchedEffect(controller) {
             controller.rewinds.collect {
@@ -159,18 +174,6 @@ fun ChatScreen(
                 leaveFor(SessionExit.RewoundTo(it))
             }
         }
-    }
-    val rewindOffer = if (onRewound != null && rewindGate != RewindGate.Off && rewindable(state)) {
-        RewindOffer(
-            blocked = when {
-                status != ChatStatus.Ready -> stringResource(R.string.session_action_not_ready)
-                state.working || compaction == Compaction.Running -> stringResource(R.string.chat_rewind_idle_only)
-                else -> null
-            },
-            start = { rewindKey = it.key },
-        )
-    } else {
-        null
     }
     val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
     // A notice holds only while the draft is what it was when the notice came.
@@ -463,8 +466,18 @@ fun ChatScreen(
         // A rewind held by the leave prompt hides behind it, so only one sheet asks at a time.
         val asking by remember(controller) { controller.files.state.map { it.leave?.go == false }.distinctUntilChanged() }
             .collectAsStateWithLifecycle(false)
+        val offered = rewindOffer != null
+        LaunchedEffect(offered, rewind == Rewind.Running) { if (!offered) closeRewind() }
         BottomSheet(rewinding != null && !asking, onDismiss = closeRewind) {
-            rewinding?.let { message -> RewindConfirm(message.text, rewind, rewindOffer?.blocked, onCancel = closeRewind, onRewind = { leaveFor(SessionExit.Rewind(message)) }) }
+            rewinding?.let { message ->
+                RewindConfirm(
+                    message.text,
+                    rewind,
+                    blocked = if (rewindOffer == null) stringResource(R.string.session_action_not_ready) else rewindOffer.blocked,
+                    onCancel = closeRewind,
+                    onRewind = { if (rewindReady) leaveFor(SessionExit.Rewind(message)) },
+                )
+            }
         }
         GitActionSheet(
             visible = gitMenu && tab == ChatTab.Changes,
