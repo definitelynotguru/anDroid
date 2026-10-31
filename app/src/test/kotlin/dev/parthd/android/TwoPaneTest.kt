@@ -335,6 +335,39 @@ class TwoPaneTest {
         assertFalse("Back with no sheet and nothing open must leave the app", backIsHandled())
     }
 
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun aMachineTapBesideAnotherMachinesSheetSavesTheTappedMachinesOwnAddress() {
+        val sheets = HomeSheets()
+        val machines = listOf(MACHINE, LAPTOP)
+        val prefs = mapOf("box" to MachinePrefs(ConnectionMode.DIRECT, "ws://10.0.0.1:47125"), "lap" to MachinePrefs(ConnectionMode.DIRECT, "ws://10.0.0.2:47125"))
+        val saved = mutableListOf<Pair<String, MachinePrefs>>()
+        show(
+            home = { RealHome(machines = machines, onMachine = { sheets.show(HomeSheet.Machine(it)) }) },
+            overlay = {
+                val id = sheets.machineId
+                MachineSheet(
+                    machine = machines.firstOrNull { it.machine.id == id },
+                    prefs = id?.let(prefs::getValue) ?: MachinePrefs(),
+                    endpoint = null,
+                    onSave = { next -> id?.let { saved += it to next } },
+                    onDismiss = { id?.let { sheets.close(HomeSheet.Machine(it)) } },
+                )
+            },
+        )
+        compose.onNode(hasText("Workstation") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
+        compose.onNodeWithText("ws://10.0.0.1:47125").assertIsDisplayed()
+
+        compose.onNode(hasText("Laptop") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
+        compose.waitForIdle()
+        val shownOwnAddress = compose.onAllNodesWithText("ws://10.0.0.2:47125").fetchSemanticsNodes().size
+        compose.onNodeWithText("Auto").performClick()
+        compose.onNodeWithText("Save").performClick()
+
+        assertEquals(listOf("lap" to MachinePrefs(ConnectionMode.AUTO, "ws://10.0.0.2:47125")), saved)
+        assertEquals(1, shownOwnAddress)
+    }
+
     /** Home's machine and New session sheets, as MainActivity draws them. */
     @Composable
     private fun Sheets(sheets: HomeSheets) {
@@ -507,6 +540,7 @@ class TwoPaneTest {
     private companion object {
         val OPEN = OpenSession("box", "s1", "")
         val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val LAPTOP = MachineUi(Machine("lap", "Laptop", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.DIRECT), MachineStatus.Online)
         const val EMPTY = "Open a session from the list, or start a new one."
     }
 }
