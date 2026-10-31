@@ -44,6 +44,7 @@ fun mergeMachines(computers: List<Computer>, prefs: Map<String, MachinePrefs>): 
         repoDirs = computer.clonedRepoDirectories,
         direct = pref.directUrl?.takeIf { pref.mode != ConnectionMode.RELAY }?.let(::normalizeDirectUrl)?.let(::DirectEndpoint),
         mode = pref.mode,
+        hostId = computer.hostId,
     )
 }.sortedWith(machineOrder)
 

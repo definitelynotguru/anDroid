@@ -73,10 +73,19 @@ class FactoryRest(
      * Desktop's hosted full-text search. It answers 400 for a query under 3 characters, caps
      * [limit] at 100, leaves archived sessions out, and names no machine.
      */
-    suspend fun searchSessions(query: String, limit: Int): SearchSessionsResult = TODO()
+    suspend fun searchSessions(query: String, limit: Int): SearchSessionsResult {
+        val url = root.newBuilder().addPathSegments("api/sessions/search")
+            .addQueryParameter("query", query)
+            .addQueryParameter("limit", limit.toString())
+            .build()
+        return get(url, SearchSessionsResult.serializer())
+    }
 
-    /** The session without its transcript, which can run to megabytes. */
-    suspend fun getSessionHost(sessionId: String): SessionHost = TODO()
+    /** Asks for the session without its transcript, which can run to megabytes. */
+    suspend fun getSessionHost(sessionId: String): SessionHost {
+        val url = root.newBuilder().addPathSegments("api/sessions/v2").addPathSegment(sessionId).addQueryParameter("lite", "true").build()
+        return get(url, SessionHost.serializer())
+    }
 
     private fun url(vararg segments: String): HttpUrl =
         api.newBuilder().apply { segments.forEach(::addPathSegment) }.build()
