@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
                     // The screen a tap in Home asked for while the session beside it asks about an unsaved edit.
                     var homeTap by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
                     val fromHome = { screen: Screen -> app.chats.openFromHome(stack, screen, hold = { homeTap = NavStack(listOf(it)) }, navigate = navigate) }
+                    val logOut = { app.chats.logOut(stack, navigate, app.auth::signOut) }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
@@ -223,7 +224,7 @@ class MainActivity : ComponentActivity() {
                                         exporter.dismiss()
                                     },
                                     onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
-                                    onLogOut = app.auth::signOut,
+                                    onLogOut = logOut,
                                     sessions = sessions,
                                     onSession = { fromHome(Screen.Session(OpenSession(it.machineId, it.id, it.title))) },
                                     onNewSession = startNewSession,
@@ -277,6 +278,7 @@ class MainActivity : ComponentActivity() {
                                                 navigate(if (exit.mission) stack.close(screen).landMission(target) else stack.showSession(target))
                                             },
                                             onHome = { homeTap.top?.let { navigate(stack.fromHome(it)) } },
+                                            onLogOut = logOut,
                                         )
                                     }
                                 }
@@ -515,7 +517,16 @@ internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen, hold: (S
     if (session != null && !stays && !mayLeave(session, SessionExit.Home)) hold(screen) else navigate(next)
 }
 
-internal fun ChatSessions.logOut(stack: NavStack, navigate: (NavStack) -> Unit, signOut: () -> Unit) = signOut()
+/**
+ * Home's Log out. In two panes the session beside Home first asks about an unsaved file edit, and its ChatScreen logs out
+ * through `onLogOut` once it may go. The empty stack ends every chat on it, which signing out would otherwise leave open.
+ */
+internal fun ChatSessions.logOut(stack: NavStack, navigate: (NavStack) -> Unit, signOut: () -> Unit) {
+    val session = (stack.top as? Screen.Session)?.open
+    if (session != null && !mayLeave(session, SessionExit.LogOut)) return
+    navigate(NavStack())
+    signOut()
+}
 
 /** A session New session made opens in place of [current], once [current] may go. One whose sheet was dismissed while it started is only listed. */
 internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
