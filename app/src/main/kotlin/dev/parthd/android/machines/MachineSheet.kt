@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -105,7 +106,8 @@ fun MachineSheet(
             enter = slideInVertically(tween(220, easing = sheetEasing)) { it },
             exit = slideOutVertically(tween(220, easing = sheetEasing)) { it },
         ) {
-            shown?.let { SheetBody(it, prefs, endpoint, onSave, onDismiss) }
+            // Keyed so a machine tapped in Home beside the open sheet starts from its own address, not the last machine's.
+            shown?.let { key(it.machine.id) { SheetBody(it, prefs, endpoint, onSave, onDismiss) } }
         }
     }
 }
