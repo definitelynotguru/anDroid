@@ -318,6 +318,38 @@ class RewindScreenTest {
     }
 
     @Test
+    fun aMessageTheDaemonHasNotEchoedOffersNoRewind() {
+        var starts = 0
+        compose.setContent {
+            FactoryTheme { TranscriptRow(TranscriptItem.UserMessage("u1", "Not echoed yet", pending = true), RewindOffer(blocked = null) { starts++ }) }
+        }
+        compose.waitForIdle()
+
+        longPress("Not echoed yet")
+        compose.onNodeWithText("Copy message").assertExists()
+        compose.onNodeWithText(ITEM).assertDoesNotExist()
+        assertEquals(0, starts)
+    }
+
+    @Test
+    fun aRewindRunningWhenTheListsShowASubagentStillOpensItsSession() {
+        val held = CountDownLatch(1)
+        val daemon = daemon().apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
+        val sessions = MutableStateFlow(PLAIN)
+        show(daemon, sessions = sessions)
+        openSheet()
+
+        compose.onNodeWithText("Rewind").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("Rewinding\u2026")).fetchSemanticsNodes().isNotEmpty() }
+        sessions.value = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey("box", SESSION)))
+        compose.waitForIdle()
+        compose.onNodeWithText("Rewinding\u2026").assertExists()
+        held.countDown()
+        compose.waitUntil(5_000) { rewound.isNotEmpty() }
+        assertEquals(listOf(Rewound("s-rewound", SECOND)), rewound)
+    }
+
+    @Test
     fun theComposerStartsWithPrefilledText() {
         val chat = show(daemon())
         chat.prefill(SECOND)
