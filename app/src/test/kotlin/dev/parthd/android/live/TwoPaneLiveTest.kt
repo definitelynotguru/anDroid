@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.AdaptiveNav
 import dev.parthd.android.EmptyPane
@@ -35,11 +36,21 @@ import dev.parthd.android.OpenSession
 import dev.parthd.android.Screen
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.files.FILE_EDITOR_TAG
+import dev.parthd.android.logOut
+import dev.parthd.android.moveTo
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.DaemonMethods
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -48,7 +59,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import ru.noties.jlatexmath.JLatexMathAndroid
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Real sessions in the two-pane layout, run with `scripts/live-lanes.sh run <port> '*TwoPaneLiveTest*'`. */
 @RunWith(RobolectricTestRunner::class)
@@ -111,6 +124,69 @@ class TwoPaneLiveTest {
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         waitForText(EMPTY)
         shot(live, "two-pane-home-tap-back")
+    }
+
+    @Test
+    fun logOutBesideARealSessionWithAnUnsavedEditAsksThenSaveWritesTheFileAndClosesTheChat() {
+        val live = LiveDaemon().also { opened = it }
+        val file = File(live.folder, NOTES).apply { writeText("val before = 1\n") }
+        val id = live.newSession("anDroid live two panes log out").sessionId
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        cleanups += { scope.cancel() }
+        val chats = ChatSessions(scope, live.connections, live.credentials, live.broker)
+        cleanups += { chats.close(LIVE_MACHINE, id) }
+        val events = CopyOnWriteArrayList<String>()
+        val navigate = { next: NavStack ->
+            stack = stack.moveTo(next, closeChat = { machineId, sessionId ->
+                events += "closed $sessionId"
+                chats.close(machineId, sessionId)
+            }, clearSearch = {})
+        }
+        val logOut = { chats.logOut(stack, navigate) { events += SIGNED_OUT } }
+        stack = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live log out"))))
+        // The library's init provider does not run under Robolectric.
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent {
+            FactoryTheme {
+                AdaptiveNav(
+                    stack = stack,
+                    onBack = { navigate(stack.pop()) },
+                    home = {
+                        Column {
+                            BasicText("Home")
+                            BasicText(LOG_OUT, Modifier.clickable { logOut() })
+                        }
+                    },
+                    screen = { screen ->
+                        if (screen is Screen.Session) key(screen.open.sessionId) {
+                            ChatScreen(chats.open(LIVE_MACHINE, screen.open.sessionId), screen.open.title, onBack = { navigate(stack.close(screen)) }, onLogOut = logOut)
+                        }
+                    },
+                    empty = { EmptyPane(onNewSession = {}, canStart = true) },
+                )
+            }
+        }
+        compose.waitUntil(LOAD_MS) { chats.open(LIVE_MACHINE, id).status.value == ChatStatus.Ready }
+        compose.onNodeWithText("Files").performClick()
+        waitForText(NOTES)
+        compose.onNodeWithText(NOTES).performClick()
+        waitForText("val before = 1")
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("val after = 2\n")
+        compose.onNodeWithText("Chat").performClick()
+
+        compose.onNodeWithText(LOG_OUT).performClick()
+        waitForText("Save changes before leaving this session?")
+        shot(live, "two-pane-log-out-prompt")
+        assertEquals(emptyList<String>(), events.toList())
+        assertEquals("val before = 1\n", file.readText())
+
+        compose.onNodeWithText("Save").performClick()
+        compose.waitUntil(LOAD_MS) { SIGNED_OUT in events }
+        assertEquals(listOf("closed $id", SIGNED_OUT), events.toList())
+        assertEquals("val after = 2\n", file.readText())
+        waitForText(EMPTY)
+        shot(live, "two-pane-log-out-after")
     }
 
     private fun recorded(live: LiveDaemon, text: String): String {
@@ -188,5 +264,8 @@ class TwoPaneLiveTest {
         const val DRAFT = "half a thought across widths"
         const val EMPTY = "Open a session from the list, or start a new one."
         const val LOAD_MS = 20_000L
+        const val NOTES = "notes.kt"
+        const val LOG_OUT = "Log out"
+        const val SIGNED_OUT = "signed out"
     }
 }
