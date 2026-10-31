@@ -32,6 +32,7 @@ import okhttp3.OkHttpClient
 import java.io.IOException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 /** One session a search matched, with its first snippet. */
 data class SearchMatch(
@@ -53,9 +54,12 @@ interface HostedSessionSearch {
 /** [HostedSessionSearch] through the REST API with the signed-in credential. */
 class RestHostedSearch(
     private val credentials: CredentialSource,
-    private val client: OkHttpClient,
+    client: OkHttpClient,
     private val baseUrl: String = "https://api.factory.ai",
 ) : HostedSessionSearch {
+    // OkHttp's 10 s default read timeout cut off a 13 s hosted search; SessionSearch's own timeout still bounds each call.
+    private val client = client.newBuilder().readTimeout(SessionSearch.SEARCH_TIMEOUT.toJavaDuration()).build()
+
     private suspend fun rest(): FactoryRest = FactoryRest(credentials.freshCredential(forceRefresh = false)?.bearer ?: throw IOException("Not signed in."), client, baseUrl)
 
     override suspend fun search(query: String, limit: Int): SearchSessionsResult = rest().searchSessions(query, limit)
@@ -242,6 +246,7 @@ class SessionSearch(
                 searching = results.searching - machineId,
                 failed = if (found == null) results.failed + machineId else results.failed - machineId,
                 capped = if (found != null && found.size >= LIMIT_SESSIONS) results.capped + machineId else results.capped - machineId,
+                cloudCapped = results.cloudCapped - machineId,
             )
         }
     }
@@ -269,8 +274,24 @@ class SessionSearch(
     private fun cover(machineId: String, listed: List<Machine>) {
         when (val answer = cloud) {
             Cloud.Off -> Unit
-            Cloud.Asking -> update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId) }
-            Cloud.Failed -> update { it.copy(asked = it.asked + machineId, searching = it.searching - machineId, failed = it.failed + machineId) }
+            Cloud.Asking -> update {
+                it.copy(
+                    asked = it.asked + machineId,
+                    searching = it.searching + machineId,
+                    failed = it.failed - machineId,
+                    capped = it.capped - machineId,
+                    cloudCapped = it.cloudCapped - machineId,
+                )
+            }
+            Cloud.Failed -> update {
+                it.copy(
+                    asked = it.asked + machineId,
+                    searching = it.searching - machineId,
+                    failed = it.failed + machineId,
+                    capped = it.capped - machineId,
+                    cloudCapped = it.cloudCapped - machineId,
+                )
+            }
             is Cloud.Answered -> {
                 val found = answer.found
                     .filter { (_, host) -> placed(host, listed) == machineId }
@@ -282,7 +303,8 @@ class SessionSearch(
                         asked = it.asked + machineId,
                         searching = it.searching - machineId,
                         failed = it.failed - machineId,
-                        capped = if (answer.capped) it.capped + machineId else it.capped - machineId,
+                        capped = it.capped - machineId,
+                        cloudCapped = if (answer.capped) it.cloudCapped + machineId else it.cloudCapped - machineId,
                     )
                 }
             }
@@ -317,15 +339,18 @@ class SessionSearch(
         null
     }
 
-    /** The hosted answer names no machine, so each match's host is looked up; any failure fails the whole answer. */
+    /** The hosted answer names no machine, so each match's host is looked up. A failed lookup drops its session, and the answer fails only when every lookup does. */
     private suspend fun askCloud(text: String): Cloud {
         val hosted = hosted ?: return Cloud.Failed
         val started = System.nanoTime()
         return try {
             withTimeout(timeout) {
-                val sessions = hosted.search(text, LIMIT_SESSIONS).sessions
-                val found = coroutineScope { sessions.map { session -> async { match("", session) to hostOf(hosted, session.sessionId) } }.awaitAll() }
-                Cloud.Answered(found, capped = sessions.size >= LIMIT_SESSIONS)
+                val sessions = hosted.search(text, HOSTED_LIMIT).sessions
+                val found = coroutineScope {
+                    sessions.map { session -> async { hostOf(hosted, session.sessionId)?.let { match("", session) to it } } }.awaitAll()
+                }.filterNotNull()
+                if (sessions.isNotEmpty() && found.isEmpty()) throw IOException("Every host lookup failed.")
+                Cloud.Answered(found, capped = sessions.size >= HOSTED_LIMIT)
             }.also { answer ->
                 debug.record(Category.Sessions, "hosted search ok", data = buildJsonObject {
                     put("sessions", answer.found.size)
@@ -343,8 +368,14 @@ class SessionSearch(
         }
     }
 
-    private suspend fun hostOf(hosted: HostedSessionSearch, sessionId: String): SessionHost =
+    private suspend fun hostOf(hosted: HostedSessionSearch, sessionId: String): SessionHost? = try {
         synchronized(lock) { hosts[sessionId] } ?: hosted.hostOf(sessionId).also { synchronized(lock) { hosts[sessionId] = it } }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        debug.record(Category.Sessions, "hosted lookup failed", data = buildJsonObject { put("message", e.message ?: e.javaClass.simpleName) }, error = e)
+        null
+    }
 
     private fun match(machineId: String, session: SessionSearchResult) = SearchMatch(
         machineId = machineId,
