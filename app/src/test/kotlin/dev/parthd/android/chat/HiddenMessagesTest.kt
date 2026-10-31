@@ -95,6 +95,23 @@ class HiddenMessagesTest {
     }
 
     @Test
+    fun aHiddenInterruptStillCancelsTheToolsOfTheTurnItEnded() {
+        val messages = listOf(
+            """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}""",
+            """{"id":"s1","role":"system","hiddenFromUserViews":true,"content":[{"type":"text","text":"Request interrupted by user"}]}""",
+            """{"id":"u2","role":"user","content":[{"type":"text","text":"Try again"}]}""",
+            """{"id":"a2","role":"assistant","content":[{"type":"tool_use","id":"t2","name":"Execute","input":{"command":"make test"}}]}""",
+        ).map(::message)
+
+        val items = transcriptOf(messages, inProgress = true)
+
+        assertEquals(
+            listOf("t1" to ToolStatus.Cancelled, "u2" to null, "t2" to ToolStatus.Running),
+            items.map { it.key to (it as? ToolRun)?.status },
+        )
+    }
+
+    @Test
     fun aHiddenTodoWriteDoesNotSetThePlan() {
         val state = load(
             """
