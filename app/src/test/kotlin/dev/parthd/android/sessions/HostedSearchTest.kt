@@ -29,6 +29,7 @@ import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 class HostedSearchTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -64,10 +65,14 @@ class HostedSearchTest {
         @Volatile var failing = false
         @Volatile var gate: CountDownLatch? = null
         @Volatile var hanging = false
+        @Volatile var hungLookups = emptySet<String>()
+        @Volatile var searchDelay = 0L
+        @Volatile var lookupDelay = 0L
 
         override suspend fun search(query: String, limit: Int): SearchSessionsResult {
             queries += query to limit
             if (hanging) awaitCancellation()
+            delay(searchDelay)
             gate?.let { withContext(Dispatchers.IO) { it.await() } }
             if (failing) throw FactoryRestException(500, "{}")
             return FrameCodec.json.decodeFromString(SearchSessionsResult.serializer(), answer)
@@ -75,6 +80,8 @@ class HostedSearchTest {
 
         override suspend fun hostOf(sessionId: String): SessionHost {
             lookups += sessionId
+            if (sessionId in hungLookups) awaitCancellation()
+            delay(lookupDelay)
             return hosts[sessionId] ?: throw IOException("HTTP 404")
         }
     }
@@ -206,6 +213,40 @@ class HostedSearchTest {
         val done = search.done { it.failed.isNotEmpty() }
         assertEquals(setOf("cachyos", "aevum"), done.failed)
         assertEquals(emptyList<String>(), done.matches.map { it.sessionId })
+    }
+
+    @Test
+    fun aLookupThatRunsOutOfTimeLeavesOutOnlyItsSession() = runBlocking {
+        val cloud = usual
+        cloud.hungLookups = setOf("c1")
+        val search = SessionSearch(scope, MutableStateFlow(emptyMap()), timeout = 2.seconds, machines = listed, hosted = cloud, lookupTimeout = 300.milliseconds)
+        search.search("flaky")
+        val done = search.done { it.matches.isNotEmpty() || it.failed.isNotEmpty() }
+        assertEquals(emptySet<String>(), done.failed)
+        assertEquals(listOf("c4" to "cachyos", "c2" to "aevum"), done.matches.map { it.sessionId to it.machineId })
+    }
+
+    @Test
+    fun theLookupsGetTheirOwnTimeAfterASlowSearch() = runBlocking {
+        val cloud = usual
+        cloud.searchDelay = 600
+        cloud.lookupDelay = 600
+        val search = SessionSearch(scope, MutableStateFlow(emptyMap()), timeout = 1.seconds, machines = listed, hosted = cloud, lookupTimeout = 1.seconds)
+        search.search("flaky")
+        val done = search.done { it.matches.isNotEmpty() || it.failed.isNotEmpty() }
+        assertEquals(emptySet<String>(), done.failed)
+        assertEquals(listOf("c1" to "aevum", "c4" to "cachyos", "c2" to "aevum"), done.matches.map { it.sessionId to it.machineId })
+    }
+
+    @Test
+    fun aCloudSearchWhoseEveryLookupRunsOutNamesItsMachinesFailedWithoutWaitingForTheSearchTimeout() = runBlocking {
+        val cloud = usual
+        cloud.hungLookups = setOf("c1", "c2", "c3", "c4")
+        val search = SessionSearch(scope, MutableStateFlow(emptyMap()), machines = listed, hosted = cloud, lookupTimeout = 300.milliseconds)
+        search.search("flaky")
+        val done = search.done { it.failed.isNotEmpty() }
+        assertEquals(setOf("cachyos", "aevum"), done.failed)
+        assertEquals(emptyList<SearchMatch>(), done.matches)
     }
 
     @Test

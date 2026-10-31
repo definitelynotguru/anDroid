@@ -98,6 +98,7 @@ class SessionSearch(
     private val timeout: Duration = SEARCH_TIMEOUT,
     private val machines: StateFlow<List<Machine>> = MutableStateFlow(emptyList()),
     private val hosted: HostedSessionSearch? = null,
+    private val lookupTimeout: Duration = LOOKUP_TIMEOUT,
 ) {
     private val _state = MutableStateFlow<SearchState>(SearchState.Idle)
     val state: StateFlow<SearchState> = _state.asStateFlow()
@@ -393,6 +394,9 @@ class SessionSearch(
 
         /** The most the hosted search answers. */
         const val HOSTED_LIMIT = 100
+
+        /** 94 lookups took 14.3 s at OkHttp's five per host, and 2 of 100 hung past 60 s. */
+        val LOOKUP_TIMEOUT = 30.seconds
 
         /** Desktop's minimum for its cloud search; the API answers 400 below it. */
         const val MIN_HOSTED_QUERY = 3
