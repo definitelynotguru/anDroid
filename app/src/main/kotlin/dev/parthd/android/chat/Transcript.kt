@@ -189,6 +189,9 @@ internal fun latestPlan(newestFirst: List<JsonObject>, failed: MutableSet<String
 
 private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
 
+private fun JsonObject.isInterrupt(): Boolean =
+    string("role") == "system" && blocks().mapNotNull { it.string("text") }.joinToString(" ").trim() in interruptedTexts
+
 /** Desktop's tags that wrap text the droid adds to a user message for the model alone. */
 private val hiddenTags: List<Pair<String, String>> = listOf(
     "system-reminder",
@@ -279,10 +282,7 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
                 else -> null
             }
         }
-        "system" -> {
-            val text = blocks.mapNotNull { it.string("text") }.joinToString(" ").trim()
-            if (text in interruptedTexts) listOf(TranscriptItem.Interrupted("interrupted/$id")) else emptyList()
-        }
+        "system" -> if (message.isInterrupt()) listOf(TranscriptItem.Interrupted("interrupted/$id")) else emptyList()
         else -> emptyList()
     }
 }
@@ -307,12 +307,14 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
     val items = mutableListOf<TranscriptItem>()
     val results = mutableMapOf<String, Pair<String?, Boolean>>()
     val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
+    // Rows before this index belong to an interrupted turn. A hidden interrupt shows no row but still ends its turn.
+    var lastInterrupt = -1
     messages.forEachIndexed { position, message ->
+        if (message.isInterrupt()) lastInterrupt = items.size
         // List keys must be unique, so a message without an id falls back to its position.
         items += messageItems(message, "#$position", streaming = position == lastAssistant)
         toolResults(message).forEach { (id, text, error) -> results[id] = text to error }
     }
-    val lastInterrupt = items.indexOfLast { it is TranscriptItem.Interrupted }
     return items.mapIndexed { index, item ->
         if (index < lastInterrupt) {
             if (item is TranscriptItem.AssistantText && item.streaming) return@mapIndexed item.copy(streaming = false)
@@ -322,7 +324,7 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         val result = results[item.key]
         when {
             result != null -> item.copy(status = if (result.second) ToolStatus.Error else ToolStatus.Done, result = result.first)
-            inProgress && index > lastInterrupt -> item
+            inProgress && index >= lastInterrupt -> item
             else -> item.copy(status = ToolStatus.Cancelled)
         }
     }.dedupeInterrupted()
