@@ -10,6 +10,7 @@ import dev.parthd.android.sessions.mergeSessions
 import dev.parthd.android.sessions.subagentKeys
 import dev.parthd.android.sessions.withUnread
 import dev.parthd.protocol.AvailableSession
+import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.OpenedSession
 import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CoroutineScope
@@ -18,7 +19,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -271,7 +275,10 @@ class RewindTest {
         }
         daemon.answerFor = { method, _ -> WORKING_LOAD.takeIf { method == LOAD && dropped.get() } }
         val archived = mutableListOf<String>()
-        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon, sockets = 2)))
+        val connection = daemons.connect(daemon, sockets = 2)
+        // As in MachinesRepository, the connection leaves the map while its socket is down and comes back.
+        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope, onArchived = { archived += it })
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.items.isNotEmpty() }
