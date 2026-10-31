@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
@@ -340,19 +341,20 @@ class SessionSearch(
         null
     }
 
-    /** The hosted answer names no machine, so each match's host is looked up. A failed lookup drops its session, and the answer fails only when every lookup does. */
+    /**
+     * The hosted answer names no machine, so each match's host is looked up. A lookup that fails or
+     * runs past [lookupTimeout] drops its session, and the answer fails only when every lookup does.
+     */
     private suspend fun askCloud(text: String): Cloud {
         val hosted = hosted ?: return Cloud.Failed
         val started = System.nanoTime()
         return try {
-            withTimeout(timeout) {
-                val sessions = hosted.search(text, HOSTED_LIMIT).sessions
-                val found = coroutineScope {
-                    sessions.map { session -> async { hostOf(hosted, session.sessionId)?.let { match("", session) to it } } }.awaitAll()
-                }.filterNotNull()
-                if (sessions.isNotEmpty() && found.isEmpty()) throw IOException("Every host lookup failed.")
-                Cloud.Answered(found, capped = sessions.size >= HOSTED_LIMIT)
-            }.also { answer ->
+            val sessions = withTimeout(timeout) { hosted.search(text, HOSTED_LIMIT).sessions }
+            val found = coroutineScope {
+                sessions.map { session -> async { withTimeoutOrNull(lookupTimeout) { hostOf(hosted, session.sessionId) }?.let { match("", session) to it } } }.awaitAll()
+            }.filterNotNull()
+            if (sessions.isNotEmpty() && found.isEmpty()) throw IOException("Every host lookup failed.")
+            Cloud.Answered(found, capped = sessions.size >= HOSTED_LIMIT).also { answer ->
                 debug.record(Category.Sessions, "hosted search ok", data = buildJsonObject {
                     put("sessions", answer.found.size)
                     put("ms", (System.nanoTime() - started) / 1_000_000)
