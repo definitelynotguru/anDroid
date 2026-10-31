@@ -99,6 +99,10 @@ fun ChatScreen(
     onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
     /** Opens what took this session's place once the leave prompt let it go, such as a notification's session. */
     onLeave: (SessionExit.Open) -> Unit = {},
+    /** Opens what a tap in Home asked for, once the leave prompt let this session go. */
+    onHome: () -> Unit = {},
+    /** Logs out, once the leave prompt let this session go. */
+    onLogOut: () -> Unit = {},
     /** Opens the session a rewind made. Without it, a user message offers no rewind. */
     onRewound: ((Rewound) -> Unit)? = null,
     /** What the session lists say of a rewind here. A rewind already running still lands through [onRewound] when this turns Off. */
@@ -151,6 +155,8 @@ fun ChatScreen(
             is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
             is SessionExit.Handoff -> onSpecHandoff?.invoke(exit.handoff)
             is SessionExit.Open -> onLeave(exit)
+            SessionExit.Home -> onHome()
+            SessionExit.LogOut -> onLogOut()
             // The leave prompt may have held it while the lists showed this session cannot rewind.
             is SessionExit.Rewind -> if (rewindReady) controller.rewind(exit.message)
             is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
@@ -687,7 +693,7 @@ internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
 internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String, rewind: RewindOffer? = null) {
     val list = rememberLazyListState()
     // Follows new output while the newest row is in view; scrolling up leaves the reader where they are.
-    var follow by remember { mutableStateOf(true) }
+    var follow by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(list) {
         snapshotFlow { Triple(list.isScrollInProgress, list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset) }
             .collect { (scrolling, index, offset) -> if (scrolling) follow = index == 0 && offset < 48 }

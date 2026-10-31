@@ -283,6 +283,7 @@
     <string name="chat_submit">Submit</string>
 
     <string name="new_session">New session</string>
+    <string name="two_pane_empty">Open a session from the list, or start a new one.</string>
     <string name="new_session_machine">Machine</string>
     <string name="new_session_no_machine">Connect a machine to start a session.</string>
     <string name="new_session_folder">Folder</string>

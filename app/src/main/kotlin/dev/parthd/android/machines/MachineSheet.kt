@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -84,7 +85,8 @@ fun MachineSheet(
     visible.targetState = machine != null
     var shown by remember { mutableStateOf(machine) }
     if (machine != null) shown = machine
-    BackHandler(enabled = machine != null, onBack = onDismiss)
+    // Registered as it shows, so Back reaches the sheet on top even when a handler under it was composed later.
+    if (machine != null) BackHandler(onBack = onDismiss)
 
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
@@ -105,7 +107,8 @@ fun MachineSheet(
             enter = slideInVertically(tween(220, easing = sheetEasing)) { it },
             exit = slideOutVertically(tween(220, easing = sheetEasing)) { it },
         ) {
-            shown?.let { SheetBody(it, prefs, endpoint, onSave, onDismiss) }
+            // Keyed so a machine tapped in Home beside the open sheet starts from its own address, not the last machine's.
+            shown?.let { key(it.machine.id) { SheetBody(it, prefs, endpoint, onSave, onDismiss) } }
         }
     }
 }
