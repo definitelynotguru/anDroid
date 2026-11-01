@@ -9,12 +9,16 @@ enum class GitAction(val wire: String) {
     CommitAndPush("commit-and-push"),
     CreateDraftPullRequest("create-draft-pull-request"),
     CreatePullRequest("create-pull-request"),
+    CreateStackedDraftPullRequest("create-stacked-draft-pull-request"),
+    CreateStackedPullRequest("create-stacked-pull-request"),
     Push("push"),
     ViewPullRequest("view-pull-request"),
     ;
 
     val mutates: Boolean get() = this != ViewPullRequest
-    val aboutRequest: Boolean get() = this == CreatePullRequest || this == CreateDraftPullRequest || this == ViewPullRequest
+    val stacked: Boolean get() = this == CreateStackedPullRequest || this == CreateStackedDraftPullRequest
+    val opensRequest: Boolean get() = this == CreatePullRequest || this == CreateDraftPullRequest || stacked
+    val aboutRequest: Boolean get() = opensRequest || this == ViewPullRequest
 
     companion object {
         fun fromWire(wire: String): GitAction? = entries.firstOrNull { it.wire == wire }
@@ -46,6 +50,8 @@ data class GitAvailability(
         GitAction.Push -> hasPushable
         GitAction.CreatePullRequest, GitAction.CreateDraftPullRequest ->
             remote != null && (requestState == RequestState.None || requestState == RequestState.Unavailable) && (hasUncommitted || hasCommitted)
+        GitAction.CreateStackedPullRequest, GitAction.CreateStackedDraftPullRequest ->
+            remote != null && requestState == RequestState.Open && requestUrl != null && (hasUncommitted || hasPushable)
         GitAction.ViewPullRequest -> requestState == RequestState.Open && requestUrl != null
     }
 
@@ -59,9 +65,16 @@ data class GitAvailability(
 
     val primary: GitAction get() = order.firstOrNull(::allows) ?: order.first()
 
+    /** Desktop hides a stacked action it cannot run instead of greying it out. */
     val menu: List<GitAction>
-        get() = listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push) +
-            if (requestState == RequestState.Open) listOf(GitAction.ViewPullRequest) else listOf(GitAction.CreateDraftPullRequest, GitAction.CreatePullRequest)
+        get() {
+            val request = if (requestState == RequestState.Open) {
+                listOf(GitAction.ViewPullRequest, GitAction.CreateStackedDraftPullRequest, GitAction.CreateStackedPullRequest)
+            } else {
+                listOf(GitAction.CreateDraftPullRequest, GitAction.CreatePullRequest)
+            }
+            return (listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push) + request).filter { !it.stacked || allows(it) }
+        }
 }
 
 fun availabilityOf(diff: GitDiff?): GitAvailability {

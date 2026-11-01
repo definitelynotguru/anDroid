@@ -80,8 +80,55 @@ fun gitActionPrompt(action: GitAction, diff: GitDiff, workingDirectory: String?)
             val remote = availabilityOf(diff).remote ?: return null
             requestPrompt(diff, branch, detached, onDefault, remote, action == GitAction.CreateDraftPullRequest, workingDirectory)
         }
+        GitAction.CreateStackedPullRequest, GitAction.CreateStackedDraftPullRequest -> {
+            val availability = availabilityOf(diff)
+            val remote = availability.remote ?: return null
+            val existing = availability.requestUrl ?: return null
+            stackedPrompt(branch, remote, existing, action == GitAction.CreateStackedDraftPullRequest, workingDirectory)
+        }
         GitAction.ViewPullRequest -> null
     }
+}
+
+private fun listCommand(remote: Remote, branch: String) = if (remote.provider == Provider.GitLab) {
+    listOf(remote.provider.cli, "mr", "list", "--source-branch=$branch", "--output", "json", "--per-page", "1")
+} else {
+    listOf(remote.provider.cli, "pr", "list", "--head=$branch", "--state", "open", "--json", "state,url", "--limit", "1")
+}
+
+private fun createCommand(remote: Remote, base: String?, draft: Boolean) = buildList {
+    val gitlab = remote.provider == Provider.GitLab
+    add(remote.provider.cli)
+    add(if (gitlab) "mr" else "pr")
+    add("create")
+    if (base != null) add(if (gitlab) "--target-branch=$base" else "--base=$base")
+    if (draft) add("--draft")
+}
+
+private fun stackedPrompt(branch: String, remote: Remote, existing: String, draft: Boolean, cwd: String?): String {
+    val noun = remote.provider.noun
+    val kind = "${if (draft) "draft " else ""}stacked $noun"
+    return prompt(
+        overview = "Create a $kind on top of the existing $noun for ${code(branch)}.",
+        steps = listOf(
+            skillStep(noun),
+            "In the working directory below, confirm that ${code(branch)} is checked out. If it is not checked out, stop and report what is checked out instead. Run ${code(shell(listCommand(remote, branch)))} and verify that it still identifies the existing $noun URL below. If it does not, stop and report that the branch no longer has the expected $noun.",
+            "Before staging, committing, or pushing anything, create and switch to a concise child branch from the current HEAD. Do not push or otherwise update ${code(branch)} as part of this workflow.",
+            "Inspect the Git status and diff. $STAGE_OWN",
+            "If there are staged changes, commit them with a concise message that explains what changed and why. If there are none, continue only when the child branch already contains commits that the existing $noun does not. $NO_EMPTY_COMMIT",
+            "Push the child branch and set its upstream.",
+            "Open the $kind with ${code(shell(createCommand(remote, branch, draft)))}. The base must be ${code(branch)}, not the repository root branch. Write a title and body that explain how this $noun builds on the existing $noun listed below. Follow the repository's $noun template if present.",
+            "Report both the new $noun URL and the existing $noun URL when done.",
+        ),
+        rules = listOf(NO_FORCE_PUSH, NO_DESTRUCTIVE),
+        target = listOf(
+            "Provider" to remote.host,
+            "Repository" to remote.repositoryPath,
+            "Existing $noun" to existing,
+            "Base branch" to branch,
+            "Working directory" to cwd,
+        ),
+    )
 }
 
 private fun commitPrompt(branch: String, detached: Boolean, onDefault: Boolean, defaultUnknown: Boolean, push: Boolean, cwd: String?): String {
@@ -150,19 +197,8 @@ private fun requestPrompt(diff: GitDiff, branch: String, detached: Boolean, onDe
         usableBase(base) && baseOnRemote -> base
         else -> null
     }
-    val gitlab = remote.provider == Provider.GitLab
-    val create = buildList {
-        add(remote.provider.cli)
-        add(if (gitlab) "mr" else "pr")
-        add("create")
-        if (baseArg != null) add(if (gitlab) "--target-branch=$baseArg" else "--base=$baseArg")
-        if (draft) add("--draft")
-    }
-    val list = if (gitlab) {
-        listOf(remote.provider.cli, "mr", "list", "--source-branch=$branch", "--output", "json", "--per-page", "1")
-    } else {
-        listOf(remote.provider.cli, "pr", "list", "--head=$branch", "--state", "open", "--json", "state,url", "--limit", "1")
-    }
+    val create = createCommand(remote, baseArg, draft)
+    val list = listCommand(remote, branch)
     val ask = askNewBranch(branch, noun)
     val confirm = "In the working directory below, confirm that ${code(branch)} is checked out and use it as the $noun branch. If it is not checked out, stop and report what is checked out instead."
     val branchStep = when {

@@ -73,7 +73,7 @@ private const val HIGHLIGHT_LINE_LIMIT = 3_000
 
 @DrawableRes
 internal fun gitActionIcon(action: GitAction): Int = when {
-    action == GitAction.CreatePullRequest || action == GitAction.CreateDraftPullRequest -> R.drawable.ic_git_pull_request_arrow
+    action.opensRequest -> R.drawable.ic_git_pull_request_arrow
     action.mutates -> R.drawable.ic_git_commit_horizontal
     else -> R.drawable.ic_external_link
 }
@@ -85,6 +85,8 @@ internal fun gitActionLabel(action: GitAction, abbreviation: String): String = w
     GitAction.Push -> stringResource(R.string.git_action_push)
     GitAction.CreatePullRequest -> stringResource(R.string.git_action_create_request, abbreviation)
     GitAction.CreateDraftPullRequest -> stringResource(R.string.git_action_create_draft_request, abbreviation)
+    GitAction.CreateStackedPullRequest -> stringResource(R.string.git_action_create_stacked_request, abbreviation)
+    GitAction.CreateStackedDraftPullRequest -> stringResource(R.string.git_action_create_stacked_draft_request, abbreviation)
     GitAction.ViewPullRequest -> stringResource(R.string.git_action_view_request, abbreviation)
 }
 
@@ -96,6 +98,8 @@ internal fun gitMessageTitle(action: GitAction): String = when (action) {
     GitAction.Push -> stringResource(R.string.git_message_push)
     GitAction.CreatePullRequest -> stringResource(R.string.git_message_create_request)
     GitAction.CreateDraftPullRequest -> stringResource(R.string.git_message_create_draft_request)
+    GitAction.CreateStackedPullRequest -> stringResource(R.string.git_message_create_stacked_request)
+    GitAction.CreateStackedDraftPullRequest -> stringResource(R.string.git_message_create_stacked_draft_request)
     GitAction.ViewPullRequest -> stringResource(R.string.git_action_view_request, Provider.GitHub.abbreviation)
 }
 
@@ -106,6 +110,8 @@ internal fun gitMessageBody(action: GitAction): String = when (action) {
     GitAction.Push -> stringResource(R.string.git_message_push_body)
     GitAction.CreatePullRequest -> stringResource(R.string.git_message_create_request_body)
     GitAction.CreateDraftPullRequest -> stringResource(R.string.git_message_create_draft_request_body)
+    GitAction.CreateStackedPullRequest -> stringResource(R.string.git_message_create_stacked_request_body)
+    GitAction.CreateStackedDraftPullRequest -> stringResource(R.string.git_message_create_stacked_draft_request_body)
     GitAction.ViewPullRequest -> ""
 }
 
@@ -126,7 +132,8 @@ internal fun disabledReason(action: GitAction, availability: GitAvailability, wo
     return when (action) {
         GitAction.Commit, GitAction.CommitAndPush -> stringResource(R.string.git_unavailable_commit)
         GitAction.Push -> stringResource(R.string.git_unavailable_push)
-        GitAction.CreatePullRequest, GitAction.CreateDraftPullRequest -> stringResource(R.string.git_unavailable_request, request)
+        GitAction.CreatePullRequest, GitAction.CreateDraftPullRequest, GitAction.CreateStackedPullRequest, GitAction.CreateStackedDraftPullRequest ->
+            stringResource(R.string.git_unavailable_request, request)
         GitAction.ViewPullRequest -> stringResource(R.string.git_unavailable_view, request)
     }
 }
