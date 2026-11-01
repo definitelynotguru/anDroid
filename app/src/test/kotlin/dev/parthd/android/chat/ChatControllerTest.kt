@@ -318,6 +318,23 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aStackedPullRequestHandsTheDroidDesktopsStackedInstructions() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = gitReady(daemon, """{"state":"open","url":"https://github.com/owner/repo/pull/7"}""")
+        val stacked = requireNotNull(GitAction.fromWire("create-stacked-pull-request"))
+        assertTrue(chat.runGitAction(stacked))
+        val sent = withTimeout(5_000) {
+            while (daemon.calls.count { it.first == "daemon.add_user_message" } < 2) delay(10)
+            daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second }
+        }
+        assertEquals("<factory-git-action>\ncreate-stacked-pull-request\n</factory-git-action>", sent[0].getValue("text").jsonPrimitive.content)
+        val prompt = sent[1].getValue("text").jsonPrimitive.content
+        assertTrue(prompt.startsWith("## Overview\nCreate a stacked pull request on top of the existing pull request for `feature`.\n"))
+        assertTrue(prompt.endsWith("Existing pull request: `https://github.com/owner/repo/pull/7`\nBase branch: `feature`"))
+        chat.close()
+    }
+
+    @Test
     fun viewingAPullRequestSendsNothing() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = gitReady(daemon, """{"state":"open","url":"https://github.com/owner/repo/pull/7"}""")

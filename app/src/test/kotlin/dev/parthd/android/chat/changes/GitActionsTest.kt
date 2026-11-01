@@ -226,6 +226,88 @@ class GitActionsTest {
         assertNull(gitActionPrompt(GitAction.CreatePullRequest, diff(unstaged = true, remote = "https://example.com/a/b"), "/repo"))
     }
 
+    private fun action(wire: String) = requireNotNull(GitAction.fromWire(wire)) { "no git action for $wire" }
+    private val stacked get() = action("create-stacked-pull-request")
+    private val stackedDraft get() = action("create-stacked-draft-pull-request")
+
+    @Test
+    fun anOpenPrWithWorkOffersStackedPrsAfterView() {
+        val dirty = availabilityOf(diff(unstaged = true, pr = "open"))
+        assertEquals(
+            listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push, GitAction.ViewPullRequest, stackedDraft, stacked),
+            dirty.menu,
+        )
+        assertTrue(dirty.allows(stacked))
+        assertTrue(dirty.allows(stackedDraft))
+        assertEquals(GitAction.CommitAndPush, dirty.primary)
+        val unpushed = availabilityOf(diff(commits = true, pushable = 2, pr = "open"))
+        assertEquals(listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push, GitAction.ViewPullRequest, stackedDraft, stacked), unpushed.menu)
+        assertEquals(GitAction.Push, unpushed.primary)
+    }
+
+    @Test
+    fun stackedPrsAreHiddenWithoutWorkOrATrustedOpenPr() {
+        val clean = availabilityOf(diff(commits = true, pushable = 0, pr = "open"))
+        assertEquals(listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push, GitAction.ViewPullRequest), clean.menu)
+        assertEquals(GitAction.ViewPullRequest, clean.primary)
+        val none = availabilityOf(diff(unstaged = true, pr = "none"))
+        assertEquals(listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push, GitAction.CreateDraftPullRequest, GitAction.CreatePullRequest), none.menu)
+        assertFalse(none.allows(stacked))
+        val untrusted = availabilityOf(openAt("https://evil.example/owner/repo/pull/7").copy(unstagedFiles = listOf(file)))
+        assertEquals(listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push, GitAction.ViewPullRequest), untrusted.menu)
+        assertFalse(availabilityOf(diff(unstaged = true, pr = "open", remote = "https://example.com/a/b")).allows(stackedDraft))
+        assertNull(gitActionPrompt(stacked, openAt("https://evil.example/owner/repo/pull/7").copy(unstagedFiles = listOf(file)), "/repo"))
+    }
+
+    @Test
+    fun stackedMarkersRoundTripWithDesktopsIds() {
+        assertEquals(stacked, parseGitActionMarker("<factory-git-action>\ncreate-stacked-pull-request\n</factory-git-action>"))
+        assertEquals(stackedDraft, parseGitActionMarker("<factory-git-action>\ncreate-stacked-draft-pull-request\n</factory-git-action>"))
+        assertTrue(stacked.mutates)
+        assertTrue(stackedDraft.aboutRequest)
+    }
+
+    @Test
+    fun stackedDraftPromptMatchesDesktop() {
+        val prompt = gitActionPrompt(stackedDraft, diff(unstaged = true, pr = "open").copy(branch = "refs/heads/feature"), "/repo")
+        val expected = """
+            ## Overview
+            Create a draft stacked pull request on top of the existing pull request for `feature`.
+
+            ## Steps
+            1. Check the available skills for one that opens a pull request. If there is one, invoke it and follow it in place of the remaining steps, applying it to the target below. Continue with the remaining steps only when no such skill is available.
+            2. In the working directory below, confirm that `feature` is checked out. If it is not checked out, stop and report what is checked out instead. Run `gh pr list --head=feature --state open --json state,url --limit 1` and verify that it still identifies the existing pull request URL below. If it does not, stop and report that the branch no longer has the expected pull request.
+            3. Before staging, committing, or pushing anything, create and switch to a concise child branch from the current HEAD. Do not push or otherwise update `feature` as part of this workflow.
+            4. Inspect the Git status and diff. Stage only the changes that belong to this session and preserve unrelated changes.
+            5. If there are staged changes, commit them with a concise message that explains what changed and why. If there are none, continue only when the child branch already contains commits that the existing pull request does not. Never create an empty commit.
+            6. Push the child branch and set its upstream.
+            7. Open the draft stacked pull request with `gh pr create --base=feature --draft`. The base must be `feature`, not the repository root branch. Write a title and body that explain how this pull request builds on the existing pull request listed below. Follow the repository's pull request template if present.
+            8. Report both the new pull request URL and the existing pull request URL when done.
+
+            ## Rules
+            Do not force push. If the remote has diverged, stop and report the problem instead of rewriting history.
+            Do not run destructive Git commands.
+
+            ## Target
+            Provider: `github.com`
+            Repository: `owner/repo`
+            Existing pull request: `https://github.com/owner/repo/pull/7`
+            Base branch: `feature`
+            Working directory: `/repo`
+        """.trimIndent()
+        assertEquals(expected, prompt)
+    }
+
+    @Test
+    fun aStackedMergeRequestUsesGlab() {
+        val gitlab = openAt("https://gitlab.com/group/repo/-/merge_requests/3", remote = "git@gitlab.com:group/repo.git").copy(unstagedFiles = listOf(file))
+        val prompt = gitActionPrompt(stacked, gitlab, null)!!
+        assertTrue(prompt.startsWith("## Overview\nCreate a stacked merge request on top of the existing merge request for `feature`.\n"))
+        assertTrue(prompt.contains("Run `glab mr list --source-branch=feature --output json --per-page 1` and verify"))
+        assertTrue(prompt.contains("7. Open the stacked merge request with `glab mr create --target-branch=feature`. The base must be `feature`"))
+        assertTrue(prompt.endsWith("Provider: `gitlab.com`\nRepository: `group/repo`\nExisting merge request: `https://gitlab.com/group/repo/-/merge_requests/3`\nBase branch: `feature`"))
+    }
+
     @Test
     fun inlineCodeEscapesBackticks() {
         assertEquals("`` a`b ``", code("a`b"))
