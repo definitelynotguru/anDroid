@@ -124,6 +124,12 @@ class SessionSearch(
     /** A session never moves to another host, so each is looked up once. Guarded by [lock]. */
     private val hosts = HashMap<String, SessionHost>()
 
+    /** Counts sign-outs, so a lookup still reading when [hosts] was cleared does not refill it. Guarded by [lock]. */
+    private var signOuts = 0L
+
+    /** Titles renamed during the search shown now, by machine and session id, laid over [cloud]'s older titles. Guarded by [lock]. */
+    private val titles = HashMap<Pair<String, String>, String>()
+
     private sealed interface Cloud {
         data object Off : Cloud
 
@@ -165,15 +171,14 @@ class SessionSearch(
             synchronized(lock) {
                 hidden.clear()
                 hosts.clear()
+                signOuts++
             }
         }
     }
 
     /** Shows [title] on the session's match now, and later when its machine shows the hosted answer again. Any thread. */
     fun renamed(machineId: String, sessionId: String, title: String) = synchronized(lock) {
-        (cloud as? Cloud.Answered)?.let { answer ->
-            cloud = Cloud.Answered(answer.found.map { (match, host) -> (if (match.sessionId == sessionId) match.copy(title = title) else match) to host }, answer.capped)
-        }
+        titles[machineId to sessionId] = title
         update { results -> results.copy(matches = results.matches.map { if (it.machineId == machineId && it.sessionId == sessionId) it.copy(title = title) else it }) }
     }
 
@@ -198,6 +203,7 @@ class SessionSearch(
             generation++
             askedOn.clear()
             onCloud.clear()
+            titles.clear()
             cloud = Cloud.Off
             _state.value = SearchState.Idle
         }
@@ -209,6 +215,7 @@ class SessionSearch(
         val mine = synchronized(lock) {
             askedOn.clear()
             onCloud.clear()
+            titles.clear()
             cloud = Cloud.Off
             _state.value = SearchState.Results(text)
             ++generation
@@ -300,7 +307,7 @@ class SessionSearch(
             is Cloud.Answered -> {
                 val found = answer.found
                     .filter { (_, host) -> placed(host, listed) == machineId }
-                    .map { (match, _) -> match.copy(machineId = machineId) }
+                    .map { (match, _) -> match.copy(machineId = machineId, title = titles[machineId to match.sessionId] ?: match.title) }
                     .filter { (machineId to it.sessionId) !in hidden }
                 update {
                     it.copy(
@@ -375,7 +382,8 @@ class SessionSearch(
     }
 
     private suspend fun hostOf(hosted: HostedSessionSearch, sessionId: String): SessionHost? = try {
-        synchronized(lock) { hosts[sessionId] } ?: hosted.hostOf(sessionId).also { synchronized(lock) { hosts[sessionId] = it } }
+        val (cached, epoch) = synchronized(lock) { hosts[sessionId] to signOuts }
+        cached ?: hosted.hostOf(sessionId).also { synchronized(lock) { if (signOuts == epoch) hosts[sessionId] = it } }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
