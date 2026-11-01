@@ -19,6 +19,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -69,6 +70,9 @@ class HostedSearchTest {
         @Volatile var searchDelay = 0L
         @Volatile var lookupDelay = 0L
 
+        /** Blocks the lookup thread without suspending, as a stalled response body read does. */
+        @Volatile var heldLookups = emptyMap<String, CountDownLatch>()
+
         override suspend fun search(query: String, limit: Int): SearchSessionsResult {
             queries += query to limit
             if (hanging) awaitCancellation()
@@ -81,6 +85,7 @@ class HostedSearchTest {
         override suspend fun hostOf(sessionId: String): SessionHost {
             lookups += sessionId
             if (sessionId in hungLookups) awaitCancellation()
+            heldLookups[sessionId]?.await()
             delay(lookupDelay)
             return hosts[sessionId] ?: throw IOException("HTTP 404")
         }
@@ -292,6 +297,71 @@ class HostedSearchTest {
         assertEquals("Renamed deploy", done.matches.single { it.sessionId == "c1" }.title)
     }
 
+    @Test
+    fun aRenameWhileAHostLookupIsHeldKeepsItsTitleWhenItsMachineShowsTheCloud() = runBlocking {
+        val cloud = usual
+        val held = CountDownLatch(1)
+        cloud.heldLookups = mapOf("c1" to held)
+        val daemon = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("c1", "Deploy notes", 4_000L))))
+        val ready = MutableStateFlow(mapOf("aevum" to connect(daemon)))
+        val search = search(ready, cloud)
+        search.search("flaky")
+        search.state.await { it is SearchState.Results && it.matches.any { m -> m.machineId == "aevum" && m.sessionId == "c1" } && "c1" in cloud.lookups }
+
+        search.renamed("aevum", "c1", "Renamed deploy")
+        assertEquals("Renamed deploy", (search.state.value as SearchState.Results).matches.single { it.sessionId == "c1" }.title)
+        held.countDown()
+        search.done { it.matches.any { m -> m.sessionId == "c4" } }
+
+        ready.value = emptyMap()
+        val done = search.done { it.matches.any { m -> m.sessionId == "c2" } }
+        assertEquals("Renamed deploy", done.matches.single { it.sessionId == "c1" }.title)
+    }
+
+    @Test
+    fun aRenameOnOneMachineLeavesTheSameSessionIdOnAnotherMachineAlone() = runBlocking {
+        val cloud = usual
+        val daemon = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("c4", "Local copy", 3_000L))))
+        val aevumOnly = mapOf("aevum" to connect(daemon))
+        val ready = MutableStateFlow(aevumOnly)
+        val search = search(ready, cloud)
+        search.search("flaky")
+        search.done { it.matches.any { m -> m.machineId == "cachyos" && m.sessionId == "c4" } && it.matches.any { m -> m.machineId == "aevum" && m.sessionId == "c4" } }
+
+        search.renamed("aevum", "c4", "Renamed on aevum")
+        val shown = search.state.value as SearchState.Results
+        assertEquals("Renamed on aevum", shown.matches.single { it.machineId == "aevum" && it.sessionId == "c4" }.title)
+        assertEquals("BYOM synced", shown.matches.single { it.machineId == "cachyos" && it.sessionId == "c4" }.title)
+
+        ready.value = aevumOnly + ("cachyos" to connect(cachyos))
+        search.done { cachyos.searches() == 1 && it.matches.none { m -> m.machineId == "cachyos" && m.sessionId == "c4" } }
+        ready.value = aevumOnly
+        val done = search.done { it.matches.any { m -> m.machineId == "cachyos" && m.sessionId == "c4" } }
+        assertEquals("BYOM synced", done.matches.single { it.machineId == "cachyos" && it.sessionId == "c4" }.title)
+        assertEquals("Renamed on aevum", done.matches.single { it.machineId == "aevum" && it.sessionId == "c4" }.title)
+    }
+
+    @Test
+    fun aHostLookupThatFinishesAfterSignOutIsNotCachedForTheNextSignIn() = runBlocking {
+        val cloud = usual
+        val held = CountDownLatch(1)
+        cloud.heldLookups = mapOf("c1" to held)
+        val signedIn = MutableStateFlow(true)
+        val search = search(MutableStateFlow(emptyMap()), cloud)
+        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(signedIn) }
+        search.search("flaky")
+        withTimeout(5_000) { while ("c1" !in cloud.lookups) delay(10) }
+
+        signedIn.value = false
+        search.state.await { it == SearchState.Idle }
+        held.countDown()
+        delay(300)
+
+        signedIn.value = true
+        search.search("flaky")
+        search.done { it.matches.size == 3 }
+        assertEquals(2, cloud.lookups.count { it == "c1" })
+    }
     @Test
     fun aHostedAnswerWithNoSessionsIsAnsweredNotFailed() = runBlocking {
         val cloud = cloud()
