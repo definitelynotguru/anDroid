@@ -4,6 +4,7 @@ import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.changes.DiffScope
 import dev.parthd.android.chat.changes.GitAction
+import dev.parthd.android.chat.changes.availabilityOf
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
@@ -331,6 +332,46 @@ class ChatControllerTest {
         val prompt = sent[1].getValue("text").jsonPrimitive.content
         assertTrue(prompt.startsWith("## Overview\nCreate a stacked pull request on top of the existing pull request for `feature`.\n"))
         assertTrue(prompt.endsWith("Existing pull request: `https://github.com/owner/repo/pull/7`\nBase branch: `feature`"))
+        chat.close()
+    }
+
+    private fun resolved(branch: String, remote: String = "git@github.com:owner/repo.git") =
+        """{"statuses":[{"subject":{"kind":"branch","sessionId":"$SESSION"},"branch":"$branch","status":{"state":"open","url":"https://github.com/owner/repo/pull/7"},""" +
+            """"resolvedAt":1,"staleAfterMs":300000,"provider":"github","remoteUrl":"$remote"}]}"""
+
+    @Test
+    fun aDiffWithoutAPrStatusAsksTheDaemonForItAndOffersStackedPrs() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to resolved("feature")))
+        val chat = gitReady(daemon, "null")
+        val state = withTimeout(5_000) { chat.changes.state.await { it.diff?.pullRequestStatus != null } }
+        assertEquals("https://github.com/owner/repo/pull/7", availabilityOf(state.diff).requestUrl)
+        assertEquals(
+            listOf(GitAction.Commit, GitAction.CommitAndPush, GitAction.Push, GitAction.ViewPullRequest, GitAction.CreateStackedDraftPullRequest, GitAction.CreateStackedPullRequest),
+            availabilityOf(state.diff).menu,
+        )
+        val lookup = daemon.calls.first { it.first == "daemon.resolve_pull_request_statuses" }.second
+        assertEquals("""{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"}}]}""", lookup.toString())
+        chat.close()
+    }
+
+    @Test
+    fun aResolvedStatusForAnotherBranchOrRemoteIsDropped() = runBlocking {
+        listOf(resolved("other"), resolved("feature", remote = "git@github.com:someone/else.git")).forEach { answer ->
+            val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to answer))
+            val chat = gitReady(daemon, "null")
+            withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.resolve_pull_request_statuses" }) delay(10) }
+            delay(300)
+            assertEquals(null, chat.changes.state.value.diff?.pullRequestStatus)
+            chat.close()
+        }
+    }
+
+    @Test
+    fun aDiffThatCarriesAPrStatusAsksForNoOther() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = gitReady(daemon, """{"state":"none"}""")
+        delay(300)
+        assertEquals(0, daemon.calls.count { it.first == "daemon.resolve_pull_request_statuses" })
         chat.close()
     }
 
