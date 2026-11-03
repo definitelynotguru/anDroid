@@ -29,6 +29,7 @@ class ScriptedDaemonTest {
         daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.search_files" } }
         val connection = daemons.connect(daemon)
         val reply = async(Dispatchers.IO) { connection.call(DaemonMethods.SearchFiles, SearchFilesParams(SESSION, "a")) }
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.search_files" }) delay(10) }
         delay(6_000)
         assertFalse(reply.isCompleted)
         held.countDown()
