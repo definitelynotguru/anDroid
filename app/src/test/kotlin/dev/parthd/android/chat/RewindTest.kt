@@ -16,13 +16,11 @@ import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -35,6 +33,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -264,32 +263,62 @@ class RewindTest {
 
     @Test
     fun aTurnThatStartsWhileTheConnectionIsDownAfterTheRewindIsNeverForceArchived() = runBlocking {
-        val dropped = AtomicBoolean(false)
-        val daemon = daemon()
-        daemon.afterAnswer = { method ->
-            if (method == REWIND && dropped.compareAndSet(false, true)) {
-                // A desktop turn starts on the source while the phone is away.
-                daemon.errors = mapOf(ARCHIVE to STILL_WORKING)
-                checkNotNull(daemon.socket).close(1001, null)
+        // The chat runs on one thread, held from the rewind answer until the phone has authenticated again,
+        // so the archive goes out after the drop instead of failing on the closing socket.
+        val chatThread = Executors.newSingleThreadExecutor()
+        val heldScope = CoroutineScope(SupervisorJob() + chatThread.asCoroutineDispatcher())
+        val reconnected = CountDownLatch(1)
+        try {
+            val dropped = AtomicBoolean(false)
+            val archiveAsked = CountDownLatch(1)
+            val daemon = daemon()
+            val connection = daemons.connect(daemon, sockets = 2)
+            val firstSocket = checkNotNull(daemon.socket)
+            val archivedOnFirstSocket = AtomicBoolean(false)
+            // As in MachinesRepository, the connection leaves the map while its socket is down and comes back.
+            val connections = MutableStateFlow(mapOf("box" to connection))
+            daemon.beforeAnswer = { method -> if (method == REWIND && !dropped.get()) chatThread.execute { reconnected.await() } }
+            daemon.afterAnswer = { method ->
+                if (method == REWIND && dropped.compareAndSet(false, true)) {
+                    // A desktop turn starts on the source while the phone is away.
+                    daemon.errors = mapOf(ARCHIVE to STILL_WORKING)
+                    connections.value = emptyMap()
+                    firstSocket.close(1001, null)
+                }
             }
-        }
-        daemon.answerFor = { method, _ -> WORKING_LOAD.takeIf { method == LOAD && dropped.get() } }
-        val archived = mutableListOf<String>()
-        val connection = daemons.connect(daemon, sockets = 2)
-        // As in MachinesRepository, the connection leaves the map while its socket is down and comes back.
-        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
-            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
-        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope, onArchived = { archived += it })
-        chat.status.await { it == ChatStatus.Ready }
-        chat.state.await { it.items.isNotEmpty() }
+            // The reload answers only after the archive is in, so the working state it brings cannot decide the archive.
+            daemon.deferUntil = { method, _ ->
+                if (method == ARCHIVE) {
+                    archivedOnFirstSocket.set(daemon.socket === firstSocket)
+                    archiveAsked.countDown()
+                }
+                archiveAsked.takeIf { method == LOAD && dropped.get() }
+            }
+            daemon.answerFor = { method, _ -> WORKING_LOAD.takeIf { method == LOAD && dropped.get() } }
+            val archived = mutableListOf<String>()
+            val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, heldScope, onArchived = { archived += it })
+            chat.status.await { it == ChatStatus.Ready }
+            chat.state.await { it.items.isNotEmpty() }
 
-        assertTrue(chat.rewind(chat.second()))
-        assertEquals(Rewound("s-rewound", "Second question"), withTimeout(10_000) { chat.rewinds.first() })
-        chat.state.await { it.working }
-        val archives = daemon.calls.filter { it.first == ARCHIVE }.map { it.second }
-        assertTrue("archive_session went out with force: $archives", archives.none { it["force"]?.jsonPrimitive?.content == "true" })
-        assertTrue(archived.isEmpty())
-        assertEquals(Rewind.Idle, chat.rewind.value)
+            assertTrue(chat.rewind(chat.second()))
+            withTimeout(10_000) { while (daemon.socket === firstSocket) delay(10) }
+            reconnected.countDown()
+            chat.status.await { it == ChatStatus.Connecting }
+            connection.state.await { it is ConnectionState.Ready }
+            connections.value = mapOf("box" to connection)
+
+            assertEquals(Rewound("s-rewound", "Second question"), withTimeout(10_000) { chat.rewinds.first() })
+            chat.state.await { it.working }
+            val archives = daemon.calls.filter { it.first == ARCHIVE }.map { it.second }
+            assertEquals("one archive without force: $archives", listOf<String?>(null), archives.map { it["force"]?.jsonPrimitive?.content })
+            assertFalse("the archive went out on the socket the daemon closed", archivedOnFirstSocket.get())
+            assertTrue(archived.isEmpty())
+            assertEquals(Rewind.Idle, chat.rewind.value)
+        } finally {
+            reconnected.countDown()
+            heldScope.cancel()
+            chatThread.shutdownNow()
+        }
     }
 
     @Test
