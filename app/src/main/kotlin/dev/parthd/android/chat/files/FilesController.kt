@@ -235,7 +235,8 @@ class FilesController(
             record("search_files failed", e)
             emptyList<String>() to true
         }
-        _state.update { if (searches.value.revision == ask.revision) it.copy(results = files, searchFailed = failed) else it }
+        // The state names its query before the revision moves on, so an answer checks both.
+        _state.update { if (searches.value.revision == ask.revision && it.query == ask.query && it.showHidden == ask.showHidden) it.copy(results = files, searchFailed = failed) else it }
     }
 
     /** A folder result opens that folder in the tree; a file result opens the file. */
