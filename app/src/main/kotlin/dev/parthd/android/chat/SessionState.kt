@@ -16,7 +16,8 @@ data class QueuedMessage(val id: String, val text: String, val images: List<Mess
 
 /**
  * One session as the chat shows it. [items] is the flat transcript, with hidden TodoWrite runs for
- * the plan; [transcript] drops those and folds explore runs for display. The pending lists come from the approvals broker, not from the reducer.
+ * the plan; [transcript] drops those and folds explore runs for display. The pending lists come
+ * from the approvals broker, not from the reducer.
  */
 data class SessionState(
     val items: List<TranscriptItem> = emptyList(),
