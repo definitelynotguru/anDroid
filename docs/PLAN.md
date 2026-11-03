@@ -162,7 +162,7 @@ On your phone.
 
 Build.
 - The 21 desktop appearance presets, Midnight by default.
-- Settings for account, machines, appearance, notifications and sounds, and session defaults.
+- One flat Settings screen with Appearance (a preset for light and one for dark) and Preferences (desktop's dynamic loading statuses switch). Account and Log out stay on Home, machines stay in each machine's sheet, and notifications and sounds stay in Android's channel settings. Session defaults are not in v1 (SPEC.md, Settings row).
 - The session menu with Rename, Fork, Archive, Copy Session ID, Copy Working Directory, and Session details.
 - The "CONTEXT USAGE" sheet.
 - A two-pane layout over 840dp.
