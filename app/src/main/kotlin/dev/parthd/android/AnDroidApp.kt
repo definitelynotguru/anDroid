@@ -31,6 +31,7 @@ import dev.parthd.android.machines.MachinesRepository
 import dev.parthd.android.missions.MissionCreator
 import dev.parthd.android.missions.MissionsRepository
 import dev.parthd.android.notify.Notifier
+import dev.parthd.android.sessions.RestHostedSearch
 import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
@@ -42,8 +43,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
@@ -127,6 +130,8 @@ class AnDroidApp : Application() {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             connections = machines.readyConnections,
             debug = debug,
+            machines = machines.machines.map { list -> list.map { it.machine } }.stateIn(appScope, SharingStarted.Eagerly, emptyList()),
+            hosted = RestHostedSearch(auth, client),
         )
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             search.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn })

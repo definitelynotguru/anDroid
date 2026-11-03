@@ -38,6 +38,10 @@
         <item quantity="one">Showing the first match on %2$s.</item>
         <item quantity="other">Showing the first %1$d matches on %2$s.</item>
     </plurals>
+    <plurals name="all_sessions_cloud_capped">
+        <item quantity="one">Hosted search stops at the newest match, so %2$s may have more.</item>
+        <item quantity="other">Hosted search stops at the newest %1$d matches, so %2$s may have more.</item>
+    </plurals>
 
     <string name="chat_empty">No messages yet</string>
     <string name="chat_placeholder_new">What would you like to work on?</string>

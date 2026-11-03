@@ -48,6 +48,7 @@ class MachinesTest {
                     repoDirs = emptyList(),
                     direct = DirectEndpoint("ws://192.168.29.113:47125"),
                     mode = ConnectionMode.DIRECT,
+                    hostId = "7fc53c51-a0cc-458d-8cea-e1af9db50c47",
                 ),
                 Machine(
                     id = AEVUM,
@@ -58,6 +59,7 @@ class MachinesTest {
                     repoDirs = listOf("/home/factory-user/repos/Recall"),
                     direct = null,
                     mode = ConnectionMode.RELAY,
+                    hostId = "abe97c87-0b5c-4e94-97cb-4c840ad32b91",
                 ),
             ),
             machines,

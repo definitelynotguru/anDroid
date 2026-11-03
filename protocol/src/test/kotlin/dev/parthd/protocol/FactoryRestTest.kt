@@ -136,6 +136,30 @@ class FactoryRestTest {
     }
 
     @Test
+    fun searchSessionsAsksHostedSearchWithQueryAndLimit() = runBlocking {
+        enqueue(
+            """{"query":"flaky build","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1784058796986,
+               |"hits":[{"docId":"s1:message_text:m1:0","kind":"message_text","messageRole":"assistant","snippets":["…a <mark>flaky</mark> build…"]}]}]}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val found = rest.searchSessions("flaky build", limit = 50)
+
+        assertEquals("s1", found.sessions.single().sessionId)
+        assertEquals(1784058796986.0, found.sessions.single().updatedAt)
+        assertEquals(listOf("…a <mark>flaky</mark> build…"), found.sessions.single().hits.single().snippets)
+        takeRequest().assertRequest("GET", "/api/sessions/search?query=flaky%20build&limit=50")
+    }
+
+    @Test
+    fun getSessionHostAsksForTheLiteSession() = runBlocking {
+        enqueue("""{"id":"s1","isLegacy":false,"messagesCount":3,"machineConnectionType":"tui","hostId":"h1","title":"t","droidStatus":"idle","messages":[]}""")
+
+        assertEquals(SessionHost(hostId = "h1", computerId = null), rest.getSessionHost("s1"))
+        takeRequest().assertRequest("GET", "/api/sessions/v2/s1?lite=true")
+    }
+
+    @Test
     fun getSessionSendsComputerIdQuery() = runBlocking {
         enqueue("""{"sessionId":"s1","title":"ok","status":"idle","computerId":"c1","factoryCredits":8205}""")
 
