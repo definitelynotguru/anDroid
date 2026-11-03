@@ -313,9 +313,8 @@ internal fun toolResults(message: JsonObject): List<Triple<String, String?, Bool
  */
 fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<TranscriptItem> {
     val items = mutableListOf<TranscriptItem>()
-    val results = mutableMapOf<String, Pair<String?, Boolean>>()
-    // A hidden result settles only a hidden run, so its output never shows under a shown tool.
-    val hiddenResults = mutableMapOf<String, Pair<String?, Boolean>>()
+    // A hidden result still settles a shown tool, but its output shows only under a hidden run.
+    val results = mutableMapOf<String, Triple<String?, Boolean, Boolean>>()
     val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
     // Rows before this index belong to an interrupted turn. A hidden interrupt shows no row but still ends its turn.
     var lastInterrupt = -1
@@ -323,8 +322,7 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         if (message.isInterrupt()) lastInterrupt = items.size
         // List keys must be unique, so a message without an id falls back to its position.
         items += messageItems(message, "#$position", streaming = position == lastAssistant)
-        val into = if (message.hiddenFromUserViews) hiddenResults else results
-        toolResults(message).forEach { (id, text, error) -> into[id] = text to error }
+        toolResults(message).forEach { (id, text, error) -> results[id] = Triple(text, error, message.hiddenFromUserViews) }
     }
     return items.mapIndexed { index, item ->
         if (index < lastInterrupt) {
@@ -332,9 +330,12 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
             if (item is TranscriptItem.Thinking && item.streaming) return@mapIndexed item.copy(streaming = false)
         }
         if (item !is TranscriptItem.ToolRun) return@mapIndexed item
-        val result = results[item.key] ?: hiddenResults[item.key]?.takeIf { item.hidden }
+        val result = results[item.key]
         when {
-            result != null -> item.copy(status = if (result.second) ToolStatus.Error else ToolStatus.Done, result = result.first)
+            result != null -> item.copy(
+                status = if (result.second) ToolStatus.Error else ToolStatus.Done,
+                result = result.first.takeIf { !result.third || item.hidden },
+            )
             inProgress && index >= lastInterrupt -> item
             else -> item.copy(status = ToolStatus.Cancelled)
         }

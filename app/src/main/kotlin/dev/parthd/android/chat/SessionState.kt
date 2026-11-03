@@ -38,7 +38,7 @@ data class SessionState(
     val olderPlan: List<PlanStep>? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
-    val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }), working)
+    val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }.dedupeInterrupted()), working)
 
     /**
      * The plan from the session's latest TodoWrite call that did not fail, or null before the first.
