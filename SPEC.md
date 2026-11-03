@@ -143,7 +143,7 @@ A pending permission survives a client disconnect. When a new client connects, `
 | `daemon.git_commit` | commit all session changes with a message | 7 to 10 ms |
 | `daemon.git_push` | push the current branch | works against a local bare remote and against GitHub. A new branch gets its upstream set (1.9 s to GitHub) |
 | `daemon.create_pr` | open a pull request with `title`, `body`, `baseBranch`, `draft`, and linked tickets | opened draft PR [#1](https://github.com/definitelynotguru/D-D-Battle-Arena/pull/1) in 2.3 s. Returns `{ number, title, url, state, draft }`. The daemon uses the machine's own GitHub CLI login (inferred from the SDK comment "provider CLI run"), so a machine without `gh` signed in cannot open PRs |
-| `daemon.resolve_pull_request_statuses` | PR status per session branch, up to 20 per call | `lookups: [{ subject: { kind: "branch", sessionId }, invalidate }]`. Returns `open` with URL and title, `none`, or `unavailable`, plus `provider: "github"` and `staleAfterMs` (60 s for `none`, 300 s for `open`). Cached, so after `create_pr` it still said `none` until called with `invalidate: true` |
+| `daemon.resolve_pull_request_statuses` | PR status per session branch, up to 20 per call | `lookups: [{ subject: { kind: "branch", sessionId }, invalidate, reason }]`, where `reason` is `git_action_completed` or `manual_refresh` and goes with `invalidate: true`. Returns `open` with URL and title, `none`, or `unavailable`, plus `provider: "github"` and `staleAfterMs` (60 s for `none`, 300 s for `open`). Cached, so after `create_pr` it still said `none` until called with `invalidate: true` |
 
 ### Files
 
