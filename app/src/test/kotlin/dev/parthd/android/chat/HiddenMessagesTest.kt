@@ -243,4 +243,30 @@ class HiddenMessagesTest {
         assertEquals(listOf("interrupted/s1", "t1", "interrupted/turn2"), state.items.map { it.key })
         assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s1")), state.transcript)
     }
+
+    @Test
+    fun aLaterHiddenResultKeepsTheOutputAnEarlierShownResultShowed() {
+        val state = load(
+            """
+            {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]},
+            {"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"VISIBLE FIRST"}]},
+            {"id":"r2","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN SECOND"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, "VISIBLE FIRST")), state.transcript.map { Triple(it.key, (it as ToolRun).status, it.result) })
+    }
+
+    @Test
+    fun aLaterShownResultReplacesTheOutputOfAnEarlierHiddenOne() {
+        val state = load(
+            """
+            {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]},
+            {"id":"r1","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN FIRST"}]},
+            {"id":"r2","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"VISIBLE SECOND"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, "VISIBLE SECOND")), state.transcript.map { Triple(it.key, (it as ToolRun).status, it.result) })
+    }
 }
