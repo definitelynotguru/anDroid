@@ -52,7 +52,7 @@ class UnreadStore(context: Context) : UnreadStorage {
  */
 class UnreadSessions(
     scope: CoroutineScope,
-    sessions: StateFlow<SessionsState>,
+    private val sessions: StateFlow<SessionsState>,
     foreground: StateFlow<Boolean>,
     private val storage: UnreadStorage = UnreadStorage.Memory(),
 ) {
@@ -103,11 +103,18 @@ class UnreadSessions(
     /**
      * Clears the marks each time [signedIn] is false, so one account's marks never reach the next. A
      * launch that starts signed out clears too, since a process that died after Log out may not have saved the clear.
-     * While signed out a late list may still be the old account's, so lists and closes mark nothing until [signedIn] is true again.
+     * While signed out a late list may still be the old account's, so lists and closes mark nothing until [signedIn] is true again,
+     * and signing in reads the list as the repository has it then, not one the tracker kept from before.
      */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
         signedIn.collect { now ->
-            snapshot.update { if (now) it.copy(signedIn = true) else it.copy(signedIn = false, marks = ReadMarks()) }
+            snapshot.update {
+                when {
+                    !now -> it.copy(signedIn = false, marks = ReadMarks())
+                    it.signedIn -> it
+                    else -> it.copy(signedIn = true, list = sessions.value)
+                }
+            }
         }
     }
 }
