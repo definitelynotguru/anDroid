@@ -78,6 +78,16 @@ class ChangesController(
     @Volatile
     private var invalidation: String? = null
 
+    /** When a lookup for this branch and remote last went unanswered, which holds the automatic ones after it. */
+    private data class Unanswered(val branch: String?, val remote: String?, val at: Long)
+
+    @Volatile
+    private var unanswered: Unanswered? = null
+
+    private fun holding(diff: GitDiff) = unanswered?.let {
+        it.branch == diff.branch && it.remote == diff.remoteUrl && clock() < it.at + UNANSWERED_HOLD_MS
+    } == true
+
     /** The pane fetches hunks as it opens; while it shows, every refresh fetches them. */
     fun show(shown: Boolean) = synchronized(lock) {
         val opened = shown && !visible
@@ -131,7 +141,7 @@ class ChangesController(
                     )
                 }
                 val reason = invalidation
-                if (data.remoteUrl != null && (data.pullRequestStatus == null || reason != null)) {
+                if (data.remoteUrl != null && (reason != null || (data.pullRequestStatus == null && !holding(data)))) {
                     val resolved = resolvePullRequestStatus(data, reason) ?: return@launch
                     val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
                     publish { state -> if (state.diff === data) state.copy(diff = withStatus) else state }
@@ -159,11 +169,14 @@ class ChangesController(
             throw e
         } catch (e: Exception) {
             debug.record(Category.Sessions, "resolve_pull_request_statuses failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+            unanswered = Unanswered(diff.branch, diff.remoteUrl, clock())
             return null
         }
-        return result.statuses.firstOrNull {
+        val status = result.statuses.firstOrNull {
             it.subject.sessionId == sessionId && it.status != null && it.branch == diff.branch && (it.remoteUrl == null || it.remoteUrl == diff.remoteUrl)
         }
+        unanswered = if (status == null) Unanswered(diff.branch, diff.remoteUrl, clock()) else null
+        return status
     }
 
     fun commit(message: String, onDone: () -> Unit = {}) {
@@ -190,5 +203,6 @@ class ChangesController(
         const val FAILED_TO_COMMIT = "Failed to commit changes"
         private const val GIT_ACTION_COMPLETED = "git_action_completed"
         private const val MANUAL_REFRESH = "manual_refresh"
+        private const val UNANSWERED_HOLD_MS = 30_000L
     }
 }
