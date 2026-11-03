@@ -350,7 +350,7 @@ class ChatControllerTest {
             availabilityOf(state.diff).menu,
         )
         val lookup = daemon.calls.first { it.first == "daemon.resolve_pull_request_statuses" }.second
-        assertEquals("""{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"}}]}""", lookup.toString())
+        assertEquals("""{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"},"invalidate":false,"reason":"branch_resolved"}]}""", lookup.toString())
         chat.close()
     }
 
