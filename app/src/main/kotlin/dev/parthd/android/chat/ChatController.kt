@@ -1118,6 +1118,8 @@ class SpecHandoffs(private val start: (machineId: String, SpecHandoff) -> Unit =
     fun ask(machineId: String, sessionId: String): String =
         UUID.randomUUID().toString().also { id -> _pending.update { it + ((machineId to sessionId) to id) } }
 
+    fun clear() = _pending.update { emptyMap() }
+
     fun forget(machineId: String, sessionId: String, handoffId: String) =
         _pending.update { if (it[machineId to sessionId] == handoffId) it - (machineId to sessionId) else it }
 
@@ -1201,8 +1203,20 @@ class ChatSessions(
         }
     }
 
+    /**
+     * Closes every chat each time [signedIn] is false, handed-off ones no screen shows included, and drops the handoffs still on
+     * their way, so none loads again with the next account's credential.
+     */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
-        signedIn.collect {}
+        signedIn.collect { now ->
+            if (now) return@collect
+            handoffs.clear()
+            val chats = synchronized(open) {
+                background.clear()
+                open.values.toList().also { open.clear() }
+            }
+            chats.forEach(ChatController::close)
+        }
     }
 
     fun keepLegacy(machineId: String, model: ModelInfo) {

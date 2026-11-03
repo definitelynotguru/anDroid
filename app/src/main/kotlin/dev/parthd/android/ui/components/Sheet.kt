@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +38,12 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
+
+/**
+ * True under a Home sheet drawn over this content. Back goes to the sheet registered last, so a sheet that opens under a Home sheet
+ * leaves Back to it until it closes.
+ */
+internal val LocalCovered = compositionLocalOf { false }
 
 /** Desktop's sheet and panel curve, 220ms. */
 private val sheetEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
@@ -51,7 +58,7 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scrollable: Boolean = t
     val shown = remember { MutableTransitionState(false) }
     shown.targetState = visible
     // Registered as it shows, so Back reaches the sheet on top even when a handler under it was composed later.
-    if (visible) BackHandler(onBack = onDismiss)
+    if (visible && !LocalCovered.current) BackHandler(onBack = onDismiss)
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(visibleState = shown, enter = fadeIn(tween(162)), exit = fadeOut(tween(126))) {
             Box(
