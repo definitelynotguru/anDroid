@@ -30,6 +30,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -315,6 +316,22 @@ class ChatControllerTest {
         chat.changes.refresh(statsOnly = true)
         val after = chat.changes.state.await { !it.loading && it.scopes.isEmpty() }
         assertTrue(after.diff != null)
+        chat.close()
+    }
+
+    // Both state changes can land before the settle watcher looks, so it must not need to see the turn running.
+    @Test
+    fun everyTurnRefreshesTheChangesHoweverQuicklyItEnds() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = gitReady(daemon)
+        fun diffs() = daemon.calls.count { it.first == "daemon.get_git_diff" }
+        repeat(20) { turn ->
+            val before = diffs()
+            daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+            daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+            val refreshed = withTimeoutOrNull(5_000) { while (diffs() == before) delay(10) }
+            assertNotNull("turn ${turn + 1} ended without a diff refresh", refreshed)
+        }
         chat.close()
     }
 
