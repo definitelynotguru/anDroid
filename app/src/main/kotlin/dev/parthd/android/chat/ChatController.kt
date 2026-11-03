@@ -821,6 +821,7 @@ class ChatController(
             session.value = fresh.copy(
                 items = fresh.items + failedSends.value,
                 mcpServers = session.value.mcpServers,
+                turnsEnded = session.value.turnsEnded,
                 olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },
             )
             showSettings()
@@ -936,9 +937,9 @@ class ChatController(
         }
         // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
         scope.launch {
-            combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
+            combine(_status, session.map { it.working to it.turnsEnded }) { status, (working, ended) -> (status == ChatStatus.Ready && !working) to ended }
                 .distinctUntilChanged()
-                .collect { settled ->
+                .collect { (settled) ->
                     if (!settled) return@collect
                     if (newPullRequestLink()) changes.transcriptLinked()
                     if (gitActionTurn.getAndSet(false)) changes.gitActionCompleted()

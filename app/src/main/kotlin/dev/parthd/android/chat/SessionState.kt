@@ -36,6 +36,8 @@ data class SessionState(
     val mission: MissionSnapshot? = null,
     /** The plan from history older than [items], while [items] hold no TodoWrite that finished without failing. */
     val olderPlan: List<PlanStep>? = null,
+    /** Turns seen to end, so a watcher that missed a short turn's working state still sees it end. */
+    val turnsEnded: Int = 0,
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }.dedupeInterrupted()), working)
@@ -142,7 +144,8 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
             it
         }
     }
-    is SessionEvent.WorkingStateChanged -> state.copy(workingState = event.newState)
+    is SessionEvent.WorkingStateChanged ->
+        state.copy(workingState = event.newState, turnsEnded = state.turnsEnded + if (state.working && event.newState == SessionState.IDLE) 1 else 0)
     is SessionEvent.AgentTurnCompleted -> {
         val settled = state.copy(items = state.items.map(::settle))
         if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: settled.items.size}") else settled
