@@ -10,6 +10,7 @@ import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.ToolUse
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -298,5 +299,39 @@ class HiddenMessagesTest {
 
             assertEquals("error first: $first", new, latestPlan(newestFirst, mutableSetOf()))
         }
+    }
+
+    @Test
+    fun aStreamedResultLeavesAShownRunWhenItsMessageArrivesHidden() {
+        val start = SessionState(items = listOf(UserMessage("u1", "Fix the parser")), workingState = "executing_tool")
+        val events = listOf(
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", message("""{"command":"make"}"""))),
+            SessionEvent.ToolResult("s", "a1", "t1", JsonPrimitive("HIDDEN OUTPUT")),
+            SessionEvent.CreateMessage(
+                "s",
+                message("""{"id":"r1","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN OUTPUT"}]}"""),
+            ),
+        )
+
+        val state = events.fold(start, ::reduce)
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, null)), state.transcript.drop(1).map { Triple(it.key, (it as ToolRun).status, it.result) })
+    }
+
+    @Test
+    fun aStreamedResultStaysWhenItsMessageArrivesShown() {
+        val start = SessionState(items = listOf(UserMessage("u1", "Fix the parser")), workingState = "executing_tool")
+        val events = listOf(
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", message("""{"command":"make"}"""))),
+            SessionEvent.ToolResult("s", "a1", "t1", JsonPrimitive("SHOWN OUTPUT")),
+            SessionEvent.CreateMessage(
+                "s",
+                message("""{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"SHOWN OUTPUT"}]}"""),
+            ),
+        )
+
+        val state = events.fold(start, ::reduce)
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, "SHOWN OUTPUT")), state.transcript.drop(1).map { Triple(it.key, (it as ToolRun).status, it.result) })
     }
 }
