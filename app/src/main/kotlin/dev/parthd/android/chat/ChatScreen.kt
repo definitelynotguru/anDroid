@@ -103,6 +103,10 @@ fun ChatScreen(
     onHome: () -> Unit = {},
     /** Logs out, once the leave prompt let this session go. */
     onLogOut: () -> Unit = {},
+    /** Opens the session a rewind made. Without it, a user message offers no rewind. */
+    onRewound: ((Rewound) -> Unit)? = null,
+    /** What the session lists say of a rewind here. A rewind already running still lands through [onRewound] when this turns Off. */
+    rewindGate: RewindGate = RewindGate.On,
 ) {
     val colors = FactoryTheme.colors
     val state by controller.state.collectAsStateWithLifecycle()
@@ -126,6 +130,22 @@ fun ChatScreen(
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
+    val rewind by controller.rewind.collectAsStateWithLifecycle()
+    // The key of the message the rewind sheet is open for.
+    var rewindKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val rewindOffer = if (onRewound != null && rewindGate != RewindGate.Off && rewindable(state)) {
+        RewindOffer(
+            blocked = when {
+                status != ChatStatus.Ready || rewindGate == RewindGate.Unknown -> stringResource(R.string.session_action_not_ready)
+                state.working || compaction == Compaction.Running -> stringResource(R.string.chat_rewind_idle_only)
+                else -> null
+            },
+            start = { rewindKey = it.key },
+        )
+    } else {
+        null
+    }
+    val rewindReady = rewindOffer != null && rewindOffer.blocked == null
     val exitTo by rememberUpdatedState<(SessionExit) -> Unit> { exit ->
         when (exit) {
             SessionExit.Back -> onBack()
@@ -137,6 +157,9 @@ fun ChatScreen(
             is SessionExit.Open -> onLeave(exit)
             SessionExit.Home -> onHome()
             SessionExit.LogOut -> onLogOut()
+            // The leave prompt may have held it while the lists showed this session cannot rewind.
+            is SessionExit.Rewind -> if (rewindReady) controller.rewind(exit.message)
+            is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
         }
     }
     val leaveFor: (SessionExit) -> Unit = { if (controller.files.requestLeave(it)) exitTo(it) }
@@ -150,6 +173,14 @@ fun ChatScreen(
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
     if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { leaveFor(SessionExit.Handoff(it)) } }
+    if (onRewound != null) {
+        LaunchedEffect(controller) {
+            controller.rewinds.collect {
+                rewindKey = null
+                leaveFor(SessionExit.RewoundTo(it))
+            }
+        }
+    }
     val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
     // A notice holds only while the draft is what it was when the notice came.
     var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
@@ -226,7 +257,7 @@ fun ChatScreen(
                         style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
                     )
                 } else {
-                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState)
+                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState, rewindOffer)
                 }
             }
             Column(
@@ -430,6 +461,30 @@ fun ChatScreen(
                 null -> Unit
             }
         }
+        val rewinding = state.items.firstOrNull { it.key == rewindKey } as? TranscriptItem.UserMessage
+        val closeRewind = {
+            // Desktop's modal cannot be closed while the rewind runs.
+            if (rewind != Rewind.Running) {
+                rewindKey = null
+                controller.dismissRewindFailure()
+            }
+        }
+        // A rewind held by the leave prompt hides behind it, so only one sheet asks at a time.
+        val asking by remember(controller) { controller.files.state.map { it.leave?.go == false }.distinctUntilChanged() }
+            .collectAsStateWithLifecycle(false)
+        val offered = rewindOffer != null
+        LaunchedEffect(offered, rewind == Rewind.Running) { if (!offered) closeRewind() }
+        BottomSheet(rewinding != null && !asking, onDismiss = closeRewind) {
+            rewinding?.let { message ->
+                RewindConfirm(
+                    message.text,
+                    rewind,
+                    blocked = if (rewindOffer == null) stringResource(R.string.session_action_not_ready) else rewindOffer.blocked,
+                    onCancel = closeRewind,
+                    onRewind = { if (rewindReady) leaveFor(SessionExit.Rewind(message)) },
+                )
+            }
+        }
         GitActionSheet(
             visible = gitMenu && tab == ChatTab.Changes,
             state = changes,
@@ -446,7 +501,13 @@ fun ChatScreen(
                 exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
             },
         )
-        LeaveWithEditSheet(controller.files, onStay = { tab = ChatTab.Files })
+        LeaveWithEditSheet(
+            controller.files,
+            onStay = {
+                tab = ChatTab.Files
+                closeRewind()
+            },
+        )
     }
 }
 
@@ -629,7 +690,7 @@ internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
 }
 
 @Composable
-internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String) {
+internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String, rewind: RewindOffer? = null) {
     val list = rememberLazyListState()
     // Follows new output while the newest row is in view; scrolling up leaves the reader where they are.
     var follow by rememberSaveable { mutableStateOf(true) }
@@ -667,7 +728,7 @@ internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, worki
                 }
             }
         }
-        items(items.asReversed(), key = { it.key }) { TranscriptRow(it) }
+        items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
     }
 }
 

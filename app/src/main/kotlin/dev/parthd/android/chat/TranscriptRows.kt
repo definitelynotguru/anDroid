@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
@@ -108,10 +109,10 @@ internal fun toolIcon(name: String): Int = when (name) {
 }
 
 @Composable
-fun TranscriptRow(item: TranscriptItem) {
+fun TranscriptRow(item: TranscriptItem, rewind: RewindOffer? = null) {
     val colors = FactoryTheme.colors
     when (item) {
-        is TranscriptItem.UserMessage -> UserMessage(item)
+        is TranscriptItem.UserMessage -> UserMessage(item, rewind)
         is TranscriptItem.AssistantText -> SelectionContainer {
             Markdown(item.text, FactoryTheme.type.body.copy(color = colors.textPrimary))
         }
@@ -150,11 +151,12 @@ fun TranscriptRow(item: TranscriptItem) {
 
 /**
  * Desktop's user message: a full-width box that bleeds 8dp past the text column on each side, on
- * the bubble color with a border 8% toward the text color. Long press offers "Copy message".
+ * the bubble color with a border 8% toward the text color. Long press offers "Copy message", and
+ * [rewind] once the daemon has echoed the message.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun UserMessage(item: TranscriptItem.UserMessage) {
+private fun UserMessage(item: TranscriptItem.UserMessage, rewind: RewindOffer?) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
     val bubble = colors.userBubble
@@ -191,6 +193,7 @@ private fun UserMessage(item: TranscriptItem.UserMessage) {
             ) {
                 Column(
                     Modifier
+                        .widthIn(max = 280.dp)
                         .background(colors.surfaceRaised, shape)
                         .border(1.dp, colors.borderInner, shape)
                         .padding(vertical = 4.dp),
@@ -199,6 +202,12 @@ private fun UserMessage(item: TranscriptItem.UserMessage) {
                         scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("message", item.text))) }
                         menu = false
                     }
+                    if (rewind != null && !item.pending) {
+                        MenuItem(R.drawable.ic_rewind, stringResource(R.string.chat_rewind_action), blocked = rewind.blocked) {
+                            menu = false
+                            rewind.start(item)
+                        }
+                    }
                 }
             }
         }
@@ -206,18 +215,22 @@ private fun UserMessage(item: TranscriptItem.UserMessage) {
 }
 
 @Composable
-private fun MenuItem(@DrawableRes icon: Int, label: String, onClick: () -> Unit) {
+private fun MenuItem(@DrawableRes icon: Int, label: String, blocked: String? = null, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
     Row(
         modifier = Modifier
             .heightIn(min = 44.dp)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp),
+            .alpha(if (blocked == null) 1f else 0.4f)
+            .clickable(enabled = blocked == null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(painterResource(icon), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
-        BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+        Column(Modifier.weight(1f, fill = false)) {
+            BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+            blocked?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary)) }
+        }
     }
 }
 

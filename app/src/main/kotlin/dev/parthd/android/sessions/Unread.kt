@@ -57,8 +57,8 @@ fun shownStatus(status: SessionStatus, unread: Boolean, open: Boolean): SessionS
 
 fun SessionsState.withUnread(unread: Set<SessionKey>, viewing: SessionKey?): SessionsState {
     if (this !is SessionsState.Loaded || unread.isEmpty()) return this
-    return SessionsState.Loaded(
-        groups.map { group ->
+    return copy(
+        groups = groups.map { group ->
             group.copy(sessions = group.sessions.map { it.copy(status = shownStatus(it.status, it.key in unread, it.key == viewing)) })
         },
     )

@@ -38,6 +38,7 @@ import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.SessionExit
+import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.HomeScreen
@@ -279,6 +280,17 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onHome = { homeTap.top?.let { navigate(stack.fromHome(it)) } },
                                             onLogOut = logOut,
+                                            onRewound = { rewound ->
+                                                app.chats.rewound(current.machineId, current.sessionId, rewound)
+                                                navigate(stack.showSession(current.onSameMachine(rewound.sessionId)))
+                                                app.sessions.refresh()
+                                            },
+                                            // Desktop hides rewind on mission and subagent sessions, so a worker gets none whether opened from its mission or the list.
+                                            rewindGate = rewindGate(
+                                                fromMission = stack.screens.getOrNull(stack.screens.indexOf(screen) - 1) is Screen.Mission,
+                                                sessions,
+                                                SessionKey(current.machineId, current.sessionId),
+                                            ),
                                         )
                                     }
                                 }

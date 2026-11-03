@@ -112,6 +112,7 @@ data class SessionSettings(
     val specModeReasoningEffort: String? = null,
     /** Null from load_session until the mission's proposal is accepted; the `settings_updated` echo carries it. */
     val missionSettings: MissionSettings? = null,
+    val tags: List<SessionTag> = emptyList(),
 )
 
 @Serializable
@@ -353,6 +354,32 @@ data class ForkSessionParams(val sessionId: String, val title: String? = null)
 
 @Serializable
 data class ForkSessionResult(val newSessionId: String)
+
+/** A file `daemon.get_rewind_info` lists; [contentHash] and [size] come only with a file it can restore. */
+@Serializable
+data class RewindFile(val filePath: String, val contentHash: String? = null, val size: Long? = null)
+
+/**
+ * Makes a new session holding the messages before [messageId], titled [forkTitle]. The daemon leaves
+ * the source session as it was, and touches only the files the lists name.
+ */
+@Serializable
+data class ExecuteRewindParams(
+    val sessionId: String,
+    val messageId: String,
+    val filesToRestore: List<RewindFile> = emptyList(),
+    val filesToDelete: List<RewindFile> = emptyList(),
+    val forkTitle: String,
+)
+
+@Serializable
+data class ExecuteRewindResult(
+    val newSessionId: String,
+    val restoredCount: Int = 0,
+    val deletedCount: Int = 0,
+    val failedRestoreCount: Int = 0,
+    val failedDeleteCount: Int = 0,
+)
 
 @Serializable
 data class CompactSessionParams(
