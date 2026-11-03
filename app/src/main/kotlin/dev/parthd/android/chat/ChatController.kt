@@ -5,6 +5,7 @@ import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
+import dev.parthd.android.chat.changes.pullRequestLinks
 import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.debug.Category
@@ -392,6 +393,16 @@ class ChatController(
 
     private val gitActionInFlight = AtomicBoolean(false)
     private val gitActionTurn = AtomicBoolean(false)
+
+    /** PR links the droid has written, null until the first settle takes the loaded transcript's as already shown. */
+    private var shownLinks: Set<String>? = null
+
+    private fun newPullRequestLink(): Boolean {
+        val links = session.value.items.filterIsInstance<TranscriptItem.AssistantText>().flatMapTo(mutableSetOf()) { pullRequestLinks(it.text) }
+        val shown = shownLinks
+        shownLinks = links + shown.orEmpty()
+        return shown != null && !shown.containsAll(links)
+    }
 
     fun retry() = retries.update { it + 1 }
 
@@ -929,6 +940,7 @@ class ChatController(
                 .distinctUntilChanged()
                 .collect { settled ->
                     if (!settled) return@collect
+                    if (newPullRequestLink()) changes.transcriptLinked()
                     if (gitActionTurn.getAndSet(false)) changes.gitActionCompleted()
                     changes.refresh(statsOnly = true)
                 }

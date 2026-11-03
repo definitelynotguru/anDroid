@@ -110,6 +110,9 @@ class ChangesController(
      */
     fun gitActionCompleted() = synchronized(lock) { invalidation = GIT_ACTION_COMPLETED }
 
+    /** A PR link the droid just wrote may be one it opened, so the next lookup skips the cache too. */
+    fun transcriptLinked() = synchronized(lock) { invalidation = TRANSCRIPT_LINK }
+
     private fun start(statsOnly: Boolean) {
         fetch?.cancel()
         _state.update { it.copy(loading = true, error = null) }
@@ -160,7 +163,7 @@ class ChangesController(
     /** `daemon.git_commit` with the user's own message, then a fresh diff, with hunks only if the pane still shows. */
     /** The daemon's diff carries only a PR status it has already resolved, so desktop asks for it. */
     private suspend fun resolvePullRequestStatus(diff: GitDiff, reason: String?): PullRequestStatusResult? {
-        val lookup = PullRequestLookup(PullRequestSubject(sessionId), invalidate = reason?.let { true }, reason = reason)
+        val lookup = PullRequestLookup(PullRequestSubject(sessionId), invalidate = reason != null, reason = reason ?: BRANCH_RESOLVED)
         val result = try {
             connection().call(DaemonMethods.ResolvePullRequestStatuses, ResolvePullRequestStatusesParams(listOf(lookup))).also {
                 synchronized(lock) { if (invalidation == reason) invalidation = null }
@@ -201,7 +204,9 @@ class ChangesController(
 
     companion object {
         const val FAILED_TO_COMMIT = "Failed to commit changes"
+        private const val BRANCH_RESOLVED = "branch_resolved"
         private const val GIT_ACTION_COMPLETED = "git_action_completed"
+        private const val TRANSCRIPT_LINK = "transcript_link"
         private const val MANUAL_REFRESH = "manual_refresh"
         private const val UNANSWERED_HOLD_MS = 30_000L
     }
