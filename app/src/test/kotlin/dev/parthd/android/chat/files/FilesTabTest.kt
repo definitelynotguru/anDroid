@@ -24,6 +24,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -31,6 +32,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -53,6 +55,7 @@ import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ChatTab
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.RewindGate
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionExit
@@ -758,6 +761,54 @@ class FilesTabTest {
     }
 
     @Test
+    fun aRewindAsksBeforeTheDaemonRewindsAndCancelClosesItAndKeepsTheEdit() {
+        transcript = ONE_TURN
+        val daemon = editInSessionRoute()
+        openRewind()
+        compose.onNodeWithText("Rewind").performClick()
+        awaitText(LEAVE_TITLE)
+        awaitGone(REWIND_TITLE)
+        compose.onNodeWithText("Cancel").performClick()
+        awaitGone(LEAVE_TITLE)
+        idleFor(QUIET_MS)
+        assertEquals(0, calls(daemon, REWIND).size)
+        assertTrue(compose.onAllNodesWithText(REWIND_TITLE).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        assertEquals("mine\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun aRewindTheLeavePromptHeldDoesNotRunOnceTheListsShowASubagent() {
+        transcript = ONE_TURN
+        val daemon = editInSessionRoute()
+        openRewind()
+        compose.onNodeWithText("Rewind").performClick()
+        awaitText(LEAVE_TITLE)
+        rewindGate = RewindGate.Off
+        compose.waitForIdle()
+        compose.onNodeWithText("Discard").performClick()
+        awaitGone(LEAVE_TITLE)
+        idleFor(QUIET_MS)
+        assertEquals(0, calls(daemon, REWIND).size)
+        assertTrue(compose.onAllNodesWithText(REWIND_TITLE).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun saveInARewindsLeavePromptWritesTheEditThenRewinds() {
+        transcript = ONE_TURN
+        val daemon = editInSessionRoute()
+        cleanups += { chats.close("box", "rewound") }
+        openRewind()
+        compose.onNodeWithText("Rewind").performClick()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("Opened rewound")
+        val methods = daemon.calls.map { it.first }
+        assertTrue(methods.indexOf("daemon.write_workspace_file_content") < methods.indexOf(REWIND))
+        assertEquals("mine\n", disk["src/hello.kt"])
+    }
+
+    @Test
     fun aSlashForkAsksOnceTheForkExists() {
         val daemon = editInSessionRoute()
         compose.onNodeWithText("Chat").performClick()
@@ -1292,7 +1343,10 @@ class FilesTabTest {
         ChatTab.Terminal -> "Terminal"
     }
 
-    private fun scripted() = ScriptedDaemon("[]", answerFor = ::answer)
+    /** The messages load_session answers with. */
+    private var transcript = "[]"
+
+    private fun scripted() = ScriptedDaemon(transcript, answerFor = ::answer)
 
     private fun answer(method: String, params: JsonObject): String? = when (method) {
         "daemon.list_files" -> params["path"]?.jsonPrimitive?.content?.let(folderListing)
@@ -1312,6 +1366,7 @@ class FilesTabTest {
             }
         }
         "daemon.fork_session" -> """{"newSessionId":"forked"}"""
+        REWIND -> """{"newSessionId":"rewound"}"""
         "daemon.archive_session" -> """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}"""
         "daemon.write_workspace_file_content" -> {
             val content = params.getValue("content").jsonPrimitive.content
@@ -1363,6 +1418,9 @@ class FilesTabTest {
     }
 
     private var stack by mutableStateOf(NavStack())
+
+    /** What MainActivity's session lists say of the routed session's rewind. */
+    private var rewindGate by mutableStateOf(RewindGate.On)
 
     /** The session on top, which MainActivity's notification and New session paths hand to [openInPlace]. */
     private val routed: OpenSession? get() = (stack.top as? Screen.Session)?.open
@@ -1481,6 +1539,11 @@ class FilesTabTest {
                 },
                 onHome = { homeTap?.let { navigate(stack.fromHome(it)) } },
                 onLogOut = ::logOut,
+                onRewound = { rewound ->
+                    chats.rewound(session.machineId, session.sessionId, rewound)
+                    navigate(stack.showSession(session.onSameMachine(rewound.sessionId)))
+                },
+                rewindGate = rewindGate,
             )
         }
     }
@@ -1511,6 +1574,16 @@ class FilesTabTest {
     private fun notifyFor(sessionId: String) {
         compose.runOnUiThread { chats.openInPlace(routed, OpenSession("box", sessionId, "")) { navigate(stack.showSession(it)) } }
         compose.waitForIdle()
+    }
+
+    /** The rewind sheet for [ASKED], opened from the Chat tab. */
+    private fun openRewind() {
+        compose.onNodeWithText("Chat").performClick()
+        awaitText(ASKED)
+        compose.onNodeWithText(ASKED).performTouchInput { longClick() }
+        awaitText(REWIND_ITEM)
+        compose.onNodeWithText(REWIND_ITEM).performClick()
+        awaitText(REWIND_TITLE)
     }
 
     private fun openMenu(item: String) {
@@ -1617,6 +1690,12 @@ class FilesTabTest {
         const val SIGNED_OUT = "signed out"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
         const val LEAVE_FAILED = "Could not save your edits. Try again or cancel."
+        const val REWIND = "daemon.execute_rewind"
+        const val REWIND_ITEM = "Rewind conversation to this message"
+        const val REWIND_TITLE = "Rewind Conversation"
+        const val ASKED = "Rename the helper"
+        const val ONE_TURN = """[{"id":"u1","role":"user","content":[{"type":"text","text":"$ASKED"}]},
+            {"id":"a1","role":"assistant","content":[{"type":"text","text":"Renamed it."}]}]"""
         const val CONFLICT = """{"code":-32006,"message":"File changed since the edit started","data":{"sessionId":"s1"}}"""
 
         fun fingerprintOf(content: String) = "fp-${content.hashCode()}"

@@ -26,4 +26,10 @@ sealed interface SessionExit {
 
     /** Home's Log out, beside the session in two panes. */
     data object LogOut : SessionExit
+
+    /** The rewind sheet's Rewind, asked before the daemon rewinds. */
+    data class Rewind(val message: TranscriptItem.UserMessage) : SessionExit
+
+    /** A session a rewind made, asked again once it exists. */
+    data class RewoundTo(val rewound: Rewound) : SessionExit
 }

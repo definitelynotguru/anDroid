@@ -21,6 +21,7 @@ import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ExecuteRewindParams
 import dev.parthd.protocol.ForkSessionParams
 import dev.parthd.protocol.GetSessionMessagesParams
 import dev.parthd.protocol.InitializeSessionParams
@@ -176,6 +177,16 @@ class ChatController(
 
     /** One item when the daemon archived this session, for the screen to close. */
     val archived: Flow<Unit> = _archived.receiveAsFlow()
+
+    private val _rewind = MutableStateFlow<Rewind>(Rewind.Idle)
+
+    /** The rewind sheet's progress. */
+    val rewind: StateFlow<Rewind> = _rewind.asStateFlow()
+
+    private val _rewinds = Channel<Rewound>(Channel.UNLIMITED)
+
+    /** Each session a rewind made, for the screen to open. */
+    val rewinds: Flow<Rewound> = _rewinds.receiveAsFlow()
 
     private val _handoffs = Channel<SpecHandoff>(Channel.UNLIMITED)
 
@@ -460,6 +471,50 @@ class ChatController(
                 _forks.send(connection().call(DaemonMethods.ForkSession, ForkSessionParams(sessionId)).newSessionId)
             }
         }
+    }
+
+    /**
+     * Desktop's rewind: `daemon.execute_rewind` with no files, so changed files stay as they are, into a
+     * session under this one's title. The daemon leaves this session as it was, so it is archived. An
+     * archive the daemon refuses, or a compaction that started meanwhile, leaves it listed.
+     * False, sending nothing, unless the session is loaded and idle with no compaction running,
+     * [message] has been echoed, and no rewind runs.
+     */
+    fun rewind(message: TranscriptItem.UserMessage): Boolean {
+        // An in-place compaction sends no working state, so it is checked on its own.
+        if (message.pending || _status.value != ChatStatus.Ready || session.value.working || _compaction.value == Compaction.Running) return false
+        if (_rewind.getAndUpdate { if (it == Rewind.Running) it else Rewind.Running } == Rewind.Running) return false
+        scope.launch {
+            try {
+                val connection = connection()
+                val title = session.value.title?.takeIf { it.isNotBlank() } ?: UNTITLED
+                val created = connection.call(DaemonMethods.ExecuteRewind, ExecuteRewindParams(sessionId, message.key, forkTitle = title)).newSessionId
+                // Desktop archives with force. Without it the daemon refuses a session whose turn runs
+                // (-32006), which the cached working state cannot rule out once a reconnect delays the call.
+                if (_compaction.value != Compaction.Running) {
+                    optional("archive_session") { connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId)) }
+                        ?.takeIf { it.success }
+                        ?.let { onArchived(it.archivedAt) }
+                }
+                _rewind.value = Rewind.Idle
+                _rewinds.send(Rewound(created, message.text))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "execute_rewind failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                _rewind.value = Rewind.Failed(describe(e))
+            }
+        }
+        return true
+    }
+
+    fun dismissRewindFailure() {
+        _rewind.update { if (it is Rewind.Failed) Rewind.Idle else it }
+    }
+
+    /** Puts [text] in the composer, as a refused send does. */
+    fun prefill(text: String) {
+        _unsentTexts.trySend(text)
     }
 
     /**
@@ -894,6 +949,9 @@ class ChatController(
         const val GIT_ACTION_NOT_STARTED = "The git action was recorded but did not start:"
         const val FAILED_TO_RENAME = "Failed to rename session"
         const val FAILED_TO_ARCHIVE = "Failed to archive session"
+
+        /** Desktop's fork title for a session with none. */
+        const val UNTITLED = "Untitled"
     }
 }
 
@@ -916,6 +974,28 @@ internal fun describe(e: Exception): String = when (e) {
     is DaemonError -> e.message ?: "The daemon returned error ${e.code}."
     is IOException -> e.message ?: "Check your connection."
     else -> e.message ?: e.javaClass.simpleName
+}
+
+sealed interface Rewind {
+    data object Idle : Rewind
+
+    data object Running : Rewind
+
+    data class Failed(val message: String) : Rewind
+}
+
+/** A session a rewind made, and the text of the message it was rewound to. */
+data class Rewound(val sessionId: String, val text: String)
+
+private const val REWIND_PREVIEW_LENGTH = 160
+
+/** Desktop's preview of the message a rewind goes back to: whitespace collapsed, cut at 160 characters. */
+internal fun rewindPreview(text: String): String {
+    val collapsed = text.replace(Regex("\\s+"), " ").trim()
+    if (collapsed.length <= REWIND_PREVIEW_LENGTH) return collapsed
+    // Cutting between a surrogate pair would leave half an emoji.
+    val end = if (collapsed[REWIND_PREVIEW_LENGTH - 1].isHighSurrogate()) REWIND_PREVIEW_LENGTH - 1 else REWIND_PREVIEW_LENGTH
+    return collapsed.take(end) + "\u2026"
 }
 
 sealed interface NewSessionState {
@@ -1141,6 +1221,12 @@ class ChatSessions(
     }?.let { chat ->
         if (chat.state.value.working) onLeftWorking(machineId, sessionId)
         chat.close()
+    }
+
+    /** Closes the chat a rewind came [from] and opens the session it made with the message in its composer. */
+    fun rewound(machineId: String, from: String, rewound: Rewound) {
+        close(machineId, from)
+        open(machineId, rewound.sessionId).prefill(rewound.text)
     }
 
     /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
