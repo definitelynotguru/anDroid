@@ -364,6 +364,34 @@ class HostedSearchTest {
     }
 
     @Test
+    fun aRenameKeepsItsTitleOnTheHostedAnswerOfTheNextQuery() = runBlocking {
+        val search = search(MutableStateFlow(emptyMap()), usual)
+        search.search("flaky")
+        search.done { it.matches.size == 3 }
+        search.renamed("aevum", "c1", "Renamed deploy")
+
+        search.search("deploy")
+        assertEquals("Renamed deploy", search.done { it.query == "deploy" && it.matches.size == 3 }.matches.single { it.sessionId == "c1" }.title)
+        search.search("")
+        search.search("notes")
+        assertEquals("Renamed deploy", search.done { it.query == "notes" && it.matches.size == 3 }.matches.single { it.sessionId == "c1" }.title)
+    }
+
+    @Test
+    fun aRenameStopsCoveringTheHostedTitleOnceTheHostedAnswerShowsIt() = runBlocking {
+        val cloud = usual
+        val search = search(MutableStateFlow(emptyMap()), cloud)
+        search.renamed("aevum", "c1", "Renamed deploy")
+        cloud.answer = hits(Triple("c1", "Renamed deploy", 4_000L))
+        search.search("flaky")
+        assertEquals("Renamed deploy", search.done { it.matches.size == 1 }.matches.single().title)
+
+        cloud.answer = hits(Triple("c1", "Renamed elsewhere", 5_000L))
+        search.search("deploy")
+        assertEquals("Renamed elsewhere", search.done { it.query == "deploy" && it.matches.size == 1 }.matches.single().title)
+    }
+
+    @Test
     fun aRenameBeforeSignOutDoesNotReachTheNextAccountsHostedAnswer() = runBlocking {
         val signedIn = MutableStateFlow(true)
         val search = search(MutableStateFlow(emptyMap()), usual)
