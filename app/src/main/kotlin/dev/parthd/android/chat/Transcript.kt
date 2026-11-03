@@ -51,6 +51,8 @@ sealed interface TranscriptItem {
         val diff: List<FileDiff> = emptyList(),
         /** A TodoWrite call's list, for the plan strip above the composer. Null for any other tool. */
         val plan: List<PlanStep>? = null,
+        /** A TodoWrite of a message hidden from user views, which shows no row but still sets the plan. */
+        val hidden: Boolean = false,
     ) : TranscriptItem
 
     /** Consecutive Read, Grep, Glob, and LS runs, shown as one row. */
@@ -241,7 +243,13 @@ private fun strip(text: String, open: String, close: String): String {
  * message keeps its text untrimmed so later deltas continue it exactly.
  */
 internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Boolean = false): List<TranscriptItem> {
-    if (message.hiddenFromUserViews) return emptyList()
+    val items = rowsOf(message, fallbackId, streaming)
+    if (!message.hiddenFromUserViews) return items
+    // Desktop builds its todo list from every message, before its transcript filter drops hidden ones.
+    return items.mapNotNull { item -> (item as? TranscriptItem.ToolRun)?.takeIf { it.plan != null }?.copy(hidden = true) }
+}
+
+private fun rowsOf(message: JsonObject, fallbackId: String, streaming: Boolean): List<TranscriptItem> {
     val id = message.string("id") ?: fallbackId
     val blocks = message.blocks()
     return when (message.string("role")) {
@@ -306,6 +314,8 @@ internal fun toolResults(message: JsonObject): List<Triple<String, String?, Bool
 fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<TranscriptItem> {
     val items = mutableListOf<TranscriptItem>()
     val results = mutableMapOf<String, Pair<String?, Boolean>>()
+    // A hidden result settles only a hidden run, so its output never shows under a shown tool.
+    val hiddenResults = mutableMapOf<String, Pair<String?, Boolean>>()
     val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
     // Rows before this index belong to an interrupted turn. A hidden interrupt shows no row but still ends its turn.
     var lastInterrupt = -1
@@ -313,7 +323,8 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         if (message.isInterrupt()) lastInterrupt = items.size
         // List keys must be unique, so a message without an id falls back to its position.
         items += messageItems(message, "#$position", streaming = position == lastAssistant)
-        toolResults(message).forEach { (id, text, error) -> results[id] = text to error }
+        val into = if (message.hiddenFromUserViews) hiddenResults else results
+        toolResults(message).forEach { (id, text, error) -> into[id] = text to error }
     }
     return items.mapIndexed { index, item ->
         if (index < lastInterrupt) {
@@ -321,7 +332,7 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
             if (item is TranscriptItem.Thinking && item.streaming) return@mapIndexed item.copy(streaming = false)
         }
         if (item !is TranscriptItem.ToolRun) return@mapIndexed item
-        val result = results[item.key]
+        val result = results[item.key] ?: hiddenResults[item.key]?.takeIf { item.hidden }
         when {
             result != null -> item.copy(status = if (result.second) ToolStatus.Error else ToolStatus.Done, result = result.first)
             inProgress && index >= lastInterrupt -> item

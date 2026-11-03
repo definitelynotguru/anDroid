@@ -15,8 +15,8 @@ import kotlinx.serialization.json.JsonPrimitive
 data class QueuedMessage(val id: String, val text: String, val images: List<MessageImage> = emptyList(), val files: List<MessageFile> = emptyList())
 
 /**
- * One session as the chat shows it. [items] is the flat transcript; [transcript] folds explore
- * runs for display. The pending lists come from the approvals broker, not from the reducer.
+ * One session as the chat shows it. [items] is the flat transcript, with hidden TodoWrite runs for
+ * the plan; [transcript] drops those and folds explore runs for display. The pending lists come from the approvals broker, not from the reducer.
  */
 data class SessionState(
     val items: List<TranscriptItem> = emptyList(),
@@ -37,7 +37,7 @@ data class SessionState(
     val olderPlan: List<PlanStep>? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
-    val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items), working)
+    val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }), working)
 
     /**
      * The plan from the session's latest TodoWrite call that did not fail, or null before the first.
@@ -231,7 +231,7 @@ private fun createMessage(state: SessionState, message: JsonObject): SessionStat
         val known = existing[item.key]
         item.copy(status = known?.status ?: ToolStatus.Pending, result = known?.result)
     }
-    // A hidden message brings no rows, and its streamed tool runs carry no message id, so they go by tool use id.
+    // A hidden message brings only its TodoWrite runs, and streamed tool runs carry no message id, so they go by tool use id.
     val replaced = merged.map { it.key }.toSet() + toolUseIds(message)
     fun stale(item: TranscriptItem) = messageIdOf(item) == id || item.key in replaced
     // Everything before the first stale row is kept, so the message lands where it started streaming.
