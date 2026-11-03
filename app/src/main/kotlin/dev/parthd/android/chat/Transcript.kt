@@ -314,7 +314,7 @@ internal fun toolResults(message: JsonObject): List<Triple<String, String?, Bool
 fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<TranscriptItem> {
     val items = mutableListOf<TranscriptItem>()
     // A hidden result still settles a shown tool, but its output shows only under a hidden run.
-    val results = mutableMapOf<String, Triple<String?, Boolean, Boolean>>()
+    val results = mutableMapOf<String, Outcome>()
     val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
     // Rows before this index belong to an interrupted turn. A hidden interrupt shows no row but still ends its turn.
     var lastInterrupt = -1
@@ -322,7 +322,9 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         if (message.isInterrupt()) lastInterrupt = items.size
         // List keys must be unique, so a message without an id falls back to its position.
         items += messageItems(message, "#$position", streaming = position == lastAssistant)
-        toolResults(message).forEach { (id, text, error) -> results[id] = Triple(text, error, message.hiddenFromUserViews) }
+        toolResults(message).forEach { (id, text, error) ->
+            results[id] = Outcome(text, if (message.hiddenFromUserViews) results[id]?.shown else text, error)
+        }
     }
     return items.mapIndexed { index, item ->
         if (index < lastInterrupt) {
@@ -333,14 +335,17 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         val result = results[item.key]
         when {
             result != null -> item.copy(
-                status = if (result.second) ToolStatus.Error else ToolStatus.Done,
-                result = result.first.takeIf { !result.third || item.hidden },
+                status = if (result.error) ToolStatus.Error else ToolStatus.Done,
+                result = if (item.hidden) result.text else result.shown,
             )
             inProgress && index >= lastInterrupt -> item
             else -> item.copy(status = ToolStatus.Cancelled)
         }
     }.dedupeInterrupted()
 }
+
+/** A tool's latest result [text], and the latest one a user view showed. */
+private class Outcome(val text: String?, val shown: String?, val error: Boolean)
 
 internal fun List<TranscriptItem>.dedupeInterrupted(): List<TranscriptItem> =
     filterIndexed { index, item -> !(item is TranscriptItem.Interrupted && getOrNull(index - 1) is TranscriptItem.Interrupted) }
