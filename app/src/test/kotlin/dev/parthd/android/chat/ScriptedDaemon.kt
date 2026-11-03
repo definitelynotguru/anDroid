@@ -22,7 +22,6 @@ import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
@@ -69,14 +68,24 @@ internal class ScriptedDaemon(
 
     /**
      * A latch a request waits for on its own thread before it is handled, so the requests after it are handled first.
-     * The reply waits as long as the latch does, however slow the run, and [DaemonHarness.close] releases any still held.
+     * The reply waits as long as the latch does, however slow the run, and [DaemonHarness.close] releases any still held
+     * or held after it.
      */
     @Volatile
     var deferUntil: (method: String, params: JsonObject) -> CountDownLatch? = { _, _ -> null }
 
-    private val held = ConcurrentHashMap.newKeySet<CountDownLatch>()
+    private val held = mutableSetOf<CountDownLatch>()
+    private var released = false
 
-    fun releaseHeld() = held.forEach { it.countDown() }
+    fun releaseHeld() = synchronized(held) {
+        released = true
+        held.forEach { it.countDown() }
+    }
+
+    private fun hold(latch: CountDownLatch) = synchronized(held) {
+        held += latch
+        if (released) latch.countDown()
+    }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
         val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
@@ -92,12 +101,13 @@ internal class ScriptedDaemon(
             return
         }
         val params = frame["params"]?.jsonObject ?: JsonObject(emptyMap())
-        calls += method to params
         val deferred = deferUntil(method, params)
+        // Held before it is listed, so a test that sees the call and then closes the harness releases it.
+        deferred?.let(::hold)
+        calls += method to params
         if (deferred == null) {
             answer(webSocket, frame, id, method, params)
         } else {
-            held += deferred
             thread(isDaemon = true) {
                 deferred.await()
                 answer(webSocket, frame, id, method, params)
