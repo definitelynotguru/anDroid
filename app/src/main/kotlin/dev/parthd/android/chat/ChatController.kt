@@ -863,10 +863,12 @@ class ChatController(
     /** Reads back from the oldest of [loaded], newest first, for the latest TodoWrite that did not fail. */
     private suspend fun olderPlan(connection: DaemonConnection, loaded: List<JsonObject>): List<PlanStep>? {
         var cursor = loaded.firstOrNull()?.string("id") ?: return null
-        val failed = loaded.flatMap(::toolResults).filter { it.third }.mapTo(mutableSetOf()) { it.first }
+        val (errors, successes) = loaded.flatMap(::toolResults).partition { it.third }
+        val failed = errors.mapTo(mutableSetOf()) { it.first }
+        val succeeded = successes.mapTo(mutableSetOf()) { it.first }
         repeat(OLDER_PLAN_PAGES) {
             val page = connection.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(sessionId, limit = OLDER_PLAN_PAGE, cursor = cursor))
-            latestPlan(page.messages, failed)?.let { return it }
+            latestPlan(page.messages, failed, succeeded)?.let { return it }
             cursor = page.nextCursor?.takeIf { page.hasMore } ?: return null
         }
         return null
