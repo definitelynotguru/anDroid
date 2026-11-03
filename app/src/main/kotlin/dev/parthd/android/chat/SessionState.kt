@@ -212,8 +212,9 @@ private fun appendText(state: SessionState, messageId: String, blockIndex: Int, 
  * A full message replaces whatever streamed for it: its text and thinking blocks by message id,
  * its tool runs by tool use id, which keep the status and result they already reached.
  */
-private fun createMessage(state: SessionState, message: JsonObject): SessionState {
-    val id = message.string("id") ?: return state
+private fun createMessage(streamed: SessionState, message: JsonObject): SessionState {
+    val id = message.string("id") ?: return streamed
+    val state = if (message.hiddenFromUserViews) streamed.withoutShownOutput(toolResults(message).mapTo(mutableSetOf()) { it.first }) else streamed
     val incoming = messageItems(message, id)
     if (message.string("role") == "user") {
         val queued = state.queued.filterNot { it.id == id }
@@ -241,6 +242,14 @@ private fun createMessage(state: SessionState, message: JsonObject): SessionStat
     val at = if (first < 0) kept.size else first
     return state.copy(items = kept.subList(0, at) + merged + kept.subList(at, kept.size))
 }
+
+/** A streamed result whose message is hidden settles its tool, but its output shows only under a hidden run, as on reload. */
+private fun SessionState.withoutShownOutput(toolUseIds: Set<String>): SessionState =
+    if (toolUseIds.isEmpty()) {
+        this
+    } else {
+        copy(items = items.map { if (it is TranscriptItem.ToolRun && !it.hidden && it.key in toolUseIds) it.copy(result = null) else it })
+    }
 
 private fun toolUseIds(message: JsonObject): List<String> = (message["content"] as? JsonArray).orEmpty().mapNotNull { block ->
     (block as? JsonObject)?.takeIf { it.string("type") == "tool_use" }?.string("id")

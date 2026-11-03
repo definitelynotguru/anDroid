@@ -79,7 +79,7 @@ data class MessageFile(val name: String?, val mediaType: String?)
 internal fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 
 /** Desktop hides a message only when the flag is the JSON boolean true. */
-private val JsonObject.hiddenFromUserViews: Boolean
+internal val JsonObject.hiddenFromUserViews: Boolean
     get() = (this["hiddenFromUserViews"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
 
 private fun JsonObject.blocks(): List<JsonObject> = (this["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
