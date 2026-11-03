@@ -28,7 +28,8 @@ class FactoryRest(
     private val client: OkHttpClient,
     baseUrl: String = "https://api.factory.ai",
 ) {
-    private val api: HttpUrl = baseUrl.toHttpUrl().newBuilder().addPathSegments("api/v0").build()
+    private val root: HttpUrl = baseUrl.toHttpUrl()
+    private val api: HttpUrl = root.newBuilder().addPathSegments("api/v0").build()
 
     suspend fun listComputers(): List<Computer> =
         get(url("computers"), ComputerList.serializer()).computers
@@ -67,6 +68,24 @@ class FactoryRest(
     /** Advances a managed computer's idle clock. Send it as a keep-alive while a session is open. */
     suspend fun recordActivity(computerId: String): ActivityResult =
         post(url("computers", computerId, "activity"), null, null, ActivityResult.serializer())
+
+    /**
+     * Desktop's hosted full-text search. It answers 400 for a query under 3 characters, caps
+     * [limit] at 100, leaves archived sessions out, and names no machine.
+     */
+    suspend fun searchSessions(query: String, limit: Int): SearchSessionsResult {
+        val url = root.newBuilder().addPathSegments("api/sessions/search")
+            .addQueryParameter("query", query)
+            .addQueryParameter("limit", limit.toString())
+            .build()
+        return get(url, SearchSessionsResult.serializer())
+    }
+
+    /** Asks for the session without its transcript, which can run to megabytes. */
+    suspend fun getSessionHost(sessionId: String): SessionHost {
+        val url = root.newBuilder().addPathSegments("api/sessions/v2").addPathSegment(sessionId).addQueryParameter("lite", "true").build()
+        return get(url, SessionHost.serializer())
+    }
 
     private fun url(vararg segments: String): HttpUrl =
         api.newBuilder().apply { segments.forEach(::addPathSegment) }.build()
@@ -144,6 +163,14 @@ data class RestSession(
     val messageCount: Int? = null,
     val factoryCredits: Double? = null,
     @SerialName("parent_session_id") val parentSessionId: String? = null,
+)
+
+/** Where a session ran, from `GET /api/sessions/v2/{id}?lite=true`. */
+@Serializable
+data class SessionHost(
+    val hostId: String? = null,
+    /** Null for a session that ran on a BYOM machine. */
+    val computerId: String? = null,
 )
 
 @Serializable

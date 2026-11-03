@@ -23,6 +23,8 @@ data class Machine(
     /** Set only in Direct and Auto modes, and only when an address is saved. */
     val direct: DirectEndpoint?,
     val mode: ConnectionMode,
+    /** Places a hosted search match on this machine. */
+    val hostId: String? = null,
 )
 
 /** Saved per machine id. Not secret. */
@@ -42,6 +44,7 @@ fun mergeMachines(computers: List<Computer>, prefs: Map<String, MachinePrefs>): 
         repoDirs = computer.clonedRepoDirectories,
         direct = pref.directUrl?.takeIf { pref.mode != ConnectionMode.RELAY }?.let(::normalizeDirectUrl)?.let(::DirectEndpoint),
         mode = pref.mode,
+        hostId = computer.hostId,
     )
 }.sortedWith(machineOrder)
 

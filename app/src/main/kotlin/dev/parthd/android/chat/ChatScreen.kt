@@ -292,7 +292,7 @@ fun ChatScreen(
                 val attachmentBytes = remember(attached.items) { attached.items.sumOf(::wireBytes) }
                 Composer(
                     draft = draft,
-                    prompt = composerPrompt(ready, state.items.isEmpty(), state.working, pendingPermission, pendingQuestion),
+                    prompt = composerPrompt(ready, state.transcript.isEmpty(), state.working, pendingPermission, pendingQuestion),
                     status = if (compaction == Compaction.Running) StatusMode.Compacting else statusMode(state.workingState, pendingPermission || pendingQuestion),
                     queued = state.queued.size,
                     working = state.working,
