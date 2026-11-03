@@ -127,7 +127,10 @@ class SessionSearch(
     /** Counts sign-outs, so a lookup still reading when [hosts] was cleared does not refill it. Guarded by [lock]. */
     private var signOuts = 0L
 
-    /** Titles renamed during the search shown now, by machine and session id, laid over [cloud]'s older titles. Guarded by [lock]. */
+    /**
+     * Titles renamed this sign-in, by machine and session id, laid over hosted answers until one shows
+     * the new title, since the cloud index lags a rename. Guarded by [lock].
+     */
     private val titles = HashMap<Pair<String, String>, String>()
 
     private sealed interface Cloud {
@@ -171,6 +174,7 @@ class SessionSearch(
             synchronized(lock) {
                 hidden.clear()
                 hosts.clear()
+                titles.clear()
                 signOuts++
             }
         }
@@ -203,7 +207,6 @@ class SessionSearch(
             generation++
             askedOn.clear()
             onCloud.clear()
-            titles.clear()
             cloud = Cloud.Off
             _state.value = SearchState.Idle
         }
@@ -215,7 +218,6 @@ class SessionSearch(
         val mine = synchronized(lock) {
             askedOn.clear()
             onCloud.clear()
-            titles.clear()
             cloud = Cloud.Off
             _state.value = SearchState.Results(text)
             ++generation
@@ -307,7 +309,12 @@ class SessionSearch(
             is Cloud.Answered -> {
                 val found = answer.found
                     .filter { (_, host) -> placed(host, listed) == machineId }
-                    .map { (match, _) -> match.copy(machineId = machineId, title = titles[machineId to match.sessionId] ?: match.title) }
+                    .map { (match, _) ->
+                        val key = machineId to match.sessionId
+                        val renamed = titles[key]
+                        if (renamed == match.title) titles -= key
+                        match.copy(machineId = machineId, title = renamed ?: match.title)
+                    }
                     .filter { (machineId to it.sessionId) !in hidden }
                 update {
                     it.copy(
