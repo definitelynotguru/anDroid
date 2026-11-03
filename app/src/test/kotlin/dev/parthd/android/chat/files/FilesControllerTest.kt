@@ -5,9 +5,11 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -19,6 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.CountDownLatch
 
 /** The Files controller on a paused dispatcher, so several changes can land before its collectors run. */
 @RunWith(RobolectricTestRunner::class)
@@ -65,6 +68,44 @@ class FilesControllerTest {
         assertEquals(false, asked.last())
     }
 
+    @Test
+    fun anAnswerForTheQueryBeforeIsNotShownUnderTheNewQuery() {
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, params -> held.takeIf { method == "daemon.search_files" && params["query"]?.jsonPrimitive?.content == "A" } }
+        val files = files()
+        files.search("A")
+        scheduler.runCurrent()
+        scheduler.advanceTimeBy(FilesController.SEARCH_DELAY_MS)
+        scheduler.runCurrent()
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (daemon.calls.none { it.first == "daemon.search_files" }) {
+            check(System.nanoTime() < deadline) { "timed out waiting for A's search" }
+            Thread.sleep(10)
+        }
+
+        // Lands A's answer while the state already shows query B, before B's search is numbered.
+        var underB: FilesState? = null
+        val watcher = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined).launch {
+            files.state.collect { state ->
+                if (state.query != "B" || underB != null) return@collect
+                held.countDown()
+                val landed = System.nanoTime() + 2_000_000_000
+                while (files.state.value.results == null && System.nanoTime() < landed) {
+                    scheduler.runCurrent()
+                    Thread.sleep(10)
+                }
+                underB = files.state.value
+            }
+        }
+        try {
+            files.search("B")
+            assertEquals("B", underB?.query)
+            assertNull(underB?.results)
+            runUntil("B's results") { files.state.value.results == listOf("B.kt") }
+        } finally {
+            watcher.cancel()
+        }
+    }
     private fun files(): FilesController {
         val connection = runBlocking { daemons.connect(daemon) }
         return FilesController(SESSION, { connection }, MutableStateFlow(true), scope)
