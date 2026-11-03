@@ -11,6 +11,10 @@ import dev.parthd.protocol.GetGitDiffParams
 import dev.parthd.protocol.GitCommitParams
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
+import dev.parthd.protocol.PullRequestLookup
+import dev.parthd.protocol.PullRequestStatusResult
+import dev.parthd.protocol.PullRequestSubject
+import dev.parthd.protocol.ResolvePullRequestStatusesParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -69,6 +73,10 @@ class ChangesController(
     private var visible = false
     private var fetch: Job? = null
 
+    /** Desktop's reason for the next PR lookup to skip the daemon's cache, until a lookup answers. */
+    @Volatile
+    private var invalidation: String? = null
+
     /** The pane fetches hunks as it opens; while it shows, every refresh fetches them. */
     fun show(shown: Boolean) = synchronized(lock) {
         val opened = shown && !visible
@@ -80,7 +88,16 @@ class ChangesController(
      * A newer refresh replaces one in flight, so the last answer always wins. [statsOnly] asks for
      * counts alone and is ignored while the pane shows.
      */
-    fun refresh(statsOnly: Boolean = false) = synchronized(lock) { start(statsOnly && !visible) }
+    fun refresh(statsOnly: Boolean = false, manual: Boolean = false) = synchronized(lock) {
+        if (manual) invalidation = MANUAL_REFRESH
+        start(statsOnly && !visible)
+    }
+
+    /**
+     * The daemon keeps a PR answer for minutes, so a git action's turn, which may have opened a PR,
+     * makes the next lookup skip that cache, as desktop does.
+     */
+    fun gitActionCompleted() = synchronized(lock) { invalidation = GIT_ACTION_COMPLETED }
 
     private fun start(statsOnly: Boolean) {
         fetch?.cancel()
@@ -112,6 +129,12 @@ class ChangesController(
                         unavailableMessage = null,
                     )
                 }
+                val reason = invalidation
+                if (data.remoteUrl != null && (data.pullRequestStatus == null || reason != null)) {
+                    val resolved = resolvePullRequestStatus(data, reason) ?: return@launch
+                    val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
+                    publish { state -> if (state.diff === data) state.copy(diff = withStatus) else state }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -124,6 +147,24 @@ class ChangesController(
     }
 
     /** `daemon.git_commit` with the user's own message, then a fresh diff, with hunks only if the pane still shows. */
+    /** The daemon's diff carries only a PR status it has already resolved, so desktop asks for it. */
+    private suspend fun resolvePullRequestStatus(diff: GitDiff, reason: String?): PullRequestStatusResult? {
+        val lookup = PullRequestLookup(PullRequestSubject(sessionId), invalidate = reason?.let { true }, reason = reason)
+        val result = try {
+            connection().call(DaemonMethods.ResolvePullRequestStatuses, ResolvePullRequestStatusesParams(listOf(lookup))).also {
+                synchronized(lock) { if (invalidation == reason) invalidation = null }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debug.record(Category.Sessions, "resolve_pull_request_statuses failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+            return null
+        }
+        return result.statuses.firstOrNull {
+            it.subject.sessionId == sessionId && it.status != null && it.branch == diff.branch && (it.remoteUrl == null || it.remoteUrl == diff.remoteUrl)
+        }
+    }
+
     fun commit(message: String, onDone: () -> Unit = {}) {
         val text = message.trim()
         if (text.isEmpty() || _state.value.committing) return
@@ -146,5 +187,7 @@ class ChangesController(
 
     companion object {
         const val FAILED_TO_COMMIT = "Failed to commit changes"
+        private const val GIT_ACTION_COMPLETED = "git_action_completed"
+        private const val MANUAL_REFRESH = "manual_refresh"
     }
 }

@@ -122,6 +122,8 @@ data class PullRequestLookup(
     val subject: PullRequestSubject,
     /** The daemon caches answers. This discards the cached one first. */
     val invalidate: Boolean? = null,
+    /** Desktop's `branch_resolved`, `git_action_completed`, `manual_refresh`, or `transcript_link`. */
+    val reason: String? = null,
 )
 
 @Serializable

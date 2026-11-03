@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -169,17 +170,35 @@ class ChatTabsTest {
         assertEquals(listOf("true", null, "true"), statsOnly(daemon))
     }
 
+    @Test
+    fun tappingRefreshLooksUpThePrPastTheDaemonsCache() {
+        val (daemon, _) = openChanges(diff = DIFF_WITH_PR)
+        assertTrue(lookups(daemon).isEmpty())
+
+        compose.onNodeWithContentDescription("Refresh").performClick()
+        awaitDiffs(daemon, 3)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (lookups(daemon).isEmpty()) {
+            check(System.nanoTime() < deadline) { "tapping Refresh sent no PR lookup" }
+            Thread.sleep(10)
+        }
+        assertEquals(
+            """{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"},"invalidate":true,"reason":"manual_refresh"}]}""",
+            lookups(daemon).single().toString(),
+        )
+    }
+
     /** A loaded session on the Changes tab, after its first stats-only refresh and the full diff the tab opened. */
-    private fun openChanges(capture: (@Composable () -> Unit) -> Unit = {}): Pair<ScriptedDaemon, ChatController> {
-        val opened = openChat(capture)
+    private fun openChanges(diff: String = DIFF, capture: (@Composable () -> Unit) -> Unit = {}): Pair<ScriptedDaemon, ChatController> {
+        val opened = openChat(diff, capture)
         compose.onNodeWithText("Changes").performClick()
         awaitDiffs(opened.first, 2)
         return opened
     }
 
     /** A loaded session on the Chat tab, after its first stats-only refresh. */
-    private fun openChat(capture: (@Composable () -> Unit) -> Unit = {}): Pair<ScriptedDaemon, ChatController> {
-        val daemon = ScriptedDaemon("[]", gitDiff = DIFF)
+    private fun openChat(diff: String = DIFF, capture: (@Composable () -> Unit) -> Unit = {}): Pair<ScriptedDaemon, ChatController> {
+        val daemon = ScriptedDaemon("[]", gitDiff = diff)
         val connection = runBlocking { daemons.connect(daemon) }
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
         cleanups += { chat.close() }
@@ -200,6 +219,8 @@ class ChatTabsTest {
 
     private fun diffCalls(daemon: ScriptedDaemon) = daemon.calls.filter { it.first == "daemon.get_git_diff" }
 
+    private fun lookups(daemon: ScriptedDaemon) = daemon.calls.filter { it.first == "daemon.resolve_pull_request_statuses" }.map { it.second }
+
     private fun statsOnly(daemon: ScriptedDaemon) = diffCalls(daemon).map { it.second["statsOnly"]?.jsonPrimitive?.content }
 
     /** Idles the UI first: Robolectric runs a click's effects only when the main looper idles, which waitUntil does not do. */
@@ -214,6 +235,8 @@ class ChatTabsTest {
 
     private companion object {
         const val DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}"""
+        const val DIFF_WITH_PR = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","remoteUrl":"git@github.com:owner/repo.git",""" +
+            """"pullRequestStatus":{"state":"open","url":"https://github.com/owner/repo/pull/7"}}}"""
         const val QUIET_MS = 1_000L
     }
 }

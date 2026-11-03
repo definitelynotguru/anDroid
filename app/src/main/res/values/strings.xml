@@ -422,6 +422,8 @@
     <string name="git_action_push">Push</string>
     <string name="git_action_create_request">Create %1$s</string>
     <string name="git_action_create_draft_request">Create draft %1$s</string>
+    <string name="git_action_create_stacked_request">Create stacked %1$s</string>
+    <string name="git_action_create_stacked_draft_request">Create stacked draft %1$s</string>
     <string name="git_action_view_request">View %1$s</string>
     <string name="git_actions_select">Select Git action</string>
     <string name="git_disabled_running">Droid is currently running</string>
@@ -436,11 +438,15 @@
     <string name="git_message_commit_and_push">Committing and pushing changes</string>
     <string name="git_message_create_draft_request">Creating draft pull request</string>
     <string name="git_message_create_request">Creating pull request</string>
+    <string name="git_message_create_stacked_draft_request">Creating stacked draft pull request</string>
+    <string name="git_message_create_stacked_request">Creating stacked pull request</string>
     <string name="git_message_push">Pushing changes</string>
     <string name="git_message_commit_body">Committing the current local changes without pushing them to the remote.</string>
     <string name="git_message_commit_and_push_body">Committing the current local changes and pushing them to the remote branch.</string>
     <string name="git_message_create_draft_request_body">Creating a draft pull request based on the current local changes.</string>
     <string name="git_message_create_request_body">Creating a pull request based on the current local changes.</string>
+    <string name="git_message_create_stacked_draft_request_body">Creating a draft pull request stacked on top of the pull request this branch already has.</string>
+    <string name="git_message_create_stacked_request_body">Creating a pull request stacked on top of the pull request this branch already has.</string>
     <string name="git_message_push_body">Pushing the commits this branch already has to the remote branch.</string>
     <string name="diff_scope_uncommitted">Uncommitted</string>
     <string name="diff_scope_local">Local</string>
