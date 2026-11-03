@@ -112,7 +112,7 @@ class HiddenMessagesTest {
     }
 
     @Test
-    fun aHiddenTodoWriteDoesNotSetThePlan() {
+    fun aHiddenTodoWriteStillSetsThePlan() {
         val state = load(
             """
             {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [completed] Read"}}]},
@@ -122,7 +122,62 @@ class HiddenMessagesTest {
             """.trimIndent(),
         )
 
-        assertEquals(listOf(PlanStep("Read", PlanStep.COMPLETED)), state.plan)
-        assertEquals(listOf("t1"), state.items.filterIsInstance<ToolRun>().map { it.key })
+        assertEquals(listOf(PlanStep("Hidden step", PlanStep.IN_PROGRESS)), state.plan)
+        assertEquals(listOf("t1"), state.transcript.map { it.key })
+    }
+
+    @Test
+    fun aSessionWhoseOnlyTodoWriteIsHiddenStillHasAPlan() {
+        val state = load(
+            """
+            {"id":"a1","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [in_progress] Hidden step"}}]},
+            {"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"ok"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf(PlanStep("Hidden step", PlanStep.IN_PROGRESS)), state.plan)
+        assertEquals(emptyList<TranscriptItem>(), state.transcript)
+    }
+
+    @Test
+    fun aHiddenTodoWriteInOlderHistoryIsThePlan() {
+        val newestFirst = listOf(
+            """{"id":"r2","role":"tool","content":[{"type":"tool_result","toolUseId":"t2","isError":false,"content":"ok"}]}""",
+            """{"id":"a2","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"tool_use","id":"t2","name":"TodoWrite","input":{"todos":"1. [in_progress] Hidden step"}}]}""",
+            """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"ok"}]}""",
+            """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [completed] Read"}}]}""",
+        ).map(::message)
+
+        assertEquals(listOf(PlanStep("Hidden step", PlanStep.IN_PROGRESS)), latestPlan(newestFirst, mutableSetOf()))
+    }
+
+    @Test
+    fun aStreamedTodoWriteKeepsThePlanWhenItsMessageArrivesHidden() {
+        val start = SessionState(items = listOf(UserMessage("u1", "Fix the parser")), workingState = "executing_tool")
+        val events = listOf(
+            SessionEvent.ToolCall("s", ToolUse("t1", "TodoWrite", message("""{"todos":"1. [in_progress] Hidden step"}"""))),
+            SessionEvent.ToolResult("s", "a1", "t1"),
+            SessionEvent.CreateMessage(
+                "s",
+                message("""{"id":"a1","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [in_progress] Hidden step"}}]}"""),
+            ),
+        )
+
+        val state = events.fold(start, ::reduce)
+
+        assertEquals(listOf(PlanStep("Hidden step", PlanStep.IN_PROGRESS)), state.plan)
+        assertEquals(listOf(UserMessage("u1", "Fix the parser")), state.transcript)
+    }
+
+    @Test
+    fun aHiddenToolResultDoesNotShowInAVisibleRun() {
+        val state = load(
+            """
+            {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]},
+            {"id":"r1","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN OUTPUT"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf("t1" to null), state.transcript.map { it.key to (it as ToolRun).result })
     }
 }
