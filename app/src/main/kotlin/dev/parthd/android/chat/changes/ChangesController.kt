@@ -11,6 +11,10 @@ import dev.parthd.protocol.GetGitDiffParams
 import dev.parthd.protocol.GitCommitParams
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
+import dev.parthd.protocol.PullRequestLookup
+import dev.parthd.protocol.PullRequestStatusResult
+import dev.parthd.protocol.PullRequestSubject
+import dev.parthd.protocol.ResolvePullRequestStatusesParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -112,6 +116,11 @@ class ChangesController(
                         unavailableMessage = null,
                     )
                 }
+                if (data.pullRequestStatus == null && data.remoteUrl != null) {
+                    val resolved = resolvePullRequestStatus(data) ?: return@launch
+                    val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
+                    publish { state -> if (state.diff === data) state.copy(diff = withStatus) else state }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -124,6 +133,21 @@ class ChangesController(
     }
 
     /** `daemon.git_commit` with the user's own message, then a fresh diff, with hunks only if the pane still shows. */
+    /** The daemon's diff carries only a PR status it has already resolved, so desktop asks for it. */
+    private suspend fun resolvePullRequestStatus(diff: GitDiff): PullRequestStatusResult? {
+        val result = try {
+            connection().call(DaemonMethods.ResolvePullRequestStatuses, ResolvePullRequestStatusesParams(listOf(PullRequestLookup(PullRequestSubject(sessionId)))))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debug.record(Category.Sessions, "resolve_pull_request_statuses failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+            return null
+        }
+        return result.statuses.firstOrNull {
+            it.subject.sessionId == sessionId && it.status != null && it.branch == diff.branch && (it.remoteUrl == null || it.remoteUrl == diff.remoteUrl)
+        }
+    }
+
     fun commit(message: String, onDone: () -> Unit = {}) {
         val text = message.trim()
         if (text.isEmpty() || _state.value.committing) return
