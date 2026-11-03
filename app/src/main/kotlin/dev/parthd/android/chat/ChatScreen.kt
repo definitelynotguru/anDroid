@@ -229,7 +229,7 @@ fun ChatScreen(
                 ChangesPane(
                     state = changes,
                     working = state.working || status != ChatStatus.Ready,
-                    onRefresh = { controller.changes.refresh() },
+                    onRefresh = { controller.changes.refresh(manual = true) },
                     onCommit = controller.changes::commit,
                     onAction = onGitAction,
                     onOpenMenu = { gitMenu = true },

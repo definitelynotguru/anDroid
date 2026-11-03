@@ -361,6 +361,7 @@ class ChatController(
         if (_status.value != ChatStatus.Ready || state.value.working) return false
         val prompt = gitActionPrompt(action, diff, state.value.cwd) ?: return false
         if (!gitActionInFlight.compareAndSet(false, true)) return false
+        gitActionTurn.set(true)
         val id = UUID.randomUUID().toString()
         onTurnStarted()
         scope.launch {
@@ -390,6 +391,7 @@ class ChatController(
     }
 
     private val gitActionInFlight = AtomicBoolean(false)
+    private val gitActionTurn = AtomicBoolean(false)
 
     fun retry() = retries.update { it + 1 }
 
@@ -925,7 +927,11 @@ class ChatController(
         scope.launch {
             combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
                 .distinctUntilChanged()
-                .collect { settled -> if (settled) changes.refresh(statsOnly = true) }
+                .collect { settled ->
+                    if (!settled) return@collect
+                    if (gitActionTurn.getAndSet(false)) changes.gitActionCompleted()
+                    changes.refresh(statsOnly = true)
+                }
         }
     }
 
