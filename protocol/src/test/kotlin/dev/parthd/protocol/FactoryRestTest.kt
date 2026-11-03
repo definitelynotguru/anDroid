@@ -255,6 +255,23 @@ class FactoryRestTest {
         }
     }
 
+    @Test
+    fun aTimeoutWhileTheBodyIsStillArrivingEndsTheCallPromptly() = runBlocking {
+        server.enqueue(
+            MockResponse.Builder()
+                .bodyDelay(5, TimeUnit.SECONDS)
+                .body("""{"computers":[]}""")
+                .build(),
+        )
+
+        val started = System.nanoTime()
+        val outcome = runCatching { withTimeout(200) { rest.listComputers() } }
+        val tookMs = (System.nanoTime() - started) / 1_000_000
+
+        assertTrue("expected a timeout, got $outcome", outcome.exceptionOrNull() is kotlinx.coroutines.TimeoutCancellationException)
+        assertTrue("took $tookMs ms to give up on a 200 ms timeout", tookMs < 2_000)
+    }
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
     fun cancellationAfterResponseResumeClosesTheUndeliveredBody() = runTest {
