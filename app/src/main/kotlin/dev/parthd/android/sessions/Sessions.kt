@@ -1,5 +1,6 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.missions.missionRole
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.OpenedSession
 
@@ -25,6 +26,8 @@ data class SessionSummary(
     val updatedAt: Long,
     /** Unix epoch seconds. The later of the stored and live times, which the Activity filter reads. */
     val activityAt: Long = updatedAt,
+    /** `orchestrator` or `worker` for a mission session, from the list's tags. */
+    val missionRole: String? = null,
 )
 
 /** Desktop's Activity filter buckets, in rolling 24-hour days. */
@@ -68,6 +71,7 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
             cwd = open?.cwd ?: session.cwd,
             updatedAt = open?.updatedAt ?: session.updatedAt,
             activityAt = maxOf(open?.updatedAt ?: session.updatedAt, session.updatedAt),
+            missionRole = missionRole(session) ?: open?.let { missionRole(it.tags) },
         )
     }
     val storedIds = available.map { it.sessionId }.toSet()
@@ -79,10 +83,16 @@ fun mergeSessions(machineId: String, available: List<AvailableSession>, opened: 
             status = sessionStatus(open.workingState, open.pendingPermissionRequestCount, open.pendingAskUserRequestCount),
             cwd = open.cwd,
             updatedAt = open.updatedAt,
+            missionRole = missionRole(open.tags),
         )
     }
     return merged + onlyOpened
 }
+
+/** [machineId]'s subagent sessions, stored or live. */
+fun subagentKeys(machineId: String, available: List<AvailableSession>, opened: List<OpenedSession>): Set<SessionKey> =
+    (available.filter { it.callingSessionId != null }.map { it.sessionId } + opened.filter { it.callingSessionId != null }.map { it.sessionId })
+        .mapTo(mutableSetOf()) { SessionKey(machineId, it) }
 
 data class ProjectGroup(
     val machineId: String,

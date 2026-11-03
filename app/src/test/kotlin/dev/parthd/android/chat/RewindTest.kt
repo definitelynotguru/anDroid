@@ -1,0 +1,402 @@
+package dev.parthd.android.chat
+
+import dev.parthd.android.missions.MISSION_TAG
+import dev.parthd.android.missions.ROLE_ORCHESTRATOR
+import dev.parthd.android.missions.ROLE_WORKER
+import dev.parthd.android.sessions.SessionKey
+import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.groupProjects
+import dev.parthd.android.sessions.mergeSessions
+import dev.parthd.android.sessions.subagentKeys
+import dev.parthd.android.sessions.withUnread
+import dev.parthd.protocol.AvailableSession
+import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.OpenedSession
+import dev.parthd.protocol.SessionTag
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+class RewindTest {
+    private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+
+    @After
+    fun tearDown() {
+        chatScope.cancel()
+        daemons.close()
+    }
+
+    private fun daemon(
+        vararg answers: Pair<String, String>,
+        failing: Set<String> = emptySet(),
+        loadExtra: String = "",
+        errors: Map<String, String> = emptyMap(),
+    ) = ScriptedDaemon(
+        TWO_TURNS,
+        loadExtra = loadExtra,
+        failing = failing,
+        errors = errors,
+        answers = mapOf(REWIND to REWOUND, ARCHIVE to ARCHIVED) + answers,
+    )
+
+    private fun ready(daemon: ScriptedDaemon, onArchived: (String) -> Unit = {}): ChatController = runBlocking {
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope, onArchived = onArchived)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.items.isNotEmpty() }
+        chat
+    }
+
+    private fun ChatController.second() = state.value.items.filterIsInstance<TranscriptItem.UserMessage>().single { it.key == "u2" }
+
+    @Test
+    fun rewindAsksForTheMessageWithNoFilesUnderTheSessionTitleThenArchivesTheSourceWithoutForce() = runBlocking {
+        val daemon = daemon()
+        val archived = mutableListOf<String>()
+        val chat = ready(daemon, onArchived = { archived += it })
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Rewound("s-rewound", "Second question"), withTimeout(5_000) { chat.rewinds.first() })
+        val rewind = daemon.calls.single { it.first == REWIND }.second
+        assertEquals(SESSION, rewind.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("u2", rewind.getValue("messageId").jsonPrimitive.content)
+        assertEquals(0, rewind.getValue("filesToRestore").jsonArray.size)
+        assertEquals(0, rewind.getValue("filesToDelete").jsonArray.size)
+        assertEquals("Fix the build", rewind.getValue("forkTitle").jsonPrimitive.content)
+        val methods = daemon.calls.map { it.first }
+        assertTrue(methods.indexOf(REWIND) < methods.indexOf(ARCHIVE))
+        val archive = daemon.calls.single { it.first == ARCHIVE }.second
+        assertEquals(SESSION, archive.getValue("sessionId").jsonPrimitive.content)
+        assertNull(archive["force"])
+        assertEquals(listOf("2026-10-30T12:00:00Z"), archived)
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun anUntitledSessionRewindsIntoUntitled() = runBlocking {
+        val daemon = daemon(
+            "daemon.load_session" to """{"session":{"messages":$TWO_TURNS},"settings":{"modelId":"m1","reasoningEffort":"high"}}""",
+        )
+        val chat = ready(daemon)
+
+        assertTrue(chat.rewind(chat.second()))
+        withTimeout(5_000) { chat.rewinds.first() }
+        assertEquals("Untitled", daemon.calls.single { it.first == REWIND }.second.getValue("forkTitle").jsonPrimitive.content)
+    }
+
+    @Test
+    fun aRefusedRewindKeepsTheSessionAndSaysWhy() = runBlocking {
+        val daemon = daemon(failing = setOf(REWIND))
+        val chat = ready(daemon)
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Rewind.Failed("daemon.execute_rewind refused"), chat.rewind.await { it is Rewind.Failed })
+        assertNull(withTimeoutOrNull(300) { chat.rewinds.first() })
+        assertTrue(daemon.calls.none { it.first == ARCHIVE })
+        assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
+
+        chat.dismissRewindFailure()
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun aRefusedArchiveStillOpensTheNewSession() = runBlocking {
+        val daemon = daemon(failing = setOf(ARCHIVE))
+        val archived = mutableListOf<String>()
+        val chat = ready(daemon, onArchived = { archived += it })
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals("s-rewound", withTimeout(5_000) { chat.rewinds.first() }.sessionId)
+        assertTrue(archived.isEmpty())
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun rewindWaitsForAnIdleLoadedSessionAndASentMessage() = runBlocking {
+        val busy = daemon(loadExtra = ""","isAgentLoopInProgress":true,"workingState":"executing_tool"""")
+        val working = ready(busy)
+        assertFalse(working.rewind(working.second()))
+
+        val offline = ChatController("box", SESSION, MutableStateFlow(emptyMap()), syntheticCredentials, broker, chatScope)
+        assertFalse(offline.rewind(TranscriptItem.UserMessage("u2", "Second question")))
+
+        val idle = daemon()
+        val chat = ready(idle)
+        assertFalse(chat.rewind(TranscriptItem.UserMessage("u9", "Not echoed yet", pending = true)))
+        delay(200)
+        assertTrue((busy.calls + idle.calls).none { it.first == REWIND })
+    }
+
+    @Test
+    fun aSecondTapWhileTheFirstRunsSendsNothing() = runBlocking {
+        val held = CountDownLatch(1)
+        val daemon = daemon().apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
+        val chat = ready(daemon)
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Rewind.Running, chat.rewind.await { it == Rewind.Running })
+        assertFalse(chat.rewind(chat.second()))
+        held.countDown()
+        withTimeout(5_000) { chat.rewinds.first() }
+        assertEquals(1, daemon.calls.count { it.first == REWIND })
+    }
+
+    @Test
+    fun aRewindRetriedAfterAFailureGoesOut() = runBlocking {
+        val daemon = daemon(failing = setOf(REWIND))
+        val chat = ready(daemon)
+        assertTrue(chat.rewind(chat.second()))
+        chat.rewind.await { it is Rewind.Failed }
+
+        daemon.failing = emptySet()
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals("s-rewound", withTimeout(5_000) { chat.rewinds.first() }.sessionId)
+    }
+
+    @Test
+    fun theRewoundSessionOpensWithTheMessageInItsComposerAndTheSourceCloses() = runBlocking {
+        val daemon = daemon()
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker)
+        val source = chats.open("box", SESSION)
+
+        chats.rewound("box", SESSION, Rewound("s-rewound", "Second question"))
+        assertTrue(chats.open("box", SESSION) !== source)
+        assertEquals("Second question", withTimeout(5_000) { chats.open("box", "s-rewound").unsentTexts.first() })
+    }
+
+    @Test
+    fun prefillHandsTheTextToTheComposer() = runBlocking {
+        val chat = ChatController("box", SESSION, MutableStateFlow(emptyMap()), syntheticCredentials, broker, chatScope)
+        chat.prefill("Second question")
+        assertEquals("Second question", withTimeout(5_000) { chat.unsentTexts.first() })
+    }
+
+    @Test
+    fun thePreviewCollapsesWhitespaceAndCutsAt160Characters() {
+        assertEquals("Fix the build and run the tests", rewindPreview("  Fix the build\n\n  and\trun the tests  "))
+        val long = "word ".repeat(40)
+        val preview = rewindPreview(long)
+        assertEquals(161, preview.length)
+        assertEquals("word ".repeat(32).take(160) + "\u2026", preview)
+        assertEquals("x".repeat(160), rewindPreview("x".repeat(160)))
+    }
+
+    @Test
+    fun thePreviewCutNeverSplitsACharacter() {
+        val preview = rewindPreview("x".repeat(159) + "\uD83D\uDE00 and more")
+        assertEquals("x".repeat(159) + "\u2026", preview)
+        assertEquals("x".repeat(158) + "\uD83D\uDE00\u2026", rewindPreview("x".repeat(158) + "\uD83D\uDE00 and more"))
+    }
+
+    @Test
+    fun aRewindWaitsForAnInPlaceCompaction() = runBlocking {
+        val daemon = daemon("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}""")
+        val answering = CountDownLatch(1)
+        daemon.beforeAnswer = { method -> if (method == "daemon.compact_session") answering.await(5, TimeUnit.SECONDS) }
+        val chat = ready(daemon)
+
+        assertEquals(Submitted.Sent, chat.submit("/compress"))
+        chat.compaction.await { it == Compaction.Running }
+        assertFalse(chat.rewind(chat.second()))
+        answering.countDown()
+        chat.compaction.await { it is Compaction.Done }
+        assertTrue(daemon.calls.none { it.first == REWIND })
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun aTurnThatStartsDuringTheRewindKeepsTheSourceAndStillOpensTheNewSession() = runBlocking {
+        val held = CountDownLatch(1)
+        val daemon = daemon(errors = mapOf(ARCHIVE to STILL_WORKING)).apply { deferUntil = { method, _ -> held.takeIf { method == REWIND } } }
+        val archived = mutableListOf<String>()
+        val chat = ready(daemon, onArchived = { archived += it })
+
+        assertTrue(chat.rewind(chat.second()))
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        held.countDown()
+        assertEquals(Rewound("s-rewound", "Second question"), withTimeout(5_000) { chat.rewinds.first() })
+        assertNull(daemon.calls.single { it.first == ARCHIVE }.second["force"])
+        assertTrue(archived.isEmpty())
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun aPlainArchiveTheDaemonRefusesKeepsTheSourceListedAndStillOpensTheNewSession() = runBlocking {
+        // A turn from another client the phone has not heard of yet: only the daemon knows the source is busy.
+        val daemon = daemon(errors = mapOf(ARCHIVE to STILL_WORKING))
+        val archived = mutableListOf<String>()
+        val chat = ready(daemon, onArchived = { archived += it })
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Rewound("s-rewound", "Second question"), withTimeout(5_000) { chat.rewinds.first() })
+        val archive = daemon.calls.single { it.first == ARCHIVE }.second
+        assertEquals(SESSION, archive.getValue("sessionId").jsonPrimitive.content)
+        assertNull(archive["force"])
+        assertTrue(archived.isEmpty())
+        assertEquals(Rewind.Idle, chat.rewind.value)
+        assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
+    }
+
+    @Test
+    fun aTurnThatStartsWhileTheConnectionIsDownAfterTheRewindIsNeverForceArchived() = runBlocking {
+        val dropped = AtomicBoolean(false)
+        val daemon = daemon()
+        daemon.afterAnswer = { method ->
+            if (method == REWIND && dropped.compareAndSet(false, true)) {
+                // A desktop turn starts on the source while the phone is away.
+                daemon.errors = mapOf(ARCHIVE to STILL_WORKING)
+                checkNotNull(daemon.socket).close(1001, null)
+            }
+        }
+        daemon.answerFor = { method, _ -> WORKING_LOAD.takeIf { method == LOAD && dropped.get() } }
+        val archived = mutableListOf<String>()
+        val connection = daemons.connect(daemon, sockets = 2)
+        // As in MachinesRepository, the connection leaves the map while its socket is down and comes back.
+        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope, onArchived = { archived += it })
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.items.isNotEmpty() }
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Rewound("s-rewound", "Second question"), withTimeout(10_000) { chat.rewinds.first() })
+        chat.state.await { it.working }
+        val archives = daemon.calls.filter { it.first == ARCHIVE }.map { it.second }
+        assertTrue("archive_session went out with force: $archives", archives.none { it["force"]?.jsonPrimitive?.content == "true" })
+        assertTrue(archived.isEmpty())
+        assertEquals(Rewind.Idle, chat.rewind.value)
+    }
+
+    @Test
+    fun aCompactionThatStartsDuringTheRewindKeepsTheSource() = runBlocking<Unit> {
+        val held = CountDownLatch(1)
+        val compacting = CountDownLatch(1)
+        val daemon = daemon("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}""").apply {
+            deferUntil = { method, _ ->
+                when (method) {
+                    REWIND -> held
+                    "daemon.compact_session" -> compacting
+                    else -> null
+                }
+            }
+        }
+        val chat = ready(daemon)
+
+        assertTrue(chat.rewind(chat.second()))
+        assertEquals(Submitted.Sent, chat.submit("/compress"))
+        chat.compaction.await { it == Compaction.Running }
+        held.countDown()
+        assertEquals("s-rewound", withTimeout(5_000) { chat.rewinds.first() }.sessionId)
+        assertTrue(daemon.calls.none { it.first == ARCHIVE })
+        compacting.countDown()
+        chat.compaction.await { it is Compaction.Done }
+    }
+
+    @Test
+    fun aSubagentsSessionOffersNoRewind() {
+        val keys = subagentKeys(
+            "box",
+            listOf(
+                AvailableSession(sessionId = "child", updatedAt = 1, callingSessionId = "parent"),
+                AvailableSession(sessionId = "plain", updatedAt = 1),
+            ),
+            listOf(OpenedSession(sessionId = "live child", updatedAt = 2, workingState = "executing_tool", callingSessionId = "parent")),
+        )
+        assertEquals(setOf(SessionKey("box", "child"), SessionKey("box", "live child")), keys)
+        assertFalse(rewindOffered(fromMission = false, listed = null, subagent = true))
+        assertTrue(rewindOffered(fromMission = false, listed = null, subagent = false))
+    }
+
+    @Test
+    fun rewindWaitsForTheListsToShowAPlainSession() {
+        val key = SessionKey("box", SESSION)
+        fun loaded(available: List<AvailableSession>, opened: List<OpenedSession> = emptyList()) =
+            SessionsState.Loaded(groupProjects(mergeSessions("box", available, opened), emptyMap()), subagentKeys("box", available, opened))
+        val plain = loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)))
+
+        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, SessionsState.NoMachine, key))
+        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, SessionsState.Loading, key))
+        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = "other", updatedAt = 1))), key))
+        assertEquals(RewindGate.On, rewindGate(fromMission = false, plain, key))
+        assertEquals(RewindGate.On, rewindGate(fromMission = false, loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle"))), key))
+        assertEquals(RewindGate.Off, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, callingSessionId = "parent"))), key))
+        assertEquals(
+            RewindGate.Off,
+            rewindGate(fromMission = false, loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle", callingSessionId = "parent"))), key),
+        )
+        assertEquals(RewindGate.Off, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, decompSessionType = ROLE_WORKER))), key))
+        assertEquals(RewindGate.Off, rewindGate(fromMission = true, plain, key))
+        assertEquals(RewindGate.Off, rewindGate(fromMission = true, SessionsState.Loading, key))
+    }
+
+    @Test
+    fun aSubagentStaysKnownWhileAnotherSessionIsUnread() {
+        val loaded = SessionsState.Loaded(emptyList(), subagents = setOf(SessionKey("box", "child")))
+        val shown = loaded.withUnread(setOf(SessionKey("box", "other")), viewing = null) as SessionsState.Loaded
+        assertEquals(setOf(SessionKey("box", "child")), shown.subagents)
+    }
+
+    @Test
+    fun aSessionTheListMarksAsAMissionsOffersNoRewind() {
+        fun tag(role: String) = SessionTag(MISSION_TAG, mapOf("role" to role, "missionId" to "m"))
+        val listed = mergeSessions(
+            "box",
+            listOf(
+                AvailableSession(sessionId = "worker", updatedAt = 1, tags = listOf(tag(ROLE_WORKER))),
+                AvailableSession(sessionId = "orchestrator", updatedAt = 1, tags = listOf(tag(ROLE_ORCHESTRATOR))),
+                AvailableSession(sessionId = "typed", updatedAt = 1, decompSessionType = ROLE_WORKER),
+                AvailableSession(sessionId = "plain", updatedAt = 1),
+            ),
+            listOf(OpenedSession(sessionId = "live worker", updatedAt = 2, workingState = "idle", tags = listOf(tag(ROLE_WORKER)))),
+        ).associateBy { it.id }
+        assertFalse(rewindOffered(fromMission = false, listed["worker"]))
+        assertFalse(rewindOffered(fromMission = false, listed["orchestrator"]))
+        assertFalse(rewindOffered(fromMission = false, listed["typed"]))
+        assertFalse(rewindOffered(fromMission = false, listed["live worker"]))
+        assertTrue(rewindOffered(fromMission = false, listed["plain"]))
+        assertTrue(rewindOffered(fromMission = false, null))
+        assertFalse(rewindOffered(fromMission = true, listed["plain"]))
+    }
+
+    private companion object {
+        const val REWIND = "daemon.execute_rewind"
+        const val ARCHIVE = "daemon.archive_session"
+        const val LOAD = "daemon.load_session"
+
+        /** droid 1.1.0's answer to a plain archive_session on a session whose turn runs (measured). */
+        const val STILL_WORKING = """{"code":-32006,"message":"Session is still working","data":{"sessionId":"$SESSION","value":"thinking"}}"""
+        const val REWOUND = """{"newSessionId":"s-rewound","restoredCount":0,"deletedCount":0,"failedRestoreCount":0,"failedDeleteCount":0}"""
+        const val ARCHIVED = """{"success":true,"archivedAt":"2026-10-30T12:00:00Z"}"""
+        const val TWO_TURNS = """[{"id":"u1","role":"user","content":[{"type":"text","text":"First question"}]},
+            {"id":"a1","role":"assistant","content":[{"type":"text","text":"First answer"}]},
+            {"id":"u2","role":"user","content":[{"type":"text","text":"Second question"}]},
+            {"id":"a2","role":"assistant","content":[{"type":"text","text":"Second answer"}]}]"""
+        const val WORKING_LOAD = """{"session":{"messages":$TWO_TURNS,"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high"},""" +
+            """"isAgentLoopInProgress":true,"workingState":"executing_tool"}"""
+    }
+}

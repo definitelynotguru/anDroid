@@ -37,7 +37,8 @@ sealed interface SessionsState {
     data object Loading : SessionsState
 
     /** May be empty: connected machines with no sessions. */
-    data class Loaded(val groups: List<ProjectGroup>) : SessionsState
+    /** [subagents] are the subagent sessions [groups] leaves out. */
+    data class Loaded(val groups: List<ProjectGroup>, val subagents: Set<SessionKey> = emptySet()) : SessionsState
 }
 
 /**
@@ -99,7 +100,8 @@ class SessionsRepository(
                     val machine = known.getValue(id)
                     mergeSessions(id, machine.available, machine.opened)
                 }
-                SessionsState.Loaded(groupProjects(sessions, names))
+                val subagents = answered.flatMapTo(mutableSetOf()) { id -> known.getValue(id).let { subagentKeys(id, it.available, it.opened) } }
+                SessionsState.Loaded(groupProjects(sessions, names), subagents)
             }
         }
     }.stateIn(scope, SharingStarted.Eagerly, SessionsState.NoMachine)

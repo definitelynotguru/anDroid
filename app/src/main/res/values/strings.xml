@@ -215,6 +215,13 @@
     <string name="chat_thought_for">Thought for %1$s</string>
     <string name="chat_thinking_for">Thinking for %1$s</string>
     <string name="chat_copy_message">Copy message</string>
+    <string name="chat_rewind_action">Rewind conversation to this message</string>
+    <string name="chat_rewind_idle_only">Rewind is only available while Droid is idle.</string>
+    <string name="chat_rewind_title">Rewind Conversation</string>
+    <string name="chat_rewind_confirm">Are you sure you want to rewind to this message? Changed files will not be reverted.</string>
+    <string name="chat_rewind_button">Rewind</string>
+    <string name="chat_rewind_running">Rewinding…</string>
+    <string name="chat_rewind_failed">Failed to rewind conversation. %1$s</string>
     <string name="chat_tool_failed">" (failed)"</string>
     <plurals name="chat_exploring_files">
         <item quantity="one">Exploring %1$d file</item>
