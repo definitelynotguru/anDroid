@@ -269,4 +269,34 @@ class HiddenMessagesTest {
 
         assertEquals(listOf(Triple("t1", ToolStatus.Done, "VISIBLE SECOND")), state.transcript.map { Triple(it.key, (it as ToolRun).status, it.result) })
     }
+
+    private fun todoWriteWithTwoResults(first: Boolean, second: Boolean) = listOf(
+        """{"id":"a0","role":"assistant","content":[{"type":"tool_use","id":"t0","name":"TodoWrite","input":{"todos":"1. [in_progress] Old successful plan"}}]}""",
+        """{"id":"r0","role":"tool","content":[{"type":"tool_result","toolUseId":"t0","isError":false,"content":"ok"}]}""",
+        """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [in_progress] New plan"}}]}""",
+        """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":$first,"content":"first"}]}""",
+        """{"id":"r2","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":$second,"content":"second"}]}""",
+    )
+
+    @Test
+    fun aTodoWriteWithAnySuccessfulResultIsTheLoadedPlanInEitherOrder() {
+        val new = listOf(PlanStep("New plan", PlanStep.IN_PROGRESS))
+        for ((first, second) in listOf(true to false, false to true)) {
+            val state = load(todoWriteWithTwoResults(first, second).joinToString(",\n"))
+
+            assertEquals("error first: $first", new, state.loadedPlan)
+            assertEquals("error first: $first", new, state.settledPlan)
+            assertEquals("error first: $first", ToolStatus.Done, (state.items.single { it.key == "t1" } as ToolRun).status)
+        }
+    }
+
+    @Test
+    fun aTodoWriteWithAnySuccessfulResultIsThePlanInOlderHistoryInEitherOrder() {
+        val new = listOf(PlanStep("New plan", PlanStep.IN_PROGRESS))
+        for ((first, second) in listOf(true to false, false to true)) {
+            val newestFirst = todoWriteWithTwoResults(first, second).reversed().map(::message)
+
+            assertEquals("error first: $first", new, latestPlan(newestFirst, mutableSetOf()))
+        }
+    }
 }
