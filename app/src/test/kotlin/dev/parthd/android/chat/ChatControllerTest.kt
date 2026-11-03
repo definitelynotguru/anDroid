@@ -296,9 +296,9 @@ class ChatControllerTest {
         chat.close()
     }
 
-    private suspend fun gitReady(daemon: ScriptedDaemon, pullRequest: String = """{"state":"none"}"""): ChatController {
+    private suspend fun gitReady(daemon: ScriptedDaemon, pullRequest: String = """{"state":"none"}""", remote: String = "git@github.com:owner/repo.git"): ChatController {
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
-            "remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
+            "remoteUrl":"$remote","unstagedFiles":[{"path":"a.kt","additions":1,"deletions":0,"status":"modified"}],
             "unstagedTotalAdditions":1,"pullRequestStatus":$pullRequest}}"""
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
@@ -366,6 +366,71 @@ class ChatControllerTest {
         }
     }
 
+    @Test
+    fun aFinishedGitActionLooksUpThePrPastTheDaemonsCache() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to resolved("feature")))
+        val chat = gitReady(daemon)
+        assertTrue(chat.runGitAction(GitAction.CreatePullRequest))
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        val state = withTimeout(5_000) { chat.changes.state.await { it.diff?.pullRequestStatus?.state == "open" } }
+        assertEquals("https://github.com/owner/repo/pull/7", availabilityOf(state.diff).requestUrl)
+        val lookups = daemon.calls.filter { it.first == "daemon.resolve_pull_request_statuses" }.map { it.second.toString() }
+        assertEquals(listOf("""{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"},"invalidate":true,"reason":"git_action_completed"}]}"""), lookups)
+
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } < 3) delay(10) }
+        delay(300)
+        assertEquals(1, daemon.calls.count { it.first == "daemon.resolve_pull_request_statuses" })
+        chat.close()
+    }
+
+    @Test
+    fun aManualRefreshLooksUpThePrPastTheDaemonsCache() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to resolved("feature")))
+        val chat = gitReady(daemon)
+        chat.changes.refresh(manual = true)
+        val state = withTimeout(5_000) { chat.changes.state.await { it.diff?.pullRequestStatus?.state == "open" } }
+        assertTrue(availabilityOf(state.diff).allows(GitAction.CreateStackedPullRequest))
+        val lookup = daemon.calls.single { it.first == "daemon.resolve_pull_request_statuses" }.second
+        assertEquals("""{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"},"invalidate":true,"reason":"manual_refresh"}]}""", lookup.toString())
+        chat.close()
+    }
+
+    @Test
+    fun aSelfHostedRemoteTakesItsProviderFromTheResolvedAnswer() = runBlocking {
+        val remote = "https://gitlab.example.com/group/repo.git"
+        val answer = """{"statuses":[{"subject":{"kind":"branch","sessionId":"$SESSION"},"branch":"feature",""" +
+            """"status":{"state":"open","url":"https://gitlab.example.com/group/repo/-/merge_requests/3"},"resolvedAt":1,"staleAfterMs":300000,"provider":"gitlab","remoteUrl":"$remote"}]}"""
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to answer))
+        val chat = gitReady(daemon, "null", remote = remote)
+        val state = withTimeout(5_000) { chat.changes.state.await { it.diff?.pullRequestStatus != null } }
+        assertEquals("gitlab", state.diff?.pullRequestProvider)
+        assertEquals("https://gitlab.example.com/group/repo/-/merge_requests/3", availabilityOf(state.diff).requestUrl)
+        assertTrue(availabilityOf(state.diff).allows(GitAction.CreateStackedDraftPullRequest))
+        chat.close()
+    }
+
+    @Test
+    fun aFailedOrEmptyLookupKeepsTheDiffWithoutAnError() = runBlocking {
+        listOf(
+            ScriptedDaemon("[]", errors = mapOf("daemon.resolve_pull_request_statuses" to """{"code":-32000,"message":"boom"}""")),
+            ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to """{"statuses":[]}""")),
+        ).forEach { daemon ->
+            val chat = gitReady(daemon, "null")
+            withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.resolve_pull_request_statuses" }) delay(10) }
+            delay(300)
+            val state = chat.changes.state.value
+            assertEquals(null, state.error)
+            assertEquals("feature", state.diff?.branch)
+            assertEquals(null, state.diff?.pullRequestStatus)
+            assertFalse(availabilityOf(state.diff).allows(GitAction.CreateStackedPullRequest))
+            chat.close()
+        }
+    }
     @Test
     fun aDiffThatCarriesAPrStatusAsksForNoOther() = runBlocking {
         val daemon = ScriptedDaemon("[]")
