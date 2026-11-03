@@ -63,6 +63,7 @@ class ChangesController(
     private val connection: () -> DaemonConnection,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val _state = MutableStateFlow(ChangesState())
     val state: StateFlow<ChangesState> = _state.asStateFlow()
