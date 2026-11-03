@@ -178,6 +178,69 @@ class HiddenMessagesTest {
             """.trimIndent(),
         )
 
-        assertEquals(listOf("t1" to null), state.transcript.map { it.key to (it as ToolRun).result })
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, null)), state.transcript.map { Triple(it.key, (it as ToolRun).status, it.result) })
+    }
+
+    @Test
+    fun aVisibleTodoWriteWhoseHiddenResultFailedFallsBackToThePlanBefore() {
+        val state = load(
+            """
+            {"id":"a0","role":"assistant","content":[{"type":"tool_use","id":"t0","name":"TodoWrite","input":{"todos":"1. [in_progress] Old successful plan"}}]},
+            {"id":"r0","role":"tool","content":[{"type":"tool_result","toolUseId":"t0","isError":false,"content":"ok"}]},
+            {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [in_progress] New plan"}}]},
+            {"id":"r1","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":true,"content":"HIDDEN ERROR"}]}
+            """.trimIndent(),
+        )
+
+        val old = listOf(PlanStep("Old successful plan", PlanStep.IN_PROGRESS))
+        assertEquals(old, state.loadedPlan)
+        assertEquals(old, state.settledPlan)
+        assertEquals(
+            listOf(Triple("t0", ToolStatus.Done, "ok"), Triple("t1", ToolStatus.Error, null)),
+            state.transcript.map { Triple(it.key, (it as ToolRun).status, it.result) },
+        )
+    }
+
+    @Test
+    fun aLoadedHiddenTodoWriteBetweenTwoInterruptionsShowsOneInterruption() {
+        val state = load(
+            """
+            {"id":"s1","role":"system","content":[{"type":"text","text":"Request interrupted by user"}]},
+            {"id":"a1","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [in_progress] Hidden step"}}]},
+            {"id":"s2","role":"system","content":[{"type":"text","text":"Request cancelled by user"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf("interrupted/s1", "t1", "interrupted/s2"), state.items.map { it.key })
+        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s1")), state.transcript)
+        assertEquals(listOf(PlanStep("Hidden step", PlanStep.IN_PROGRESS)), state.plan)
+    }
+
+    private fun streamedHiddenTodoWriteAfterAnInterruption() = listOf(
+        SessionEvent.ToolCall("s", ToolUse("t1", "TodoWrite", message("""{"todos":"1. [in_progress] Hidden step"}"""))),
+        SessionEvent.ToolResult("s", "r1", "t1"),
+        SessionEvent.CreateMessage(
+            "s",
+            message("""{"id":"a1","role":"assistant","hiddenFromUserViews":true,"content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [in_progress] Hidden step"}}]}"""),
+        ),
+    ).fold(SessionState(items = listOf(Interrupted("interrupted/s1")), workingState = "executing_tool"), ::reduce)
+
+    @Test
+    fun aStreamedInterruptionAfterAHiddenTodoWriteShowsOneInterruption() {
+        val state = reduce(
+            streamedHiddenTodoWriteAfterAnInterruption(),
+            SessionEvent.CreateMessage("s", message("""{"id":"s2","role":"system","content":[{"type":"text","text":"Request interrupted by user"}]}""")),
+        )
+
+        assertEquals(listOf("interrupted/s1", "t1", "interrupted/s2"), state.items.map { it.key })
+        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s1")), state.transcript)
+    }
+
+    @Test
+    fun aCancelledTurnAfterAHiddenTodoWriteShowsOneInterruption() {
+        val state = reduce(streamedHiddenTodoWriteAfterAnInterruption(), SessionEvent.AgentTurnCompleted("s", "cancelled", turnId = "turn2"))
+
+        assertEquals(listOf("interrupted/s1", "t1", "interrupted/turn2"), state.items.map { it.key })
+        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s1")), state.transcript)
     }
 }
