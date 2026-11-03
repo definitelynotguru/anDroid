@@ -1201,6 +1201,10 @@ class ChatSessions(
         }
     }
 
+    suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
+        signedIn.collect {}
+    }
+
     fun keepLegacy(machineId: String, model: ModelInfo) {
         connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
     }

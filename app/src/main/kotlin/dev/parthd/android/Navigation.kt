@@ -235,6 +235,7 @@ internal fun AdaptiveNav(
     screen: @Composable (Screen) -> Unit,
     empty: @Composable () -> Unit,
     overlay: @Composable () -> Unit = {},
+    overlayShown: Boolean = false,
 ) {
     val top = stack.top
     val twoPanes = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= TWO_PANES_MIN_WIDTH

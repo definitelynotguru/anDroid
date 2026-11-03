@@ -1206,6 +1206,27 @@ class FilesTabTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun inTwoPanesBackClosesAHomeSheetBeforeALeavePromptThatOpensUnderIt() {
+        val daemon = editInSessionRoute(width = 1280)
+        compose.runOnUiThread { machineSheet = true }
+        awaitText("CONNECTION")
+        compose.onNodeWithText(TAP_S2).performClick()
+        awaitText(LEAVE_TITLE)
+
+        pressBack()
+        awaitGone("CONNECTION")
+        idleFor(QUIET_MS)
+        compose.onNodeWithText(LEAVE_TITLE).assertExists()
+        assertEquals(SESSION, routed?.sessionId)
+
+        pressBack()
+        awaitGone(LEAVE_TITLE)
+        assertEquals(SESSION, routed?.sessionId)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
     fun anEditThatChangesNothingLeavesWithoutAsking() {
         openSessionRoute()
         compose.onNodeWithText("Files").performClick()
@@ -1473,6 +1494,7 @@ class FilesTabTest {
                         AdaptiveNav(
                             stack = stack,
                             onBack = { navigate(stack.pop()) },
+                            overlayShown = machineSheet,
                             home = {
                                 Column {
                                     BasicText(HOME)
