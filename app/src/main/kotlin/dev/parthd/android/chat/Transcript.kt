@@ -10,6 +10,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
 enum class ToolStatus { Pending, Running, Done, Error, Cancelled }
@@ -50,6 +51,8 @@ sealed interface TranscriptItem {
         val diff: List<FileDiff> = emptyList(),
         /** A TodoWrite call's list, for the plan strip above the composer. Null for any other tool. */
         val plan: List<PlanStep>? = null,
+        /** A TodoWrite of a message hidden from user views, which shows no row but still sets the plan. */
+        val hidden: Boolean = false,
     ) : TranscriptItem
 
     /** Consecutive Read, Grep, Glob, and LS runs, shown as one row. */
@@ -74,6 +77,10 @@ data class MessageImage(val data: String, val mediaType: String)
 data class MessageFile(val name: String?, val mediaType: String?)
 
 internal fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
+
+/** Desktop hides a message only when the flag is the JSON boolean true. */
+private val JsonObject.hiddenFromUserViews: Boolean
+    get() = (this["hiddenFromUserViews"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
 
 private fun JsonObject.blocks(): List<JsonObject> = (this["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
 
@@ -184,6 +191,9 @@ internal fun latestPlan(newestFirst: List<JsonObject>, failed: MutableSet<String
 
 private val interruptedTexts = setOf("Request interrupted by user", "Request cancelled by user")
 
+private fun JsonObject.isInterrupt(): Boolean =
+    string("role") == "system" && blocks().mapNotNull { it.string("text") }.joinToString(" ").trim() in interruptedTexts
+
 /** Desktop's tags that wrap text the droid adds to a user message for the model alone. */
 private val hiddenTags: List<Pair<String, String>> = listOf(
     "system-reminder",
@@ -233,6 +243,13 @@ private fun strip(text: String, open: String, close: String): String {
  * message keeps its text untrimmed so later deltas continue it exactly.
  */
 internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Boolean = false): List<TranscriptItem> {
+    val items = rowsOf(message, fallbackId, streaming)
+    if (!message.hiddenFromUserViews) return items
+    // Desktop builds its todo list from every message, before its transcript filter drops hidden ones.
+    return items.mapNotNull { item -> (item as? TranscriptItem.ToolRun)?.takeIf { it.plan != null }?.copy(hidden = true) }
+}
+
+private fun rowsOf(message: JsonObject, fallbackId: String, streaming: Boolean): List<TranscriptItem> {
     val id = message.string("id") ?: fallbackId
     val blocks = message.blocks()
     return when (message.string("role")) {
@@ -273,10 +290,7 @@ internal fun messageItems(message: JsonObject, fallbackId: String, streaming: Bo
                 else -> null
             }
         }
-        "system" -> {
-            val text = blocks.mapNotNull { it.string("text") }.joinToString(" ").trim()
-            if (text in interruptedTexts) listOf(TranscriptItem.Interrupted("interrupted/$id")) else emptyList()
-        }
+        "system" -> if (message.isInterrupt()) listOf(TranscriptItem.Interrupted("interrupted/$id")) else emptyList()
         else -> emptyList()
     }
 }
@@ -299,14 +313,17 @@ internal fun toolResults(message: JsonObject): List<Triple<String, String?, Bool
  */
 fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<TranscriptItem> {
     val items = mutableListOf<TranscriptItem>()
-    val results = mutableMapOf<String, Pair<String?, Boolean>>()
+    // A hidden result still settles a shown tool, but its output shows only under a hidden run.
+    val results = mutableMapOf<String, Triple<String?, Boolean, Boolean>>()
     val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
+    // Rows before this index belong to an interrupted turn. A hidden interrupt shows no row but still ends its turn.
+    var lastInterrupt = -1
     messages.forEachIndexed { position, message ->
+        if (message.isInterrupt()) lastInterrupt = items.size
         // List keys must be unique, so a message without an id falls back to its position.
         items += messageItems(message, "#$position", streaming = position == lastAssistant)
-        toolResults(message).forEach { (id, text, error) -> results[id] = text to error }
+        toolResults(message).forEach { (id, text, error) -> results[id] = Triple(text, error, message.hiddenFromUserViews) }
     }
-    val lastInterrupt = items.indexOfLast { it is TranscriptItem.Interrupted }
     return items.mapIndexed { index, item ->
         if (index < lastInterrupt) {
             if (item is TranscriptItem.AssistantText && item.streaming) return@mapIndexed item.copy(streaming = false)
@@ -315,8 +332,11 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         if (item !is TranscriptItem.ToolRun) return@mapIndexed item
         val result = results[item.key]
         when {
-            result != null -> item.copy(status = if (result.second) ToolStatus.Error else ToolStatus.Done, result = result.first)
-            inProgress && index > lastInterrupt -> item
+            result != null -> item.copy(
+                status = if (result.second) ToolStatus.Error else ToolStatus.Done,
+                result = result.first.takeIf { !result.third || item.hidden },
+            )
+            inProgress && index >= lastInterrupt -> item
             else -> item.copy(status = ToolStatus.Cancelled)
         }
     }.dedupeInterrupted()

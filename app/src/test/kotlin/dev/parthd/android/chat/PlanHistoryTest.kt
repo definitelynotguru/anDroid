@@ -48,9 +48,10 @@ class PlanHistoryTest {
         })
     }
 
-    private fun result(id: String, toolId: String, error: Boolean = false) = buildJsonObject {
+    private fun result(id: String, toolId: String, error: Boolean = false, hidden: Boolean = false) = buildJsonObject {
         put("id", id)
         put("role", "tool")
+        if (hidden) put("hiddenFromUserViews", true)
         put("content", buildJsonArray {
             add(buildJsonObject { put("type", "tool_result"); put("toolUseId", toolId); put("content", "TODO List Updated"); put("isError", error) })
         })
@@ -129,6 +130,18 @@ class PlanHistoryTest {
         val (_, chat) = open(daemon)
         assertEquals(listOf("Read", "Fix", "Test"), chat.state.await { it.plan != null }.plan?.map { it.content })
         assertEquals(2, daemon.calls.count { it.first == "daemon.get_session_messages" })
+        chat.close()
+    }
+
+    @Test
+    fun aLoadedTodoWriteWhoseHiddenResultFailedStillReadsTheOlderPlan() = runBlocking {
+        val history = listOf(todoWrite("a0", "t0", *readFixTest), result("r0", "t0")) + filler(150) +
+            listOf(todoWrite("a1", "t1", "New plan" to "in_progress"), result("r1", "t1", error = true, hidden = true))
+        val daemon = historyDaemon(history)
+        val (_, chat) = open(daemon)
+        val plan = withTimeoutOrNull(5_000) { chat.state.first { it.olderPlan != null } }?.plan
+        assertEquals(listOf("Read", "Fix", "Test"), plan?.map { it.content })
+        assertEquals(1, daemon.calls.count { it.first == "daemon.get_session_messages" })
         chat.close()
     }
 

@@ -8,14 +8,16 @@ import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.WorkerState
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 data class QueuedMessage(val id: String, val text: String, val images: List<MessageImage> = emptyList(), val files: List<MessageFile> = emptyList())
 
 /**
- * One session as the chat shows it. [items] is the flat transcript; [transcript] folds explore
- * runs for display. The pending lists come from the approvals broker, not from the reducer.
+ * One session as the chat shows it. [items] is the flat transcript, with hidden TodoWrite runs for
+ * the plan; [transcript] drops those and folds explore runs for display. The pending lists come
+ * from the approvals broker, not from the reducer.
  */
 data class SessionState(
     val items: List<TranscriptItem> = emptyList(),
@@ -36,7 +38,7 @@ data class SessionState(
     val olderPlan: List<PlanStep>? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
-    val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items), working)
+    val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }.dedupeInterrupted()), working)
 
     /**
      * The plan from the session's latest TodoWrite call that did not fail, or null before the first.
@@ -230,13 +232,18 @@ private fun createMessage(state: SessionState, message: JsonObject): SessionStat
         val known = existing[item.key]
         item.copy(status = known?.status ?: ToolStatus.Pending, result = known?.result)
     }
-    val replaced = merged.map { it.key }.toSet()
+    // A hidden message brings only its TodoWrite runs, and streamed tool runs carry no message id, so they go by tool use id.
+    val replaced = merged.map { it.key }.toSet() + toolUseIds(message)
     fun stale(item: TranscriptItem) = messageIdOf(item) == id || item.key in replaced
     // Everything before the first stale row is kept, so the message lands where it started streaming.
     val first = state.items.indexOfFirst(::stale)
     val kept = state.items.filterNot(::stale)
     val at = if (first < 0) kept.size else first
     return state.copy(items = kept.subList(0, at) + merged + kept.subList(at, kept.size))
+}
+
+private fun toolUseIds(message: JsonObject): List<String> = (message["content"] as? JsonArray).orEmpty().mapNotNull { block ->
+    (block as? JsonObject)?.takeIf { it.string("type") == "tool_use" }?.string("id")
 }
 
 private fun SessionState.withInterrupted(key: String): SessionState =
