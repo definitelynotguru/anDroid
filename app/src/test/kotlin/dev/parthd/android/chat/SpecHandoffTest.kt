@@ -24,6 +24,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -200,6 +201,49 @@ class SpecHandoffTest {
         signedIn.value = false
         connections.value = emptyMap()
         delay(300)
+        val next = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(next))
+        signedIn.value = true
+        delay(500)
+        assertEquals(emptyList<String>(), next.calls.filter { it.first == "daemon.load_session" }.map { it.second.toString() })
+    }
+
+    /** Holds every handoff [chats] takes, after it is taken and before its chat starts, until [release]. */
+    private fun holdHandoffStarts(chats: ChatSessions, taken: CountDownLatch, release: CountDownLatch) {
+        val handoffs = ChatSessions::class.java.getDeclaredField("handoffs").apply { isAccessible = true }.get(chats)
+        val field = SpecHandoffs::class.java.getDeclaredField("start").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val start = field.get(handoffs) as (String, SpecHandoff) -> Unit
+        field.set(handoffs, { machineId: String, handoff: SpecHandoff ->
+            taken.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            start(machineId, handoff)
+        })
+    }
+
+    @Test
+    fun aHandoffTakenAsSignOutClosesTheChatsStartsNoChatTheNextSignInLoads() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
+        val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker)
+        val signedIn = MutableStateFlow(true)
+        chatScope.launch { chats.clearWhenSignedOut(signedIn) }
+        val handoffId = handoffAsked(daemon, chats)
+        chats.close("box", SESSION)
+        val taken = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        holdHandoffStarts(chats, taken, release)
+        try {
+            daemon.notify(created("s-new", handoffId))
+            assertTrue("the handoff was taken", taken.await(5, TimeUnit.SECONDS))
+            signedIn.value = false
+            connections.value = emptyMap()
+            delay(300)
+        } finally {
+            release.countDown()
+        }
+        delay(300)
+
         val next = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(next))
         signedIn.value = true
