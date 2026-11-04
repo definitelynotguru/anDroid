@@ -18,7 +18,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,12 +27,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -105,7 +102,6 @@ class FilesController(
     ready: Flow<Boolean>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
-    private val drafts: FileDrafts = FileDrafts.None,
 ) {
     private val _state = MutableStateFlow(FilesState())
     val state: StateFlow<FilesState> = _state.asStateFlow()
@@ -138,26 +134,7 @@ class FilesController(
     @Volatile private var folders = SupervisorJob(scope.coroutineContext[Job])
     private val generation = AtomicInteger()
 
-    /** Only the newest draft matters, and one writer keeps an older one from landing over it. */
-    private val draftWrites = Channel<FileDraft?>(Channel.CONFLATED)
-
-    /**
-     * Outlives [scope], so a keep or discard queued just before the chat closes still lands. It reads the kept draft before
-     * any write, so a write cannot forget the draft before it is restored.
-     */
-    internal val draftsWritten: Job = CoroutineScope(Dispatchers.IO).launch {
-        drafts.read()?.let { draft -> withContext(Dispatchers.Main.immediate) { restore(draft) } }
-        for (draft in draftWrites) {
-            try {
-                drafts.write(draft)
-            } catch (e: IOException) {
-                record("file draft write failed", e)
-            }
-        }
-    }
-
     init {
-        scope.coroutineContext.job.invokeOnCompletion { draftWrites.close() }
         val connected = ready.distinctUntilChanged()
         scope.launch {
             connected.collect { ready ->
@@ -174,22 +151,6 @@ class FilesController(
             combine(searches, connected) { ask, ready -> ask.takeIf { ready } }
                 .collectLatest { ask -> if (ask != null) runSearch(ask) }
         }
-    }
-
-    /** An edit the last process kept opens on the read it started from, so a file changed since meets the conflict prompt on save. */
-    private fun restore(draft: FileDraft) {
-        if (_state.value.open != null) return
-        editor.replaceWith(draft.text)
-        _state.update { it.copy(open = OpenFile(draft.path, FileView.Text(draft.base, draft.fingerprint), editing = true)) }
-        // A forget queued while the read ran would drop the restored edit's draft.
-        keepDraft()
-    }
-
-    /** Keeps an unsaved edit for the next process, or forgets the kept one once nothing is left to save. */
-    fun keepDraft() {
-        val open = _state.value.open
-        val view = open?.view as? FileView.Text
-        draftWrites.trySend(if (view != null && hasUnsavedEdit()) FileDraft(open.path, editor.text.toString(), view.content, view.fingerprint) else null)
     }
 
     fun show(shown: Boolean) {
@@ -299,7 +260,6 @@ class FilesController(
     fun close() {
         reading?.cancel()
         _state.update { it.copy(open = null) }
-        keepDraft()
         settleLeave()
     }
 
@@ -363,7 +323,6 @@ class FilesController(
             val open = state.open?.takeUnless { it.saving } ?: return@update state
             state.copy(open = open.copy(editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null))
         }
-        keepDraft()
         settleLeave()
     }
 
@@ -450,7 +409,6 @@ class FilesController(
                 val base = view.fingerprint.takeIf { withBase }
                 val result = connection().call(DaemonMethods.WriteWorkspaceFileContent, WriteFileContentParams(sessionId, open.path, text, base))
                 updateOpen(open.path) { it.copy(view = FileView.Text(text, result.fingerprint), editing = false, saving = false, conflict = false, reloadFound = null) }
-                keepDraft()
                 false
             } catch (e: CancellationException) {
                 throw e

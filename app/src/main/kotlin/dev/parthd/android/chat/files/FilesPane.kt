@@ -53,7 +53,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.R
 import dev.parthd.android.chat.diff.languageForPath
@@ -74,8 +73,6 @@ internal const val FILE_SEARCH_TAG = "file-search"
 fun FilesPane(controller: FilesController, modifier: Modifier = Modifier) {
     val state by controller.state.collectAsStateWithLifecycle()
     val open = state.open
-    // Android ends a stopped process without warning, so an unsaved edit is kept each time the app stops or the tab goes.
-    LifecycleStartEffect(controller) { onStopOrDispose { controller.keepDraft() } }
     BackHandler(enabled = open != null && !open.editing, onBack = controller::close)
     Column(modifier.fillMaxSize()) {
         if (open != null) {

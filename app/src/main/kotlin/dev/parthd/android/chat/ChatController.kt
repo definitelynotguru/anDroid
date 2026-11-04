@@ -6,7 +6,6 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
 import dev.parthd.android.chat.changes.pullRequestLinks
-import dev.parthd.android.chat.files.FileDrafts
 import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.debug.Category
@@ -78,7 +77,6 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -123,7 +121,6 @@ class ChatController(
     private val specHandoffs: SpecHandoffs = SpecHandoffs(),
     private val onRenamed: (title: String) -> Unit = {},
     private val onArchived: (archivedAt: String) -> Unit = {},
-    fileDrafts: FileDrafts = FileDrafts.None,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -211,7 +208,7 @@ class ChatController(
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
-    val files = FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = scope, debug = debug, drafts = fileDrafts)
+    val files = FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = scope, debug = debug)
 
     val terminals = TerminalController(
         sessionId,
@@ -1167,8 +1164,6 @@ class ChatSessions(
     private val onLeftWorking: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
     private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
     private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
-    private val fileDrafts: (machineId: String, sessionId: String) -> FileDrafts = { _, _ -> FileDrafts.None },
-    private val clearFileDrafts: () -> Unit = {},
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
@@ -1220,7 +1215,7 @@ class ChatSessions(
 
     /**
      * Closes every chat each time [signedIn] is false, handed-off ones no screen shows included, and drops the handoffs still on
-     * their way, so none loads again with the next account's credential. The file drafts go once the closed chats' last writes land.
+     * their way, so none loads again with the next account's credential.
      */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
         signedIn.collect { now ->
@@ -1231,8 +1226,6 @@ class ChatSessions(
                 open.values.toList().also { open.clear() }
             }
             chats.forEach(ChatController::close)
-            chats.forEach { it.files.draftsWritten.join() }
-            withContext(Dispatchers.IO) { clearFileDrafts() }
         }
     }
 
@@ -1308,7 +1301,6 @@ class ChatSessions(
                 specHandoffs = handoffs,
                 onRenamed = { onRenamed(machineId, sessionId, it) },
                 onArchived = { onArchived(machineId, sessionId, it) },
-                fileDrafts = fileDrafts(machineId, sessionId),
             )
         }
 
