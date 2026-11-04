@@ -36,6 +36,9 @@ data class SessionState(
     val mission: MissionSnapshot? = null,
     /** The plan from history older than [items], while [items] hold no TodoWrite that finished without failing. */
     val olderPlan: List<PlanStep>? = null,
+    /** From load_session, which knows a subagent or mission session even when no session list shows it. */
+    val callingSessionId: String? = null,
+    val decompSessionType: String? = null,
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }.dedupeInterrupted()), working)
@@ -70,6 +73,8 @@ fun initialState(load: LoadSessionResult): SessionState {
         hasOlderMessages = load.hasOlderMessages,
         cwd = load.cwd,
         mission = load.mission,
+        callingSessionId = load.callingSessionId,
+        decompSessionType = load.decompSessionType,
     )
 }
 

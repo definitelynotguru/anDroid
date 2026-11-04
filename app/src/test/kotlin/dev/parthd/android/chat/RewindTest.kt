@@ -357,8 +357,8 @@ class RewindTest {
             listOf(OpenedSession(sessionId = "live child", updatedAt = 2, workingState = "executing_tool", callingSessionId = "parent")),
         )
         assertEquals(setOf(SessionKey("box", "child"), SessionKey("box", "live child")), keys)
-        assertFalse(rewindOffered(fromMission = false, listed = null, subagent = true))
-        assertTrue(rewindOffered(fromMission = false, listed = null, subagent = false))
+        assertFalse(rewindOffered(listed = null, subagent = true))
+        assertTrue(rewindOffered(listed = null, subagent = false))
     }
 
     @Test
@@ -368,23 +368,23 @@ class RewindTest {
             SessionsState.Loaded(groupProjects(mergeSessions("box", available, opened), emptyMap()), subagentKeys("box", available, opened))
         val plain = loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)))
 
-        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, SessionsState.NoMachine, key))
-        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, SessionsState.Loading, key))
-        assertEquals(RewindGate.On, rewindGate(fromMission = false, plain, key))
-        assertEquals(RewindGate.On, rewindGate(fromMission = false, loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle"))), key))
-        assertEquals(RewindGate.Off, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, callingSessionId = "parent"))), key))
+        assertEquals(RewindGate.Unknown, rewindGate(SessionsState.NoMachine, key))
+        assertEquals(RewindGate.Unknown, rewindGate(SessionsState.Loading, key))
+        assertEquals(RewindGate.On, rewindGate(plain, key))
+        assertEquals(RewindGate.On, rewindGate(loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle"))), key))
+        assertEquals(RewindGate.Off, rewindGate(loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, callingSessionId = "parent"))), key))
         assertEquals(
             RewindGate.Off,
-            rewindGate(fromMission = false, loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle", callingSessionId = "parent"))), key),
+            rewindGate(loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle", callingSessionId = "parent"))), key),
         )
-        assertEquals(RewindGate.Off, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, decompSessionType = ROLE_WORKER))), key))
+        assertEquals(RewindGate.Off, rewindGate(loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, decompSessionType = ROLE_WORKER))), key))
     }
 
     @Test
     fun aSessionTheListsLeaveOutRewindsOnceItsLoadShowsAPlainSession() {
         val key = SessionKey("box", SESSION)
         val others = SessionsState.Loaded(groupProjects(mergeSessions("box", listOf(AvailableSession(sessionId = "other", updatedAt = 1)), emptyList()), emptyMap()))
-        assertEquals(RewindGate.On, rewindGate(fromMission = false, others, key))
+        assertEquals(RewindGate.On, rewindGate(others, key))
         assertTrue(rewindable(ready(daemon()).state.value))
     }
 
@@ -399,8 +399,8 @@ class RewindTest {
     fun aPlainSessionOpenedOverAMissionStillRewinds() {
         val key = SessionKey("box", SESSION)
         val plain = SessionsState.Loaded(groupProjects(mergeSessions("box", listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)), emptyList()), emptyMap()))
-        assertEquals(RewindGate.On, rewindGate(fromMission = true, plain, key))
-        assertEquals(RewindGate.Unknown, rewindGate(fromMission = true, SessionsState.Loading, key))
+        assertEquals(RewindGate.On, rewindGate(plain, key))
+        assertEquals(RewindGate.Unknown, rewindGate(SessionsState.Loading, key))
     }
 
     @Test
@@ -423,12 +423,12 @@ class RewindTest {
             ),
             listOf(OpenedSession(sessionId = "live worker", updatedAt = 2, workingState = "idle", tags = listOf(tag(ROLE_WORKER)))),
         ).associateBy { it.id }
-        assertFalse(rewindOffered(fromMission = false, listed["worker"]))
-        assertFalse(rewindOffered(fromMission = false, listed["orchestrator"]))
-        assertFalse(rewindOffered(fromMission = false, listed["typed"]))
-        assertFalse(rewindOffered(fromMission = false, listed["live worker"]))
-        assertTrue(rewindOffered(fromMission = false, listed["plain"]))
-        assertTrue(rewindOffered(fromMission = false, null))
+        assertFalse(rewindOffered(listed["worker"]))
+        assertFalse(rewindOffered(listed["orchestrator"]))
+        assertFalse(rewindOffered(listed["typed"]))
+        assertFalse(rewindOffered(listed["live worker"]))
+        assertTrue(rewindOffered(listed["plain"]))
+        assertTrue(rewindOffered(null))
     }
 
     private companion object {

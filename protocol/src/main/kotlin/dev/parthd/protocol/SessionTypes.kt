@@ -257,6 +257,10 @@ data class LoadSessionResult(
     /** Set only on a mission orchestrator. */
     @Serializable(with = MissionSnapshotOrNull::class)
     val mission: MissionSnapshot? = null,
+    /** The session that started this one: a subagent's caller, or a worker's mission. */
+    val callingSessionId: String? = null,
+    /** `orchestrator` or `worker` on a mission session. */
+    val decompSessionType: String? = null,
 )
 
 @Serializable

@@ -16,6 +16,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
+import dev.parthd.android.missions.ROLE_ORCHESTRATOR
+import dev.parthd.android.missions.ROLE_WORKER
 import dev.parthd.android.missions.missionRole
 import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionSummary
@@ -30,22 +32,26 @@ internal const val REWIND_PREVIEW_TAG = "rewind preview"
 /** What a user message's long press offers for a rewind. [blocked] says why it cannot start now. */
 class RewindOffer(val blocked: String?, val start: (TranscriptItem.UserMessage) -> Unit)
 
-/** Desktop hides rewind on mission orchestrators and their workers. */
-internal fun rewindable(state: SessionState): Boolean = state.mission == null && missionRole(state.settings?.tags.orEmpty()) == null
+/** Desktop hides rewind on mission orchestrators, their workers, and subagents' sessions, which the session's own load names. */
+internal fun rewindable(state: SessionState): Boolean =
+    state.mission == null &&
+        state.callingSessionId == null &&
+        state.decompSessionType != ROLE_ORCHESTRATOR &&
+        state.decompSessionType != ROLE_WORKER &&
+        missionRole(state.settings?.tags.orEmpty()) == null
 
-/** Whether an open session may offer rewind. Not one opened from its mission, one [listed] as a mission's, or a [subagent]'s. */
-internal fun rewindOffered(fromMission: Boolean, listed: SessionSummary?, subagent: Boolean = false): Boolean =
-    !fromMission && !subagent && listed?.missionRole == null
+/** Whether an open session may offer rewind. Not one [listed] as a mission's, or a [subagent]'s. */
+internal fun rewindOffered(listed: SessionSummary?, subagent: Boolean = false): Boolean = !subagent && listed?.missionRole == null
 
-/** Whether an open session may rewind: [Off] for a mission's or a subagent's, [Unknown] until the session lists show which it is. */
+/** Whether the session lists let an open session rewind: [Off] for a mission's or a subagent's, [Unknown] until they load. */
 enum class RewindGate { Off, Unknown, On }
 
-internal fun rewindGate(fromMission: Boolean, sessions: SessionsState, key: SessionKey): RewindGate {
-    if (fromMission) return RewindGate.Off
+/** A session the lists leave out, such as an archived one or one found by search, is left to [rewindable]. */
+internal fun rewindGate(sessions: SessionsState, key: SessionKey): RewindGate {
     val loaded = sessions as? SessionsState.Loaded ?: return RewindGate.Unknown
     if (key in loaded.subagents) return RewindGate.Off
-    val listed = loaded.groups.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.key == key } } ?: return RewindGate.Unknown
-    return if (rewindOffered(fromMission = false, listed)) RewindGate.On else RewindGate.Off
+    val listed = loaded.groups.firstNotNullOfOrNull { group -> group.sessions.firstOrNull { it.key == key } }
+    return if (rewindOffered(listed)) RewindGate.On else RewindGate.Off
 }
 
 /** Desktop's "Rewind Conversation" confirm step, over the message it goes back to. While [blocked] says why, Rewind stays dim. */

@@ -107,7 +107,7 @@ class RewindScreenTest {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                 val gate = sessions?.let {
                     val listed by it.collectAsState()
-                    rewindGate(fromMission = false, listed, SessionKey("box", SESSION))
+                    rewindGate(listed, SessionKey("box", SESSION))
                 } ?: RewindGate.On
                 FactoryTheme { ChatScreen(chat, "Fix the build", onBack = {}, onRewound = if (offerRewind) ({ rewound += it }) else null, rewindGate = gate) }
             }
