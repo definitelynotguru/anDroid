@@ -74,9 +74,14 @@ class ChangesController(
     private var visible = false
     private var fetch: Job? = null
 
-    /** Desktop's reason for the next PR lookup to skip the daemon's cache, until a lookup answers. */
+    /**
+     * Desktop's reason for the next PR lookup to skip the daemon's cache, until a lookup answers. A [fresh] one asks at once.
+     * One whose lookup failed is kept for the retry, which waits out the hold like any lookup the app makes on its own.
+     */
+    private data class Invalidation(val reason: String, val fresh: Boolean = true)
+
     @Volatile
-    private var invalidation: String? = null
+    private var invalidation: Invalidation? = null
 
     /** When a lookup for this branch and remote last went unanswered, which holds the automatic ones after it. */
     private data class Unanswered(val branch: String?, val remote: String?, val at: Long)
@@ -100,7 +105,7 @@ class ChangesController(
      * counts alone and is ignored while the pane shows.
      */
     fun refresh(statsOnly: Boolean = false, manual: Boolean = false) = synchronized(lock) {
-        if (manual) invalidation = MANUAL_REFRESH
+        if (manual) invalidation = Invalidation(MANUAL_REFRESH)
         start(statsOnly && !visible)
     }
 
@@ -108,10 +113,10 @@ class ChangesController(
      * The daemon keeps a PR answer for minutes, so a git action's turn, which may have opened a PR,
      * makes the next lookup skip that cache, as desktop does.
      */
-    fun gitActionCompleted() = synchronized(lock) { invalidation = GIT_ACTION_COMPLETED }
+    fun gitActionCompleted() = synchronized(lock) { invalidation = Invalidation(GIT_ACTION_COMPLETED) }
 
     /** A PR link the droid just wrote may be one it opened, so the next lookup skips the cache too. */
-    fun transcriptLinked() = synchronized(lock) { invalidation = TRANSCRIPT_LINK }
+    fun transcriptLinked() = synchronized(lock) { invalidation = Invalidation(TRANSCRIPT_LINK) }
 
     private fun start(statsOnly: Boolean) {
         fetch?.cancel()
@@ -143,9 +148,9 @@ class ChangesController(
                         unavailableMessage = null,
                     )
                 }
-                val reason = invalidation
-                if (data.remoteUrl != null && (reason != null || (data.pullRequestStatus == null && !holding(data)))) {
-                    val resolved = resolvePullRequestStatus(data, reason) ?: return@launch
+                val asking = invalidation?.takeIf { it.fresh || !holding(data) }
+                if (data.remoteUrl != null && (asking != null || (data.pullRequestStatus == null && !holding(data)))) {
+                    val resolved = resolvePullRequestStatus(data, asking) ?: return@launch
                     val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
                     publish { state -> if (state.diff === data) state.copy(diff = withStatus) else state }
                 }
@@ -162,17 +167,18 @@ class ChangesController(
 
     /** `daemon.git_commit` with the user's own message, then a fresh diff, with hunks only if the pane still shows. */
     /** The daemon's diff carries only a PR status it has already resolved, so desktop asks for it. */
-    private suspend fun resolvePullRequestStatus(diff: GitDiff, reason: String?): PullRequestStatusResult? {
-        val lookup = PullRequestLookup(PullRequestSubject(sessionId), invalidate = reason != null, reason = reason ?: BRANCH_RESOLVED)
+    private suspend fun resolvePullRequestStatus(diff: GitDiff, asking: Invalidation?): PullRequestStatusResult? {
+        val lookup = PullRequestLookup(PullRequestSubject(sessionId), invalidate = asking != null, reason = asking?.reason ?: BRANCH_RESOLVED)
         val result = try {
             connection().call(DaemonMethods.ResolvePullRequestStatuses, ResolvePullRequestStatusesParams(listOf(lookup))).also {
-                synchronized(lock) { if (invalidation == reason) invalidation = null }
+                synchronized(lock) { if (invalidation === asking) invalidation = null }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             debug.record(Category.Sessions, "resolve_pull_request_statuses failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             unanswered = Unanswered(diff.branch, diff.remoteUrl, clock())
+            synchronized(lock) { if (asking != null && invalidation === asking) invalidation = asking.copy(fresh = false) }
             return null
         }
         val status = result.statuses.firstOrNull {
