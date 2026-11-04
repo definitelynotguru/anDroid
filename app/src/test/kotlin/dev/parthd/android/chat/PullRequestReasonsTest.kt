@@ -1,5 +1,8 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.chat.changes.GitAction
+import dev.parthd.android.chat.changes.RequestState
+import dev.parthd.android.chat.changes.availabilityOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -11,6 +14,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The reason each PR lookup gives the daemon, as desktop's `ioe` names them. */
@@ -77,6 +81,30 @@ class PullRequestReasonsTest {
             daemon.lookups(),
         )
         chat.changes.state.await { it.diff?.pullRequestStatus?.state == "open" }
+        chat.close()
+    }
+
+    @Test
+    fun aPrLinkWrittenInTheTurnRunningAsTheChatOpensLooksThePrUpPastTheDaemonsCache() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            loadExtra = ""","workingState":"streaming_assistant_message"""",
+            answers = mapOf("daemon.resolve_pull_request_statuses" to resolved),
+        )
+        daemon.gitDiff = diff("""{"state":"none"}""")
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, scope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.working }
+
+        daemon.turn(chat, "Opened https://github.com/owner/repo/pull/8.")
+        withTimeout(5_000) { while (daemon.lookups().isEmpty()) delay(10) }
+        assertEquals(
+            listOf("""{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"},"invalidate":true,"reason":"transcript_link"}]}"""),
+            daemon.lookups(),
+        )
+        val availability = availabilityOf(chat.changes.state.await { it.diff?.pullRequestStatus?.state == "open" }.diff)
+        assertEquals(RequestState.Open, availability.requestState)
+        assertTrue(GitAction.ViewPullRequest in availability.menu)
         chat.close()
     }
 
