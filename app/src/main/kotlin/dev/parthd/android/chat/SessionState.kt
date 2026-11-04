@@ -264,8 +264,8 @@ private fun createMessage(streamed: SessionState, message: JsonObject): SessionS
 }
 
 /**
- * A shown run's output before its pending results, and those results by message id in arrival order. The daemon sends a
- * tool result's message only now and then, and in any order, so each message settles its own result.
+ * A shown run's output before its pending results, and those results by message id in arrival order. Droid 1.3.0 sends a
+ * tool message only with a request id, so a result's message may never come or come after later results.
  */
 data class StreamedOutput(val shown: String?, val pending: List<Pair<String, String?>>) {
     val latest: String? get() = pending.lastOrNull()?.second ?: shown
