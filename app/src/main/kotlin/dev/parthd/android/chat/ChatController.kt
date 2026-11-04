@@ -394,14 +394,18 @@ class ChatController(
     private val gitActionInFlight = AtomicBoolean(false)
     private val gitActionTurn = AtomicBoolean(false)
 
-    /** PR links the droid has written, null until the first settle takes the loaded transcript's as already shown. */
+    /** PR links the droid has written, null until the first load, whose links count as shown even when it lands mid-turn. */
+    @Volatile
     private var shownLinks: Set<String>? = null
 
+    private fun pullRequestLinksIn(items: List<TranscriptItem>) =
+        items.filterIsInstance<TranscriptItem.AssistantText>().flatMapTo(mutableSetOf()) { pullRequestLinks(it.text) }
+
     private fun newPullRequestLink(): Boolean {
-        val links = session.value.items.filterIsInstance<TranscriptItem.AssistantText>().flatMapTo(mutableSetOf()) { pullRequestLinks(it.text) }
-        val shown = shownLinks
-        shownLinks = links + shown.orEmpty()
-        return shown != null && !shown.containsAll(links)
+        val links = pullRequestLinksIn(session.value.items)
+        val shown = shownLinks.orEmpty()
+        shownLinks = links + shown
+        return !shown.containsAll(links)
     }
 
     fun retry() = retries.update { it + 1 }
@@ -826,6 +830,7 @@ class ChatController(
             )
             showSettings()
         }
+        if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
         sessionGone(connection, sessionId).value = null
         _status.value = ChatStatus.Ready
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
