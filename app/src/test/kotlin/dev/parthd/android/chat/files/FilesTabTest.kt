@@ -1227,6 +1227,30 @@ class FilesTabTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun inTwoPanesBackAfterAHomeSheetClosesCancelsALegacyModelPromptToTheModelList() {
+        models = """{"models":[{"id":"m1","displayName":"Model One","modelProvider":"anthropic","tokenMultiplier":1},""" +
+            """{"id":"claude-opus-5-5","displayName":"Opus 5.5","shortDisplayName":"Opus 5.5","modelProvider":"anthropic","tokenMultiplier":1.6},""" +
+            """{"id":"claude-opus-5","displayName":"Opus 5","shortDisplayName":"Opus 5","modelProvider":"anthropic","tokenMultiplier":2}]}"""
+        openSessionRoute(width = 1280)
+        runBlocking { chat.models.await { it.size == 3 } }
+        compose.onNodeWithText("Model One").performClick()
+        awaitText("Search Models")
+        compose.onNodeWithText("Show legacy models (1)").performScrollTo().performClick()
+        compose.onNodeWithText("Opus 5").performScrollTo().performClick()
+        awaitText(SUPERSEDED)
+        compose.runOnUiThread { machineSheet = true }
+        awaitText("CONNECTION")
+        pressBack()
+        awaitGone("CONNECTION")
+        compose.onNodeWithText(SUPERSEDED).assertExists()
+
+        pressBack()
+        awaitGone(SUPERSEDED)
+        compose.onNodeWithText("Search Models").assertExists()
+    }
+
+    @Test
     fun anEditThatChangesNothingLeavesWithoutAsking() {
         openSessionRoute()
         compose.onNodeWithText("Files").performClick()
@@ -1367,6 +1391,9 @@ class FilesTabTest {
     /** The messages load_session answers with. */
     private var transcript = "[]"
 
+    /** What list_models answers with, when not the scripted default. */
+    private var models: String? = null
+
     private fun scripted() = ScriptedDaemon(transcript, answerFor = ::answer)
 
     private fun answer(method: String, params: JsonObject): String? = when (method) {
@@ -1374,6 +1401,7 @@ class FilesTabTest {
             ?: hiddenListing?.takeIf { params["showHidden"]?.jsonPrimitive?.booleanOrNull == true }
             ?: listing
         "daemon.search_files" -> searchAnswer
+        "daemon.list_models" -> models
         "daemon.get_workspace_file_content" -> {
             val path = params.getValue("filePath").jsonPrimitive.content
             val content = disk[path]
@@ -1711,6 +1739,7 @@ class FilesTabTest {
         val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
         const val SIGNED_OUT = "signed out"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
+        const val SUPERSEDED = "This model is no longer the latest version"
         const val LEAVE_FAILED = "Could not save your edits. Try again or cancel."
         const val REWIND = "daemon.execute_rewind"
         const val REWIND_ITEM = "Rewind conversation to this message"
