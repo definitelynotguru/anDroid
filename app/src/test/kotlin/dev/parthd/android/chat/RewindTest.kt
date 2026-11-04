@@ -370,7 +370,6 @@ class RewindTest {
 
         assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, SessionsState.NoMachine, key))
         assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, SessionsState.Loading, key))
-        assertEquals(RewindGate.Unknown, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = "other", updatedAt = 1))), key))
         assertEquals(RewindGate.On, rewindGate(fromMission = false, plain, key))
         assertEquals(RewindGate.On, rewindGate(fromMission = false, loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle"))), key))
         assertEquals(RewindGate.Off, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, callingSessionId = "parent"))), key))
@@ -379,8 +378,29 @@ class RewindTest {
             rewindGate(fromMission = false, loaded(emptyList(), listOf(OpenedSession(sessionId = SESSION, updatedAt = 2, workingState = "idle", callingSessionId = "parent"))), key),
         )
         assertEquals(RewindGate.Off, rewindGate(fromMission = false, loaded(listOf(AvailableSession(sessionId = SESSION, updatedAt = 1, decompSessionType = ROLE_WORKER))), key))
-        assertEquals(RewindGate.Off, rewindGate(fromMission = true, plain, key))
-        assertEquals(RewindGate.Off, rewindGate(fromMission = true, SessionsState.Loading, key))
+    }
+
+    @Test
+    fun aSessionTheListsLeaveOutRewindsOnceItsLoadShowsAPlainSession() {
+        val key = SessionKey("box", SESSION)
+        val others = SessionsState.Loaded(groupProjects(mergeSessions("box", listOf(AvailableSession(sessionId = "other", updatedAt = 1)), emptyList()), emptyMap()))
+        assertEquals(RewindGate.On, rewindGate(fromMission = false, others, key))
+        assertTrue(rewindable(ready(daemon()).state.value))
+    }
+
+    @Test
+    fun aSessionWhoseLoadNamesItsCallerOrItsMissionTypeOffersNoRewind() {
+        assertFalse(rewindable(ready(daemon(loadExtra = ""","callingSessionId":"parent"""")).state.value))
+        assertFalse(rewindable(ready(daemon(loadExtra = ""","decompSessionType":"worker"""")).state.value))
+        assertFalse(rewindable(ready(daemon(loadExtra = ""","decompSessionType":"orchestrator"""")).state.value))
+    }
+
+    @Test
+    fun aPlainSessionOpenedOverAMissionStillRewinds() {
+        val key = SessionKey("box", SESSION)
+        val plain = SessionsState.Loaded(groupProjects(mergeSessions("box", listOf(AvailableSession(sessionId = SESSION, updatedAt = 1)), emptyList()), emptyMap()))
+        assertEquals(RewindGate.On, rewindGate(fromMission = true, plain, key))
+        assertEquals(RewindGate.Unknown, rewindGate(fromMission = true, SessionsState.Loading, key))
     }
 
     @Test
@@ -409,7 +429,6 @@ class RewindTest {
         assertFalse(rewindOffered(fromMission = false, listed["live worker"]))
         assertTrue(rewindOffered(fromMission = false, listed["plain"]))
         assertTrue(rewindOffered(fromMission = false, null))
-        assertFalse(rewindOffered(fromMission = true, listed["plain"]))
     }
 
     private companion object {
