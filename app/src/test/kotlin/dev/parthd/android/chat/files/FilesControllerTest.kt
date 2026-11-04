@@ -4,6 +4,7 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -106,9 +107,77 @@ class FilesControllerTest {
             watcher.cancel()
         }
     }
-    private fun files(): FilesController {
+    @Test
+    fun anUnsavedEditKeptWhenTheAppStopsComesBackInTheNextProcessOnTheReadItStartedFrom() {
+        val drafts = KeptDrafts()
+        val editing = editingDaemon()
+        val first = files(editing, drafts)
+        first.open("a.kt")
+        runUntil("the read") { first.state.value.open?.view is FileView.Text }
+        first.edit()
+        first.editor.setTextAndPlaceCursorAtEnd("new text")
+        first.keepDraft()
+        waitFor("the kept draft") { drafts.kept != null }
+        assertEquals(FileDraft("a.kt", "new text", "old text", "f1"), drafts.kept)
+
+        val next = files(editing, drafts)
+        assertEquals(OpenFile("a.kt", FileView.Text("old text", "f1"), editing = true), next.state.value.open)
+        assertEquals("new text", next.editor.text.toString())
+        runUntil("the connection") { !next.state.value.offline }
+        next.save()
+        runUntil("the save") { next.state.value.open?.editing == false }
+        val write = editing.calls.last { it.first == "daemon.write_workspace_file_content" }.second
+        assertEquals("new text", write["content"]?.jsonPrimitive?.content)
+        assertEquals("f1", write["baseFingerprint"]?.jsonPrimitive?.content)
+        waitFor("the draft forgotten") { drafts.kept == null }
+    }
+
+    @Test
+    fun aDroppedEditLeavesNoDraftForTheNextProcess() {
+        val drafts = KeptDrafts()
+        val editing = editingDaemon()
+        val first = files(editing, drafts)
+        first.open("a.kt")
+        runUntil("the read") { first.state.value.open?.view is FileView.Text }
+        first.edit()
+        first.editor.setTextAndPlaceCursorAtEnd("new text")
+        first.keepDraft()
+        waitFor("the kept draft") { drafts.kept != null }
+
+        first.cancelEdit()
+        waitFor("the draft forgotten") { drafts.kept == null }
+        assertNull(files(editing, drafts).state.value.open)
+    }
+
+    private class KeptDrafts : FileDrafts {
+        @Volatile var kept: FileDraft? = null
+
+        override fun read() = kept
+
+        override fun write(draft: FileDraft?) {
+            kept = draft
+        }
+    }
+
+    private fun editingDaemon() = ScriptedDaemon(
+        "[]",
+        answers = mapOf(
+            "daemon.get_workspace_file_content" to """{"content":"old text","byteLength":8,"fingerprint":"f1"}""",
+            "daemon.write_workspace_file_content" to """{"byteLength":8,"fingerprint":"f2"}""",
+        ),
+    )
+
+    private fun waitFor(what: String, done: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (!done()) {
+            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
+            Thread.sleep(10)
+        }
+    }
+
+    private fun files(daemon: ScriptedDaemon = this.daemon, drafts: FileDrafts = FileDrafts.None): FilesController {
         val connection = runBlocking { daemons.connect(daemon) }
-        return FilesController(SESSION, { connection }, MutableStateFlow(true), scope)
+        return FilesController(SESSION, { connection }, MutableStateFlow(true), scope, drafts = drafts)
     }
 
     /**

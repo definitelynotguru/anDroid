@@ -100,6 +100,7 @@ class FilesController(
     ready: Flow<Boolean>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
+    private val drafts: FileDrafts = FileDrafts.None,
 ) {
     private val _state = MutableStateFlow(FilesState())
     val state: StateFlow<FilesState> = _state.asStateFlow()
@@ -149,6 +150,9 @@ class FilesController(
                 .collectLatest { ask -> if (ask != null) runSearch(ask) }
         }
     }
+
+    /** Keeps an unsaved edit for the next process, or forgets the kept one once nothing is left to save. */
+    fun keepDraft() = Unit
 
     fun show(shown: Boolean) {
         this.shown.update { if (!shown) null else it ?: ++openings }
