@@ -1104,7 +1104,7 @@ data class SpecHandoff(val sessionId: String, val firstMessage: String?)
  * The spec handoffs this phone asked for, by machine and old session, until the daemon names the new
  * session. [start] gets each one as it lands, and [created] tells the old chat, if it is still open.
  */
-class SpecHandoffs(private val start: (machineId: String, SpecHandoff) -> Unit = { _, _ -> }) {
+class SpecHandoffs(private val lock: Any = Any(), private val start: (machineId: String, SpecHandoff) -> Unit = { _, _ -> }) {
     private val _pending = MutableStateFlow<Map<Pair<String, String>, String>>(emptyMap())
 
     /** The `specHandoffId` sent, by machine and old session. */
@@ -1128,12 +1128,14 @@ class SpecHandoffs(private val start: (machineId: String, SpecHandoff) -> Unit =
      * The daemon made the new session. Desktop starts it only when the id is the one it sent, and
      * otherwise just opens it; a handoff this phone did not ask for is left to the client that did.
      * The old chat and [ChatSessions] both report the notification, and only the first report counts.
+     * Taking the handoff and starting it hold [lock], so a [clear] under it finds either no handoff or its started chat.
      */
     fun report(machineId: String, event: SessionEvent.SpecHandoffSessionCreated) {
         val from = machineId to event.sessionId
-        val asked = _pending.getAndUpdate { it - from }[from] ?: return
-        val handoff = SpecHandoff(event.newSessionId, event.initialPrompt.takeIf { event.specHandoffId == asked })
-        start(machineId, handoff)
+        val handoff = synchronized(lock) {
+            val asked = _pending.getAndUpdate { it - from }[from] ?: return
+            SpecHandoff(event.newSessionId, event.initialPrompt.takeIf { event.specHandoffId == asked }).also { start(machineId, it) }
+        }
         _created.tryEmit(from to handoff)
     }
 }
@@ -1172,7 +1174,7 @@ class ChatSessions(
     private val background = mutableSetOf<Pair<String, String>>()
 
     // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
-    private val handoffs = SpecHandoffs { machineId, handoff ->
+    private val handoffs = SpecHandoffs(lock = open) { machineId, handoff ->
         handoff.firstMessage?.let { open(machineId, handoff.sessionId).sendWhenReady(it) }
     }
 
@@ -1211,8 +1213,8 @@ class ChatSessions(
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
         signedIn.collect { now ->
             if (now) return@collect
-            handoffs.clear()
             val chats = synchronized(open) {
+                handoffs.clear()
                 background.clear()
                 open.values.toList().also { open.clear() }
             }
