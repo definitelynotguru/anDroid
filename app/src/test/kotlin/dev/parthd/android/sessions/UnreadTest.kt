@@ -328,4 +328,31 @@ class UnreadTest {
             auth.cancel()
         }
     }
+
+    @Test
+    fun theOldAccountsWorkingListStillUpWhenTheNextAccountSignsInLeavesNoMark() {
+        val list = MutableStateFlow(loaded(session(status = Working)))
+        val signedIn = MutableStateFlow(true)
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        val auth = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            auth.launch { unread.clearWhenSignedOut(signedIn) }
+            unread.await(s1, Working)
+
+            // The repository has not dropped the old account's list yet when the next account signs in and Home reports its screen.
+            signedIn.value = false
+            settle()
+            signedIn.value = true
+            unread.view(null)
+            settle()
+            list.value = SessionsState.NoMachine
+            settle()
+
+            list.value = loaded(session(status = Idle, updatedAt = 200))
+            runBlocking { withTimeout(15_000) { unread.state.first { _ -> unread.statusOf(s1) != null } } }
+            assertEquals(Idle, unread.statusOf(s1))
+        } finally {
+            auth.cancel()
+        }
+    }
 }
