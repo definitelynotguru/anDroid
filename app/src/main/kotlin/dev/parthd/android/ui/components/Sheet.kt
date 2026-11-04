@@ -41,7 +41,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 
 /**
  * True under a Home sheet drawn over this content. Back goes to the sheet registered last, so a sheet that opens under a Home sheet
- * leaves Back to it until it closes.
+ * leaves Back to it until it closes. A covered sheet keeps its place among the handlers, disabled, so a prompt inside it still comes first.
  */
 internal val LocalCovered = compositionLocalOf { false }
 
@@ -58,7 +58,7 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scrollable: Boolean = t
     val shown = remember { MutableTransitionState(false) }
     shown.targetState = visible
     // Registered as it shows, so Back reaches the sheet on top even when a handler under it was composed later.
-    if (visible && !LocalCovered.current) BackHandler(onBack = onDismiss)
+    if (visible) BackHandler(enabled = !LocalCovered.current, onBack = onDismiss)
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(visibleState = shown, enter = fadeIn(tween(162)), exit = fadeOut(tween(126))) {
             Box(
