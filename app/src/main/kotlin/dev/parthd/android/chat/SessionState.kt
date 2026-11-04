@@ -41,8 +41,8 @@ data class SessionState(
     val decompSessionType: String? = null,
     /** Turns seen to end, so a watcher that missed a short turn's working state still sees it end. */
     val turnsEnded: Int = 0,
-    /** By tool use id, the output a streamed result replaced on a shown run, until the result's message says whether user views show it. */
-    val replacedOutput: Map<String, String?> = emptyMap(),
+    /** By tool use id, a shown run's streamed results whose messages have not yet said whether user views show them. */
+    val streamedOutputs: Map<String, StreamedOutput> = emptyMap(),
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }.dedupeInterrupted()), working)
@@ -151,8 +151,14 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
         } else {
             // As on reload and on desktop, a tool with any successful result did not fail.
             val failed = event.isError && run.status != ToolStatus.Done
-            state.copy(replacedOutput = if (run.hidden) state.replacedOutput else state.replacedOutput + (run.key to run.result))
-                .mapItem(run.key) { run.copy(status = if (failed) ToolStatus.Error else ToolStatus.Done, result = resultText(event.content)) }
+            val output = resultText(event.content)
+            val outputs = if (run.hidden) {
+                state.streamedOutputs
+            } else {
+                val known = state.streamedOutputs[run.key] ?: StreamedOutput(shown = run.result, pending = emptyList())
+                state.streamedOutputs + (run.key to known.copy(pending = known.pending.filterNot { it.first == event.messageId } + (event.messageId to output)))
+            }
+            state.copy(streamedOutputs = outputs).mapItem(run.key) { run.copy(status = if (failed) ToolStatus.Error else ToolStatus.Done, result = output) }
         }
     }
     is SessionEvent.WorkingStateChanged ->
@@ -228,7 +234,7 @@ private fun appendText(state: SessionState, messageId: String, blockIndex: Int, 
  */
 private fun createMessage(streamed: SessionState, message: JsonObject): SessionState {
     val id = message.string("id") ?: return streamed
-    val state = streamed.settleOutput(toolResults(message).mapTo(mutableSetOf()) { it.first }, message.hiddenFromUserViews)
+    val state = streamed.settleOutput(id, toolResults(message).mapTo(mutableSetOf()) { it.first }, message.hiddenFromUserViews)
     val incoming = messageItems(message, id)
     if (message.string("role") == "user") {
         val queued = state.queued.filterNot { it.id == id }
@@ -257,16 +263,31 @@ private fun createMessage(streamed: SessionState, message: JsonObject): SessionS
     return state.copy(items = kept.subList(0, at) + merged + kept.subList(at, kept.size))
 }
 
-/** A streamed result whose message is hidden settles its tool, but a shown run keeps the output it showed before, as on reload. */
-private fun SessionState.settleOutput(toolUseIds: Set<String>, hidden: Boolean): SessionState {
-    val replaced = toolUseIds.filter { it in replacedOutput }
-    if (replaced.isEmpty()) return this
-    val items = if (!hidden) {
-        items
-    } else {
-        items.map { if (it is TranscriptItem.ToolRun && !it.hidden && it.key in replaced) it.copy(result = replacedOutput[it.key]) else it }
+/**
+ * A shown run's output before its pending results, and those results by message id in arrival order. The daemon sends a
+ * tool result's message only now and then, and in any order, so each message settles its own result.
+ */
+data class StreamedOutput(val shown: String?, val pending: List<Pair<String, String?>>) {
+    val latest: String? get() = pending.lastOrNull()?.second ?: shown
+}
+
+/** As on reload, a shown run shows its latest result whose message is not hidden. */
+private fun SessionState.settleOutput(messageId: String, toolUseIds: Set<String>, hidden: Boolean): SessionState {
+    val outputs = streamedOutputs.toMutableMap()
+    var items = items
+    for (toolUseId in toolUseIds) {
+        val known = outputs[toolUseId] ?: continue
+        val index = known.pending.indexOfFirst { it.first == messageId }
+        if (index < 0) continue
+        val next = if (hidden) {
+            known.copy(pending = known.pending.filterIndexed { i, _ -> i != index })
+        } else {
+            StreamedOutput(shown = known.pending[index].second, pending = known.pending.drop(index + 1))
+        }
+        if (next.pending.isEmpty()) outputs -= toolUseId else outputs[toolUseId] = next
+        if (hidden) items = items.map { if (it is TranscriptItem.ToolRun && !it.hidden && it.key == toolUseId) it.copy(result = next.latest) else it }
     }
-    return copy(items = items, replacedOutput = replacedOutput - replaced.toSet())
+    return if (outputs == streamedOutputs) this else copy(items = items, streamedOutputs = outputs)
 }
 
 private fun toolUseIds(message: JsonObject): List<String> = (message["content"] as? JsonArray).orEmpty().mapNotNull { block ->
