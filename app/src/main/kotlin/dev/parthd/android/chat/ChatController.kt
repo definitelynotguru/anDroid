@@ -5,6 +5,7 @@ import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
+import dev.parthd.android.chat.changes.pullRequestLinks
 import dev.parthd.android.chat.files.FileDrafts
 import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.terminal.TerminalController
@@ -394,6 +395,20 @@ class ChatController(
 
     private val gitActionInFlight = AtomicBoolean(false)
     private val gitActionTurn = AtomicBoolean(false)
+
+    /** PR links the droid has written, null until the first load, whose links count as shown even when it lands mid-turn. */
+    @Volatile
+    private var shownLinks: Set<String>? = null
+
+    private fun pullRequestLinksIn(items: List<TranscriptItem>) =
+        items.filterIsInstance<TranscriptItem.AssistantText>().flatMapTo(mutableSetOf()) { pullRequestLinks(it.text) }
+
+    private fun newPullRequestLink(): Boolean {
+        val links = pullRequestLinksIn(session.value.items)
+        val shown = shownLinks.orEmpty()
+        shownLinks = links + shown
+        return !shown.containsAll(links)
+    }
 
     fun retry() = retries.update { it + 1 }
 
@@ -812,10 +827,12 @@ class ChatController(
             session.value = fresh.copy(
                 items = fresh.items + failedSends.value,
                 mcpServers = session.value.mcpServers,
+                turnsEnded = session.value.turnsEnded,
                 olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },
             )
             showSettings()
         }
+        if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
         sessionGone(connection, sessionId).value = null
         _status.value = ChatStatus.Ready
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
@@ -929,10 +946,11 @@ class ChatController(
         }
         // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
         scope.launch {
-            combine(_status, session.map { it.working }) { status, working -> status == ChatStatus.Ready && !working }
+            combine(_status, session.map { it.working to it.turnsEnded }) { status, (working, ended) -> (status == ChatStatus.Ready && !working) to ended }
                 .distinctUntilChanged()
-                .collect { settled ->
+                .collect { (settled) ->
                     if (!settled) return@collect
+                    if (newPullRequestLink()) changes.transcriptLinked()
                     if (gitActionTurn.getAndSet(false)) changes.gitActionCompleted()
                     changes.refresh(statsOnly = true)
                 }
@@ -1095,7 +1113,7 @@ data class SpecHandoff(val sessionId: String, val firstMessage: String?)
  * The spec handoffs this phone asked for, by machine and old session, until the daemon names the new
  * session. [start] gets each one as it lands, and [created] tells the old chat, if it is still open.
  */
-class SpecHandoffs(private val start: (machineId: String, SpecHandoff) -> Unit = { _, _ -> }) {
+class SpecHandoffs(private val lock: Any = Any(), private val start: (machineId: String, SpecHandoff) -> Unit = { _, _ -> }) {
     private val _pending = MutableStateFlow<Map<Pair<String, String>, String>>(emptyMap())
 
     /** The `specHandoffId` sent, by machine and old session. */
@@ -1110,6 +1128,8 @@ class SpecHandoffs(private val start: (machineId: String, SpecHandoff) -> Unit =
     fun ask(machineId: String, sessionId: String): String =
         UUID.randomUUID().toString().also { id -> _pending.update { it + ((machineId to sessionId) to id) } }
 
+    fun clear() = _pending.update { emptyMap() }
+
     fun forget(machineId: String, sessionId: String, handoffId: String) =
         _pending.update { if (it[machineId to sessionId] == handoffId) it - (machineId to sessionId) else it }
 
@@ -1117,12 +1137,14 @@ class SpecHandoffs(private val start: (machineId: String, SpecHandoff) -> Unit =
      * The daemon made the new session. Desktop starts it only when the id is the one it sent, and
      * otherwise just opens it; a handoff this phone did not ask for is left to the client that did.
      * The old chat and [ChatSessions] both report the notification, and only the first report counts.
+     * Taking the handoff and starting it hold [lock], so a [clear] under it finds either no handoff or its started chat.
      */
     fun report(machineId: String, event: SessionEvent.SpecHandoffSessionCreated) {
         val from = machineId to event.sessionId
-        val asked = _pending.getAndUpdate { it - from }[from] ?: return
-        val handoff = SpecHandoff(event.newSessionId, event.initialPrompt.takeIf { event.specHandoffId == asked })
-        start(machineId, handoff)
+        val handoff = synchronized(lock) {
+            val asked = _pending.getAndUpdate { it - from }[from] ?: return
+            SpecHandoff(event.newSessionId, event.initialPrompt.takeIf { event.specHandoffId == asked }).also { start(machineId, it) }
+        }
         _created.tryEmit(from to handoff)
     }
 }
@@ -1162,7 +1184,7 @@ class ChatSessions(
     private val background = mutableSetOf<Pair<String, String>>()
 
     // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
-    private val handoffs = SpecHandoffs { machineId, handoff ->
+    private val handoffs = SpecHandoffs(lock = open) { machineId, handoff ->
         handoff.firstMessage?.let { open(machineId, handoff.sessionId).sendWhenReady(it) }
     }
 
@@ -1191,6 +1213,22 @@ class ChatSessions(
                     connection.events.collect { if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it) }
                 }
             }
+        }
+    }
+
+    /**
+     * Closes every chat each time [signedIn] is false, handed-off ones no screen shows included, and drops the handoffs still on
+     * their way, so none loads again with the next account's credential.
+     */
+    suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
+        signedIn.collect { now ->
+            if (now) return@collect
+            val chats = synchronized(open) {
+                handoffs.clear()
+                background.clear()
+                open.values.toList().also { open.clear() }
+            }
+            chats.forEach(ChatController::close)
         }
     }
 

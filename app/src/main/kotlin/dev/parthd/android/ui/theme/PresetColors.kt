@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import kotlin.math.abs
 import kotlin.math.cbrt
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -70,9 +71,11 @@ private fun scaled(contrast: Int, amount: Double, text: Boolean): Double {
 
 /** CSS `color-mix(in oklab, color amount%, base)`, with desktop's own oklab math (`BKr`). */
 private fun mix(amount: Double, base: Color, color: Color): Color {
-    if (amount <= 0) return base
-    if (amount >= 100) return color
-    val t = amount / 100
+    // Desktop's `nyt(amount, 1)` uses JavaScript's Math.round, which rounds halves up.
+    val percent = floor(amount * 10 + 0.5) / 10
+    if (percent <= 0) return base
+    if (percent >= 100) return color
+    val t = percent / 100
     val a = oklab(color)
     val b = oklab(base)
     return fromOklab(DoubleArray(3) { a[it] * t + b[it] * (1 - t) })

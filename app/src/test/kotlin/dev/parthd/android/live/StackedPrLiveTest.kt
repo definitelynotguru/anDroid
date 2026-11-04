@@ -16,6 +16,7 @@ import dev.parthd.android.chat.changes.gitActionPrompt
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,7 +29,9 @@ import java.util.UUID
 /**
  * Stacked PRs against a real daemon, run with `scripts/live-lanes.sh run <port> '*StackedPrLiveTest*'`.
  * The lane repository points at this app's own GitHub repository, so the daemon's real PR lookup
- * runs. A lane never sends a stacked action, because that would open a real PR there.
+ * runs. A lane never sends a stacked action, because that would open a real PR there. The open PR
+ * lane stacks on `STACKED_PR_BRANCH`, else the branch of any open PR `gh` finds there, and skips
+ * when there is none.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -63,7 +66,8 @@ class StackedPrLiveTest {
     @Test
     fun theOpenPrOfThisBranchOffersStackedPrsWithItsLink() {
         val live = LiveDaemon().also { opened = it }
-        repository(live, PR_BRANCH)
+        val branch = openPrBranch()
+        repository(live, branch)
         val chat = live.chat(live.newSession("anDroid live stacked").sessionId)
         openMenu(live, chat, "s8-live-stacked-menu")
         val diff = checkNotNull(chat.changes.state.value.diff)
@@ -78,9 +82,9 @@ class StackedPrLiveTest {
         )
         listOf("Create stacked draft PR", "Create stacked PR").forEach { compose.onNodeWithText(it).assertExists() }
         val prompt = checkNotNull(gitActionPrompt(GitAction.CreateStackedPullRequest, diff, chat.state.value.cwd))
-        assertTrue(prompt.startsWith("## Overview\nCreate a stacked pull request on top of the existing pull request for `$PR_BRANCH`.\n"))
-        assertTrue(prompt.contains("`gh pr create --base=$PR_BRANCH`"))
-        assertTrue(prompt.contains("Existing pull request: `$url`\nBase branch: `$PR_BRANCH`\n"))
+        assertTrue(prompt.startsWith("## Overview\nCreate a stacked pull request on top of the existing pull request for `$branch`.\n"))
+        assertTrue(prompt.contains("`gh pr create --base=$branch`"))
+        assertTrue(prompt.contains("Existing pull request: `$url`\nBase branch: `$branch`\n"))
     }
 
     @Test
@@ -102,6 +106,18 @@ class StackedPrLiveTest {
     private fun ComposeContentTestRule.count(text: String) =
         onAllNodes(hasText(text, substring = true), useUnmergedTree = true).fetchSemanticsNodes().size
 
+    private fun openPrBranch(): String {
+        System.getenv("STACKED_PR_BRANCH")?.takeIf { it.isNotBlank() }?.let { return it }
+        val jq = "[.[] | select(.isCrossRepository | not) | .headRefName] | first // empty"
+        val process = ProcessBuilder("gh", "pr", "list", "--repo", REPO, "--state", "open", "--json", "headRefName,isCrossRepository", "--jq", jq)
+            .redirectErrorStream(true)
+            .start()
+        val output = process.inputStream.bufferedReader().readText().trim()
+        check(process.waitFor() == 0) { "gh pr list failed: $output" }
+        assumeTrue("no open PR on $REPO to stack on", output.isNotEmpty())
+        return output
+    }
+
     private fun git(folder: File, vararg args: String) {
         val process = ProcessBuilder(listOf("git") + args).directory(folder).redirectErrorStream(true).start()
         val output = process.inputStream.bufferedReader().readText()
@@ -111,7 +127,7 @@ class StackedPrLiveTest {
     private companion object {
         const val LOAD_MS = 30_000L
         const val LOOKUP_MS = 60_000L
-        const val REMOTE = "https://github.com/definitelynotguru/anDroid.git"
-        const val PR_BRANCH = "p48-stacked-prs"
+        const val REPO = "definitelynotguru/anDroid"
+        const val REMOTE = "https://github.com/$REPO.git"
     }
 }

@@ -175,6 +175,21 @@ class FilesControllerTest {
         }
     }
 
+    @Test
+    fun turningHiddenFilesOnAndOffBeforeTheTreeReloadsStillReloadsIt() {
+        daemon.failing = setOf("daemon.list_files")
+        daemon.answers = mapOf("daemon.list_files" to """{"files":["a.kt"]}""")
+        val files = files()
+        files.show(true)
+        runUntil("the failed listing") { files.state.value.listFailed }
+
+        daemon.failing = emptySet()
+        files.showHidden(true)
+        files.showHidden(false)
+        runUntil("the tree") { files.state.value.tree != null }
+        assertEquals(2, daemon.calls.count { it.first == "daemon.list_files" })
+    }
+
     private fun files(daemon: ScriptedDaemon = this.daemon, drafts: FileDrafts = FileDrafts.None): FilesController {
         val connection = runBlocking { daemons.connect(daemon) }
         return FilesController(SESSION, { connection }, MutableStateFlow(true), scope, drafts = drafts)

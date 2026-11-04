@@ -115,6 +115,8 @@ class UnreadScreenTest {
     private fun endTurn(unread: UnreadSessions, list: MutableStateFlow<SessionsState>, vararg rest: SessionSummary) {
         compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == fix.id && it.status == SessionStatus.Working } }
         list.value = loaded(fix.copy(status = SessionStatus.Idle), *rest)
+        // All sessions always shows an "Unread" chip, so the wait is on the tracker.
+        compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == fix.id && it.status == SessionStatus.Unread } }
         compose.waitUntil(5_000) { count("Unread") > 0 }
     }
 
