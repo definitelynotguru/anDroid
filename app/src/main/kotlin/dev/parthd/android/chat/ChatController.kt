@@ -1167,6 +1167,7 @@ class ChatSessions(
     private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
     private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
     private val fileDrafts: (machineId: String, sessionId: String) -> FileDrafts = { _, _ -> FileDrafts.None },
+    private val clearFileDrafts: () -> Unit = {},
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 

@@ -1,15 +1,21 @@
 package dev.parthd.android.chat.files
 
+import android.os.Looper
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -18,15 +24,23 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /** The Files controller on a paused dispatcher, so several changes can land before its collectors run. */
 @RunWith(RobolectricTestRunner::class)
 class FilesControllerTest {
+    @get:Rule val folder = TemporaryFolder()
+
     private val scheduler = TestCoroutineScheduler()
     private val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
     private val daemons = DaemonHarness(ApprovalsBroker())
@@ -121,6 +135,7 @@ class FilesControllerTest {
         assertEquals(FileDraft("a.kt", "new text", "old text", "f1"), drafts.kept)
 
         val next = files(editing, drafts)
+        waitFor("the restored draft") { next.state.value.open != null }
         assertEquals(OpenFile("a.kt", FileView.Text("old text", "f1"), editing = true), next.state.value.open)
         assertEquals("new text", next.editor.text.toString())
         runUntil("the connection") { !next.state.value.offline }
@@ -146,15 +161,91 @@ class FilesControllerTest {
 
         first.cancelEdit()
         waitFor("the draft forgotten") { drafts.kept == null }
-        assertNull(files(editing, drafts).state.value.open)
+        val next = files(editing, drafts)
+        waitFor("the second read") { drafts.reads == 2 }
+        assertNull(next.state.value.open)
+    }
+
+    @Test
+    fun aKeptDraftIsReadOffTheMainThread() {
+        val drafts = KeptDrafts()
+        drafts.kept = FileDraft("a.kt", "new text", "old text", "f1")
+        val files = files(editingDaemon(), drafts)
+        waitFor("the restored draft") { files.state.value.open != null }
+
+        assertNotEquals(Looper.getMainLooper().thread, drafts.readOn)
+        assertEquals("new text", files.editor.text.toString())
+    }
+
+    @Test
+    fun aDiscardQueuedJustBeforeTheChatClosesStillForgetsTheDraft() {
+        val drafts = KeptDrafts()
+        val chat = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        val connection = runBlocking { daemons.connect(editingDaemon()) }
+        val files = FilesController(SESSION, { connection }, MutableStateFlow(true), chat, drafts = drafts)
+        files.open("a.kt")
+        runUntil("the read") { files.state.value.open?.view is FileView.Text }
+        files.edit()
+        files.editor.setTextAndPlaceCursorAtEnd("new text")
+        val release = drafts.holdWrites()
+        files.keepDraft()
+        assertTrue("the draft write started", drafts.writing.await(5, TimeUnit.SECONDS))
+
+        files.cancelEdit()
+        chat.cancel()
+        release.countDown()
+        waitFor("the draft forgotten") { drafts.kept == null }
+    }
+
+    @Test
+    fun signingOutLeavesNoFileDraftForTheNextAccount() {
+        val dir = folder.newFolder("file-drafts")
+        FileDraftStore(dir, "box", "s2").write(FileDraft("b.kt", "theirs", "old", "f0"))
+        val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(editingDaemon()) }))
+            val chats = ChatSessions(
+                chatScope,
+                connections,
+                syntheticCredentials,
+                ApprovalsBroker(),
+                fileDrafts = { machineId, sessionId -> FileDraftStore(dir, machineId, sessionId) },
+                clearFileDrafts = { dir.deleteRecursively() },
+            )
+            val chat = chats.open("box", SESSION)
+            runBlocking { chat.status.await { it == ChatStatus.Ready } }
+            chat.files.open("a.kt")
+            waitFor("the read") { chat.files.state.value.open?.view is FileView.Text }
+            chat.files.edit()
+            chat.files.editor.setTextAndPlaceCursorAtEnd("new text")
+            chat.files.keepDraft()
+
+            runBlocking { chats.clearWhenSignedOut(flowOf(false)) }
+            assertEquals(emptyList<String>(), dir.walk().filter { it.isFile }.map { it.name }.toList())
+        } finally {
+            chatScope.cancel()
+        }
     }
 
     private class KeptDrafts : FileDrafts {
         @Volatile var kept: FileDraft? = null
+        @Volatile var readOn: Thread? = null
+        @Volatile var reads = 0
+        val writing = CountDownLatch(1)
+        @Volatile private var held: CountDownLatch? = null
 
-        override fun read() = kept
+        /** Holds each write until the latch it returns counts down. */
+        fun holdWrites() = CountDownLatch(1).also { held = it }
+
+        override fun read(): FileDraft? {
+            readOn = Thread.currentThread()
+            reads++
+            return kept
+        }
 
         override fun write(draft: FileDraft?) {
+            writing.countDown()
+            held?.await(5, TimeUnit.SECONDS)
             kept = draft
         }
     }
@@ -169,7 +260,9 @@ class FilesControllerTest {
 
     private fun waitFor(what: String, done: () -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000
-        while (!done()) {
+        while (true) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (done()) return
             check(System.nanoTime() < deadline) { "timed out waiting for $what" }
             Thread.sleep(10)
         }
@@ -205,6 +298,7 @@ class FilesControllerTest {
         val deadline = System.nanoTime() + 5_000_000_000
         while (true) {
             scheduler.runCurrent()
+            shadowOf(Looper.getMainLooper()).idle()
             if (done()) return
             check(System.nanoTime() < deadline) { "timed out waiting for $what" }
             Thread.sleep(10)
