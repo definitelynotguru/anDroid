@@ -351,6 +351,26 @@ class HiddenMessagesTest {
     }
 
     @Test
+    fun aStreamedEmptyResultStaysEmptyWhenALaterHiddenResultGoesAsOnReload() {
+        val call = """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}"""
+        val old = """{"id":"r0","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"OLD"}]}"""
+        val empty = """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false}]}"""
+        val hidden = """{"id":"r2","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN"}]}"""
+        val events = listOf(
+            SessionEvent.CreateMessage("s", message(call)),
+            SessionEvent.ToolResult("s", "r0", "t1", JsonPrimitive("OLD")),
+            SessionEvent.CreateMessage("s", message(old)),
+            SessionEvent.ToolResult("s", "r1", "t1", null),
+            SessionEvent.ToolResult("s", "r2", "t1", JsonPrimitive("HIDDEN")),
+            SessionEvent.CreateMessage("s", message(hidden)),
+        )
+
+        val live = events.fold(SessionState(workingState = "executing_tool"), ::reduce)
+
+        assertEquals(load(listOf(call, old, empty, hidden).joinToString(",\n")).runs(), live.runs())
+    }
+
+    @Test
     fun aStreamedTodoWriteWithAnySuccessfulResultIsThePlanInEitherOrderAsOnReload() {
         val new = listOf(PlanStep("New plan", PlanStep.IN_PROGRESS))
         for ((first, second) in listOf(true to false, false to true)) {
