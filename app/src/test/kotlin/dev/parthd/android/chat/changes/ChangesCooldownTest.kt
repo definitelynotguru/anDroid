@@ -92,7 +92,7 @@ class ChangesCooldownTest {
         changes.settledRefresh(manual = true)
         changes.gitActionCompleted()
         changes.settledRefresh()
-        assertEquals(listOf("branch_resolved", "manual_refresh", "git_action_completed"), daemon.lookups().map { Regex("\"reason\":\"([a-z_]+)\"").find(it)?.groupValues?.get(1) })
+        assertEquals(listOf("branch_resolved", "manual_refresh", "git_action_completed"), daemon.reasons())
     }
 
     @Test
