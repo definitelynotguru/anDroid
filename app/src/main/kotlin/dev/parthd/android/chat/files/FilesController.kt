@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
@@ -140,21 +141,23 @@ class FilesController(
     /** Only the newest draft matters, and one writer keeps an older one from landing over it. */
     private val draftWrites = Channel<FileDraft?>(Channel.CONFLATED)
 
-    init {
-        // An edit the last process kept opens on the read it started from, so a file changed since meets the conflict prompt on save.
-        drafts.read()?.let { draft ->
-            editor.replaceWith(draft.text)
-            _state.update { it.copy(open = OpenFile(draft.path, FileView.Text(draft.base, draft.fingerprint), editing = true)) }
-        }
-        scope.launch(Dispatchers.IO) {
-            for (draft in draftWrites) {
-                try {
-                    drafts.write(draft)
-                } catch (e: IOException) {
-                    record("file draft write failed", e)
-                }
+    /**
+     * Outlives [scope], so a keep or discard queued just before the chat closes still lands. It reads the kept draft before
+     * any write, so a write cannot forget the draft before it is restored.
+     */
+    internal val draftsWritten: Job = CoroutineScope(Dispatchers.IO).launch {
+        drafts.read()?.let { draft -> withContext(Dispatchers.Main.immediate) { restore(draft) } }
+        for (draft in draftWrites) {
+            try {
+                drafts.write(draft)
+            } catch (e: IOException) {
+                record("file draft write failed", e)
             }
         }
+    }
+
+    init {
+        scope.coroutineContext.job.invokeOnCompletion { draftWrites.close() }
         val connected = ready.distinctUntilChanged()
         scope.launch {
             connected.collect { ready ->
@@ -171,6 +174,15 @@ class FilesController(
             combine(searches, connected) { ask, ready -> ask.takeIf { ready } }
                 .collectLatest { ask -> if (ask != null) runSearch(ask) }
         }
+    }
+
+    /** An edit the last process kept opens on the read it started from, so a file changed since meets the conflict prompt on save. */
+    private fun restore(draft: FileDraft) {
+        if (_state.value.open != null) return
+        editor.replaceWith(draft.text)
+        _state.update { it.copy(open = OpenFile(draft.path, FileView.Text(draft.base, draft.fingerprint), editing = true)) }
+        // A forget queued while the read ran would drop the restored edit's draft.
+        keepDraft()
     }
 
     /** Keeps an unsaved edit for the next process, or forgets the kept one once nothing is left to save. */
