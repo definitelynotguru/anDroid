@@ -9,8 +9,10 @@ import dev.parthd.protocol.LoadSessionResult
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.ToolUse
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -298,6 +300,47 @@ class HiddenMessagesTest {
             val newestFirst = todoWriteWithTwoResults(first, second).reversed().map(::message)
 
             assertEquals("error first: $first", new, latestPlan(newestFirst, mutableSetOf()))
+        }
+    }
+
+    /** [messages] as the daemon streams them: each tool call or result, then the message that carries it. */
+    private fun streamed(messages: List<String>, start: SessionState = SessionState(workingState = "executing_tool")): SessionState =
+        messages.map(::message).flatMap { message ->
+            val blocks = (message["content"] as JsonArray).map { it as JsonObject }
+            blocks.mapNotNull { block ->
+                when (block.string("type")) {
+                    "tool_use" -> SessionEvent.ToolCall("s", ToolUse(block.string("id")!!, block.string("name")!!, block["input"] as JsonObject))
+                    "tool_result" -> SessionEvent.ToolResult("s", message.string("id")!!, block.string("toolUseId")!!, block["content"], (block["isError"] as JsonPrimitive).boolean)
+                    else -> null
+                }
+            } + SessionEvent.CreateMessage("s", message)
+        }.fold(start, ::reduce)
+
+    private fun SessionState.runs() = transcript.map { Triple(it.key, (it as ToolRun).status, it.result) }
+
+    @Test
+    fun aStreamedLaterHiddenResultKeepsTheOutputAnEarlierShownResultShowedAsOnReload() {
+        val first = listOf(
+            """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}""",
+            """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"VISIBLE FIRST"}]}""",
+        )
+        val hidden = """{"id":"r2","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN SECOND"}]}"""
+        val reloaded = load((first + hidden).joinToString(",\n"))
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, "VISIBLE FIRST")), reloaded.runs())
+        assertEquals(reloaded.runs(), streamed(first + hidden).runs())
+        assertEquals(reloaded.runs(), streamed(listOf(hidden), start = load(first.joinToString(",\n"))).runs())
+    }
+
+    @Test
+    fun aStreamedTodoWriteWithAnySuccessfulResultIsThePlanInEitherOrderAsOnReload() {
+        val new = listOf(PlanStep("New plan", PlanStep.IN_PROGRESS))
+        for ((first, second) in listOf(true to false, false to true)) {
+            val messages = todoWriteWithTwoResults(first, second)
+            val live = streamed(messages)
+
+            assertEquals("error first: $first", new, live.loadedPlan)
+            assertEquals("error first: $first", load(messages.joinToString(",\n")).runs(), live.runs())
         }
     }
 
