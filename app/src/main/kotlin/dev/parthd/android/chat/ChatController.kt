@@ -5,6 +5,7 @@ import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.gitActionMarker
 import dev.parthd.android.chat.changes.gitActionPrompt
+import dev.parthd.android.chat.files.FileDrafts
 import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.debug.Category
@@ -120,6 +121,7 @@ class ChatController(
     private val specHandoffs: SpecHandoffs = SpecHandoffs(),
     private val onRenamed: (title: String) -> Unit = {},
     private val onArchived: (archivedAt: String) -> Unit = {},
+    fileDrafts: FileDrafts = FileDrafts.None,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -207,7 +209,7 @@ class ChatController(
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
-    val files = FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = scope, debug = debug)
+    val files = FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = scope, debug = debug, drafts = fileDrafts)
 
     val terminals = TerminalController(
         sessionId,
@@ -1142,6 +1144,7 @@ class ChatSessions(
     private val onLeftWorking: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
     private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
     private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
+    private val fileDrafts: (machineId: String, sessionId: String) -> FileDrafts = { _, _ -> FileDrafts.None },
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
@@ -1263,6 +1266,7 @@ class ChatSessions(
                 specHandoffs = handoffs,
                 onRenamed = { onRenamed(machineId, sessionId, it) },
                 onArchived = { onArchived(machineId, sessionId, it) },
+                fileDrafts = fileDrafts(machineId, sessionId),
             )
         }
 

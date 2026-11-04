@@ -14,6 +14,7 @@ import dev.parthd.android.auth.KeystoreKeyProvider
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.files.FileDraftStore
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.CrashReporter
 import dev.parthd.android.debug.DebugJournal
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import java.io.File
 
 /** Builds the app-scoped objects by hand. There are few enough that a DI framework would not pay for itself. */
 class AnDroidApp : Application() {
@@ -184,6 +186,7 @@ class AnDroidApp : Application() {
                 sessions.markArchived(machineId, sessionId, archivedAt)
                 search.archived(machineId, sessionId, archivedAt)
             },
+            fileDrafts = { machineId, sessionId -> FileDraftStore(File(filesDir, "file-drafts"), machineId, sessionId) },
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
