@@ -333,6 +333,24 @@ class HiddenMessagesTest {
     }
 
     @Test
+    fun aStreamedShownResultKeepsItsOutputWhenBothResultsComeBeforeTheirMessages() {
+        val call = """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}"""
+        val shown = """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"VISIBLE FIRST"}]}"""
+        val hidden = """{"id":"r2","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN SECOND"}]}"""
+        val events = listOf(
+            SessionEvent.CreateMessage("s", message(call)),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("VISIBLE FIRST")),
+            SessionEvent.ToolResult("s", "r2", "t1", JsonPrimitive("HIDDEN SECOND")),
+            SessionEvent.CreateMessage("s", message(shown)),
+            SessionEvent.CreateMessage("s", message(hidden)),
+        )
+
+        val live = events.fold(SessionState(workingState = "executing_tool"), ::reduce)
+
+        assertEquals(load(listOf(call, shown, hidden).joinToString(",\n")).runs(), live.runs())
+    }
+
+    @Test
     fun aStreamedTodoWriteWithAnySuccessfulResultIsThePlanInEitherOrderAsOnReload() {
         val new = listOf(PlanStep("New plan", PlanStep.IN_PROGRESS))
         for ((first, second) in listOf(true to false, false to true)) {
@@ -349,7 +367,7 @@ class HiddenMessagesTest {
         val start = SessionState(items = listOf(UserMessage("u1", "Fix the parser")), workingState = "executing_tool")
         val events = listOf(
             SessionEvent.ToolCall("s", ToolUse("t1", "Execute", message("""{"command":"make"}"""))),
-            SessionEvent.ToolResult("s", "a1", "t1", JsonPrimitive("HIDDEN OUTPUT")),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("HIDDEN OUTPUT")),
             SessionEvent.CreateMessage(
                 "s",
                 message("""{"id":"r1","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN OUTPUT"}]}"""),
@@ -366,7 +384,7 @@ class HiddenMessagesTest {
         val start = SessionState(items = listOf(UserMessage("u1", "Fix the parser")), workingState = "executing_tool")
         val events = listOf(
             SessionEvent.ToolCall("s", ToolUse("t1", "Execute", message("""{"command":"make"}"""))),
-            SessionEvent.ToolResult("s", "a1", "t1", JsonPrimitive("SHOWN OUTPUT")),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("SHOWN OUTPUT")),
             SessionEvent.CreateMessage(
                 "s",
                 message("""{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"SHOWN OUTPUT"}]}"""),
