@@ -170,6 +170,7 @@ class AnDroidApp : Application() {
             connections = machines.readyConnections,
             debug = debug,
         )
+        val fileDrafts = File(filesDir, "file-drafts")
         chats = ChatSessions(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             connections = machines.readyConnections,
@@ -186,7 +187,8 @@ class AnDroidApp : Application() {
                 sessions.markArchived(machineId, sessionId, archivedAt)
                 search.archived(machineId, sessionId, archivedAt)
             },
-            fileDrafts = { machineId, sessionId -> FileDraftStore(File(filesDir, "file-drafts"), machineId, sessionId) },
+            fileDrafts = { machineId, sessionId -> FileDraftStore(fileDrafts, machineId, sessionId) },
+            clearFileDrafts = { fileDrafts.deleteRecursively() },
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)

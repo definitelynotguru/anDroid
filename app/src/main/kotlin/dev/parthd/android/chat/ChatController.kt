@@ -78,6 +78,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -1219,7 +1220,7 @@ class ChatSessions(
 
     /**
      * Closes every chat each time [signedIn] is false, handed-off ones no screen shows included, and drops the handoffs still on
-     * their way, so none loads again with the next account's credential.
+     * their way, so none loads again with the next account's credential. The file drafts go once the closed chats' last writes land.
      */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
         signedIn.collect { now ->
@@ -1230,6 +1231,8 @@ class ChatSessions(
                 open.values.toList().also { open.clear() }
             }
             chats.forEach(ChatController::close)
+            chats.forEach { it.files.draftsWritten.join() }
+            withContext(Dispatchers.IO) { clearFileDrafts() }
         }
     }
 
