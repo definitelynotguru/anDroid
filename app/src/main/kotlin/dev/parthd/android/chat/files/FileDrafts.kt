@@ -55,4 +55,3 @@ class FileDraftStore(private val dir: File, machineId: String, sessionId: String
 }
 
 private fun sha256(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }
-

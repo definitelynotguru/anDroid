@@ -123,6 +123,7 @@ class FactoryRest(
             },
         )
     }
+
     private companion object {
         val JSON = "application/json".toMediaType()
     }
