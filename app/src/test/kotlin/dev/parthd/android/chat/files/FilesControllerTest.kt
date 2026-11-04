@@ -26,7 +26,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -34,7 +33,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 /** The Files controller on a paused dispatcher, so several changes can land before its collectors run. */
 @RunWith(RobolectricTestRunner::class)
@@ -177,24 +175,25 @@ class FilesControllerTest {
         assertEquals("new text", files.editor.text.toString())
     }
 
+    /** Each round closes the chat while the writer wakes for the discard, which a cancelled writer never writes. */
     @Test
     fun aDiscardQueuedJustBeforeTheChatClosesStillForgetsTheDraft() {
-        val drafts = KeptDrafts()
-        val chat = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
         val connection = runBlocking { daemons.connect(editingDaemon()) }
-        val files = FilesController(SESSION, { connection }, MutableStateFlow(true), chat, drafts = drafts)
-        files.open("a.kt")
-        runUntil("the read") { files.state.value.open?.view is FileView.Text }
-        files.edit()
-        files.editor.setTextAndPlaceCursorAtEnd("new text")
-        val release = drafts.holdWrites()
-        files.keepDraft()
-        assertTrue("the draft write started", drafts.writing.await(5, TimeUnit.SECONDS))
+        repeat(20) { round ->
+            val drafts = KeptDrafts()
+            val chat = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+            val files = FilesController(SESSION, { connection }, MutableStateFlow(true), chat, drafts = drafts)
+            files.open("a.kt")
+            runUntil("the read") { files.state.value.open?.view is FileView.Text }
+            files.edit()
+            files.editor.setTextAndPlaceCursorAtEnd("new text")
+            files.keepDraft()
+            waitFor("the kept draft") { drafts.kept != null }
 
-        files.cancelEdit()
-        chat.cancel()
-        release.countDown()
-        waitFor("the draft forgotten") { drafts.kept == null }
+            files.cancelEdit()
+            chat.cancel()
+            waitFor("round $round's draft forgotten") { drafts.kept == null }
+        }
     }
 
     @Test
@@ -231,11 +230,6 @@ class FilesControllerTest {
         @Volatile var kept: FileDraft? = null
         @Volatile var readOn: Thread? = null
         @Volatile var reads = 0
-        val writing = CountDownLatch(1)
-        @Volatile private var held: CountDownLatch? = null
-
-        /** Holds each write until the latch it returns counts down. */
-        fun holdWrites() = CountDownLatch(1).also { held = it }
 
         override fun read(): FileDraft? {
             readOn = Thread.currentThread()
@@ -244,8 +238,6 @@ class FilesControllerTest {
         }
 
         override fun write(draft: FileDraft?) {
-            writing.countDown()
-            held?.await(5, TimeUnit.SECONDS)
             kept = draft
         }
     }
