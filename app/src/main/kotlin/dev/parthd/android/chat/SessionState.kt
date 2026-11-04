@@ -268,7 +268,7 @@ private fun createMessage(streamed: SessionState, message: JsonObject): SessionS
  * tool message only with a request id, so a result's message may never come or come after later results.
  */
 data class StreamedOutput(val shown: String?, val pending: List<Pair<String, String?>>) {
-    val latest: String? get() = pending.lastOrNull()?.second ?: shown
+    val latest: String? get() = if (pending.isEmpty()) shown else pending.last().second
 }
 
 /** As on reload, a shown run shows its latest result whose message is not hidden. */
