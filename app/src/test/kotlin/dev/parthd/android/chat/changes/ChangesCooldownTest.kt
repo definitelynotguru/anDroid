@@ -29,12 +29,12 @@ class ChangesCooldownTest {
         daemons.close()
     }
 
-    private fun diff(branch: String = "feature") =
+    private fun diff(branch: String = "feature", status: String = "null") =
         """{"success":true,"data":{"diff":"","branch":"$branch","baseBranch":"main","defaultBranch":"main",""" +
-            """"remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[],"pullRequestStatus":null}}"""
+            """"remoteUrl":"git@github.com:owner/repo.git","unstagedFiles":[],"pullRequestStatus":$status}}"""
 
-    private fun changes(daemon: ScriptedDaemon): ChangesController {
-        daemon.gitDiff = diff()
+    private fun changes(daemon: ScriptedDaemon, status: String = "null"): ChangesController {
+        daemon.gitDiff = diff(status = status)
         val connection = runBlocking { daemons.connect(daemon) }
         return ChangesController(SESSION, { connection }, scope, clock = { now })
     }
@@ -46,6 +46,8 @@ class ChangesCooldownTest {
     }
 
     private fun ScriptedDaemon.lookups() = calls.filter { it.first == "daemon.resolve_pull_request_statuses" }.map { it.second.toString() }
+
+    private fun ScriptedDaemon.reasons() = lookups().map { Regex("\"reason\":\"([a-z_]+)\"").find(it)?.groupValues?.get(1) }
 
     private val empty = """{"statuses":[]}"""
 
@@ -91,6 +93,26 @@ class ChangesCooldownTest {
         changes.gitActionCompleted()
         changes.settledRefresh()
         assertEquals(listOf("branch_resolved", "manual_refresh", "git_action_completed"), daemon.lookups().map { Regex("\"reason\":\"([a-z_]+)\"").find(it)?.groupValues?.get(1) })
+    }
+
+    @Test
+    fun aFailedInvalidationRetriesOnlyAfterTheHoldButAFreshTapStillAsksAtOnce() {
+        val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.resolve_pull_request_statuses" to """{"code":-32000,"message":"boom"}"""))
+        val changes = changes(daemon, status = """{"state":"none"}""")
+        changes.transcriptLinked()
+        repeat(3) { changes.settledRefresh() }
+        assertEquals("three refreshes within the hold", listOf("transcript_link"), daemon.reasons())
+
+        now += 29_999
+        changes.settledRefresh()
+        assertEquals(listOf("transcript_link"), daemon.reasons())
+
+        now += 1
+        changes.settledRefresh()
+        assertEquals("30 s after the failure", listOf("transcript_link", "transcript_link"), daemon.reasons())
+
+        changes.settledRefresh(manual = true)
+        assertEquals("a fresh tap inside the next hold", listOf("transcript_link", "transcript_link", "manual_refresh"), daemon.reasons())
     }
 
     @Test
