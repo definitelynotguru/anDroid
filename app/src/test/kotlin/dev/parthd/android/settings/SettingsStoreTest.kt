@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.android.ui.theme.MIDNIGHT
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
@@ -29,6 +31,7 @@ import java.io.File
 import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 class SettingsStoreTest {
     @get:Rule val folder = TemporaryFolder()
@@ -84,6 +87,32 @@ class SettingsStoreTest {
         assertEquals(emptyList<Throwable>(), errors.toList())
         assertEquals(AppSettings(), store.state.value)
         runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin() }
+    }
+
+    /** Runs the newest pending task first, as a busy pool may when two writes are launched together. */
+    private class NewestFirst : CoroutineDispatcher() {
+        private val tasks = ArrayDeque<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) = synchronized(tasks) { tasks.addLast(block) }
+
+        fun drain() {
+            while (true) (synchronized(tasks) { tasks.removeLastOrNull() } ?: return).run()
+        }
+    }
+
+    @Test
+    fun presetsPickedInARowAreWrittenInTheOrderTheyWerePicked() {
+        val file = MutableStateFlow(emptyPreferences())
+        val disk = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = file
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = transform(file.value).also { file.value = it }
+        }
+        val dispatcher = NewestFirst()
+        val store = SettingsStore(disk, CoroutineScope(SupervisorJob() + dispatcher))
+        store.pickPreset("dracula", dark = true)
+        store.pickPreset("nord", dark = true)
+        dispatcher.drain()
+        assertEquals("nord", file.value[stringPreferencesKey("appearance.dark.preset")])
     }
 
     @Test

@@ -79,7 +79,7 @@ data class MessageFile(val name: String?, val mediaType: String?)
 internal fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.contentOrNull
 
 /** Desktop hides a message only when the flag is the JSON boolean true. */
-private val JsonObject.hiddenFromUserViews: Boolean
+internal val JsonObject.hiddenFromUserViews: Boolean
     get() = (this["hiddenFromUserViews"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
 
 private fun JsonObject.blocks(): List<JsonObject> = (this["content"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
@@ -177,14 +177,15 @@ private val bulleted = Regex("""[-*]\s+(.+)""")
 
 /**
  * The plan of the latest TodoWrite in [newestFirst] whose call did not fail, as
- * `daemon.get_session_messages` pages them. [failed] carries failed tool use ids from newer pages.
+ * `daemon.get_session_messages` pages them. [failed] and [succeeded] carry the tool use ids of
+ * newer pages' error and success results. As on desktop, a call with any success did not fail.
  */
-internal fun latestPlan(newestFirst: List<JsonObject>, failed: MutableSet<String>): List<PlanStep>? {
+internal fun latestPlan(newestFirst: List<JsonObject>, failed: MutableSet<String>, succeeded: MutableSet<String> = mutableSetOf()): List<PlanStep>? {
     for (message in newestFirst) {
-        toolResults(message).forEach { (id, _, error) -> if (error) failed += id }
+        toolResults(message).forEach { (id, _, error) -> if (error) failed += id else succeeded += id }
         if (message.string("role") != "assistant") continue
         val runs = messageItems(message, "").filterIsInstance<TranscriptItem.ToolRun>()
-        runs.lastOrNull { it.plan != null && it.key !in failed }?.let { return it.plan }
+        runs.lastOrNull { it.plan != null && (it.key !in failed || it.key in succeeded) }?.let { return it.plan }
     }
     return null
 }
@@ -314,7 +315,7 @@ internal fun toolResults(message: JsonObject): List<Triple<String, String?, Bool
 fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<TranscriptItem> {
     val items = mutableListOf<TranscriptItem>()
     // A hidden result still settles a shown tool, but its output shows only under a hidden run.
-    val results = mutableMapOf<String, Triple<String?, Boolean, Boolean>>()
+    val results = mutableMapOf<String, Outcome>()
     val lastAssistant = if (inProgress) messages.indexOfLast { it.string("role") == "assistant" } else -1
     // Rows before this index belong to an interrupted turn. A hidden interrupt shows no row but still ends its turn.
     var lastInterrupt = -1
@@ -322,7 +323,10 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         if (message.isInterrupt()) lastInterrupt = items.size
         // List keys must be unique, so a message without an id falls back to its position.
         items += messageItems(message, "#$position", streaming = position == lastAssistant)
-        toolResults(message).forEach { (id, text, error) -> results[id] = Triple(text, error, message.hiddenFromUserViews) }
+        toolResults(message).forEach { (id, text, error) ->
+            val before = results[id]
+            results[id] = Outcome(text, if (message.hiddenFromUserViews) before?.shown else text, error && before?.error != false)
+        }
     }
     return items.mapIndexed { index, item ->
         if (index < lastInterrupt) {
@@ -333,14 +337,17 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         val result = results[item.key]
         when {
             result != null -> item.copy(
-                status = if (result.second) ToolStatus.Error else ToolStatus.Done,
-                result = result.first.takeIf { !result.third || item.hidden },
+                status = if (result.error) ToolStatus.Error else ToolStatus.Done,
+                result = if (item.hidden) result.text else result.shown,
             )
             inProgress && index >= lastInterrupt -> item
             else -> item.copy(status = ToolStatus.Cancelled)
         }
     }.dedupeInterrupted()
 }
+
+/** A tool's latest result [text], and the latest one a user view showed. As on desktop, any successful result means no [error]. */
+private class Outcome(val text: String?, val shown: String?, val error: Boolean)
 
 internal fun List<TranscriptItem>.dedupeInterrupted(): List<TranscriptItem> =
     filterIndexed { index, item -> !(item is TranscriptItem.Interrupted && getOrNull(index - 1) is TranscriptItem.Interrupted) }

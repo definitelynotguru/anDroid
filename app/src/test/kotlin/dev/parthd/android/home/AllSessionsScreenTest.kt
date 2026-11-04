@@ -128,6 +128,20 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    fun aPickThatBringsInANewerSessionShowsItAtTheTop() {
+        val now = 1_700_000_000_000L
+        val day = 86_400L
+        val old = (1..30).map { SessionSummary("o$it", "cachyos", "Old $it", SessionStatus.Idle, null, now / 1000 - 40 * day - it) }
+        val fresh = SessionSummary("fresh", "cachyos", "Fresh", SessionStatus.Idle, null, now / 1000 - 60)
+        show(sessions = SessionsState.Loaded(groupProjects(old + fresh, emptyMap())), clock = { now })
+        compose.onNodeWithText("Over 30 days ago").performClick()
+        compose.onNodeWithText("Old 1").assertIsDisplayed()
+
+        compose.onNodeWithText("Last 24 hours").performClick()
+        compose.onNodeWithText("Fresh").assertIsDisplayed()
+    }
+
+    @Test
     fun aStatusOrMachineChangeReadsTheActivityClockAgainAndStatusAsksNothing() {
         val day = 86_400_000L
         var now = 1_700_000_000_000L

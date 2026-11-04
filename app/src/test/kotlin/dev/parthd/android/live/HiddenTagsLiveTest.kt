@@ -179,6 +179,12 @@ class HiddenTagsLiveTest {
                 )
             }
         }
+        // add_user_message answers before load_session returns the message, and the chat loads only once.
+        val deadline = System.nanoTime() + LOAD_MS * 1_000_000
+        while ("Message ${LONG_SESSION - 1}<" !in messages(live, id).last().toString()) {
+            check(System.nanoTime() < deadline) { "the daemon never stored Message ${LONG_SESSION - 1}" }
+            Thread.sleep(250)
+        }
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         cleanups += { scope.cancel() }
         val chat = ChatController(LIVE_MACHINE, id, live.connections, live.credentials, live.broker, scope, messageLimit = LONG_SESSION)

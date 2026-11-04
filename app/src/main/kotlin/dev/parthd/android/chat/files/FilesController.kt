@@ -70,6 +70,8 @@ data class PendingLeave(val exit: SessionExit, val failed: Boolean = false, val 
 
 private data class SearchAsk(val query: String, val showHidden: Boolean, val revision: Int)
 
+private data class HiddenAsk(val show: Boolean, val revision: Int)
+
 data class FilesState(
     val tree: FileTree? = null,
     val listFailed: Boolean = false,
@@ -120,7 +122,8 @@ class FilesController(
     /** Numbered for the same reason as [shown], so a search back to the last query or visibility still runs. */
     private val searches = MutableStateFlow(SearchAsk("", showHidden = false, revision = 0))
 
-    private val hidden = MutableStateFlow(false)
+    /** Numbered for the same reason, so turning hidden files on and off before the tree reloads still reloads it. */
+    private val hidden = MutableStateFlow(HiddenAsk(show = false, revision = 0))
 
     /** Folders listed on their own because the root listing was cut short, since [folders] last started. */
     private val listed = ConcurrentHashMap.newKeySet<String>()
@@ -155,9 +158,9 @@ class FilesController(
     }
 
     fun showHidden(show: Boolean) {
-        if (hidden.value == show) return
+        if (hidden.value.show == show) return
         _state.update { it.copy(showHidden = show, results = null, searchFailed = false) }
-        hidden.value = show
+        hidden.update { HiddenAsk(show, it.revision + 1) }
         searches.update { it.copy(showHidden = show, revision = it.revision + 1) }
     }
 
@@ -165,7 +168,7 @@ class FilesController(
         listing?.cancel()
         restartFolders()
         _state.update { it.copy(listFailed = false) }
-        val showHidden = hidden.value
+        val showHidden = hidden.value.show
         listing = scope.launch {
             try {
                 val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = showHidden))
@@ -202,7 +205,7 @@ class FilesController(
     private fun listFolder(folder: String) {
         if (!_state.value.truncated || !listed.add(folder)) return
         val listingOf = generation.get()
-        val showHidden = hidden.value
+        val showHidden = hidden.value.show
         scope.launch(folders) {
             try {
                 val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = showHidden, path = folder))
@@ -235,7 +238,8 @@ class FilesController(
             record("search_files failed", e)
             emptyList<String>() to true
         }
-        _state.update { if (searches.value.revision == ask.revision) it.copy(results = files, searchFailed = failed) else it }
+        // The state names its query before the revision moves on, so an answer checks both.
+        _state.update { if (searches.value.revision == ask.revision && it.query == ask.query && it.showHidden == ask.showHidden) it.copy(results = files, searchFailed = failed) else it }
     }
 
     /** A folder result opens that folder in the tree; a file result opens the file. */

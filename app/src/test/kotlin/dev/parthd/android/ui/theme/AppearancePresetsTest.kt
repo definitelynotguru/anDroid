@@ -29,6 +29,27 @@ class AppearancePresetsTest {
         assertEquals("#eceff4", hex(presetColors(preset("Nord"), dark = true).textPrimary))
     }
 
+    // Desktop rounds each mix amount to one decimal (`nyt(amount, 1)` in `Ige`) before `color-mix`.
+    @Test
+    fun mixAmountsAreRoundedToOneDecimalAsDesktopDoes() {
+        fun token(label: String, dark: Boolean, pick: (FactoryColors) -> androidx.compose.ui.graphics.Color) = hex(pick(presetColors(preset(label), dark)))
+        assertEquals(
+            listOf("#f3f3f4", "#1e202b", "#f5f0de", "#fcf7f1", "#f1eff9", "#ecefe7", "#fbf4ee", "#f8f1eb", "#f5eee8", "#eceef2"),
+            listOf(
+                token("Atom One", dark = false) { it.surfaceRaised },
+                token("Tokyo Night", dark = true) { it.surface },
+                token("Solarized", dark = false) { it.codeBackground },
+                token("Eleezzá", dark = false) { it.surface },
+                token("Lavender", dark = false) { it.surfaceRaised },
+                token("Matcha", dark = false) { it.codeBackground },
+                token("Sorbet", dark = false) { it.surface },
+                token("Sorbet", dark = false) { it.surfaceRaised },
+                token("Sorbet", dark = false) { it.codeBackground },
+                token("Catppuccin", dark = false) { it.surface },
+            ),
+        )
+    }
+
     @Test
     fun midnightIsTheRawV2Tokens() {
         assertEquals(MIDNIGHT, Appearance().light)

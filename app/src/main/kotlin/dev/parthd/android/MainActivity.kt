@@ -285,12 +285,7 @@ class MainActivity : ComponentActivity() {
                                                 navigate(stack.showSession(current.onSameMachine(rewound.sessionId)))
                                                 app.sessions.refresh()
                                             },
-                                            // Desktop hides rewind on mission and subagent sessions, so a worker gets none whether opened from its mission or the list.
-                                            rewindGate = rewindGate(
-                                                fromMission = stack.screens.getOrNull(stack.screens.indexOf(screen) - 1) is Screen.Mission,
-                                                sessions,
-                                                SessionKey(current.machineId, current.sessionId),
-                                            ),
+                                            rewindGate = rewindGate(sessions, SessionKey(current.machineId, current.sessionId)),
                                         )
                                     }
                                 }
@@ -375,6 +370,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         empty = { EmptyPane(onNewSession = startNewSession, canStart = online.isNotEmpty()) },
+                        overlayShown = sheetOpen,
                         overlay = {
                             MachineSheet(
                                 machine = machines.firstOrNull { it.machine.id == openMachine },

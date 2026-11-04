@@ -362,6 +362,93 @@ class HostedSearchTest {
         search.done { it.matches.size == 3 }
         assertEquals(2, cloud.lookups.count { it == "c1" })
     }
+
+    @Test
+    fun aRenameKeepsItsTitleOnTheHostedAnswerOfTheNextQuery() = runBlocking {
+        val search = search(MutableStateFlow(emptyMap()), usual)
+        search.search("flaky")
+        search.done { it.matches.size == 3 }
+        search.renamed("aevum", "c1", "Renamed deploy")
+
+        search.search("deploy")
+        assertEquals("Renamed deploy", search.done { it.query == "deploy" && it.matches.size == 3 }.matches.single { it.sessionId == "c1" }.title)
+        search.search("")
+        search.search("notes")
+        assertEquals("Renamed deploy", search.done { it.query == "notes" && it.matches.size == 3 }.matches.single { it.sessionId == "c1" }.title)
+    }
+
+    @Test
+    fun aRenameStopsCoveringTheHostedTitleOnceTheHostedAnswerShowsIt() = runBlocking {
+        val cloud = usual
+        val search = search(MutableStateFlow(emptyMap()), cloud)
+        search.renamed("aevum", "c1", "Renamed deploy")
+        cloud.answer = hits(Triple("c1", "Renamed deploy", 4_000L))
+        search.search("flaky")
+        assertEquals("Renamed deploy", search.done { it.matches.size == 1 }.matches.single().title)
+
+        cloud.answer = hits(Triple("c1", "Renamed elsewhere", 5_000L))
+        search.search("deploy")
+        assertEquals("Renamed elsewhere", search.done { it.query == "deploy" && it.matches.size == 1 }.matches.single().title)
+    }
+
+    @Test
+    fun aRenameBeforeSignOutDoesNotReachTheNextAccountsHostedAnswer() = runBlocking {
+        val signedIn = MutableStateFlow(true)
+        val search = search(MutableStateFlow(emptyMap()), usual)
+        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(signedIn) }
+        search.search("flaky")
+        search.done { it.matches.size == 3 }
+        search.renamed("aevum", "c1", "Renamed deploy")
+
+        signedIn.value = false
+        search.state.await { it == SearchState.Idle }
+        signedIn.value = true
+        search.search("flaky")
+        assertEquals("Deploy notes", search.done { it.matches.size == 3 }.matches.single { it.sessionId == "c1" }.title)
+    }
+
+    @Test
+    fun aSessionArchivedBeforeSignOutShowsInTheNextAccountsHostedAnswer() = runBlocking {
+        val signedIn = MutableStateFlow(true)
+        val search = search(MutableStateFlow(emptyMap()), usual)
+        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(signedIn) }
+        search.archived("aevum", "c1", "2026-11-03T10:00:00Z")
+        search.search("flaky")
+        assertEquals(listOf("c4", "c2"), search.done { it.matches.size == 2 }.matches.map { it.sessionId })
+
+        signedIn.value = false
+        search.state.await { it == SearchState.Idle }
+        signedIn.value = true
+        search.search("flaky")
+        assertEquals(listOf("c1", "c4", "c2"), search.done { it.matches.size == 3 }.matches.map { it.sessionId })
+    }
+
+    @Test
+    fun aHostedAnswerHeldAcrossSignOutNeverLandsForTheNextAccount() = runBlocking {
+        val cloud = usual
+        val gate = CountDownLatch(1)
+        cloud.gate = gate
+        val signedIn = MutableStateFlow(true)
+        val search = search(MutableStateFlow(emptyMap()), cloud)
+        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(signedIn) }
+        search.search("flaky")
+        withTimeout(5_000) { while (cloud.queries.isEmpty()) delay(10) }
+
+        signedIn.value = false
+        search.state.await { it == SearchState.Idle }
+        signedIn.value = true
+        cloud.gate = null
+        cloud.answer = hits(Triple("c4", "Next account", 1_000L))
+        search.search("other")
+        search.done { it.matches.size == 1 }
+        gate.countDown()
+        delay(300)
+
+        val done = search.done { it.query == "other" }
+        assertEquals(listOf("c4" to "Next account"), done.matches.map { it.sessionId to it.title })
+        assertEquals(emptyList<String>(), cloud.lookups.filter { it != "c4" })
+    }
+
     @Test
     fun aHostedAnswerWithNoSessionsIsAnsweredNotFailed() = runBlocking {
         val cloud = cloud()

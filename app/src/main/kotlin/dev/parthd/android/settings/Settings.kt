@@ -18,6 +18,7 @@ import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.android.ui.theme.MIDNIGHT
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,14 +55,23 @@ class SettingsStore(private val store: DataStore<Preferences>, private val scope
 
     fun setDisableDynamicLoadingStatuses(disable: Boolean) = write { it[DISABLE_DYNAMIC_STATUSES] = disable }
 
-    private fun write(change: suspend (MutablePreferences) -> Unit) {
+    /** One queue for every write, so picks made in a row land in that order even on a pool of threads. */
+    private val writes = Channel<suspend (MutablePreferences) -> Unit>(Channel.UNLIMITED)
+
+    init {
         scope.launch {
-            try {
-                store.edit(change)
-            } catch (_: IOException) {
-                // An unwritable file leaves the choice unchanged on screen, since state follows only the file.
+            for (change in writes) {
+                try {
+                    store.edit(change)
+                } catch (_: IOException) {
+                    // An unwritable file leaves the choice unchanged on screen, since state follows only the file.
+                }
             }
         }
+    }
+
+    private fun write(change: suspend (MutablePreferences) -> Unit) {
+        writes.trySend(change)
     }
 
     private fun read(prefs: Preferences) = AppSettings(

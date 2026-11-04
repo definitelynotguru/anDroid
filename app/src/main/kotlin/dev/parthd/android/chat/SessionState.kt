@@ -36,6 +36,13 @@ data class SessionState(
     val mission: MissionSnapshot? = null,
     /** The plan from history older than [items], while [items] hold no TodoWrite that finished without failing. */
     val olderPlan: List<PlanStep>? = null,
+    /** From load_session, which knows a subagent or mission session even when no session list shows it. */
+    val callingSessionId: String? = null,
+    val decompSessionType: String? = null,
+    /** Turns seen to end, so a watcher that missed a short turn's working state still sees it end. */
+    val turnsEnded: Int = 0,
+    /** By tool use id, a shown run's streamed results whose messages have not yet said whether user views show them. */
+    val streamedOutputs: Map<String, StreamedOutput> = emptyMap(),
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }.dedupeInterrupted()), working)
@@ -70,6 +77,8 @@ fun initialState(load: LoadSessionResult): SessionState {
         hasOlderMessages = load.hasOlderMessages,
         cwd = load.cwd,
         mission = load.mission,
+        callingSessionId = load.callingSessionId,
+        decompSessionType = load.decompSessionType,
     )
 }
 
@@ -135,14 +144,25 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     } else {
         state
     }
-    is SessionEvent.ToolResult -> state.mapItem(event.toolUseId) {
-        if (it is TranscriptItem.ToolRun) {
-            it.copy(status = if (event.isError) ToolStatus.Error else ToolStatus.Done, result = resultText(event.content))
+    is SessionEvent.ToolResult -> {
+        val run = state.items.firstOrNull { it.key == event.toolUseId } as? TranscriptItem.ToolRun
+        if (run == null) {
+            state
         } else {
-            it
+            // As on reload and on desktop, a tool with any successful result did not fail.
+            val failed = event.isError && run.status != ToolStatus.Done
+            val output = resultText(event.content)
+            val outputs = if (run.hidden) {
+                state.streamedOutputs
+            } else {
+                val known = state.streamedOutputs[run.key] ?: StreamedOutput(shown = run.result, pending = emptyList())
+                state.streamedOutputs + (run.key to known.copy(pending = known.pending.filterNot { it.first == event.messageId } + (event.messageId to output)))
+            }
+            state.copy(streamedOutputs = outputs).mapItem(run.key) { run.copy(status = if (failed) ToolStatus.Error else ToolStatus.Done, result = output) }
         }
     }
-    is SessionEvent.WorkingStateChanged -> state.copy(workingState = event.newState)
+    is SessionEvent.WorkingStateChanged ->
+        state.copy(workingState = event.newState, turnsEnded = state.turnsEnded + if (state.working && event.newState == SessionState.IDLE) 1 else 0)
     is SessionEvent.AgentTurnCompleted -> {
         val settled = state.copy(items = state.items.map(::settle))
         if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: settled.items.size}") else settled
@@ -212,8 +232,9 @@ private fun appendText(state: SessionState, messageId: String, blockIndex: Int, 
  * A full message replaces whatever streamed for it: its text and thinking blocks by message id,
  * its tool runs by tool use id, which keep the status and result they already reached.
  */
-private fun createMessage(state: SessionState, message: JsonObject): SessionState {
-    val id = message.string("id") ?: return state
+private fun createMessage(streamed: SessionState, message: JsonObject): SessionState {
+    val id = message.string("id") ?: return streamed
+    val state = streamed.settleOutput(id, toolResults(message).mapTo(mutableSetOf()) { it.first }, message.hiddenFromUserViews)
     val incoming = messageItems(message, id)
     if (message.string("role") == "user") {
         val queued = state.queued.filterNot { it.id == id }
@@ -240,6 +261,33 @@ private fun createMessage(state: SessionState, message: JsonObject): SessionStat
     val kept = state.items.filterNot(::stale)
     val at = if (first < 0) kept.size else first
     return state.copy(items = kept.subList(0, at) + merged + kept.subList(at, kept.size))
+}
+
+/**
+ * A shown run's output before its pending results, and those results by message id in arrival order. Droid 1.3.0 sends a
+ * tool message only with a request id, so a result's message may never come or come after later results.
+ */
+data class StreamedOutput(val shown: String?, val pending: List<Pair<String, String?>>) {
+    val latest: String? get() = if (pending.isEmpty()) shown else pending.last().second
+}
+
+/** As on reload, a shown run shows its latest result whose message is not hidden. */
+private fun SessionState.settleOutput(messageId: String, toolUseIds: Set<String>, hidden: Boolean): SessionState {
+    val outputs = streamedOutputs.toMutableMap()
+    var items = items
+    for (toolUseId in toolUseIds) {
+        val known = outputs[toolUseId] ?: continue
+        val index = known.pending.indexOfFirst { it.first == messageId }
+        if (index < 0) continue
+        val next = if (hidden) {
+            known.copy(pending = known.pending.filterIndexed { i, _ -> i != index })
+        } else {
+            StreamedOutput(shown = known.pending[index].second, pending = known.pending.drop(index + 1))
+        }
+        if (next.pending.isEmpty()) outputs -= toolUseId else outputs[toolUseId] = next
+        if (hidden) items = items.map { if (it is TranscriptItem.ToolRun && !it.hidden && it.key == toolUseId) it.copy(result = next.latest) else it }
+    }
+    return if (outputs == streamedOutputs) this else copy(items = items, streamedOutputs = outputs)
 }
 
 private fun toolUseIds(message: JsonObject): List<String> = (message["content"] as? JsonArray).orEmpty().mapNotNull { block ->

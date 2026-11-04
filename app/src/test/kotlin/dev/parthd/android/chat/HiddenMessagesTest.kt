@@ -9,7 +9,10 @@ import dev.parthd.protocol.LoadSessionResult
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.ToolUse
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -242,5 +245,174 @@ class HiddenMessagesTest {
 
         assertEquals(listOf("interrupted/s1", "t1", "interrupted/turn2"), state.items.map { it.key })
         assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s1")), state.transcript)
+    }
+
+    @Test
+    fun aLaterHiddenResultKeepsTheOutputAnEarlierShownResultShowed() {
+        val state = load(
+            """
+            {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]},
+            {"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"VISIBLE FIRST"}]},
+            {"id":"r2","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN SECOND"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, "VISIBLE FIRST")), state.transcript.map { Triple(it.key, (it as ToolRun).status, it.result) })
+    }
+
+    @Test
+    fun aLaterShownResultReplacesTheOutputOfAnEarlierHiddenOne() {
+        val state = load(
+            """
+            {"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]},
+            {"id":"r1","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN FIRST"}]},
+            {"id":"r2","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"VISIBLE SECOND"}]}
+            """.trimIndent(),
+        )
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, "VISIBLE SECOND")), state.transcript.map { Triple(it.key, (it as ToolRun).status, it.result) })
+    }
+
+    private fun todoWriteWithTwoResults(first: Boolean, second: Boolean) = listOf(
+        """{"id":"a0","role":"assistant","content":[{"type":"tool_use","id":"t0","name":"TodoWrite","input":{"todos":"1. [in_progress] Old successful plan"}}]}""",
+        """{"id":"r0","role":"tool","content":[{"type":"tool_result","toolUseId":"t0","isError":false,"content":"ok"}]}""",
+        """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"TodoWrite","input":{"todos":"1. [in_progress] New plan"}}]}""",
+        """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":$first,"content":"first"}]}""",
+        """{"id":"r2","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":$second,"content":"second"}]}""",
+    )
+
+    @Test
+    fun aTodoWriteWithAnySuccessfulResultIsTheLoadedPlanInEitherOrder() {
+        val new = listOf(PlanStep("New plan", PlanStep.IN_PROGRESS))
+        for ((first, second) in listOf(true to false, false to true)) {
+            val state = load(todoWriteWithTwoResults(first, second).joinToString(",\n"))
+
+            assertEquals("error first: $first", new, state.loadedPlan)
+            assertEquals("error first: $first", new, state.settledPlan)
+            assertEquals("error first: $first", ToolStatus.Done, (state.items.single { it.key == "t1" } as ToolRun).status)
+        }
+    }
+
+    @Test
+    fun aTodoWriteWithAnySuccessfulResultIsThePlanInOlderHistoryInEitherOrder() {
+        val new = listOf(PlanStep("New plan", PlanStep.IN_PROGRESS))
+        for ((first, second) in listOf(true to false, false to true)) {
+            val newestFirst = todoWriteWithTwoResults(first, second).reversed().map(::message)
+
+            assertEquals("error first: $first", new, latestPlan(newestFirst, mutableSetOf()))
+        }
+    }
+
+    /** [messages] as the daemon streams them: each tool call or result, then the message that carries it. */
+    private fun streamed(messages: List<String>, start: SessionState = SessionState(workingState = "executing_tool")): SessionState =
+        messages.map(::message).flatMap { message ->
+            val blocks = (message["content"] as JsonArray).map { it as JsonObject }
+            blocks.mapNotNull { block ->
+                when (block.string("type")) {
+                    "tool_use" -> SessionEvent.ToolCall("s", ToolUse(block.string("id")!!, block.string("name")!!, block["input"] as JsonObject))
+                    "tool_result" -> SessionEvent.ToolResult("s", message.string("id")!!, block.string("toolUseId")!!, block["content"], (block["isError"] as JsonPrimitive).boolean)
+                    else -> null
+                }
+            } + SessionEvent.CreateMessage("s", message)
+        }.fold(start, ::reduce)
+
+    private fun SessionState.runs() = transcript.map { Triple(it.key, (it as ToolRun).status, it.result) }
+
+    @Test
+    fun aStreamedLaterHiddenResultKeepsTheOutputAnEarlierShownResultShowedAsOnReload() {
+        val first = listOf(
+            """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}""",
+            """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"VISIBLE FIRST"}]}""",
+        )
+        val hidden = """{"id":"r2","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN SECOND"}]}"""
+        val reloaded = load((first + hidden).joinToString(",\n"))
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, "VISIBLE FIRST")), reloaded.runs())
+        assertEquals(reloaded.runs(), streamed(first + hidden).runs())
+        assertEquals(reloaded.runs(), streamed(listOf(hidden), start = load(first.joinToString(",\n"))).runs())
+    }
+
+    @Test
+    fun aStreamedShownResultKeepsItsOutputWhenBothResultsComeBeforeTheirMessages() {
+        val call = """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}"""
+        val shown = """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"VISIBLE FIRST"}]}"""
+        val hidden = """{"id":"r2","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN SECOND"}]}"""
+        val events = listOf(
+            SessionEvent.CreateMessage("s", message(call)),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("VISIBLE FIRST")),
+            SessionEvent.ToolResult("s", "r2", "t1", JsonPrimitive("HIDDEN SECOND")),
+            SessionEvent.CreateMessage("s", message(shown)),
+            SessionEvent.CreateMessage("s", message(hidden)),
+        )
+
+        val live = events.fold(SessionState(workingState = "executing_tool"), ::reduce)
+
+        assertEquals(load(listOf(call, shown, hidden).joinToString(",\n")).runs(), live.runs())
+    }
+
+    @Test
+    fun aStreamedEmptyResultStaysEmptyWhenALaterHiddenResultGoesAsOnReload() {
+        val call = """{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Execute","input":{"command":"make"}}]}"""
+        val old = """{"id":"r0","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"OLD"}]}"""
+        val empty = """{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false}]}"""
+        val hidden = """{"id":"r2","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN"}]}"""
+        val events = listOf(
+            SessionEvent.CreateMessage("s", message(call)),
+            SessionEvent.ToolResult("s", "r0", "t1", JsonPrimitive("OLD")),
+            SessionEvent.CreateMessage("s", message(old)),
+            SessionEvent.ToolResult("s", "r1", "t1", null),
+            SessionEvent.ToolResult("s", "r2", "t1", JsonPrimitive("HIDDEN")),
+            SessionEvent.CreateMessage("s", message(hidden)),
+        )
+
+        val live = events.fold(SessionState(workingState = "executing_tool"), ::reduce)
+
+        assertEquals(load(listOf(call, old, empty, hidden).joinToString(",\n")).runs(), live.runs())
+    }
+
+    @Test
+    fun aStreamedTodoWriteWithAnySuccessfulResultIsThePlanInEitherOrderAsOnReload() {
+        val new = listOf(PlanStep("New plan", PlanStep.IN_PROGRESS))
+        for ((first, second) in listOf(true to false, false to true)) {
+            val messages = todoWriteWithTwoResults(first, second)
+            val live = streamed(messages)
+
+            assertEquals("error first: $first", new, live.loadedPlan)
+            assertEquals("error first: $first", load(messages.joinToString(",\n")).runs(), live.runs())
+        }
+    }
+
+    @Test
+    fun aStreamedResultLeavesAShownRunWhenItsMessageArrivesHidden() {
+        val start = SessionState(items = listOf(UserMessage("u1", "Fix the parser")), workingState = "executing_tool")
+        val events = listOf(
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", message("""{"command":"make"}"""))),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("HIDDEN OUTPUT")),
+            SessionEvent.CreateMessage(
+                "s",
+                message("""{"id":"r1","role":"tool","hiddenFromUserViews":true,"content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"HIDDEN OUTPUT"}]}"""),
+            ),
+        )
+
+        val state = events.fold(start, ::reduce)
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, null)), state.transcript.drop(1).map { Triple(it.key, (it as ToolRun).status, it.result) })
+    }
+
+    @Test
+    fun aStreamedResultStaysWhenItsMessageArrivesShown() {
+        val start = SessionState(items = listOf(UserMessage("u1", "Fix the parser")), workingState = "executing_tool")
+        val events = listOf(
+            SessionEvent.ToolCall("s", ToolUse("t1", "Execute", message("""{"command":"make"}"""))),
+            SessionEvent.ToolResult("s", "r1", "t1", JsonPrimitive("SHOWN OUTPUT")),
+            SessionEvent.CreateMessage(
+                "s",
+                message("""{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":false,"content":"SHOWN OUTPUT"}]}"""),
+            ),
+        )
+
+        val state = events.fold(start, ::reduce)
+
+        assertEquals(listOf(Triple("t1", ToolStatus.Done, "SHOWN OUTPUT")), state.transcript.drop(1).map { Triple(it.key, (it as ToolRun).status, it.result) })
     }
 }

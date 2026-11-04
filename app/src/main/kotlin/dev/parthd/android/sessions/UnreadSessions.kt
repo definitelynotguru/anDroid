@@ -52,7 +52,7 @@ class UnreadStore(context: Context) : UnreadStorage {
  */
 class UnreadSessions(
     scope: CoroutineScope,
-    sessions: StateFlow<SessionsState>,
+    private val sessions: StateFlow<SessionsState>,
     foreground: StateFlow<Boolean>,
     private val storage: UnreadStorage = UnreadStorage.Memory(),
 ) {
@@ -60,11 +60,19 @@ class UnreadSessions(
      * One value, so the list shown and the marks it was read with always match. The screen lives in
      * it too, so each change reads the screen as it is then and a stale screen cannot undo a mark.
      */
-    private data class Snapshot(val list: SessionsState, val open: SessionKey?, val front: Boolean, val marks: ReadMarks, val signedIn: Boolean = true) {
+    private data class Snapshot(
+        val list: SessionsState,
+        val open: SessionKey?,
+        val front: Boolean,
+        val marks: ReadMarks,
+        val signedIn: Boolean = true,
+        /** The repository has shown no machine since the last sign-out, so [list] is no longer the old account's. */
+        val reset: Boolean = true,
+    ) {
         val viewing: SessionKey? get() = open.takeIf { front }
         val shown: SessionsState get() = list.withUnread(marks.unread, viewing)
 
-        fun read(): Snapshot = if (signedIn) copy(marks = marks.next(list.summaries(), viewing)) else this
+        fun read(): Snapshot = if (signedIn && reset) copy(marks = marks.next(list.summaries(), viewing)) else this
     }
 
     private val loaded = storage.load()
@@ -75,7 +83,7 @@ class UnreadSessions(
     val state: StateFlow<SessionsState> = snapshot.map { it.shown }.stateIn(scope, SharingStarted.Eagerly, snapshot.value.shown)
 
     init {
-        scope.launch { sessions.collect { list -> snapshot.update { it.copy(list = list).read() } } }
+        scope.launch { sessions.collect { list -> snapshot.update { it.copy(list = list, reset = it.reset || list == SessionsState.NoMachine).read() } } }
         scope.launch { foreground.collect { front -> snapshot.update { it.copy(front = front).read() } } }
         scope.launch {
             var saved = loaded
@@ -103,11 +111,20 @@ class UnreadSessions(
     /**
      * Clears the marks each time [signedIn] is false, so one account's marks never reach the next. A
      * launch that starts signed out clears too, since a process that died after Log out may not have saved the clear.
-     * While signed out a late list may still be the old account's, so lists and closes mark nothing until [signedIn] is true again.
+     * While signed out a late list may still be the old account's, so lists and closes mark nothing until [signedIn] is true again,
+     * and signing in reads the list as the repository has it then, not one the tracker kept from before. The repository drops the
+     * old account's list on its own collector, so until it has shown no machine since the sign-out, lists mark nothing either.
      */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
         signedIn.collect { now ->
-            snapshot.update { if (now) it.copy(signedIn = true) else it.copy(signedIn = false, marks = ReadMarks()) }
+            snapshot.update {
+                val list = sessions.value
+                when {
+                    !now -> it.copy(signedIn = false, marks = ReadMarks(), reset = list == SessionsState.NoMachine)
+                    it.signedIn -> it
+                    else -> it.copy(signedIn = true, list = list, reset = it.reset || list == SessionsState.NoMachine)
+                }
+            }
         }
     }
 }

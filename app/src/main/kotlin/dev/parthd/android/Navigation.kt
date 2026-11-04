@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -33,6 +34,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.components.LocalCovered
 import dev.parthd.android.ui.theme.FactoryTheme
 
 /** A screen over Home. Home's own sheets are not screens; they draw over whatever is open. */
@@ -224,7 +226,7 @@ internal const val HOME_PANE_TAG = "home pane"
 internal const val DETAIL_PANE_TAG = "detail pane"
 
 /**
- * Home, the [stack]'s top screen, and [overlay], Home's sheets. At 840dp and wider Home is a left pane and the rest draws to its
+ * Home, the [stack]'s top screen, and [overlay], Home's sheets, which [overlayShown] says are open. At 840dp and wider Home is a left pane and the rest draws to its
  * right, [empty] when nothing is open. Back pops the stack; with nothing open it leaves the app.
  */
 @Composable
@@ -235,6 +237,7 @@ internal fun AdaptiveNav(
     screen: @Composable (Screen) -> Unit,
     empty: @Composable () -> Unit,
     overlay: @Composable () -> Unit = {},
+    overlayShown: Boolean = false,
 ) {
     val top = stack.top
     val twoPanes = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= TWO_PANES_MIN_WIDTH
@@ -253,7 +256,7 @@ internal fun AdaptiveNav(
             if (twoPanes) Box(Modifier.width(PaneBorder).fillMaxHeight().background(FactoryTheme.colors.borderOuter))
             val right = Modifier.weight(1f).fillMaxHeight().then(if (twoPanes) Modifier.consumeWindowInsets(startInsets) else Modifier)
             if (top != null) {
-                Box(right.testTag(DETAIL_PANE_TAG)) { screen(top) }
+                Box(right.testTag(DETAIL_PANE_TAG)) { CompositionLocalProvider(LocalCovered provides overlayShown) { screen(top) } }
             } else if (twoPanes) {
                 Box(right.background(FactoryTheme.colors.page)) { empty() }
             }

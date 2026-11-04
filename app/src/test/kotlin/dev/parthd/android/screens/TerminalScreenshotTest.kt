@@ -3,6 +3,7 @@ package dev.parthd.android.screens
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -65,6 +66,8 @@ class TerminalScreenshotTest {
         val connection = runBlocking { daemons.connect(daemon) }
         val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
         compose.screenshot(name, dark = dark, prepare = {
+            // The button shows once list_terminals answers, which a loaded machine can delay past the first idle.
+            settle { onAllNodesWithText("Create new terminal").fetchSemanticsNodes().isNotEmpty() }
             onNodeWithText("Create new terminal").performClick()
             settle { daemon.calls.any { it.first == "daemon.create_terminal" } }
             val id = terminals.state.value.tabs.single().id

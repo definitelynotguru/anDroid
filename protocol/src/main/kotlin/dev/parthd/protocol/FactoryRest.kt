@@ -15,6 +15,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
+import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 class FactoryRestException(val status: Int, val body: String) : IOException("HTTP $status: ${body.take(300)}")
@@ -100,20 +101,22 @@ class FactoryRest(
 
     private suspend fun <T> execute(builder: Request.Builder, result: KSerializer<T>): T {
         val request = builder.header("Authorization", "Bearer $apiKey").header("Accept", "application/json").build()
-        val body = client.newCall(request).await().use { response ->
-            val text = response.body.string()
-            if (!response.isSuccessful) throw FactoryRestException(response.code, text)
-            text
-        }
-        return FrameCodec.json.decodeFromString(result, body)
+        return FrameCodec.json.decodeFromString(result, client.newCall(request).awaitBody())
     }
 
-    private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
+    /** Reads the body on OkHttp's thread, so cancelling also ends a body that is still arriving. */
+    private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }
         enqueue(
             object : Callback {
                 override fun onResponse(call: Call, response: Response) {
-                    continuation.resume(response) { _, undelivered, _ -> undelivered.close() }
+                    try {
+                        val text = response.use { it.body.string() }
+                        if (!response.isSuccessful) throw FactoryRestException(response.code, text)
+                        continuation.resume(text)
+                    } catch (e: IOException) {
+                        continuation.resumeWithException(e)
+                    }
                 }
 
                 override fun onFailure(call: Call, e: IOException) = continuation.resumeWithException(e)

@@ -30,6 +30,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -318,6 +319,22 @@ class ChatControllerTest {
         chat.close()
     }
 
+    // Both state changes can land before the settle watcher looks, so it must not need to see the turn running.
+    @Test
+    fun everyTurnRefreshesTheChangesHoweverQuicklyItEnds() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = gitReady(daemon)
+        fun diffs() = daemon.calls.count { it.first == "daemon.get_git_diff" }
+        repeat(20) { turn ->
+            val before = diffs()
+            daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+            daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+            val refreshed = withTimeoutOrNull(5_000) { while (diffs() == before) delay(10) }
+            assertNotNull("turn ${turn + 1} ended without a diff refresh", refreshed)
+        }
+        chat.close()
+    }
+
     @Test
     fun aStackedPullRequestHandsTheDroidDesktopsStackedInstructions() = runBlocking {
         val daemon = ScriptedDaemon("[]")
@@ -350,7 +367,7 @@ class ChatControllerTest {
             availabilityOf(state.diff).menu,
         )
         val lookup = daemon.calls.first { it.first == "daemon.resolve_pull_request_statuses" }.second
-        assertEquals("""{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"}}]}""", lookup.toString())
+        assertEquals("""{"lookups":[{"subject":{"sessionId":"$SESSION","kind":"branch"},"invalidate":false,"reason":"branch_resolved"}]}""", lookup.toString())
         chat.close()
     }
 
@@ -1738,20 +1755,35 @@ class ChatControllerTest {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
         val loading = CountDownLatch(1)
-        val answered = CountDownLatch(1)
-        daemon.afterAnswer = { if (it == "daemon.load_session") answered.countDown() }
+        val loaded = CountDownLatch(1)
         val failures = ConcurrentLinkedQueue<Throwable>()
         val building = Thread.currentThread()
         val held = AtomicBoolean(false)
-        // Holds the building thread once the load is under way, as a descheduled thread would on a loaded machine.
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val queued = java.util.concurrent.atomic.AtomicInteger()
+        fun waitFor(what: String, done: () -> Boolean) {
+            val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (!done() && System.nanoTime() < until) Thread.sleep(1)
+            if (!done()) failures += AssertionError("never $what")
+        }
+        // The controller's coroutines run on one worker. A dispatch from the building thread waits until the worker has
+        // nothing left to run, and the one that started the load also waits until its answer is applied, as a building
+        // thread descheduled on a loaded machine would.
         val stalling = object : CoroutineDispatcher() {
             override fun dispatch(context: CoroutineContext, block: Runnable) {
-                Dispatchers.Default.dispatch(context, block)
-                if (Thread.currentThread() != building || held.get() || !loading.await(100, TimeUnit.MILLISECONDS)) return
+                queued.incrementAndGet()
+                worker.execute {
+                    try {
+                        block.run()
+                    } finally {
+                        queued.decrementAndGet()
+                    }
+                }
+                if (Thread.currentThread() != building || held.get()) return
+                waitFor("idle") { queued.get() == 0 || loading.count == 0L }
+                if (loading.count != 0L) return
                 held.set(true)
-                answered.await(5, TimeUnit.SECONDS)
-                val until = System.nanoTime() + 1_000_000_000L
-                while (failures.isEmpty() && System.nanoTime() < until) Thread.sleep(10)
+                waitFor("applied the load") { loaded.count == 0L || failures.isNotEmpty() }
             }
         }
         val scope = CoroutineScope(SupervisorJob() + stalling + CoroutineExceptionHandler { _, e -> failures += e })
@@ -1759,13 +1791,20 @@ class ChatControllerTest {
             loading.countDown()
             Credential.ApiKey("synthetic-key")
         }
+        val debug = object : dev.parthd.android.debug.DebugLog by dev.parthd.android.debug.DebugLog.None {
+            override fun record(category: dev.parthd.android.debug.Category, message: String, machine: String?, data: kotlinx.serialization.json.JsonObject?, error: Throwable?) {
+                if (message == "load_session ok") loaded.countDown()
+                if (message == "load_session failed") failures += AssertionError("load_session failed", error)
+            }
+        }
         try {
-            val chat = ChatController("box", SESSION, connections, counting, broker, scope)
+            val chat = ChatController("box", SESSION, connections, counting, broker, scope, debug = debug)
             assertTrue("the load answered while the controller was built", held.get())
             assertEquals(emptyList<Throwable>(), failures.toList())
-            chat.status.await { it == ChatStatus.Ready }
+            assertEquals(ChatStatus.Ready, chat.status.value)
         } finally {
             scope.cancel()
+            worker.shutdownNow()
         }
     }
 }

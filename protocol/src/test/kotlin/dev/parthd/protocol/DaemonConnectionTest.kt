@@ -42,6 +42,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
@@ -232,7 +233,8 @@ class DaemonConnectionTest {
     @Test
     fun tracerSeesThePathToReadyAndBothFrameDirections() = runBlocking {
         val socket = ServerSocket()
-        val traces = Collections.synchronizedList(mutableListOf<ConnectionTrace>())
+        // OkHttp can still trace "socket closing" after close() returns, while the assertions read the list.
+        val traces = CopyOnWriteArrayList<ConnectionTrace>()
         val connection = connect(Endpoint.Direct(""), socket, trace = { traces += it })
 
         authenticate(connection, socket)
