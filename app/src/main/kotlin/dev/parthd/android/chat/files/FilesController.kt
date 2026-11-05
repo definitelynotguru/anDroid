@@ -62,11 +62,11 @@ data class OpenFile(
 )
 
 /**
- * A way out of the session held by the unsaved-edit prompt. It lives with the controller, so a
- * rotation keeps it and a save that lands while no screen waits still lets the session go.
+ * A way out held by the unsaved-edit prompt: out of the session by [exit], or with a null [exit] only out of the editor.
+ * It lives with the controller, so a rotation keeps it and a save that lands while no screen waits still lets the session go.
  * [failed] is the prompt's own Save not writing the edit. [go] lets the screen take [exit].
  */
-data class PendingLeave(val exit: SessionExit, val failed: Boolean = false, val go: Boolean = false)
+data class PendingLeave(val exit: SessionExit?, val failed: Boolean = false, val go: Boolean = false)
 
 private data class SearchAsk(val query: String, val showHidden: Boolean, val revision: Int)
 
@@ -347,7 +347,14 @@ class FilesController(
      * True when [exit] may go now. Otherwise the prompt holds it, and a newer request replaces it, until
      * [stay], [discardAndLeave], or the edit is saved or left with nothing to save.
      */
-    fun requestLeave(exit: SessionExit): Boolean {
+    fun requestLeave(exit: SessionExit): Boolean = hold(exit)
+
+    /** Back in the editor: the file's lines again, once the prompt lets an unsaved edit go. */
+    fun closeEditor() {
+        if (hold(null)) cancelEdit()
+    }
+
+    private fun hold(exit: SessionExit?): Boolean {
         if (!hasUnsavedEdit()) return true
         _state.update { it.copy(leave = PendingLeave(exit)) }
         // A save may have landed between the check and the update.
@@ -366,7 +373,7 @@ class FilesController(
         if (!write(withBase = true)) settleLeave(saveFailed = true)
     }
 
-    /** The held way out once it may go, handed out once. */
+    /** The held way out of the session once it may go, handed out once. */
     fun takeLeave(): SessionExit? {
         while (true) {
             val state = _state.value
@@ -381,6 +388,7 @@ class FilesController(
         _state.update { state ->
             val leave = state.leave?.takeUnless { it.go } ?: return@update state
             when {
+                clean && leave.exit == null -> state.copy(leave = null, open = state.open?.copy(editing = false, conflict = false, saveError = null, reloadFound = null))
                 clean -> state.copy(leave = leave.copy(go = true))
                 saveFailed -> state.copy(leave = leave.copy(failed = true))
                 else -> state

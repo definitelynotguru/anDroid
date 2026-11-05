@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -169,13 +170,17 @@ fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
     val state by controller.state.collectAsStateWithLifecycle()
     val saving = state.open?.saving == true
     val leave = state.leave
+    // The prompt keeps its title while it slides away, after the leave it asked about is gone.
+    val last = remember { mutableStateOf(leave) }
+    SideEffect { if (leave != null) last.value = leave }
+    val asked = leave ?: last.value
     val stay = {
         controller.stay()
         onStay()
     }
     BottomSheet(leave != null && !leave.go, onDismiss = { if (!saving) stay() }) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            BasicText(stringResource(R.string.files_leave_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+            BasicText(stringResource(if (asked?.exit == null) R.string.files_close_title else R.string.files_leave_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             BasicText(stringResource(R.string.files_leave_body, state.open?.path.orEmpty()), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
             if (leave?.failed == true) BasicText(stringResource(R.string.files_leave_failed), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             FlowRow(

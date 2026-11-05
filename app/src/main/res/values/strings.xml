@@ -408,6 +408,7 @@
     <string name="files_visibility">File visibility options</string>
     <string name="files_show_hidden">Show hidden files</string>
     <string name="files_leave_title">Save changes before leaving this session?</string>
+    <string name="files_close_title">Save changes before closing the editor?</string>
     <string name="files_leave_body">Your edits to %1$s are not saved.</string>
     <string name="files_leave_failed">Could not save your edits. Try again or cancel.</string>
     <string name="files_discard">Discard</string>

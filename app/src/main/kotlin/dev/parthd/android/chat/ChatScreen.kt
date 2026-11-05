@@ -210,7 +210,10 @@ fun ChatScreen(
     val editingFile by remember(controller) { controller.files.state.map { it.open?.editing == true }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
     val leave = { leaveFor(SessionExit.Back) }
-    BackHandler(enabled = editingFile && !embedded, onBack = leave)
+    // Back in the Files tab's editor goes back a level, as Back in its viewer does, so only Back from another tab leaves.
+    BackHandler(enabled = editingFile && (tab == ChatTab.Files || !embedded)) {
+        if (tab == ChatTab.Files) controller.files.closeEditor() else leave()
+    }
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
             requestUrl(changes.diff)?.let(uriHandler::openUri)
