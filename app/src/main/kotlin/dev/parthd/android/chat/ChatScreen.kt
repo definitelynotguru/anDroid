@@ -434,7 +434,7 @@ fun ChatScreen(
                             sessionSheet = SessionSheet.Rename
                         }
                         SessionAction.Fork -> leaveFor(SessionExit.Fork)
-                        SessionAction.Archive -> leaveFor(SessionExit.Archive)
+                        SessionAction.Archive -> sessionSheet = SessionSheet.Archive
                         SessionAction.CopyId -> copy(controller.sessionId)
                         SessionAction.CopyDirectory -> state.cwd?.let(copy)
                         SessionAction.Details -> sessionSheet = SessionSheet.Details
@@ -446,6 +446,13 @@ fun ChatScreen(
                     onSave = { newTitle ->
                         controller.rename(newTitle)
                         sessionSheet = null
+                    },
+                    onCancel = { sessionSheet = null },
+                )
+                SessionSheet.Archive -> ArchiveConfirm(
+                    onArchive = {
+                        sessionSheet = null
+                        leaveFor(SessionExit.Archive)
                     },
                     onCancel = { sessionSheet = null },
                 )
@@ -650,7 +657,7 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onM
     }
 }
 
-internal enum class SessionSheet { Menu, Rename, Details }
+internal enum class SessionSheet { Menu, Rename, Archive, Details }
 
 @Composable
 internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {

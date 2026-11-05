@@ -88,6 +88,20 @@ internal fun ColumnScope.RenameSession(title: TextFieldState, current: String?, 
     }
 }
 
+/** Asked before Archive leaves the session, since the phone has no way to unarchive it. */
+@Composable
+internal fun ColumnScope.ArchiveConfirm(onArchive: () -> Unit, onCancel: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        BasicText(stringResource(R.string.session_archive_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+        BasicText(stringResource(R.string.session_archive_body), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            FactoryButton(stringResource(R.string.cancel), onCancel, style = ButtonStyle.Text)
+            FactoryButton(stringResource(R.string.session_archive), onArchive)
+        }
+    }
+}
+
 internal data class SessionFacts(
     val sessionId: String,
     val machine: String?,

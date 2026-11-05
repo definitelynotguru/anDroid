@@ -200,6 +200,7 @@ class SessionMenuTest {
         }))
 
         openMenu("Archive")
+        compose.onNodeWithText("Archive").performClick()
         compose.waitUntil(5_000) { closed == 1 }
         withTimeout(5_000) { repository.refreshing.first { !it } }
         assertEquals(listOf("other"), withTimeout(5_000) { shownIds(repository.state.first { shownIds(it) == listOf("other") }) })

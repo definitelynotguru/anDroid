@@ -221,6 +221,8 @@ class SessionMenuLiveTest {
 
         openMenu()
         pick("Archive")
+        shot(live, "session-menu-live-archive-confirm")
+        pick("Archive")
         compose.waitUntil(CALL_MS) { closed == 1 }
         compose.waitUntil(AT_ONCE_MS) { !app.sessions.lists(id) && !eventsOnly.lists(id) }
         println("LIVE archive events=${events.map { it.sessionId to it.archivedAt }}")
@@ -245,6 +247,7 @@ class SessionMenuLiveTest {
         compose.onNodeWithContentDescription("Send").performClick()
         compose.waitUntil(TURN_MS) { chat.state.value.working || chat.state.value.pendingPermissions.isNotEmpty() }
         openMenu()
+        pick("Archive")
         pick("Archive")
         compose.waitUntil(CALL_MS) { chat.state.value.items.any { it is TranscriptItem.Error } }
         val error = chat.state.value.items.filterIsInstance<TranscriptItem.Error>().last().message
