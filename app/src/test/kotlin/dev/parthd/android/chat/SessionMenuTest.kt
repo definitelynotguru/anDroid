@@ -265,6 +265,23 @@ class SessionMenuTest {
     }
 
     @Test
+    fun forkFromTheMenuOffersATitleThatMarksTheCopyAndSendsTheOneTyped() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
+        val chat = ready(daemon)
+        val opened = mutableListOf<String>()
+        compose.setContent(screen(chat, onOpenSession = { opened += it }))
+
+        openMenu("Fork")
+        compose.onNodeWithText("Fork session").assertExists()
+        assertTrue(daemon.calls.none { it.first == "daemon.fork_session" })
+        compose.onNode(hasSetTextAction() and hasText("[Fork] Fix the build")).performTextReplacement("Try the other fix")
+        compose.onNodeWithText("Fork").performClick()
+        compose.waitUntil(5_000) { opened.isNotEmpty() }
+        assertEquals(listOf("s-fork"), opened)
+        assertEquals("Try the other fix", daemon.calls.single { it.first == "daemon.fork_session" }.second.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
     fun detailsFromTheMenuNameTheMachineAndTheSession() {
         val chat = ready(ScriptedDaemon("[]"))
         compose.setContent(screen(chat))

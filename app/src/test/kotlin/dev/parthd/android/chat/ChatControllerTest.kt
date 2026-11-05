@@ -1141,12 +1141,14 @@ class ChatControllerTest {
     }
 
     @Test
-    fun forkOpensTheNewSession() = runBlocking {
+    fun forkOpensTheNewSessionTitledAsAFork() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s9"}"""))
         val chat = readyChat(daemon)
         assertEquals(Submitted.Sent, chat.submit("/fork"))
         assertEquals("s9", withTimeout(5_000) { chat.forks.first() })
-        assertEquals(SESSION, daemon.call("daemon.fork_session").getValue("sessionId").jsonPrimitive.content)
+        val params = daemon.call("daemon.fork_session")
+        assertEquals(SESSION, params.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("[Fork] Fix the build", params.getValue("title").jsonPrimitive.content)
         chat.close()
     }
 
