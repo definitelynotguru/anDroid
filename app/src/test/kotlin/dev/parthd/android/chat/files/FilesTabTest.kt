@@ -3,6 +3,17 @@ package dev.parthd.android.chat.files
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.GraphicsMode
+import dev.parthd.android.screens.saveShot
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -457,6 +468,50 @@ class FilesTabTest {
         editor.assertIsFocused()
         val start = disk.getValue("src/hello.kt").indexOf("line 120\n")
         editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(start)))
+    }
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun everyLineInTheViewerReachesTalkBackWithItsText() {
+        val manager = compose.activity.getSystemService(AccessibilityManager::class.java)
+        shadowOf(manager).setEnabled(true)
+        shadowOf(manager).setTouchExplorationEnabled(true)
+        shadowOf(manager).setEnabledAccessibilityServiceList(listOf(android.accessibilityservice.AccessibilityServiceInfo()))
+        disk["src/deep/deeper/x.py"] = STOPWATCH
+        openPython()
+        awaitUntil("the docstring to be highlighted") {
+            compose.onAllNodesWithText(fileLines(STOPWATCH).first(), useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+                ?.config?.getOrElseNullable(SemanticsProperties.Text) { null }?.firstOrNull()?.spanStyles?.isNotEmpty() == true
+        }
+        val read = fileLines(STOPWATCH).filter { it.isNotBlank() }.mapNotNull { line ->
+            val nodes = compose.onAllNodesWithText(line, useUnmergedTree = true).fetchSemanticsNodes()
+            nodes.firstOrNull()?.let { line to nodeInfo(it.id).text?.toString() }
+        }
+        assertTrue("no lines on screen", read.size >= 10)
+        assertEquals(read.map { it.first }, read.map { it.second })
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aWrappedLineHangsBelowItsOwnIndentInTheViewerAndTheEditor() {
+        val long = "        self.elapsed += time.perf_counter() - self._start + " + (1..12).joinToString(" + ") { "part$it" }
+        disk["src/deep/deeper/x.py"] = "def stop(self):\n$long\n    return self.elapsed\n"
+        openPython()
+        val viewer = layoutOf(compose.onNodeWithText(long, useUnmergedTree = true))
+        compose.saveShot("90-viewer")
+        assertTrue("the line does not wrap", viewer.lineCount > 1)
+        assertTrue(
+            "the viewer's continuation starts at ${viewer.getHorizontalPosition(viewer.getLineStart(1), true)}, the code at ${viewer.getHorizontalPosition(8, true)}",
+            viewer.getHorizontalPosition(viewer.getLineStart(1), true) > viewer.getHorizontalPosition(8, true),
+        )
+        compose.onNodeWithText("Edit").performClick()
+        val editor = layoutOf(compose.onNodeWithTag(FILE_EDITOR_TAG))
+        val start = disk.getValue("src/deep/deeper/x.py").indexOf(long)
+        val next = editor.getLineStart(editor.getLineForOffset(start) + 1)
+        assertTrue("the line does not wrap in the editor", next < start + long.length)
+        assertTrue(
+            "the editor's continuation starts at ${editor.getHorizontalPosition(next, true)}, the code at ${editor.getHorizontalPosition(start + 8, true)}",
+            editor.getHorizontalPosition(next, true) > editor.getHorizontalPosition(start + 8, true),
+        )
     }
     @Test
     fun cancelLeavesTheFileAsItWas() {
@@ -1548,6 +1603,34 @@ class FilesTabTest {
         return daemon
     }
 
+    /** src/deep/deeper/x.py open in the viewer. */
+    private fun openPython() {
+        openFiles()
+        for (name in listOf("src", "deep", "deeper", "x.py")) {
+            awaitText(name)
+            compose.onNodeWithText(name).performClick()
+        }
+        awaitText(disk.getValue("src/deep/deeper/x.py").lineSequence().first())
+    }
+
+    private fun layoutOf(node: SemanticsNodeInteraction): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        return results.single()
+    }
+
+    /** What TalkBack and UIAutomator get for semantics node [id]: the platform node the Compose delegate builds. */
+    private fun nodeInfo(id: Int): AccessibilityNodeInfo {
+        val view = composeView(compose.activity.window.decorView) ?: error("no AndroidComposeView")
+        return view.accessibilityNodeProvider.createAccessibilityNodeInfo(id) ?: error("no node $id")
+    }
+
+    private fun composeView(view: View): View? {
+        if (view.javaClass.simpleName == "AndroidComposeView") return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) composeView(view.getChildAt(i))?.let { return it }
+        return null
+    }
+
     /** src/hello.kt open in the viewer. */
     private fun openFile(capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
         val daemon = openFiles(capture)
@@ -1846,3 +1929,6 @@ class FilesTabTest {
         fun fingerprintOf(content: String) = "fp-${content.hashCode()}"
     }
 }
+
+/** The QA run's file, whose docstring line went missing for TalkBack. */
+private const val STOPWATCH = "\"\"\"A tiny stopwatch utility.\"\"\"\n\nimport time\n\n\nclass Stopwatch:\n    def __init__(self):\n        self._start = None\n        self.elapsed = 0.0\n\n    def start(self):\n        self._start = time.perf_counter()\n\n    def stop(self):\n        if self._start is None:\n            return self.elapsed\n        self.elapsed += time.perf_counter() - self._start\n        self._start = None\n        return self.elapsed\n"
