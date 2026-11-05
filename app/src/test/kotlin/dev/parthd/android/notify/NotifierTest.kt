@@ -144,6 +144,30 @@ class NotifierTest {
     }
 
     @Test
+    fun inFrontARequestShowsQuietlyWithItsSessionCommandAndButtonsAndLeavingTheAppAlertsIt() {
+        foreground.value = true
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        sessions.value = loaded(SessionStatus.WaitingForYou, title = "Stopwatch test")
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+
+        val quiet = awaitNotification(Notifier.INPUT_ID)
+        assertEquals("Stopwatch test", quiet.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Execute: ls", quiet.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Droid needs input", quiet.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).toString())
+        assertEquals(listOf("Deny", "Approve"), quiet.actions.map { it.title.toString() })
+        assertEquals(Notifier.CHANNEL_SESSIONS, quiet.channelId)
+
+        foreground.value = false
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.notification.channelId } != listOf(Notifier.CHANNEL_INPUT)) {
+            check(System.nanoTime() < deadline) { "channels were ${active(Notifier.INPUT_ID).map { it.notification.channelId }}" }
+            idle()
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
     fun aSessionWaitingInTheBackgroundWithoutItsRequestIsLoadedOnce() {
         sessions.value = loaded(SessionStatus.WaitingForYou)
         idle()
