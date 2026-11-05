@@ -77,7 +77,8 @@ class NotificationsLiveTest {
         val posted = awaitInput()
         val text = posted.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
         println("LIVE input text=${text.replace('\n', '|')} loads=${phone.loads}")
-        assertEquals("Droid needs input", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("anDroid live notify approve", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Droid needs input", posted.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).toString())
         assertEquals(listOf("Deny", "Approve"), posted.actions.map { it.title.toString() })
         assertTrue(text, text.contains("touch approved.txt"))
 

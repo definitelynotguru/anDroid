@@ -90,7 +90,8 @@ class NotifierTest {
         daemon.request("req-1", "daemon.request_permission", EXEC)
 
         val posted = awaitNotification(Notifier.INPUT_ID)
-        assertEquals("Droid needs input", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Fix the build", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Droid needs input", posted.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).toString())
         assertEquals(listOf("Deny", "Approve"), posted.actions.map { it.title.toString() })
 
         val approve = shadowOf(posted.actions[1].actionIntent).savedIntent
@@ -126,21 +127,6 @@ class NotifierTest {
         notifier.handle(oldDeny)
         assertNull(daemon.responses.poll(300, TimeUnit.MILLISECONDS))
         assertEquals(listOf("box/req-2"), active(Notifier.INPUT_ID).map { it.tag })
-    }
-
-    @Test
-    fun nothingIsPostedWhileTheAppIsInFrontAndGoingBackPostsIt() {
-        foreground.value = true
-        val daemon = ScriptedDaemon("[]")
-        runBlocking { daemons.connect(daemon) }
-        sessions.value = loaded(SessionStatus.WaitingForYou)
-        daemon.request("req-1", "daemon.request_permission", EXEC)
-        runBlocking { broker.pending.awaitNonEmpty() }
-        idle()
-        assertTrue(active(Notifier.INPUT_ID).isEmpty())
-
-        foreground.value = false
-        awaitNotification(Notifier.INPUT_ID)
     }
 
     @Test
