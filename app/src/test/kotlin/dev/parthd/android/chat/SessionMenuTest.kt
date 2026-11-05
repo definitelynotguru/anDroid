@@ -4,7 +4,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -305,6 +308,22 @@ class SessionMenuTest {
         compose.onNodeWithText("Rename session").assertDoesNotExist()
         compose.onNodeWithText("Fix the flaky build").assertExists()
         assertEquals("Fix the flaky build", daemon.calls.single { it.first == "daemon.rename_session" }.second.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
+    fun renameAndForkFocusTheirFieldWithTheWholeTitleSelected() {
+        val chat = ready(ScriptedDaemon("[]"))
+        compose.setContent(screen(chat))
+        fun field(title: String) = compose.onNode(hasSetTextAction() and hasText(title)).assertIsFocused()
+            .fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange]
+
+        openMenu("Rename")
+        assertEquals(TextRange(0, "Fix the build".length), field("Fix the build"))
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+
+        openMenu("Fork")
+        assertEquals(TextRange(0, "[Fork] Fix the build".length), field("[Fork] Fix the build"))
     }
 
     @Test
