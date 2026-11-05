@@ -40,9 +40,7 @@ internal fun chipModelLabel(modelId: String, models: List<ModelInfo>): String {
 /** Autonomy and mode in one chip, so the model chip keeps the rest of a phone's row. It opens [SessionSettingsList]. */
 @Composable
 internal fun SessionSettingsChip(settings: SessionSettings, onClick: () -> Unit) {
-    val colors = FactoryTheme.colors
     val level = settings.autonomyLevel
-    val filled = isSpec(settings) || isMission(settings)
     val label = when {
         isMission(settings) -> stringResource(R.string.session_settings_mission)
         isSpec(settings) -> stringResource(R.string.session_settings_spec)
@@ -54,7 +52,7 @@ internal fun SessionSettingsChip(settings: SessionSettings, onClick: () -> Unit)
     Row(
         Modifier
             .heightIn(min = 40.dp)
-            .chipFrame(if (filled) colors.textPrimary else colors.borderInner, if (filled) colors.textPrimary else null, 26.dp)
+            .modeChipFrame(isSpec(settings) || isMission(settings))
             .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }
             .padding(horizontal = 8.dp),
@@ -62,7 +60,7 @@ internal fun SessionSettingsChip(settings: SessionSettings, onClick: () -> Unit)
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (level != null) Bars(autonomyBars(level), 3)
-        if (label != null) BasicText(label, style = chipText().let { if (filled) it.copy(color = colors.page) else it }, maxLines = 1)
+        if (label != null) BasicText(label, style = chipText(), maxLines = 1)
     }
 }
 
