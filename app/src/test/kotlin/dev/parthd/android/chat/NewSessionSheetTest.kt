@@ -102,6 +102,36 @@ class NewSessionSheetTest {
         assertEquals(listOf("/repo", "/gone"), folders)
     }
 
+    @Test
+    fun theFolderFollowsTheMachineWhenThePickedOneGoesOffline() {
+        val home = MachineUi(Machine("home", "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val computer = MachineUi(Machine("dc", "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user/repo", "/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var online by mutableStateOf(listOf(home, computer))
+        val starts = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = true,
+                    machines = online,
+                    folders = { it.machine.repoDirs },
+                    defaults = { null },
+                    onLoadDefaults = {},
+                    state = NewSessionState.Idle,
+                    onStart = { machineId, cwd, _ -> starts += machineId to cwd },
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("aevum").performClick()
+        compose.onNodeWithText("/home/factory-user").performClick()
+        compose.onNodeWithText(START).performClick()
+
+        online = listOf(home)
+        compose.waitForIdle()
+        compose.onNodeWithText(START).performClick()
+        assertEquals(listOf("dc" to "/home/factory-user", "home" to "/home/parthd"), starts)
+    }
+
     private fun pickSpecMode() {
         compose.onNodeWithText(NORMAL).performClick()
         compose.onNodeWithText(SPEC).performClick()
