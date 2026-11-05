@@ -38,6 +38,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -203,6 +204,26 @@ class SessionMenuTest {
         withTimeout(5_000) { repository.refreshing.first { !it } }
         assertEquals(listOf("other"), withTimeout(5_000) { shownIds(repository.state.first { shownIds(it) == listOf("other") }) })
         assertEquals(2, pages.get())
+    }
+
+    @Test
+    fun archiveFromTheMenuAsksFirstAndCancelArchivesNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}"""))
+        val chat = ready(daemon)
+        var closed = 0
+        compose.setContent(screen(chat, onArchived = { closed++ }))
+
+        openMenu("Archive")
+        compose.onNodeWithText("Archive this session?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Archive this session?").assertDoesNotExist()
+        assertTrue(daemon.calls.none { it.first == "daemon.archive_session" })
+
+        openMenu("Archive")
+        compose.onNodeWithText("Archive").performClick()
+        compose.waitUntil(5_000) { closed == 1 }
+        assertEquals(1, daemon.calls.count { it.first == "daemon.archive_session" })
     }
 
     @Test
