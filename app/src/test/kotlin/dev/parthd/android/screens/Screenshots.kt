@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.onRoot
@@ -41,6 +42,11 @@ fun ComposeContentTestRule.screenshot(
     waitForIdle()
     prepare()
     waitForIdle()
+    saveShot(name, dir)
+}
+
+/** Writes what the screen shows now to `[dir]/[name].png`, so a behavior test leaves its end state for review. */
+fun SemanticsNodeInteractionsProvider.saveShot(name: String, dir: File = File("build/screenshots")) {
     val bitmap = onRoot().captureToImage().asAndroidBitmap()
     dir.mkdirs()
     File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }

@@ -25,7 +25,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -608,8 +610,9 @@ class FilesTabTest {
         awaitGone(LEAVE_TITLE)
         compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
         assertEquals("mine\n", chat.files.editor.text.toString())
+        // Cancel brought back the Files tab, where Back asks only about closing the editor.
         pressBack()
-        awaitText(LEAVE_TITLE)
+        awaitText(CLOSE_TITLE)
     }
 
     @Test
@@ -867,6 +870,7 @@ class FilesTabTest {
         cleanups += { held.countDown() }
         compose.onNodeWithText("Save").performClick()
         awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        compose.onNodeWithText("Chat").performClick()
         pressBack()
         awaitText(LEAVE_TITLE)
         held.countDown()
@@ -979,6 +983,7 @@ class FilesTabTest {
         val held = holdWrites(daemon)
         compose.onNodeWithText("Save").performClick()
         awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        compose.onNodeWithText("Chat").performClick()
         pressBack()
         awaitText(LEAVE_TITLE)
         held.countDown()
@@ -1201,7 +1206,8 @@ class FilesTabTest {
         assertEquals(SESSION, routed?.sessionId)
 
         pressBack()
-        awaitText(LEAVE_TITLE)
+        awaitText(CLOSE_TITLE)
+        assertEquals(SESSION, routed?.sessionId)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
     }
 
@@ -1257,8 +1263,65 @@ class FilesTabTest {
         openHello()
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        compose.onNodeWithText("Chat").performClick()
         pressBack()
         awaitText(HOME)
+    }
+
+    @Test
+    fun backInAnEditorThatChangedNothingReturnsToTheViewerWithoutAsking() {
+        openSessionRoute()
+        compose.onNodeWithText("Files").performClick()
+        openHello()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        pressBack()
+        awaitText("Edit")
+        assertTrue(compose.onAllNodesWithTag(FILE_EDITOR_TAG).fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText(CLOSE_TITLE).fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun backInTheEditorWithAnUnsavedEditAsksAndDiscardReturnsToTheViewerThenTheTree() {
+        val daemon = editInSessionRoute()
+        pressBack()
+        awaitText(CLOSE_TITLE)
+        compose.onNodeWithText("Your edits to src/hello.kt are not saved.").assertIsDisplayed()
+        compose.onNodeWithText("Discard").performClick()
+        awaitGone(CLOSE_TITLE)
+        awaitText("Edit")
+        compose.onNodeWithText("fun main() {}").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+
+        pressBack()
+        awaitText("README.md")
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun saveInTheEditorsBackPromptWritesTheEditAndReturnsToTheViewer() {
+        val daemon = editInSessionRoute()
+        pressBack()
+        awaitText(CLOSE_TITLE)
+        compose.onAllNodesWithText("Save").onLast().performClick()
+        awaitGone(CLOSE_TITLE)
+        awaitText("Edit")
+        compose.onNodeWithText("mine").assertIsDisplayed()
+        assertEquals("mine\n", calls(daemon, "daemon.write_workspace_file_content").single()["content"]?.jsonPrimitive?.content)
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun cancelInTheEditorsBackPromptKeepsTheEdit() {
+        editInSessionRoute()
+        pressBack()
+        awaitText(CLOSE_TITLE)
+        compose.onAllNodesWithText("Cancel").onLast().performClick()
+        awaitGone(CLOSE_TITLE)
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        assertEquals("mine\n", chat.files.editor.text.toString())
     }
 
     @Test
@@ -1739,6 +1802,7 @@ class FilesTabTest {
         val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
         const val SIGNED_OUT = "signed out"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
+        const val CLOSE_TITLE = "Save changes before closing the editor?"
         const val SUPERSEDED = "This model is no longer the latest version"
         const val LEAVE_FAILED = "Could not save your edits. Try again or cancel."
         const val REWIND = "daemon.execute_rewind"
