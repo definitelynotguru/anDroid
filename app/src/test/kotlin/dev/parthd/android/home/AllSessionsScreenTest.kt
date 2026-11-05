@@ -80,6 +80,37 @@ class AllSessionsScreenTest {
         assertEquals(listOf("s1"), filterMatches(matches, sessions, SessionStatus.Working).map { it.sessionId })
     }
 
+    private val offlineLocal = listOf(
+        MachineUi(Machine("cachyos", "cachyos", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Offline),
+        MachineUi(Machine("aevum", "aevum", Kind.MANAGED, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
+    )
+    private val keptOffline = SessionsState.Loaded(
+        groupProjects(listOf(SessionSummary("stop", "cachyos", "Stopwatch test", SessionStatus.Offline, "/repo", 100)), emptyMap()),
+    )
+
+    @Test
+    fun anOfflineLocalMachineSearchedOnlyInTheCloudShowsItsKeptTitlesAndSaysWhatWasSearched() {
+        show(SearchState.Results("stopwatch", asked = setOf("cachyos", "aevum")), keptOffline, offlineLocal)
+        compose.onNodeWithText("Stopwatch test").assertIsDisplayed()
+        compose.onNodeWithText("cachyos is offline. Only its session titles and its sessions synced to the cloud were searched.").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("No sessions mention \"stopwatch\".").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aSearchThatCouldNotReachAMachineDoesNotClaimNothingMatches() {
+        show(SearchState.Results("Mission", asked = setOf("cachyos", "aevum")), keptOffline, offlineLocal)
+        compose.onNodeWithText("Nothing found for \"Mission\" in what could be searched.").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("No sessions mention \"Mission\".").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun matchesShowWhileAMachineIsStillSearchingAndTheSpinnerNamesIt() {
+        val hosted = SearchMatch("aevum", "s9", "List files in qa-scratch", 5, "count the Stopwatch lines")
+        show(SearchState.Results("Stopwatch", listOf(hosted), asked = setOf("cachyos", "aevum"), searching = setOf("cachyos")))
+        compose.onNodeWithText("List files in qa-scratch").assertIsDisplayed()
+        compose.onNodeWithText("Searching cachyos").assertIsDisplayed()
+    }
+
     @Test
     fun activityBucketsCombineWithOrAndTheOtherFiltersWithAnd() {
         val now = 1_700_000_000L
