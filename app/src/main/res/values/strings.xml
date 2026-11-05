@@ -21,6 +21,9 @@
     <string name="all_sessions_status">Status</string>
     <string name="all_sessions_all">All</string>
     <string name="all_sessions_empty">No sessions match these filters.</string>
+    <string name="all_sessions_none">No sessions yet.</string>
+    <string name="all_sessions_no_filtered_matches">No matches with these filters.</string>
+    <string name="all_sessions_clear_filters">Clear filters</string>
     <string name="all_sessions_searching">Searching %1$s</string>
     <string name="all_sessions_search_failed">Search did not answer on %1$s.</string>
     <string name="all_sessions_no_matches">No sessions mention \"%1$s\".</string>

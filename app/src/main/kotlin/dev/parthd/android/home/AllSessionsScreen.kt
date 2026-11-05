@@ -159,6 +159,13 @@ fun AllSessionsScreen(
         filterNow = clock()
         activityFilter = picked
     }
+    // The filters outlast a visit, so an empty result says when they caused it and offers the way back.
+    val filtered = machineFilter != null || statusFilter != null || activityFilter.isNotEmpty()
+    val clearFilters = {
+        pickMachine(null)
+        pickStatus(null)
+        pickActivity(emptySet())
+    }
     // A cold search took 7.9 s, so typing waits for a pause rather than asking on every key.
     val runSearch by rememberUpdatedState(onSearch)
     LaunchedEffect(Unit) {
@@ -205,7 +212,11 @@ fun AllSessionsScreen(
                     SessionsState.NoMachine -> item(key = "no machine") { Empty(stringResource(R.string.all_sessions_no_machine)) }
                     is SessionsState.Loaded -> {
                         val shown = filterSessions(known, machineFilter, statusFilter, activityFilter, filterNow)
-                        if (shown.isEmpty()) item(key = "empty") { Empty(stringResource(R.string.all_sessions_empty)) }
+                        if (shown.isEmpty()) {
+                            item(key = "empty") {
+                                if (filtered) Empty(stringResource(R.string.all_sessions_empty), clearFilters) else Empty(stringResource(R.string.all_sessions_none))
+                            }
+                        }
                         items(shown, key = { "${it.machineId} ${it.id}" }) { session ->
                             SessionRow(session, now, onClick = { onOpen(session.machineId, session.id, session.title) }, indent = false, machine = names[session.machineId] ?: session.machineId, at = session.activityAt)
                         }
@@ -259,6 +270,7 @@ fun AllSessionsScreen(
                             Progress(stringResource(R.string.all_sessions_searching, search.searching.sorted().joinToString { names[it] ?: it }))
                         }
                         search.asked.isEmpty() -> item(key = "nothing asked") { Empty(stringResource(R.string.all_sessions_search_no_machine)) }
+                        shown.isEmpty() && filtered -> item(key = "no matches") { Empty(stringResource(R.string.all_sessions_no_filtered_matches), clearFilters) }
                         shown.isEmpty() && search.failed.isEmpty() -> item(key = "no matches") {
                             Empty(stringResource(if (cloudOnly.isEmpty()) R.string.all_sessions_no_matches else R.string.all_sessions_no_matches_partial, search.query))
                         }
@@ -333,12 +345,15 @@ private fun MatchRow(match: SearchMatch, title: String, machine: String?, atMill
 }
 
 @Composable
-private fun Empty(text: String) {
-    BasicText(
-        text,
+private fun Empty(text: String, onClearFilters: (() -> Unit)? = null) {
+    Column(
         Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
-        style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textSecondary, textAlign = TextAlign.Center),
-    )
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicText(text, style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textSecondary, textAlign = TextAlign.Center))
+        onClearFilters?.let { FactoryButton(stringResource(R.string.all_sessions_clear_filters), it, style = ButtonStyle.Text) }
+    }
 }
 
 private const val SEARCH_DEBOUNCE_MS = 400L
