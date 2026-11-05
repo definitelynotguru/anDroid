@@ -184,6 +184,32 @@ class SessionsRepositoryTest {
     }
 
     @Test
+    fun aMachineThatDropsKeepsItsLastListUntilItLeavesTheAccount() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> """{"sessions":[
+                    {"sessionId":"s1","updatedAt":1700000100,"title":"Stopwatch test","cwd":"/work/alpha"},
+                    {"sessionId":"s2","updatedAt":1700000200,"title":"Running","cwd":"/work/alpha"}
+                    ],"hasMore":false}"""
+                "daemon.list_opened_sessions" -> """{"sessions":[{"sessionId":"s2","updatedAt":1700000200,"workingState":"thinking","title":"Running","cwd":"/work/alpha"}]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val names = MutableStateFlow(mapOf("box" to "cachyos"))
+        val repository = SessionsRepository(repoScope, connections, names, openedInterval = 100.milliseconds)
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.any { it.status == SessionStatus.Working } }
+
+        connections.value = emptyMap()
+        val kept = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.none { it.status == SessionStatus.Working } }
+        assertEquals(listOf("s2", "s1"), ids(kept))
+
+        names.value = emptyMap()
+        assertEquals(SessionsState.NoMachine, withTimeout(5_000) { repository.state.first { it == SessionsState.NoMachine } })
+    }
+
+    @Test
     fun storedSessionsRefreshWhileTheMachineStaysReady() = runBlocking {
         val availableCalls = AtomicInteger()
         val openedCalls = AtomicInteger()
