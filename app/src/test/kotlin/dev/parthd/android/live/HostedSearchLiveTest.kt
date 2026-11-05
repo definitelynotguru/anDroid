@@ -167,7 +167,7 @@ class HostedSearchLiveTest {
                     }
                 }
             }
-            waitUntil(LOAD_MS) { count("No sessions mention") > 0 }
+            waitUntil(LOAD_MS) { count("Nothing found for") > 0 }
         }) { screen(search, machines) }
         val after = search.state.value as SearchState.Results
         println("LIVE lane 3 token=$token before=$before after=$after")

@@ -352,7 +352,7 @@ class AllSessionsScreenTest {
         val match = SearchMatch("cachyos", "s1", "Fix CI", 1_000, "why is it flaky")
         show(search = SearchState.Results("flaky", listOf(match), asked = setOf("cachyos", "aevum"), searching = setOf("aevum"), capped = setOf("cachyos")))
         compose.onNodeWithText("why is it flaky").assertIsDisplayed()
-        compose.onNodeWithText("Searching sessions").assertIsDisplayed()
+        compose.onNodeWithText("Searching aevum").assertIsDisplayed()
         compose.onNodeWithText("Showing the first 50 matches on cachyos.").assertIsDisplayed()
     }
 

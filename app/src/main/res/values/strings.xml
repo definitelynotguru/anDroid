@@ -21,9 +21,10 @@
     <string name="all_sessions_status">Status</string>
     <string name="all_sessions_all">All</string>
     <string name="all_sessions_empty">No sessions match these filters.</string>
-    <string name="all_sessions_searching">Searching sessions</string>
+    <string name="all_sessions_searching">Searching %1$s</string>
     <string name="all_sessions_search_failed">Search did not answer on %1$s.</string>
     <string name="all_sessions_no_matches">No sessions mention \"%1$s\".</string>
+    <string name="all_sessions_no_matches_partial">Nothing found for \"%1$s\" in what could be searched.</string>
     <string name="all_sessions_untitled">Untitled</string>
     <string name="all_sessions_activity">Activity</string>
     <string name="all_sessions_activity_day">Last 24 hours</string>
@@ -38,6 +39,10 @@
     <plurals name="all_sessions_capped">
         <item quantity="one">Showing the first match on %2$s.</item>
         <item quantity="other">Showing the first %1$d matches on %2$s.</item>
+    </plurals>
+    <plurals name="all_sessions_cloud_only">
+        <item quantity="one">%1$s is offline. Only its session titles and its sessions synced to the cloud were searched.</item>
+        <item quantity="other">%1$s are offline. Only their session titles and their sessions synced to the cloud were searched.</item>
     </plurals>
     <plurals name="all_sessions_cloud_capped">
         <item quantity="one">Hosted search stops at the newest match, so %2$s may have more.</item>

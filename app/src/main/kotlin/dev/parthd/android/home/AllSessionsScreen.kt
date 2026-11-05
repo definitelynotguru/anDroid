@@ -38,6 +38,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.missions.FilterChip
 import dev.parthd.android.missions.MissionTopBar
@@ -100,6 +102,22 @@ internal fun filterMatches(
         }
         .sortedWith(compareByDescending<Triple<SearchMatch, SessionSummary?, Long?>> { it.third ?: 0L }.thenBy { it.first.sessionId })
         .map { it.first }
+}
+
+/**
+ * The local machines [search] could reach only through the hosted index, which holds a local
+ * machine's sessions only when it syncs them to the cloud. A Droid Computer's are always there.
+ */
+private fun cloudOnly(search: SearchState.Results, machines: List<MachineUi>): Set<String> = machines
+    .filter { it.machine.id in search.asked && it.machine.id !in search.searching && it.machine.kind == Kind.BYOM && it.status != MachineStatus.Online }
+    .mapTo(mutableSetOf()) { it.machine.id }
+
+/** Kept sessions on [cloudOnly] machines whose title holds the query, as matches without a snippet. */
+private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSummary>, cloudOnly: Set<String>): List<SearchMatch> {
+    val matched = search.matches.mapTo(mutableSetOf()) { it.machineId to it.sessionId }
+    return known
+        .filter { it.machineId in cloudOnly && (it.machineId to it.id) !in matched && it.title.contains(search.query, ignoreCase = true) }
+        .map { SearchMatch(it.machineId, it.id, it.title, it.activityAt * 1000, null) }
 }
 
 /** Epoch milliseconds: the later of the match's own time and its listed session's, or null with neither. */
@@ -194,7 +212,8 @@ fun AllSessionsScreen(
                     }
                 }
                 is SearchState.Results -> {
-                    val shown = filterMatches(search.matches, known, statusFilter, activityFilter, filterNow)
+                    val cloudOnly = cloudOnly(search, machines)
+                    val shown = filterMatches(search.matches + keptTitleMatches(search, known, cloudOnly), known, statusFilter, activityFilter, filterNow)
                     val listed = known.associateBy { it.machineId to it.id }
                     if (search.failed.isNotEmpty()) {
                         item(key = "failed") {
@@ -226,10 +245,23 @@ fun AllSessionsScreen(
                             )
                         }
                     }
+                    if (cloudOnly.isNotEmpty()) {
+                        item(key = "cloud only") {
+                            BasicText(
+                                pluralStringResource(R.plurals.all_sessions_cloud_only, cloudOnly.size, cloudOnly.sorted().joinToString { names[it] ?: it }),
+                                Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                            )
+                        }
+                    }
                     when {
-                        search.searching.isNotEmpty() -> item(key = "searching") { Progress(stringResource(R.string.all_sessions_searching)) }
+                        search.searching.isNotEmpty() -> item(key = "searching") {
+                            Progress(stringResource(R.string.all_sessions_searching, search.searching.sorted().joinToString { names[it] ?: it }))
+                        }
                         search.asked.isEmpty() -> item(key = "nothing asked") { Empty(stringResource(R.string.all_sessions_search_no_machine)) }
-                        shown.isEmpty() && search.failed.isEmpty() -> item(key = "no matches") { Empty(stringResource(R.string.all_sessions_no_matches, search.query)) }
+                        shown.isEmpty() && search.failed.isEmpty() -> item(key = "no matches") {
+                            Empty(stringResource(if (cloudOnly.isEmpty()) R.string.all_sessions_no_matches else R.string.all_sessions_no_matches_partial, search.query))
+                        }
                     }
                     items(shown, key = { "${it.machineId} ${it.sessionId}" }) { match ->
                         val title = match.title ?: stringResource(R.string.all_sessions_untitled)
