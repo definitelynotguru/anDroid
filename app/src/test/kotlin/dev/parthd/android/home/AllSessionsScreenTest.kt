@@ -112,6 +112,28 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    fun aSearchWhoseMatchesAKeptFilterHidesSaysSoAndClearFiltersShowsThem() {
+        val match = SearchMatch("aevum", "s2", "Deploy", 1_000, "the Stopwatch class")
+        show(SearchState.Results("Stopwatch", listOf(match), asked = setOf("cachyos", "aevum")))
+        compose.onNodeWithText("Unread").performClick()
+        compose.onNodeWithText("No matches with these filters.").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("No sessions mention \"Stopwatch\".").fetchSemanticsNodes().size)
+
+        compose.onNodeWithText("Clear filters").performClick()
+        compose.onNodeWithText("the Stopwatch class").assertIsDisplayed()
+    }
+
+    @Test
+    fun aListThatFiltersEmptyOffersClearFilters() {
+        show()
+        compose.onNodeWithText("Last 24 hours").performClick()
+        compose.onNodeWithText("No sessions match these filters.").assertIsDisplayed()
+
+        compose.onNodeWithText("Clear filters").performClick()
+        compose.onNodeWithText("Fix CI").assertIsDisplayed()
+    }
+
+    @Test
     fun activityBucketsCombineWithOrAndTheOtherFiltersWithAnd() {
         val now = 1_700_000_000L
         val day = 86_400L
