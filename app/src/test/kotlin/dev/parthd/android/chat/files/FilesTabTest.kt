@@ -22,6 +22,10 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
@@ -32,9 +36,11 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -401,6 +407,7 @@ class FilesTabTest {
         held.countDown()
         awaitGone("File changed since the edit started")
         compose.onNodeWithTag(FILE_EDITOR_TAG).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, true))
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine again\n")
         compose.onNodeWithText("Save").assertIsEnabled()
     }
 
@@ -429,6 +436,28 @@ class FilesTabTest {
         assertEquals("fun main() { println(2) }\n", disk["src/hello.kt"])
     }
 
+    @Test
+    fun saveWaitsForAChangeAndGoesQuietWhenTheTextIsBackAsRead() {
+        openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("fun main() { println(2) }\n")
+        compose.onNodeWithText("Save").assertIsEnabled()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("fun main() {}\n")
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+    }
+
+    @Test
+    fun editTakesTheKeyboardWithTheCursorOnTheTopLineInView() {
+        disk["src/hello.kt"] = (1..200).joinToString("\n", postfix = "\n") { "line $it" }
+        openFile()
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("line 1"))).performScrollToIndex(119)
+        compose.onNodeWithText("Edit").performClick()
+        val editor = compose.onNodeWithTag(FILE_EDITOR_TAG)
+        editor.assertIsFocused()
+        val start = disk.getValue("src/hello.kt").indexOf("line 120\n")
+        editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(start)))
+    }
     @Test
     fun cancelLeavesTheFileAsItWas() {
         val daemon = openFile()
