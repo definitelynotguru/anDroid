@@ -13,7 +13,18 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 
-enum class ToolStatus { Pending, Running, Done, Error, Cancelled }
+/** [Declined] is a call the user turned down, such as a spec they chose to keep iterating on. */
+enum class ToolStatus { Pending, Running, Done, Error, Declined, Cancelled }
+
+/** The droid's result for a spec the user chose to keep iterating on. It comes as an error result. */
+private const val SPEC_KEPT_ITERATING = "Plan not approved - remaining in Spec Mode."
+
+/** How a settled call reads. As on desktop, any successful result means no [error]. */
+internal fun settledStatus(name: String, error: Boolean, text: String?): ToolStatus = when {
+    !error -> ToolStatus.Done
+    name == "ExitSpecMode" && text?.contains(SPEC_KEPT_ITERATING) == true -> ToolStatus.Declined
+    else -> ToolStatus.Error
+}
 
 /** One row of a session's chat. [key] is unique within a transcript and stable while it streams. */
 sealed interface TranscriptItem {
@@ -66,6 +77,9 @@ sealed interface TranscriptItem {
     data class GitActionRow(override val key: String, val action: GitAction, val running: Boolean = false) : TranscriptItem
 
     data class Interrupted(override val key: String) : TranscriptItem
+
+    /** A note the droid or a client shows only to the user, such as the legacy model notice. Nobody typed it, so it is no user message. */
+    data class Notice(override val key: String, val text: String) : TranscriptItem
 
     data class Error(override val key: String, val message: String) : TranscriptItem
 }
@@ -273,6 +287,8 @@ private fun rowsOf(message: JsonObject, fallbackId: String, streaming: Boolean):
             when {
                 action != null -> listOf(TranscriptItem.GitActionRow(id, action))
                 text.isEmpty() && images.isEmpty() && files.isEmpty() -> emptyList()
+                // The model never sees a user-only message, so the user did not write it to the droid.
+                message.string("visibility") == "user_only" -> if (text.isEmpty()) emptyList() else listOf(TranscriptItem.Notice(id, joined))
                 else -> listOf(TranscriptItem.UserMessage(id, joined, images = images, files = files))
             }
         }
@@ -337,7 +353,7 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
         val result = results[item.key]
         when {
             result != null -> item.copy(
-                status = if (result.error) ToolStatus.Error else ToolStatus.Done,
+                status = settledStatus(item.name, result.error, result.text),
                 result = if (item.hidden) result.text else result.shown,
             )
             inProgress && index >= lastInterrupt -> item

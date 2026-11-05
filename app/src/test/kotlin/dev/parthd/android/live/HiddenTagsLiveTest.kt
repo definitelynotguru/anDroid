@@ -99,7 +99,8 @@ class HiddenTagsLiveTest {
         compose.assertNoTagShows()
         val reloaded = reloaded(live, id)
         println("LIVE greet reloaded items=${userTexts(reloaded)}")
-        assertEquals(listOf(GREET_RUNNING), userTexts(reloaded))
+        assertEquals(listOf(GREET_RUNNING), reloaded.filterIsInstance<TranscriptItem.Notice>().map { it.text })
+        assertEquals(emptyList<String>(), userTexts(reloaded))
     }
 
     @Test

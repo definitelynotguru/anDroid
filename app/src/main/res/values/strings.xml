@@ -223,6 +223,7 @@
     <string name="chat_rewind_running">Rewinding…</string>
     <string name="chat_rewind_failed">Failed to rewind conversation. %1$s</string>
     <string name="chat_tool_failed">" (failed)"</string>
+    <string name="chat_spec_kept_iterating">" (kept iterating)"</string>
     <plurals name="chat_exploring_files">
         <item quantity="one">Exploring %1$d file</item>
         <item quantity="other">Exploring %1$d files</item>

@@ -147,14 +147,14 @@ class LiveDaemon(
     val connections: StateFlow<Map<String, DaemonConnection>> = MutableStateFlow(mapOf(LIVE_MACHINE to connection))
 
     /** A new session in [folder] on [LIVE_MODEL] with reasoning and autonomy off, to keep real turns cheap. */
-    fun newSession(title: String = "anDroid live harness", modelId: String = LIVE_MODEL): InitializeSessionResult = runBlocking {
+    fun newSession(title: String = "anDroid live harness"): InitializeSessionResult = runBlocking {
         connection.call(
             DaemonMethods.InitializeSession,
             InitializeSessionParams(
                 cwd = folder.path,
                 token = apiKey,
                 autonomyLevel = "off",
-                modelId = modelId,
+                modelId = LIVE_MODEL,
                 reasoningEffort = "off",
                 title = title,
             ),
