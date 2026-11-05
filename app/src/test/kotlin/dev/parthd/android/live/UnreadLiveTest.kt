@@ -125,9 +125,9 @@ class UnreadLiveTest {
 
         val second = connect(live)
         lane.connections.value = emptyMap()
-        compose.waitUntil(LOAD_MS) { lane.sessions.state.value == SessionsState.NoMachine }
+        compose.waitUntil(LOAD_MS) { statusOf(lane, key) == SessionStatus.Offline }
         lane.connections.value = mapOf(LIVE_MACHINE to second)
-        compose.waitUntil(LOAD_MS) { statusOf(lane, key) != null }
+        compose.waitUntil(LOAD_MS) { statusOf(lane, key).let { it != null && it != SessionStatus.Offline } }
         Thread.sleep(POLLS_MS)
         compose.waitForIdle()
         capture(live, "home-read-after-reconnect")

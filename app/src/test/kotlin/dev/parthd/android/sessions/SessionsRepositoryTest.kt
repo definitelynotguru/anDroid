@@ -177,10 +177,11 @@ class SessionsRepositoryTest {
         assertEquals("Broken", failure.machine)
 
         connections.value = connections.value - "box"
-        assertEquals(listOf("broken"), repository.awaitLoaded { groups -> groups.none { it.machineId == "box" } }.map { it.machineId })
-
-        connections.value = emptyMap()
-        assertEquals(SessionsState.NoMachine, withTimeout(5_000) { repository.state.first { it == SessionsState.NoMachine } })
+        val away = repository.awaitLoaded { groups -> groups.filter { it.machineId == "box" }.flatMap { it.sessions }.all { it.status == SessionStatus.Offline } }
+        assertEquals(
+            listOf("box" to SessionStatus.Offline, "box" to SessionStatus.Offline, "broken" to SessionStatus.Working),
+            away.flatMap { g -> g.sessions.map { it.machineId to it.status } },
+        )
     }
 
     @Test
@@ -203,7 +204,7 @@ class SessionsRepositoryTest {
 
         connections.value = emptyMap()
         val kept = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.none { it.status == SessionStatus.Working } }
-        assertEquals(listOf("s2", "s1"), ids(kept))
+        assertEquals(listOf("s2" to SessionStatus.Offline, "s1" to SessionStatus.Offline), kept.flatMap { g -> g.sessions.map { it.id to it.status } })
 
         names.value = emptyMap()
         assertEquals(SessionsState.NoMachine, withTimeout(5_000) { repository.state.first { it == SessionsState.NoMachine } })

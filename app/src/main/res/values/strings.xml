@@ -13,6 +13,7 @@
     <string name="session_status_waiting">Waiting for you</string>
     <string name="session_status_unread">Unread</string>
     <string name="session_status_idle">Idle</string>
+    <string name="session_status_offline">Offline</string>
     <string name="home_all_sessions">All sessions</string>
     <string name="all_sessions_title">All Sessions</string>
     <string name="all_sessions_search">Search sessions</string>

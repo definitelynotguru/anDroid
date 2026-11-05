@@ -417,6 +417,11 @@ internal fun SessionRow(
                 )
             }
             SessionStatus.Idle -> {}
+            SessionStatus.Offline -> BasicText(
+                stringResource(R.string.session_status_offline),
+                Modifier.padding(start = 8.dp),
+                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+            )
         }
         machine?.let {
             BasicText(it, Modifier.padding(start = 8.dp).widthIn(max = 120.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -43,7 +43,8 @@ sealed interface SessionsState {
 
 /**
  * The session list for every Ready machine in [connections]. [scope] must run on a single thread:
- * [watches] is confined to it. Each machine's last good lists stay until it stops being Ready.
+ * [watches] is confined to it. A machine that stops being Ready keeps its last stored list, shown
+ * [SessionStatus.Offline], until it leaves [machineNames], the account's machines.
  */
 class SessionsRepository(
     private val scope: CoroutineScope,
@@ -92,36 +93,37 @@ class SessionsRepository(
 
     val state: StateFlow<SessionsState> = combine(connections, lists, names) { ready, known, names ->
         val answered = ready.keys.filter { it in known }
+        val away = known.keys.filter { it !in ready && it in names }
         when {
-            ready.isEmpty() -> SessionsState.NoMachine
-            answered.isEmpty() -> SessionsState.Loading
+            answered.isEmpty() && away.isEmpty() -> if (ready.isEmpty()) SessionsState.NoMachine else SessionsState.Loading
             else -> {
                 val sessions = answered.flatMap { id ->
                     val machine = known.getValue(id)
                     mergeSessions(id, machine.available, machine.opened)
-                }
-                val subagents = answered.flatMapTo(mutableSetOf()) { id -> known.getValue(id).let { subagentKeys(id, it.available, it.opened) } }
+                } + away.flatMap { id -> mergeSessions(id, known.getValue(id).available, emptyList()).map { it.copy(status = SessionStatus.Offline) } }
+                val subagents = (answered + away).flatMapTo(mutableSetOf()) { id -> known.getValue(id).let { subagentKeys(id, it.available, it.opened) } }
                 SessionsState.Loaded(groupProjects(sessions, names), subagents)
             }
         }
     }.stateIn(scope, SharingStarted.Eagerly, SessionsState.NoMachine)
 
     init {
+        scope.launch { names.collect { account -> lists.update { all -> all.filterKeys { it in account || it in watches } } } }
         scope.launch {
             connections.collect { ready ->
                 updateOwing { it intersect ready.keys }
                 for (id in watches.keys - ready.keys) {
                     watches.remove(id)?.job?.cancel()
-                    stored.remove(id)
-                    lists.update { it - id }
+                    val last = stored.remove(id)
+                    lists.update { all -> all[id]?.let { all + (id to Lists(last ?: it.available, emptyList())) } ?: all }
                 }
                 // No machine is left (sign-out, or every link down), so no list backs the stamp.
                 if (ready.isEmpty()) _updatedAt.value = null
                 for ((id, connection) in ready) {
                     if (watches[id]?.connection === connection) continue
                     watches.remove(id)?.job?.cancel()
+                    // The last list stays shown until the new connection's first page replaces it.
                     stored.remove(id)
-                    lists.update { it - id }
                     val edits = mutableListOf<Edit>()
                     watches[id] = Watch(
                         connection,
