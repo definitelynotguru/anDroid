@@ -310,10 +310,14 @@ class FilesController(
         }
     }
 
-    fun edit() {
+    /** Starts the edit with the cursor at the start of [line], the viewer's top line in view. */
+    fun edit(line: Int = 0) {
         val open = _state.value.open ?: return
         val view = open.view as? FileView.Text ?: return
-        editor.replaceWith(view.content)
+        editor.edit {
+            replace(0, length, view.content)
+            placeCursorBeforeCharAt(lineStart(view.content, line))
+        }
         _state.update { it.copy(open = open.copy(editing = true, conflict = false, saveError = null, reloadFound = null)) }
     }
 
@@ -437,6 +441,16 @@ class FilesController(
     private fun TextFieldState.replaceWith(text: String) = edit {
         replace(0, length, text)
         placeCursorBeforeCharAt(0)
+    }
+
+    private fun lineStart(text: String, line: Int): Int {
+        var at = 0
+        repeat(line) {
+            val next = text.indexOf('\n', at)
+            if (next < 0) return at
+            at = next + 1
+        }
+        return at
     }
 
     companion object {

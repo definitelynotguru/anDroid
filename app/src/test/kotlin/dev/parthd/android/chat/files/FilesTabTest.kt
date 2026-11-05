@@ -602,6 +602,7 @@ class FilesTabTest {
         compose.onNodeWithText("hello.kt").performClick()
         awaitText("fun main() {}")
         compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
         daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
         compose.onNodeWithText("Save").performClick()
         awaitText("File changed since the edit started")

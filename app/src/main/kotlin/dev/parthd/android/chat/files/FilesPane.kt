@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
@@ -37,6 +38,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
@@ -273,7 +276,9 @@ private fun Message(text: String) {
 private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, offline: Boolean) {
     val colors = FactoryTheme.colors
     val locked = offline || open.saving || open.reloading
-    ViewerBar(controller, open, locked)
+    // Outlives the editor, so Cancel and Save come back to the lines in view.
+    val lines = remember(open.path) { LazyListState() }
+    ViewerBar(controller, open, locked) { controller.edit(lines.firstVisibleItemIndex) }
     (open.saveError ?: open.reloadFound?.let { unshownText(it) })?.let {
         BasicText(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), style = FactoryTheme.type.caption.copy(color = colors.errorText))
     }
@@ -296,7 +301,7 @@ private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, 
     Box(Modifier.fillMaxWidth().weight(1f)) {
         when (val view = open.view) {
             FileView.Loading -> Spinner(Modifier.align(Alignment.Center))
-            is FileView.Text -> if (open.editing) Editor(controller, readOnly = open.saving || open.reloading) else Lines(open.path, view.content)
+            is FileView.Text -> if (open.editing) Editor(controller, readOnly = open.saving || open.reloading) else Lines(open.path, view.content, lines)
             else -> unshownText(view)?.let { Message(it) }
         }
     }
@@ -311,7 +316,7 @@ private fun unshownText(view: FileView): String? = when (view) {
 }
 
 @Composable
-private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boolean) {
+private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boolean, onEdit: () -> Unit) {
     val colors = FactoryTheme.colors
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 8.dp),
@@ -347,9 +352,9 @@ private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boole
             overflow = TextOverflow.StartEllipsis,
         )
         if (open.editing) {
-            FactoryButton(stringResource(if (open.saving) R.string.files_saving else R.string.save), controller::save, enabled = !locked)
+            FactoryButton(stringResource(if (open.saving) R.string.files_saving else R.string.save), controller::save, enabled = !locked && controller.hasUnsavedEdit())
         } else if (open.view is FileView.Text) {
-            FactoryButton(stringResource(R.string.files_edit), controller::edit, style = ButtonStyle.Secondary)
+            FactoryButton(stringResource(R.string.files_edit), onEdit, style = ButtonStyle.Secondary)
         }
     }
 }
@@ -357,9 +362,11 @@ private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boole
 @Composable
 private fun Editor(controller: FilesController, readOnly: Boolean) {
     val colors = FactoryTheme.colors
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { focus.requestFocus() }
     BasicTextField(
         controller.editor,
-        Modifier.fillMaxSize().testTag(FILE_EDITOR_TAG).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxSize().testTag(FILE_EDITOR_TAG).focusRequester(focus).padding(horizontal = 12.dp, vertical = 8.dp),
         readOnly = readOnly,
         textStyle = FactoryTheme.type.mono.copy(color = colors.textPrimary),
         cursorBrush = SolidColor(colors.accentFill),
@@ -368,7 +375,7 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
 
 /** The file's lines, numbered, highlighted once the highlighter answers. */
 @Composable
-private fun Lines(path: String, content: String) {
+private fun Lines(path: String, content: String, state: LazyListState) {
     val colors = FactoryTheme.colors
     val mono = FactoryTheme.type.mono
     val lines = remember(content) { fileLines(content) }
@@ -380,7 +387,7 @@ private fun Lines(path: String, content: String) {
     val numbers = remember(lines.size, mono, density) {
         with(density) { measurer.measure("9".repeat(lines.size.toString().length), mono).size.width.toDp() }
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), state) {
         items(lines.size) { index ->
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BasicText((index + 1).toString(), Modifier.width(numbers), style = mono.copy(color = colors.textTertiary, textAlign = TextAlign.End))
