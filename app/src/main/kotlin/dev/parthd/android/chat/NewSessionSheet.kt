@@ -67,12 +67,17 @@ fun NewSessionSheet(
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()
     val suggestions = machine?.let(folders).orEmpty()
     val folder = rememberTextFieldState()
+    val machineId = machine?.machine?.id
     val fill = rememberFolderFill(folder, suggestions)
-    LaunchedEffect(machine?.machine?.id) {
-        if (folder.text.isBlank()) suggestions.firstOrNull()?.let(fill)
+    var folderFor by rememberSaveable { mutableStateOf<String?>(null) }
+    // The machine changes without a tap when the picked one goes offline, and the folder belongs to it.
+    LaunchedEffect(machineId) {
+        if (machineId != folderFor) {
+            fill(suggestions.firstOrNull())
+            folderFor = machineId
+        }
     }
     val creating = state == NewSessionState.Creating
-    val machineId = machine?.machine?.id
     LaunchedEffect(visible, machineId) {
         if (visible && machine != null) {
             onLoadDefaults(machine.machine.id)
@@ -133,12 +138,7 @@ fun NewSessionSheet(
                 BasicText(stringResource(R.string.new_session_no_machine), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
             }
             machines.forEach { ui ->
-                PickRow(ui.machine.name, selected = ui == machine) {
-                    if (ui != machine) {
-                        picked = ui.machine.id
-                        folders(ui).firstOrNull()?.let(fill)
-                    }
-                }
+                PickRow(ui.machine.name, selected = ui == machine) { picked = ui.machine.id }
             }
             SectionLabel(stringResource(R.string.new_session_folder), Modifier.padding(top = 8.dp))
             FactoryTextField(folder, placeholder = stringResource(R.string.new_session_folder_hint), keyboardType = KeyboardType.Uri)

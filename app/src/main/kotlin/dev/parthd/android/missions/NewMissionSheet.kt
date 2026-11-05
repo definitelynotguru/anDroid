@@ -60,8 +60,14 @@ fun NewMissionSheet(
     val goal = rememberTextFieldState()
     val folder = rememberTextFieldState(initialFolder.orEmpty())
     val fill = rememberFolderFill(folder, suggestions)
+    var folderFor by rememberSaveable { mutableStateOf<String?>(null) }
+    // The machine changes without a tap when the picked one goes offline. The last machine's folder
+    // means nothing on the next, so it goes even when there is no suggestion.
     LaunchedEffect(machine?.machine?.id) {
-        if (folder.text.isBlank()) suggestions.firstOrNull()?.let(fill)
+        if (machine?.machine?.id != folderFor) {
+            fill(suggestions.firstOrNull())
+            folderFor = machine?.machine?.id
+        }
     }
     LaunchedEffect(visible, machine?.machine?.id) { if (visible) machine?.let(onCheckFolders) }
     // The sheet stays composed while hidden. Back or the scrim keep a started draft for the next
@@ -84,8 +90,9 @@ fun NewMissionSheet(
             if (initialFolder != null) {
                 folder.setTextAndPlaceCursorAtEnd(initialFolder)
             } else {
-                start?.let(folders)?.let(::missionFolders)?.firstOrNull()?.let(fill)
+                fill(start?.let(folders)?.let(::missionFolders)?.firstOrNull())
             }
+            folderFor = start?.machine?.id
             seeded = true
         }
     }
@@ -121,13 +128,7 @@ fun NewMissionSheet(
                 BasicText(stringResource(R.string.missions_no_machine), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
             }
             machines.forEach { ui ->
-                PickRow(ui.machine.name, selected = ui == machine) {
-                    if (ui != machine) {
-                        picked = ui.machine.id
-                        // The last machine's folder means nothing here, so it goes even when there is no suggestion.
-                        fill(missionFolders(folders(ui)).firstOrNull())
-                    }
-                }
+                PickRow(ui.machine.name, selected = ui == machine) { picked = ui.machine.id }
             }
             SectionLabel(stringResource(R.string.mission_folder), Modifier.padding(top = 8.dp))
             FactoryTextField(folder, placeholder = stringResource(R.string.new_session_folder_hint), keyboardType = KeyboardType.Uri)
