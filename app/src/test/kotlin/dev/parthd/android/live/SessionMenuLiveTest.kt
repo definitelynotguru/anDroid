@@ -194,11 +194,14 @@ class SessionMenuLiveTest {
 
         openMenu()
         pick("Fork")
+        shot(live, "session-menu-live-fork")
+        pick("Fork")
         compose.waitUntil(CALL_MS) { forks.isNotEmpty() }
         val fork = forks.single()
         println("LIVE forked $id into $fork")
         assertTrue(fork != id)
         assertEquals(live.folder.path, live.rawLoadSession(fork)["cwd"]?.jsonPrimitive?.content)
+        assertEquals("[Fork] anDroid fork lane", daemonSession(live, fork)?.get("title")?.jsonPrimitive?.content)
     }
 
     @Test

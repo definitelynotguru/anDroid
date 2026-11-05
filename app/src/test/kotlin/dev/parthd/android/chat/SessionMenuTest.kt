@@ -259,6 +259,7 @@ class SessionMenuTest {
         compose.setContent(screen(chat, onOpenSession = { opened += it }))
 
         openMenu("Fork")
+        compose.onNodeWithText("Fork").performClick()
         compose.waitUntil(5_000) { opened.isNotEmpty() }
         assertEquals(listOf("s-fork"), opened)
         assertEquals(OpenSession("box-2", "s-fork", ""), OpenSession("box-2", SESSION, "Fix the build").onSameMachine("s-fork"))

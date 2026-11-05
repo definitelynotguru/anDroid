@@ -482,10 +482,11 @@ class ChatController(
         }
     }
 
-    fun fork() {
+    /** Without a title the daemon gives the copy this session's, so the two read the same on Home (measured, droid 1.4.1). */
+    fun fork(title: String = forkTitle(session.value.title)) {
         scope.launch {
             failInto("fork/${UUID.randomUUID()}", keep = true) {
-                _forks.send(connection().call(DaemonMethods.ForkSession, ForkSessionParams(sessionId)).newSessionId)
+                _forks.send(connection().call(DaemonMethods.ForkSession, ForkSessionParams(sessionId, title)).newSessionId)
             }
         }
     }
@@ -978,6 +979,9 @@ class ChatController(
 
         /** Desktop's fork title for a session with none. */
         const val UNTITLED = "Untitled"
+
+        /** Desktop's starting title for a fork of a session titled [title]. */
+        fun forkTitle(title: String?) = "[Fork] ${title?.takeIf { it.isNotBlank() } ?: UNTITLED}"
     }
 }
 

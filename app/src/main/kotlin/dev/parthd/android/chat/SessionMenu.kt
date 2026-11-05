@@ -77,13 +77,24 @@ internal fun ColumnScope.SessionMenu(ready: Boolean, cwd: String?, onAction: (Se
 @Composable
 internal fun ColumnScope.RenameSession(title: TextFieldState, current: String?, onSave: (String) -> Unit, onCancel: () -> Unit) {
     val trimmed = title.text.toString().trim()
-    val canSave = trimmed.isNotEmpty() && trimmed != current?.trim()
+    TitleSheet(R.string.session_rename_title, title, R.string.save, trimmed.isNotEmpty() && trimmed != current?.trim(), onSave, onCancel)
+}
+
+/** Desktop's "Fork Session" modal: the copy's title, which starts as [ChatController.forkTitle]. */
+@Composable
+internal fun ColumnScope.ForkSession(title: TextFieldState, onFork: (String) -> Unit, onCancel: () -> Unit) {
+    TitleSheet(R.string.session_fork_title, title, R.string.session_fork, title.text.isNotBlank(), onFork, onCancel)
+}
+
+@Composable
+private fun TitleSheet(heading: Int, title: TextFieldState, action: Int, canSubmit: Boolean, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
+    val trimmed = title.text.toString().trim()
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        BasicText(stringResource(R.string.session_rename_title), style = FactoryTheme.type.title.copy(color = FactoryTheme.colors.textPrimary))
-        FactoryTextField(title, stringResource(R.string.session_rename_placeholder), onDone = { if (canSave) onSave(trimmed) })
+        BasicText(stringResource(heading), style = FactoryTheme.type.title.copy(color = FactoryTheme.colors.textPrimary))
+        FactoryTextField(title, stringResource(R.string.session_rename_placeholder), onDone = { if (canSubmit) onSubmit(trimmed) })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             FactoryButton(stringResource(R.string.cancel), onCancel, style = ButtonStyle.Text)
-            FactoryButton(stringResource(R.string.save), { onSave(trimmed) }, enabled = canSave)
+            FactoryButton(stringResource(action), { onSubmit(trimmed) }, enabled = canSubmit)
         }
     }
 }

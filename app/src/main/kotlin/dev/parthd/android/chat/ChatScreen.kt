@@ -150,7 +150,7 @@ fun ChatScreen(
     val exitTo by rememberUpdatedState<(SessionExit) -> Unit> { exit ->
         when (exit) {
             SessionExit.Back -> onBack()
-            SessionExit.Fork -> controller.fork()
+            is SessionExit.Fork -> controller.fork(exit.title)
             SessionExit.Archive -> controller.archive()
             SessionExit.Archived -> onArchived()
             is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
@@ -173,6 +173,7 @@ fun ChatScreen(
     LaunchedEffect(controller) { controller.archived.collect { leaveFor(SessionExit.Archived) } }
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
+    val forkField = rememberTextFieldState()
     if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { leaveFor(SessionExit.Handoff(it)) } }
     if (onRewound != null) {
         LaunchedEffect(controller) {
@@ -433,7 +434,10 @@ fun ChatScreen(
                             renameField.setTextAndPlaceCursorAtEnd(state.title.orEmpty())
                             sessionSheet = SessionSheet.Rename
                         }
-                        SessionAction.Fork -> leaveFor(SessionExit.Fork)
+                        SessionAction.Fork -> {
+                            forkField.setTextAndPlaceCursorAtEnd(ChatController.forkTitle(state.title))
+                            sessionSheet = SessionSheet.Fork
+                        }
                         SessionAction.Archive -> sessionSheet = SessionSheet.Archive
                         SessionAction.CopyId -> copy(controller.sessionId)
                         SessionAction.CopyDirectory -> state.cwd?.let(copy)
@@ -446,6 +450,14 @@ fun ChatScreen(
                     onSave = { newTitle ->
                         controller.rename(newTitle)
                         sessionSheet = null
+                    },
+                    onCancel = { sessionSheet = null },
+                )
+                SessionSheet.Fork -> ForkSession(
+                    forkField,
+                    onFork = { title ->
+                        sessionSheet = null
+                        leaveFor(SessionExit.Fork(title))
                     },
                     onCancel = { sessionSheet = null },
                 )
@@ -657,7 +669,7 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onM
     }
 }
 
-internal enum class SessionSheet { Menu, Rename, Archive, Details }
+internal enum class SessionSheet { Menu, Rename, Fork, Archive, Details }
 
 @Composable
 internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {

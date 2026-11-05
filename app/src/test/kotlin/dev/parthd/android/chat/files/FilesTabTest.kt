@@ -1880,9 +1880,9 @@ class FilesTabTest {
         compose.onNode(androidx.compose.ui.test.hasContentDescription("Session menu")).performClick()
         awaitText(item)
         compose.onNodeWithText(item).performClick()
-        // Archive asks in the session sheet before it leaves.
-        if (item == "Archive") {
-            awaitText("Archive this session?")
+        // Fork and Archive ask in the session sheet before they leave.
+        if (item == "Fork" || item == "Archive") {
+            awaitText(if (item == "Fork") "Fork session" else "Archive this session?")
             compose.onNodeWithText(item).performClick()
         }
         compose.waitForIdle()

@@ -4,8 +4,8 @@ package dev.parthd.android.chat
 sealed interface SessionExit {
     data object Back : SessionExit
 
-    /** The session menu's Fork, asked before the daemon forks. */
-    data object Fork : SessionExit
+    /** The session menu's Fork into a copy titled [title], asked before the daemon forks. */
+    data class Fork(val title: String) : SessionExit
 
     /** The session menu's Archive, asked before the daemon archives. */
     data object Archive : SessionExit
