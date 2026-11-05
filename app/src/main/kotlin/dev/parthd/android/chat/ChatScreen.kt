@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.setTextAndSelectAll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -431,11 +432,11 @@ fun ChatScreen(
                     sessionSheet = null
                     when (action) {
                         SessionAction.Rename -> {
-                            renameField.setTextAndPlaceCursorAtEnd(state.title.orEmpty())
+                            renameField.setTextAndSelectAll(state.title.orEmpty())
                             sessionSheet = SessionSheet.Rename
                         }
                         SessionAction.Fork -> {
-                            forkField.setTextAndPlaceCursorAtEnd(ChatController.forkTitle(state.title))
+                            forkField.setTextAndSelectAll(ChatController.forkTitle(state.title))
                             sessionSheet = SessionSheet.Fork
                         }
                         SessionAction.Archive -> sessionSheet = SessionSheet.Archive

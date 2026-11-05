@@ -13,9 +13,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -89,9 +93,16 @@ internal fun ColumnScope.ForkSession(title: TextFieldState, onFork: (String) -> 
 @Composable
 private fun TitleSheet(heading: Int, title: TextFieldState, action: Int, canSubmit: Boolean, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
     val trimmed = title.text.toString().trim()
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { focus.requestFocus() }
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         BasicText(stringResource(heading), style = FactoryTheme.type.title.copy(color = FactoryTheme.colors.textPrimary))
-        FactoryTextField(title, stringResource(R.string.session_rename_placeholder), onDone = { if (canSubmit) onSubmit(trimmed) })
+        FactoryTextField(
+            title,
+            stringResource(R.string.session_rename_placeholder),
+            Modifier.focusRequester(focus),
+            onDone = { if (canSubmit) onSubmit(trimmed) },
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
             FactoryButton(stringResource(R.string.cancel), onCancel, style = ButtonStyle.Text)
             FactoryButton(stringResource(action), { onSubmit(trimmed) }, enabled = canSubmit)
