@@ -13,9 +13,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.foundation.layout.Column
@@ -283,6 +285,21 @@ class SessionMenuTest {
         compose.waitUntil(5_000) { opened.isNotEmpty() }
         assertEquals(listOf("s-fork"), opened)
         assertEquals("Try the other fix", daemon.calls.single { it.first == "daemon.fork_session" }.second.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
+    fun forkStaysDimAndSendsNothingWhileItsTitleIsBlank() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
+        val chat = ready(daemon)
+        compose.setContent(screen(chat))
+
+        openMenu("Fork")
+        compose.onNode(hasSetTextAction() and hasText("[Fork] Fix the build")).assertIsFocused().performTextClearance()
+        compose.onNodeWithText("Fork").assertIsNotEnabled().performClick()
+        compose.onNode(hasSetTextAction() and isFocused()).performTextReplacement("   ")
+        compose.onNodeWithText("Fork").assertIsNotEnabled().performClick()
+        compose.waitForIdle()
+        assertTrue(daemon.calls.none { it.first == "daemon.fork_session" })
     }
 
     @Test
