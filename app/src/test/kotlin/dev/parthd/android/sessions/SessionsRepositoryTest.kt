@@ -207,6 +207,29 @@ class SessionsRepositoryTest {
     }
 
     @Test
+    fun aReconnectWhoseListingsBothFailKeepsTheOpenedOnlySessions() = runBlocking {
+        val first = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Old","cwd":"/work/alpha"}],"hasMore":false}"""
+                "daemon.list_opened_sessions" -> """{"sessions":[{"sessionId":"s3","updatedAt":1700000300,"workingState":"idle","title":"Just made","cwd":"/work/alpha"}]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(repoScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 100.milliseconds)
+        connections.value = mapOf("box" to connect(first))
+        repository.awaitLoaded { groups -> ids(groups).toSet() == setOf("s1", "s3") }
+        connections.value = emptyMap()
+        repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.all { it.status == SessionStatus.Offline } }
+
+        val failing = FakeDaemon { _, _ -> null }
+        connections.value = mapOf("box" to connect(failing))
+        withTimeout(5_000) { while (failing.calls.count { it.first == "daemon.list_opened_sessions" } < 3) delay(10) }
+        val shown = (repository.state.value as SessionsState.Loaded).groups.flatMap { it.sessions }
+        assertEquals(setOf("s1" to SessionStatus.Offline, "s3" to SessionStatus.Offline), shown.map { it.id to it.status }.toSet())
+    }
+
+    @Test
     fun aSessionListedOnlyAsOpenedStaysWhenItsMachineDrops() = runBlocking {
         val daemon = FakeDaemon { method, _ ->
             when (method) {
