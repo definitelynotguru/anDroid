@@ -8,9 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -127,10 +125,15 @@ private fun Block(block: MdBlock, style: TextStyle) {
         is MdBlock.Code -> CodeBlock(block.language, block.text)
         is MdBlock.Math -> MathBlock(block.tex, style)
         is MdBlock.Mermaid -> MermaidBlock(block.source, block.closed)
-        is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(4.dp).fillMaxHeight().background(colors.borderInner))
-            MarkdownBlocks(block.blocks, style.copy(color = colors.textSecondary), Modifier.padding(horizontal = 16.dp))
-        }
+        // The bar is drawn rather than laid out beside the text, since a fill-height bar needs intrinsic
+        // measurement, which a table's or a math block's BoxWithConstraints cannot answer.
+        is MdBlock.Quote -> MarkdownBlocks(
+            block.blocks,
+            style.copy(color = colors.textSecondary),
+            Modifier
+                .drawBehind { drawRect(colors.borderInner, size = Size(4.dp.toPx(), size.height)) }
+                .padding(start = 20.dp, end = 16.dp),
+        )
         is MdBlock.ListBlock -> ListBlock(block, style, depth = 0)
         is MdBlock.Table -> Table(block, style.scaled(12f))
         MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
