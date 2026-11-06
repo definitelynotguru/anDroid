@@ -42,8 +42,43 @@ data class SearchMatch(
     val title: String?,
     /** Unix epoch milliseconds. */
     val updatedAt: Long?,
-    val snippet: String?,
+    val snippet: Snippet?,
 )
+
+/** A hit's text as one plain line, with the spans the daemon marked as matching the query. */
+data class Snippet(val text: String, val marks: List<IntRange>)
+
+/**
+ * Reads a daemon snippet, whose matched words sit in `<mark>` tags inside raw markdown, as plain words on one line.
+ * The text before the first match is cut to a short lead, so the match shows within the two lines a row gives it.
+ */
+internal fun snippetOf(raw: String): Snippet {
+    val joined = raw.lines().filterNot { TABLE_RULE.matches(it) }.joinToString(" ") { it.replace(LINE_MARKER, "") }
+    val text = StringBuilder()
+    val marks = mutableListOf<IntRange>()
+    var markStart = 0
+    SNIPPET_TOKEN.findAll(joined).forEach { token ->
+        when {
+            token.value == "<mark>" -> markStart = text.length
+            token.value == "</mark>" -> if (text.length > markStart) marks += markStart until text.length
+            token.value.isBlank() || token.value == "|" -> if (text.isNotEmpty() && text.last() != ' ') text.append(' ')
+            token.value in MARKDOWN -> Unit
+            else -> text.append(token.value)
+        }
+    }
+    val plain = text.trimEnd().toString()
+    val first = marks.firstOrNull()?.first ?: return Snippet(plain, marks)
+    if (first <= SNIPPET_LEAD) return Snippet(plain, marks)
+    val cut = plain.lastIndexOf(' ', first - SNIPPET_LEAD).let { if (it < 0) first - SNIPPET_LEAD else it + 1 }
+    val shift = 1 - cut
+    return Snippet("…" + plain.substring(cut), marks.map { (it.first + shift)..(it.last + shift) })
+}
+
+private const val SNIPPET_LEAD = 24
+private val TABLE_RULE = Regex("""^\s*\|?[\s:|-]*-[\s:|-]*$""")
+private val LINE_MARKER = Regex("""^\s*(#+|>+|[*+-])\s+""")
+private val SNIPPET_TOKEN = Regex("""</?mark>|\*\*|__|[*`|]|\s+|[^<*_`|\s]+|[<_]""")
+private val MARKDOWN = setOf("**", "__", "*", "`")
 
 /** Factory's hosted search, for the machines with no Ready connection. */
 interface HostedSessionSearch {
@@ -403,7 +438,7 @@ class SessionSearch(
         sessionId = session.sessionId,
         title = session.title?.takeIf { it.isNotBlank() },
         updatedAt = session.updatedAt?.toLong(),
-        snippet = session.hits.firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }?.replace(MARK, "")?.trim(),
+        snippet = session.hits.firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }?.let(::snippetOf),
     )
 
     companion object {
@@ -420,6 +455,5 @@ class SessionSearch(
 
         /** Desktop's minimum for its cloud search; the API answers 400 below it. */
         const val MIN_HOSTED_QUERY = 3
-        private val MARK = Regex("</?mark>")
     }
 }

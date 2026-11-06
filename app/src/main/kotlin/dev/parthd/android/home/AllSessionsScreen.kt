@@ -35,6 +35,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -339,7 +342,13 @@ private fun MatchRow(match: SearchMatch, title: String, machine: String?, atMill
                 BasicText(relativeAge(nowSeconds, it / 1000), Modifier.padding(start = 8.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
             }
         }
-        match.snippet?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        match.snippet?.let { snippet ->
+            val text = buildAnnotatedString {
+                append(snippet.text)
+                snippet.marks.forEach { addStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Bold), it.first, it.last + 1) }
+            }
+            BasicText(text, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         machine?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1) }
     }
 }

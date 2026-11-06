@@ -118,7 +118,7 @@ class HostedSearchTest {
 
         val done = search.done { it.matches.size == 3 }
         assertEquals(listOf("c1" to "aevum", "s1" to "cachyos", "c2" to "aevum"), done.matches.map { it.sessionId to it.machineId })
-        assertEquals("…a flaky build…", done.matches.first().snippet)
+        assertEquals("…a flaky build…", done.matches.first().snippet?.text)
         assertEquals("Deploy notes", done.matches.first().title)
         assertEquals(4_000L, done.matches.first().updatedAt)
         assertEquals(listOf("flaky" to SessionSearch.HOSTED_LIMIT), cloud.queries)

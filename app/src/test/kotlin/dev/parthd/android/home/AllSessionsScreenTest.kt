@@ -34,6 +34,7 @@ import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.groupProjects
+import dev.parthd.android.sessions.snippetOf
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -135,7 +136,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun matchesShowWhileAMachineIsStillSearchingAndTheSpinnerNamesIt() {
-        val hosted = SearchMatch("aevum", "s9", "List files in qa-scratch", 5, "count the Stopwatch lines")
+        val hosted = SearchMatch("aevum", "s9", "List files in qa-scratch", 5, snippetOf("count the Stopwatch lines"))
         show(SearchState.Results("Stopwatch", listOf(hosted), asked = setOf("cachyos", "aevum"), searching = setOf("cachyos")))
         compose.onNodeWithText("List files in qa-scratch").assertIsDisplayed()
         compose.onNodeWithText("Searching cachyos").assertIsDisplayed()
@@ -143,7 +144,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun aSearchWhoseMatchesAKeptFilterHidesSaysSoAndClearFiltersShowsThem() {
-        val match = SearchMatch("aevum", "s2", "Deploy", 1_000, "the Stopwatch class")
+        val match = SearchMatch("aevum", "s2", "Deploy", 1_000, snippetOf("the Stopwatch class"))
         show(SearchState.Results("Stopwatch", listOf(match), asked = setOf("cachyos", "aevum")))
         compose.onNodeWithText("Unread").performClick()
         compose.onNodeWithText("No matches with these filters.").assertIsDisplayed()
@@ -259,7 +260,7 @@ class AllSessionsScreenTest {
     fun agesCompareInMillisecondsSoAFractionPastADayIsOlder() {
         val now = 1_700_000_000_900L
         val listed = listOf(SessionSummary("listed", "cachyos", "Listed", SessionStatus.Idle, null, 1_699_913_600L))
-        val matches = listOf(SearchMatch("cachyos", "match", "Matched", 1_699_913_600_400L, "a flaky build"))
+        val matches = listOf(SearchMatch("cachyos", "match", "Matched", 1_699_913_600_400L, snippetOf("a flaky build")))
         assertEquals(emptyList<String>(), filterSessions(listed, null, null, setOf(AgeBucket.Day), now).map { it.id })
         assertEquals(listOf("listed"), filterSessions(listed, null, null, setOf(AgeBucket.ThreeDays), now).map { it.id })
         assertEquals(emptyList<String>(), filterMatches(matches, emptyList(), null, setOf(AgeBucket.Day), now).map { it.sessionId })
@@ -301,7 +302,7 @@ class AllSessionsScreenTest {
         assertEquals("flaky" to null, asked.last())
 
         compose.mainClock.autoAdvance = true
-        state = SearchState.Results("flaky", listOf(SearchMatch("cachyos", "s1", "Fix CI", 1_000, "why is it flaky")), asked = setOf("cachyos"))
+        state = SearchState.Results("flaky", listOf(SearchMatch("cachyos", "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))), asked = setOf("cachyos"))
         compose.onNodeWithText("why is it flaky").performClick()
         assertEquals("cachyos" to "s1", opened.last())
     }
@@ -346,7 +347,7 @@ class AllSessionsScreenTest {
     fun aMatchRowShowsTheLaterOfItsOwnAndItsSessionsTime() {
         val now = System.currentTimeMillis() / 1000
         val listed = listOf(SessionSummary("s1", "cachyos", "Fix CI", SessionStatus.Idle, null, now - 120))
-        val match = SearchMatch("cachyos", "s1", "Fix CI", (now - 40 * 86_400) * 1000, "why is it flaky")
+        val match = SearchMatch("cachyos", "s1", "Fix CI", (now - 40 * 86_400) * 1000, snippetOf("why is it flaky"))
         show(search = SearchState.Results("flaky", listOf(match), asked = setOf("cachyos")), sessions = SessionsState.Loaded(groupProjects(listed, emptyMap())))
         compose.onNodeWithText("2m").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("5w").fetchSemanticsNodes().size)
@@ -401,7 +402,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun matchesShowWhileAnotherMachineIsStillSearchingAndACappedMachineIsNamed() {
-        val match = SearchMatch("cachyos", "s1", "Fix CI", 1_000, "why is it flaky")
+        val match = SearchMatch("cachyos", "s1", "Fix CI", 1_000, snippetOf("why is it flaky"))
         show(search = SearchState.Results("flaky", listOf(match), asked = setOf("cachyos", "aevum"), searching = setOf("aevum"), capped = setOf("cachyos")))
         compose.onNodeWithText("why is it flaky").assertIsDisplayed()
         compose.onNodeWithText("Searching aevum").assertIsDisplayed()
@@ -410,7 +411,7 @@ class AllSessionsScreenTest {
 
     @Test
     fun aMachineTheHostedSearchMayHaveCutShortIsNamed() {
-        val match = SearchMatch("aevum", "c1", "Deploy notes", 1_000, "a flaky deploy")
+        val match = SearchMatch("aevum", "c1", "Deploy notes", 1_000, snippetOf("a flaky deploy"))
         show(search = SearchState.Results("flaky", listOf(match), asked = setOf("aevum"), cloudCapped = setOf("aevum")))
         compose.onNodeWithText("Hosted search stops at the newest 100 matches, so aevum may have more.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Showing the first 50 matches on aevum.").fetchSemanticsNodes().size)

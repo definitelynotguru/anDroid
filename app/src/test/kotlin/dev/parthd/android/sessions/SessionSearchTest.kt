@@ -67,7 +67,7 @@ class SessionSearchTest {
         val done = search.done { it.matches.size == 3 }
         assertEquals(listOf("s1", "s9", "s2"), done.matches.map { it.sessionId })
         assertEquals(listOf("cachyos", "aevum", "cachyos"), done.matches.map { it.machineId })
-        assertEquals("why is the build flaky", done.matches.first().snippet)
+        assertEquals("why is the build flaky", done.matches.first().snippet?.text)
         assertEquals("flaky", cachyos.calls.single { it.first == SEARCH }.second.getValue("query").jsonPrimitive.content)
         assertEquals(setOf("cachyos", "aevum"), done.asked)
         assertEquals(emptySet<String>(), done.failed)
@@ -121,7 +121,7 @@ class SessionSearchTest {
         search.search("flaky")
         val done = search.done()
         assertEquals(listOf("s5", "s0"), done.matches.map { it.sessionId })
-        assertEquals(null, done.matches.last().snippet)
+        assertEquals(null, done.matches.last().snippet?.text)
     }
 
     @Test
@@ -236,7 +236,7 @@ class SessionSearchTest {
         val done = search.done()
         assertEquals(emptySet<String>(), done.failed)
         assertEquals(listOf(1_793_031_051_857L), done.matches.map { it.updatedAt })
-        assertEquals("a flaky build", done.matches.single().snippet)
+        assertEquals("a flaky build", done.matches.single().snippet?.text)
     }
 
     @Test
@@ -262,7 +262,7 @@ class SessionSearchTest {
         search.search("flaky")
         val match = search.done().matches.single()
         assertEquals(null, match.title)
-        assertEquals("the flaky one", match.snippet)
+        assertEquals("the flaky one", match.snippet?.text)
     }
 
     @Test

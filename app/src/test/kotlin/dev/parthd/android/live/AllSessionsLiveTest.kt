@@ -84,7 +84,7 @@ class AllSessionsLiveTest {
         val results = search.state.value as SearchState.Results
         println("LIVE lane 1 token=$token matches=${results.matches.map { it.sessionId to it.snippet }} failed=${results.failed}")
         assertEquals(listOf(id), results.matches.map { it.sessionId })
-        assertTrue("the snippet lacks the token: ${results.matches.single().snippet}", results.matches.single().snippet.orEmpty().contains(token))
+        assertTrue("the snippet lacks the token: ${results.matches.single().snippet}", results.matches.single().snippet?.text.orEmpty().contains(token))
         compose.onNodeWithText(title(token)).performClick()
         assertEquals(listOf(LIVE_MACHINE to id), openedIds)
     }
