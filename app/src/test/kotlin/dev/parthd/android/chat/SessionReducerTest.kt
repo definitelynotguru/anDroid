@@ -208,6 +208,14 @@ class SessionReducerTest {
         assertEquals(3, (folded[2] as TranscriptItem.ExploredGroup).count)
     }
 
+    @Test
+    fun aLiveUserOnlySystemMessageShowsAsANoticeOnce() {
+        val note = """{"id":"n1","role":"system","visibility":"user_only","content":[{"type":"text","text":"gpt-6-sol is a legacy model"}]}"""
+        val shown = reduce(SessionState(), createMessage(note))
+        assertEquals(listOf(TranscriptItem.Notice("n1", "gpt-6-sol is a legacy model")), shown.items)
+        assertEquals(shown.items, reduce(shown, createMessage(note)).items)
+    }
+
     private fun createMessage(json: String) =
         SessionEvent.CreateMessage("s", FrameCodec.json.parseToJsonElement(json) as JsonObject)
 

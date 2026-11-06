@@ -30,6 +30,14 @@ class MarkdownTableTest {
             assertTrue("$cell ends at ${right}px, past the ${screen}px screen", right <= screen)
         }
     }
+
+    @Test
+    fun aTableInAQuoteStillRenders() {
+        compose.screenshot("102-quoted-table", width = 320.dp, dir = File("build/screenshots")) {
+            Markdown("> | File | Lines |\n> |---|---|\n> | `stopwatch.py` | 35 |", FactoryTheme.type.body)
+        }
+        compose.onNodeWithText("35", useUnmergedTree = true).assertExists()
+    }
 }
 
 /** The QA run's reply, whose Lines column ran off a phone's screen. */

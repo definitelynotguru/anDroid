@@ -536,6 +536,34 @@ class FilesTabTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aDeeplyIndentedWrappedLineStaysOnScreenInTheViewerAndTheEditor() {
+        val deep = " ".repeat(48) + "value = compute(" + (1..10).joinToString(", ") { "argument$it" } + ")"
+        disk["src/deep/deeper/x.py"] = "def f():\n$deep\n"
+        openPython()
+        val viewer = compose.onNodeWithText(deep, useUnmergedTree = true)
+        val shown = layoutOf(viewer)
+        val viewerWidth = viewer.fetchSemanticsNode().size.width
+        assertTrue("the line does not wrap", shown.lineCount > 1)
+        for (row in 1 until shown.lineCount) {
+            val left = shown.getHorizontalPosition(shown.getLineStart(row), true)
+            assertTrue("the viewer's row $row starts at $left, past the ${viewerWidth}px line", left < viewerWidth)
+        }
+        compose.onNodeWithText("Edit").performClick()
+        val field = compose.onNodeWithTag(FILE_EDITOR_TAG)
+        val edited = layoutOf(field)
+        val editorWidth = field.fetchSemanticsNode().size.width
+        val start = disk.getValue("src/deep/deeper/x.py").indexOf(deep)
+        val first = edited.getLineForOffset(start)
+        val last = edited.getLineForOffset(start + deep.length - 1)
+        assertTrue("the line does not wrap in the editor", last > first)
+        for (row in first + 1..last) {
+            val left = edited.getHorizontalPosition(edited.getLineStart(row), true)
+            assertTrue("the editor's row $row starts at $left, past the ${editorWidth}px field", left < editorWidth)
+        }
+    }
+
+    @Test
     fun cancelLeavesTheFileAsItWas() {
         val daemon = openFile()
         compose.onNodeWithText("Edit").performClick()

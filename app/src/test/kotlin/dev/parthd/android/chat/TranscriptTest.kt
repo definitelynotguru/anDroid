@@ -247,6 +247,13 @@ class TranscriptTest {
         }
     }
 
+    @Test
+    fun aUserOnlyMessageWithAnAttachmentKeepsItsAttachment() {
+        val message = """{"id":"u1","role":"user","visibility":"user_only","content":[{"type":"text","text":"See this"},""" +
+            """{"type":"image","source":{"type":"base64","data":"aGk=","mediaType":"image/png"}}]}"""
+        assertEquals(listOf(UserMessage("u1", "See this", images = listOf(MessageImage("aGk=", "image/png")))), transcriptOf(listOf(json(message))))
+    }
+
     private fun json(text: String) = FrameCodec.json.parseToJsonElement(text) as JsonObject
 
     @Test
