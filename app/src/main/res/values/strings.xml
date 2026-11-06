@@ -333,8 +333,8 @@
     <string name="settings_preset">Preset</string>
     <string name="settings_swatch" translatable="false">Aa</string>
     <string name="settings_preferences">Preferences</string>
-    <string name="settings_disable_dynamic_statuses">Disable dynamic loading statuses</string>
-    <string name="settings_disable_dynamic_statuses_help">Choose whether Droid shows dynamic loading messages.</string>
+    <string name="settings_dynamic_statuses">Dynamic loading statuses</string>
+    <string name="settings_dynamic_statuses_help">Show rotating messages in the status line while Droid works.</string>
 
     <string name="home_log_out">Log out</string>
     <string name="home_log_out_title">Log out?</string>
