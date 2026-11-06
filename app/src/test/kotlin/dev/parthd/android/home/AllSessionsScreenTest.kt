@@ -479,6 +479,38 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    fun aLocalMachineThatAnsweredOnItsDaemonAndThenDroppedIsNotCalledCloudOnly() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val daemons = DaemonHarness(ApprovalsBroker())
+        try {
+            val daemon = ScriptedDaemon(
+                "[]",
+                answers = mapOf(
+                    "daemon.search_sessions" to """{"query":"fl","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message","snippets":["why is it flaky"]}]}]}""",
+                ),
+            )
+            val connections = MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) }))
+            val search = SessionSearch(scope, connections)
+            var listed by mutableStateOf(machines)
+            compose.setContent {
+                val state by search.state.collectAsState()
+                FactoryTheme { AllSessionsScreen(loaded, listed, state, search::search, search::retry, {}, { _, _, _ -> }) }
+            }
+            compose.onNode(hasSetTextAction()).performTextInput("fl")
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("why is it flaky").fetchSemanticsNodes().isNotEmpty() }
+
+            connections.value = emptyMap()
+            listed = listOf(offlineLocal[0], machines[1])
+            compose.waitForIdle()
+            compose.onNodeWithText("why is it flaky").assertIsDisplayed()
+            assertEquals(0, compose.onAllNodesWithText("cachyos is offline", substring = true).fetchSemanticsNodes().size)
+        } finally {
+            scope.cancel()
+            daemons.close()
+        }
+    }
+
+    @Test
     fun aSnippetReadsAsPlainWordsAroundItsBoldMatch() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val daemons = DaemonHarness(ApprovalsBroker())
