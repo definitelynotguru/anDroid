@@ -307,7 +307,13 @@ private fun rowsOf(message: JsonObject, fallbackId: String, streaming: Boolean):
                 else -> null
             }
         }
-        "system" -> if (message.isInterrupt()) listOf(TranscriptItem.Interrupted("interrupted/$id")) else emptyList()
+        "system" -> when {
+            message.isInterrupt() -> listOf(TranscriptItem.Interrupted("interrupted/$id"))
+            // The CLI's own notes to the user, such as the legacy model notice, which desktop shows as notices.
+            message.string("visibility") == "user_only" -> blocks.filter { it.string("type") == "text" }.mapNotNull { it.string("text")?.trim() }
+                .filter { it.isNotEmpty() }.joinToString("\n\n").takeIf { it.isNotEmpty() }?.let { listOf(TranscriptItem.Notice(id, it)) }.orEmpty()
+            else -> emptyList()
+        }
         else -> emptyList()
     }
 }
