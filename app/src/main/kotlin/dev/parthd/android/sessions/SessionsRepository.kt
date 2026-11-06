@@ -228,6 +228,7 @@ class SessionsRepository(
      */
     private suspend fun follow(id: String, connection: DaemonConnection, edits: MutableList<Edit>) {
         var opened: List<OpenedSession> = emptyList()
+        var openedListed = false
         val ticksPerRefresh = (availableInterval / openedInterval).toInt().coerceAtLeast(1)
         var tick = 0
         var seenRequest = refreshRequests.value
@@ -236,6 +237,7 @@ class SessionsRepository(
             val before = opened
             attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let {
                 opened = it
+                openedListed = true
                 _updatedAt.value = clock()
             }
             val known = stored[id]
@@ -264,7 +266,11 @@ class SessionsRepository(
             }
             opened = opened.with(edits)
             val shown = stored[id] ?: lists.value[id]?.available.orEmpty().with(edits, opened)
-            lists.update { it + (id to Lists(shown, opened, kept = stored[id] == null && it[id]?.kept == true)) }
+            lists.update { all ->
+                val kept = stored[id] == null && all[id]?.kept == true
+                // Until this connection lists its opened sessions, the kept ones stay, or an opened-only row would vanish.
+                all + (id to Lists(shown, if (kept && !openedListed) all.getValue(id).opened else opened, kept))
+            }
             // A failed first listing starts over, and its first page replaces the shown list.
             if (stored[id] != null) edits.clear()
             passed(id, seenRequest)
