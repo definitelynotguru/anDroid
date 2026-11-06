@@ -244,8 +244,11 @@ private fun createMessage(streamed: SessionState, message: JsonObject): SessionS
         return state.copy(items = items, queued = queued)
     }
     if (message.string("role") == "system") {
-        val interrupted = incoming.singleOrNull() as? TranscriptItem.Interrupted ?: return state
-        return state.withInterrupted(interrupted.key)
+        return when (val item = incoming.singleOrNull()) {
+            is TranscriptItem.Interrupted -> state.withInterrupted(item.key)
+            is TranscriptItem.Notice -> state.copy(items = state.items.filterNot { it.key == item.key } + item)
+            else -> state
+        }
     }
     val existing = state.items.filterIsInstance<TranscriptItem.ToolRun>().associateBy { it.key }
     val merged = incoming.map { item ->
