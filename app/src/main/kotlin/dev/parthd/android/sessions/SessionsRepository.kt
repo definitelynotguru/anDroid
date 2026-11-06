@@ -56,7 +56,7 @@ class SessionsRepository(
     private val clock: () -> Long = System::currentTimeMillis,
     private val onArchiveChanged: (machineId: String, sessionId: String, archivedAt: String?) -> Unit = { _, _, _ -> },
 ) {
-    /** [kept] is a list from a connection that is gone, shown [SessionStatus.Offline] until a live connection lists its first page. */
+    /** [kept] is a list from a connection that is gone, shown [SessionStatus.Offline] until a live connection lists its first page and its opened sessions. */
     private class Lists(val available: List<AvailableSession>, val opened: List<OpenedSession>, val kept: Boolean = false)
 
     private sealed interface Edit {
@@ -233,6 +233,11 @@ class SessionsRepository(
         var tick = 0
         var seenRequest = refreshRequests.value
         var forced = false
+        // A kept list stays until this connection lists both a first page and its opened sessions, or an opened-only row would vanish.
+        fun show(available: List<AvailableSession>, paged: Boolean) = lists.update { all ->
+            val kept = all[id]?.kept == true && !(paged && openedListed)
+            all + (id to Lists(available, if (kept && !openedListed) all.getValue(id).opened else opened, kept))
+        }
         while (true) {
             val before = opened
             attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let {
@@ -249,7 +254,7 @@ class SessionsRepository(
                 attempt(id, "available") {
                     listAvailable(connection) { soFar ->
                         opened = opened.with(edits)
-                        lists.update { it + (id to Lists(soFar.with(edits, opened), opened)) }
+                        show(soFar.with(edits, opened), paged = true)
                     }
                 }?.let {
                     stored[id] = it.with(edits, opened)
@@ -265,12 +270,7 @@ class SessionsRepository(
                 }
             }
             opened = opened.with(edits)
-            val shown = stored[id] ?: lists.value[id]?.available.orEmpty().with(edits, opened)
-            lists.update { all ->
-                val kept = stored[id] == null && all[id]?.kept == true
-                // Until this connection lists its opened sessions, the kept ones stay, or an opened-only row would vanish.
-                all + (id to Lists(shown, if (kept && !openedListed) all.getValue(id).opened else opened, kept))
-            }
+            show(stored[id] ?: lists.value[id]?.available.orEmpty().with(edits, opened), paged = stored[id] != null)
             // A failed first listing starts over, and its first page replaces the shown list.
             if (stored[id] != null) edits.clear()
             passed(id, seenRequest)
