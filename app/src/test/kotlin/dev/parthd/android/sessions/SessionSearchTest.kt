@@ -60,6 +60,13 @@ class SessionSearchTest {
     private fun ScriptedDaemon.searches() = calls.count { it.first == SEARCH }
 
     @Test
+    fun aSnippetWithNoSpaceBeforeItsMatchCutsTheLeadMidWord() {
+        val snippet = snippetOf("a/very/long/path/with/no/spaces/<mark>flaky</mark>")
+        assertEquals("…ong/path/with/no/spaces/flaky", snippet.text)
+        assertEquals(listOf("flaky"), snippet.marks.map { snippet.text.substring(it.first, it.last + 1) })
+    }
+
+    @Test
     fun aSnippetKeepsTheUnderscoresOfCodeIdentifiers() {
         assertEquals("call __init__ on snake__case", snippetOf("call `__init__` on **snake__case**").text)
     }
