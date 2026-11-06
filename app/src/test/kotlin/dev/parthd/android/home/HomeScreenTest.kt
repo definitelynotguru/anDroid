@@ -163,6 +163,15 @@ class HomeScreenTest {
     }
 
     @Test
+    fun anOfflineRowOnHomeReadsOfflineAndStillOpensItsSession() {
+        val kept = session("s3", "Kept work", System.currentTimeMillis() / 1000).copy(status = SessionStatus.Offline)
+        showHome(SessionsState.Loaded(listOf(ProjectGroup("box", null, "/work/app", "app", listOf(kept)))))
+        compose.onAllNodesWithText("Offline")[0].assertIsDisplayed()
+        compose.onAllNodesWithText("Kept work")[0].performClick()
+        assertEquals(listOf("s3"), opened)
+    }
+
+    @Test
     fun theNewestSessionIsPinnedToResumeAndTheListShowsItsAge() {
         val nowMillis = System.currentTimeMillis()
         val newest = session("s2", "Newest work", nowMillis / 1000)

@@ -152,9 +152,9 @@ class UnreadScreenTest {
         allSessions(unread)
         endTurn(unread, list, docs, question)
 
-        // The chip row comes before the list, where rows say their status too.
+        // The chip row comes before the list, where rows say their status too. The row scrolls, so a chip past the edge has clipped bounds.
         val chips = listOf("Working", "Waiting for you", "Unread", "Idle").map { label ->
-            compose.onAllNodesWithText(label)[0].fetchSemanticsNode().boundsInRoot.left
+            compose.onAllNodesWithText(label)[0].fetchSemanticsNode().positionInRoot.x
         }
         assertEquals("chips sit in desktop's order", chips.sorted(), chips)
 
