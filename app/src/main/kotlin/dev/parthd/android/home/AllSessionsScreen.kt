@@ -1,11 +1,10 @@
 package dev.parthd.android.home
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
@@ -60,6 +60,7 @@ import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.components.edgeFade
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -309,12 +310,14 @@ private fun bucketLabel(bucket: AgeBucket): String = stringResource(
 )
 @Composable
 private fun FilterRow(label: String, chips: @Composable () -> Unit) {
-    // Chips wrap rather than scroll, so none hides off the edge, and a shared label width lines up every row's chips.
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.widthIn(min = 64.dp).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-            BasicText(label, style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { chips() }
+    // A shared label width lines up every row's chips, and the fade shows a row that runs past the screen scrolls.
+    val scroll = rememberScrollState()
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        BasicText(label, Modifier.widthIn(min = 64.dp).padding(end = 6.dp), style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
+        Row(
+            Modifier.weight(1f).edgeFade(scroll, FactoryTheme.colors.page).horizontalScroll(scroll).padding(end = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) { chips() }
     }
 }
 
