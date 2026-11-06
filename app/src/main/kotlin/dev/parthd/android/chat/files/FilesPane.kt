@@ -26,10 +26,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -42,6 +44,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -51,9 +54,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -364,13 +372,73 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
     val colors = FactoryTheme.colors
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { focus.requestFocus() }
+    val hanging = rememberHangingIndent()
+    var width by remember { mutableIntStateOf(0) }
+    val indents = remember(hanging) {
+        OutputTransformation {
+            val columns = hanging.columns(width)
+            val text = asCharSequence()
+            var start = 0
+            while (start < length) {
+                var end = start
+                var used = 0
+                while (end < length && text[end] != '\n') {
+                    used += if (text[end] == '\t') TAB_COLUMNS else 1
+                    end++
+                }
+                // A line that fits never wraps, and each styled line costs the field a paragraph of its own.
+                if (used > columns) addStyle(ParagraphStyle(textIndent = hanging.of(leadOf(text, start, end))), start, end)
+                start = end + 1
+            }
+        }
+    }
     BasicTextField(
         controller.editor,
-        Modifier.fillMaxSize().testTag(FILE_EDITOR_TAG).focusRequester(focus).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier
+            .fillMaxSize()
+            .testTag(FILE_EDITOR_TAG)
+            .focusRequester(focus)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .onSizeChanged { width = it.width },
         readOnly = readOnly,
         textStyle = FactoryTheme.type.mono.copy(color = colors.textPrimary),
+        outputTransformation = indents,
         cursorBrush = SolidColor(colors.accentFill),
     )
+}
+
+/** The widest a tab can draw, so a line counted with it is never thought shorter than it is. */
+private const val TAB_COLUMNS = 8
+
+private fun leadOf(text: CharSequence, start: Int, end: Int): String {
+    var at = start
+    while (at < end && (text[at] == ' ' || text[at] == '\t')) at++
+    return text.substring(start, at)
+}
+
+/**
+ * A wrapped code line's later rows start two columns past the line's own indent, so a continuation
+ * never reads as a new line at a shallower depth.
+ */
+private class HangingIndent(private val measurer: TextMeasurer, private val mono: TextStyle, private val density: Density) {
+    private val indents = HashMap<String, TextIndent>()
+    private val column = measurer.measure("0", mono).size.width
+
+    fun of(lead: String): TextIndent = indents.getOrPut(lead) {
+        val prefix = measurer.measure("$lead  0", mono).getHorizontalPosition(lead.length + 2, usePrimaryDirection = true)
+        TextIndent(restLine = with(density) { prefix.toSp() })
+    }
+
+    /** How many columns a row [widthPx] wide holds, or 0 before the width is known. */
+    fun columns(widthPx: Int): Int = if (column == 0) 0 else widthPx / column
+}
+
+@Composable
+private fun rememberHangingIndent(): HangingIndent {
+    val measurer = rememberTextMeasurer()
+    val mono = FactoryTheme.type.mono
+    val density = LocalDensity.current
+    return remember(measurer, mono, density) { HangingIndent(measurer, mono, density) }
 }
 
 /** The file's lines, numbered, highlighted once the highlighter answers. */
@@ -384,6 +452,7 @@ private fun Lines(path: String, content: String, state: LazyListState) {
     }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val hanging = rememberHangingIndent()
     val numbers = remember(lines.size, mono, density) {
         with(density) { measurer.measure("9".repeat(lines.size.toString().length), mono).size.width.toDp() }
     }
@@ -391,7 +460,11 @@ private fun Lines(path: String, content: String, state: LazyListState) {
         items(lines.size) { index ->
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BasicText((index + 1).toString(), Modifier.width(numbers), style = mono.copy(color = colors.textTertiary, textAlign = TextAlign.End))
-                BasicText(highlighted?.getOrNull(index) ?: AnnotatedString(lines[index]), Modifier.weight(1f), style = mono.copy(color = colors.textPrimary))
+                BasicText(
+                    highlighted?.getOrNull(index) ?: AnnotatedString(lines[index]),
+                    Modifier.weight(1f),
+                    style = mono.copy(color = colors.textPrimary, textIndent = hanging.of(leadOf(lines[index], 0, lines[index].length))),
+                )
             }
         }
     }
