@@ -417,7 +417,7 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
                     end++
                 }
                 // A line that fits never wraps, and each styled line costs the field a paragraph of its own.
-                if (used > columns) addStyle(ParagraphStyle(textIndent = hanging.of(leadOf(text, start, end))), start, end)
+                if (used > columns) addStyle(ParagraphStyle(textIndent = hanging.of(leadOf(text, start, end), width)), start, end)
                 start = end + 1
             }
         }
@@ -448,15 +448,18 @@ private fun leadOf(text: CharSequence, start: Int, end: Int): String {
 
 /**
  * A wrapped code line's later rows start two columns past the line's own indent, so a continuation
- * never reads as a new line at a shallower depth.
+ * never reads as a new line at a shallower depth. The hang stops at half of a row [widthPx] wide, so
+ * a deeply indented line still has room for its text.
  */
 private class HangingIndent(private val measurer: TextMeasurer, private val mono: TextStyle, private val density: Density) {
-    private val indents = HashMap<String, TextIndent>()
+    private val prefixes = HashMap<String, Float>()
     private val column = measurer.measure("0", mono).size.width
 
-    fun of(lead: String): TextIndent = indents.getOrPut(lead) {
-        val prefix = measurer.measure("$lead  0", mono).getHorizontalPosition(lead.length + 2, usePrimaryDirection = true)
-        TextIndent(restLine = with(density) { prefix.toSp() })
+    fun of(lead: String, widthPx: Int): TextIndent {
+        val prefix = prefixes.getOrPut(lead) {
+            measurer.measure("$lead  0", mono).getHorizontalPosition(lead.length + 2, usePrimaryDirection = true)
+        }
+        return TextIndent(restLine = with(density) { minOf(prefix, widthPx / 2f).toSp() })
     }
 
     /** How many columns a row [widthPx] wide holds, or 0 before the width is known. */
@@ -486,14 +489,15 @@ private fun Lines(path: String, content: String, state: LazyListState) {
     val numbers = remember(lines.size, mono, density) {
         with(density) { measurer.measure("9".repeat(lines.size.toString().length), mono).size.width.toDp() }
     }
-    LazyColumn(Modifier.fillMaxSize(), state) {
+    var width by remember { mutableIntStateOf(0) }
+    LazyColumn(Modifier.fillMaxSize().onSizeChanged { width = it.width }, state) {
         items(lines.size) { index ->
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BasicText((index + 1).toString(), Modifier.width(numbers), style = mono.copy(color = colors.textTertiary, textAlign = TextAlign.End))
                 BasicText(
                     highlighted?.getOrNull(index) ?: AnnotatedString(lines[index]),
                     Modifier.weight(1f),
-                    style = mono.copy(color = colors.textPrimary, textIndent = hanging.of(leadOf(lines[index], 0, lines[index].length))),
+                    style = mono.copy(color = colors.textPrimary, textIndent = hanging.of(leadOf(lines[index], 0, lines[index].length), width)),
                 )
             }
         }
