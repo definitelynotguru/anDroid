@@ -66,11 +66,12 @@ fun SettingsScreen(
                 }
             }
             SectionLabel(stringResource(R.string.settings_preferences), Modifier.padding(top = 24.dp, bottom = 8.dp))
+            // The stored flag keeps desktop's negative name, while the switch reads on for the statuses showing.
             SwitchRow(
-                label = stringResource(R.string.settings_disable_dynamic_statuses),
-                help = stringResource(R.string.settings_disable_dynamic_statuses_help),
-                checked = settings.disableDynamicLoadingStatuses,
-                onChange = onDisableDynamicLoadingStatuses,
+                label = stringResource(R.string.settings_dynamic_statuses),
+                help = stringResource(R.string.settings_dynamic_statuses_help),
+                checked = !settings.disableDynamicLoadingStatuses,
+                onChange = { onDisableDynamicLoadingStatuses(!it) },
             )
             Spacer(Modifier.height(16.dp))
         }

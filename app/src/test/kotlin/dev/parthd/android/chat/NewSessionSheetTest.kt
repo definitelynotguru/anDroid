@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
@@ -100,6 +101,100 @@ class NewSessionSheetTest {
         compose.waitForIdle()
         compose.onNodeWithText(START).performClick()
         assertEquals(listOf("/repo", "/gone"), folders)
+    }
+
+    @Test
+    fun theFolderFollowsTheMachineWhenThePickedOneGoesOffline() {
+        val home = MachineUi(Machine("home", "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val computer = MachineUi(Machine("dc", "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user/repo", "/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var online by mutableStateOf(listOf(home, computer))
+        val starts = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = true,
+                    machines = online,
+                    folders = { it.machine.repoDirs },
+                    defaults = { null },
+                    onLoadDefaults = {},
+                    state = NewSessionState.Idle,
+                    onStart = { machineId, cwd, _ -> starts += machineId to cwd },
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("aevum").performClick()
+        compose.onNodeWithText("/home/factory-user").performClick()
+        compose.onNodeWithText(START).performClick()
+
+        online = listOf(home)
+        compose.waitForIdle()
+        compose.onNodeWithText(START).performClick()
+        assertEquals(listOf("dc" to "/home/factory-user", "home" to "/home/parthd"), starts)
+    }
+
+    @Test
+    fun aFolderTypedForAMachineComesBackWhenItDropsOutAndReturns() {
+        val home = MachineUi(Machine("home", "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val computer = MachineUi(Machine("dc", "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var online by mutableStateOf(listOf(home, computer))
+        val starts = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = true,
+                    machines = online,
+                    folders = { it.machine.repoDirs },
+                    defaults = { null },
+                    onLoadDefaults = {},
+                    state = NewSessionState.Idle,
+                    onStart = { machineId, cwd, _ -> starts += machineId to cwd },
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("aevum").performClick()
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("/srv/typed")
+
+        online = listOf(home)
+        compose.waitForIdle()
+        online = listOf(home, computer)
+        compose.waitForIdle()
+        compose.onNodeWithText(START).performClick()
+        assertEquals(listOf("dc" to "/srv/typed"), starts)
+    }
+
+    @Test
+    fun startStaysOnScreenUnderManyRecentFoldersWhichScrollOnTheirOwn() {
+        val folders = (1..8).map { "/home/parthd/Projects/repo-$it" }
+        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", folders, null, ConnectionMode.RELAY), MachineStatus.Online)
+        val defaults = SessionDefaults(
+            SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
+            listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+        )
+        val starts = mutableListOf<String>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = true,
+                    machines = listOf(machine),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    state = NewSessionState.Idle,
+                    onStart = { _, cwd, _ -> starts += cwd },
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText(START).assertIsDisplayed()
+        compose.onNodeWithText("Cancel").assertIsDisplayed()
+
+        // The sheet's catch-all click merges the form into one node, so scroll inside the form's own viewport.
+        compose.onNodeWithText(folders.last(), useUnmergedTree = true).performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText(START).assertIsDisplayed().performClick()
+        assertEquals(listOf(folders.last()), starts)
     }
 
     private fun pickSpecMode() {

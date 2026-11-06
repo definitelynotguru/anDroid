@@ -97,7 +97,10 @@ class Notifier(
     data class Ongoing(val working: Int, val waiting: Int)
 
     private var running = false
-    private val posted = mutableSetOf<String>()
+    /** Each posted request's tag, with what it showed and whether it went out with sound. */
+    private val posted = mutableMapOf<String, Posted>()
+
+    private data class Posted(val alert: InputAlert, val loud: Boolean)
     private val finishedPosted = mutableSetOf<String>()
     private val loading = mutableSetOf<Pair<String, String>>()
     private val turns = TurnWatch()
@@ -178,8 +181,7 @@ class Notifier(
             waiting = now.sessions.count { it.status == SessionStatus.WaitingForYou },
         )
         val finished = turns.update(now.sessions, clock())
-        // Signed out nothing is shown, and in front the app shows every request itself.
-        if (!now.signedIn || now.foreground) {
+        if (!now.signedIn) {
             cancelAll()
             unload(keep = emptySet())
             return
@@ -187,11 +189,21 @@ class Notifier(
         val titles = now.sessions.associate { (it.machineId to it.id) to it.title }
         val current = now.pending.map { inputAlert(it, titles[it.machineId to it.sessionId] ?: UNTITLED) }
         val tags = current.map { it.tag }.toSet()
-        for (tag in posted - tags) manager.cancel(tag, INPUT_ID)
-        posted.retainAll(tags)
+        for (tag in posted.keys - tags) manager.cancel(tag, INPUT_ID)
+        posted.keys.retainAll(tags)
+        // In front a request still shows in the shade, which can cover the app, but without sound or a heads-up.
+        val loud = !now.foreground
         for (alert in current) {
-            if (alert.tag in posted) continue
-            if (post(alert.tag, INPUT_ID, inputNotification(alert))) posted += alert.tag
+            val shown = Posted(alert, loud)
+            val before = posted[alert.tag]
+            if (before == shown) continue
+            // A request can arrive before the list names its session, so a later title updates it, without sound unless it just went loud.
+            if (post(alert.tag, INPUT_ID, inputNotification(alert, loud, onlyAlertOnce = before?.loud == loud))) posted[alert.tag] = shown
+        }
+        if (now.foreground) {
+            cancelFinished()
+            unload(keep = emptySet())
+            return
         }
         for (session in finished) {
             val tag = "${session.machineId}/${session.id}"
@@ -232,8 +244,12 @@ class Notifier(
     }
 
     private fun cancelAll() {
-        for (tag in posted) manager.cancel(tag, INPUT_ID)
+        for (tag in posted.keys) manager.cancel(tag, INPUT_ID)
         posted.clear()
+        cancelFinished()
+    }
+
+    private fun cancelFinished() {
         for (tag in finishedPosted) manager.cancel(tag, FINISHED_ID)
         finishedPosted.clear()
     }
@@ -244,12 +260,14 @@ class Notifier(
         return true
     }
 
-    private fun inputNotification(alert: InputAlert): Notification {
-        val builder = Notification.Builder(context, CHANNEL_INPUT)
+    private fun inputNotification(alert: InputAlert, loud: Boolean, onlyAlertOnce: Boolean): Notification {
+        val builder = Notification.Builder(context, if (loud) CHANNEL_INPUT else CHANNEL_SESSIONS)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setSmallIcon(R.drawable.ic_bot)
-            .setContentTitle(context.getString(R.string.notify_needs_input))
-            .setContentText(alert.sessionTitle)
-            .setStyle(Notification.BigTextStyle().bigText(listOf(alert.sessionTitle, alert.text).filter { it.isNotBlank() }.joinToString("\n")))
+            .setContentTitle(alert.sessionTitle)
+            .setContentText(alert.text)
+            .setSubText(context.getString(R.string.notify_needs_input))
+            .setStyle(Notification.BigTextStyle().bigText(alert.text))
             .setCategory(Notification.CATEGORY_REMINDER)
             .setContentIntent(openIntent(context, alert.machineId, alert.sessionId))
             .setAutoCancel(true)

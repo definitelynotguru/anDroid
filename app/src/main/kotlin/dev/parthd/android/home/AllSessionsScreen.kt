@@ -1,8 +1,8 @@
 package dev.parthd.android.home
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -34,10 +35,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.missions.FilterChip
 import dev.parthd.android.missions.MissionTopBar
@@ -54,6 +60,7 @@ import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.components.edgeFade
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -102,6 +109,22 @@ internal fun filterMatches(
         .map { it.first }
 }
 
+/**
+ * The local machines [search] could reach only through the hosted index, which holds a local
+ * machine's sessions only when it syncs them to the cloud. A Droid Computer's are always there.
+ */
+private fun cloudOnly(search: SearchState.Results, machines: List<MachineUi>): Set<String> = machines
+    .filter { it.machine.id in search.onCloud && it.machine.id !in search.searching && it.machine.id !in search.failed && it.machine.kind == Kind.BYOM && it.status != MachineStatus.Online }
+    .mapTo(mutableSetOf()) { it.machine.id }
+
+/** Kept sessions on [cloudOnly] machines whose title holds the query, as matches without a snippet. */
+private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSummary>, cloudOnly: Set<String>): List<SearchMatch> {
+    val matched = search.matches.mapTo(mutableSetOf()) { it.machineId to it.sessionId }
+    return known
+        .filter { it.machineId in cloudOnly && (it.machineId to it.id) !in matched && it.title.contains(search.query, ignoreCase = true) }
+        .map { SearchMatch(it.machineId, it.id, it.title, it.activityAt * 1000, null) }
+}
+
 /** Epoch milliseconds: the later of the match's own time and its listed session's, or null with neither. */
 private fun matchTime(match: SearchMatch, session: SessionSummary?): Long? = listOfNotNull(session?.activityAt?.times(1000), match.updatedAt).maxOrNull()
 
@@ -140,6 +163,13 @@ fun AllSessionsScreen(
     val pickActivity = { picked: Set<AgeBucket> ->
         filterNow = clock()
         activityFilter = picked
+    }
+    // The filters outlast a visit, so an empty result says when they caused it and offers the way back.
+    val filtered = machineFilter != null || statusFilter != null || activityFilter.isNotEmpty()
+    val clearFilters = {
+        pickMachine(null)
+        pickStatus(null)
+        pickActivity(emptySet())
     }
     // A cold search took 7.9 s, so typing waits for a pause rather than asking on every key.
     val runSearch by rememberUpdatedState(onSearch)
@@ -187,14 +217,19 @@ fun AllSessionsScreen(
                     SessionsState.NoMachine -> item(key = "no machine") { Empty(stringResource(R.string.all_sessions_no_machine)) }
                     is SessionsState.Loaded -> {
                         val shown = filterSessions(known, machineFilter, statusFilter, activityFilter, filterNow)
-                        if (shown.isEmpty()) item(key = "empty") { Empty(stringResource(R.string.all_sessions_empty)) }
+                        if (shown.isEmpty()) {
+                            item(key = "empty") {
+                                if (filtered) Empty(stringResource(R.string.all_sessions_empty), clearFilters) else Empty(stringResource(R.string.all_sessions_none))
+                            }
+                        }
                         items(shown, key = { "${it.machineId} ${it.id}" }) { session ->
                             SessionRow(session, now, onClick = { onOpen(session.machineId, session.id, session.title) }, indent = false, machine = names[session.machineId] ?: session.machineId, at = session.activityAt)
                         }
                     }
                 }
                 is SearchState.Results -> {
-                    val shown = filterMatches(search.matches, known, statusFilter, activityFilter, filterNow)
+                    val cloudOnly = cloudOnly(search, machines)
+                    val shown = filterMatches(search.matches + keptTitleMatches(search, known, cloudOnly), known, statusFilter, activityFilter, filterNow)
                     val listed = known.associateBy { it.machineId to it.id }
                     if (search.failed.isNotEmpty()) {
                         item(key = "failed") {
@@ -226,10 +261,24 @@ fun AllSessionsScreen(
                             )
                         }
                     }
+                    if (cloudOnly.isNotEmpty()) {
+                        item(key = "cloud only") {
+                            BasicText(
+                                pluralStringResource(R.plurals.all_sessions_cloud_only, cloudOnly.size, cloudOnly.sorted().joinToString { names[it] ?: it }),
+                                Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                            )
+                        }
+                    }
                     when {
-                        search.searching.isNotEmpty() -> item(key = "searching") { Progress(stringResource(R.string.all_sessions_searching)) }
+                        search.searching.isNotEmpty() -> item(key = "searching") {
+                            Progress(stringResource(R.string.all_sessions_searching, search.searching.sorted().joinToString { names[it] ?: it }))
+                        }
                         search.asked.isEmpty() -> item(key = "nothing asked") { Empty(stringResource(R.string.all_sessions_search_no_machine)) }
-                        shown.isEmpty() && search.failed.isEmpty() -> item(key = "no matches") { Empty(stringResource(R.string.all_sessions_no_matches, search.query)) }
+                        shown.isEmpty() && filtered -> item(key = "no matches") { Empty(stringResource(R.string.all_sessions_no_filtered_matches), clearFilters) }
+                        shown.isEmpty() && search.failed.isEmpty() -> item(key = "no matches") {
+                            Empty(stringResource(if (cloudOnly.isEmpty()) R.string.all_sessions_no_matches else R.string.all_sessions_no_matches_partial, search.query))
+                        }
                     }
                     items(shown, key = { "${it.machineId} ${it.sessionId}" }) { match ->
                         val title = match.title ?: stringResource(R.string.all_sessions_untitled)
@@ -261,13 +310,14 @@ private fun bucketLabel(bucket: AgeBucket): String = stringResource(
 )
 @Composable
 private fun FilterRow(label: String, chips: @Composable () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BasicText(label, style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
-        chips()
+    // A shared label width lines up every row's chips, and the fade shows a row that runs past the screen scrolls.
+    val scroll = rememberScrollState()
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        BasicText(label, Modifier.widthIn(min = 64.dp).padding(end = 6.dp), style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
+        Row(
+            Modifier.weight(1f).edgeFade(scroll, FactoryTheme.colors.page).horizontalScroll(scroll).padding(end = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) { chips() }
     }
 }
 
@@ -278,6 +328,7 @@ private fun statusLabel(status: SessionStatus): String = stringResource(
         SessionStatus.WaitingForYou -> R.string.session_status_waiting
         SessionStatus.Unread -> R.string.session_status_unread
         SessionStatus.Idle -> R.string.session_status_idle
+        SessionStatus.Offline -> R.string.session_status_offline
     },
 )
 
@@ -294,18 +345,27 @@ private fun MatchRow(match: SearchMatch, title: String, machine: String?, atMill
                 BasicText(relativeAge(nowSeconds, it / 1000), Modifier.padding(start = 8.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
             }
         }
-        match.snippet?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        match.snippet?.let { snippet ->
+            val text = buildAnnotatedString {
+                append(snippet.text)
+                snippet.marks.forEach { addStyle(SpanStyle(color = colors.textPrimary, fontWeight = FontWeight.Bold), it.first, it.last + 1) }
+            }
+            BasicText(text, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
         machine?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1) }
     }
 }
 
 @Composable
-private fun Empty(text: String) {
-    BasicText(
-        text,
+private fun Empty(text: String, onClearFilters: (() -> Unit)? = null) {
+    Column(
         Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 48.dp),
-        style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textSecondary, textAlign = TextAlign.Center),
-    )
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BasicText(text, style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textSecondary, textAlign = TextAlign.Center))
+        onClearFilters?.let { FactoryButton(stringResource(R.string.all_sessions_clear_filters), it, style = ButtonStyle.Text) }
+    }
 }
 
 private const val SEARCH_DEBOUNCE_MS = 400L

@@ -140,13 +140,15 @@ fun SwitchRow(label: String, help: String, checked: Boolean, enabled: Boolean = 
             BasicText(help, style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
         }
         Spacer(Modifier.width(12.dp))
+        // Off draws its outline and thumb in secondary text, since a page-colored thumb on a border-toned track vanished on dark presets.
+        val track = RoundedCornerShape(10.dp)
         Box(
             Modifier
                 .size(width = 36.dp, height = 20.dp)
-                .background(if (checked) colors.accentFill else colors.borderOuter, RoundedCornerShape(10.dp)),
+                .then(if (checked) Modifier.background(colors.accentFill, track) else Modifier.border(1.dp, colors.textSecondary, track)),
             contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.offset(x = if (checked) 18.dp else 2.dp).size(16.dp).background(colors.page, CircleShape))
+            Box(Modifier.offset(x = if (checked) 18.dp else 4.dp).size(if (checked) 16.dp else 12.dp).background(if (checked) colors.page else colors.textSecondary, CircleShape))
         }
     }
 }

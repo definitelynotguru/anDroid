@@ -194,11 +194,14 @@ class SessionMenuLiveTest {
 
         openMenu()
         pick("Fork")
+        shot(live, "session-menu-live-fork")
+        pick("Fork")
         compose.waitUntil(CALL_MS) { forks.isNotEmpty() }
         val fork = forks.single()
         println("LIVE forked $id into $fork")
         assertTrue(fork != id)
         assertEquals(live.folder.path, live.rawLoadSession(fork)["cwd"]?.jsonPrimitive?.content)
+        assertEquals("[Fork] anDroid fork lane", daemonSession(live, fork)?.get("title")?.jsonPrimitive?.content)
     }
 
     @Test
@@ -220,6 +223,8 @@ class SessionMenuLiveTest {
         })
 
         openMenu()
+        pick("Archive")
+        shot(live, "session-menu-live-archive-confirm")
         pick("Archive")
         compose.waitUntil(CALL_MS) { closed == 1 }
         compose.waitUntil(AT_ONCE_MS) { !app.sessions.lists(id) && !eventsOnly.lists(id) }
@@ -245,6 +250,7 @@ class SessionMenuLiveTest {
         compose.onNodeWithContentDescription("Send").performClick()
         compose.waitUntil(TURN_MS) { chat.state.value.working || chat.state.value.pendingPermissions.isNotEmpty() }
         openMenu()
+        pick("Archive")
         pick("Archive")
         compose.waitUntil(CALL_MS) { chat.state.value.items.any { it is TranscriptItem.Error } }
         val error = chat.state.value.items.filterIsInstance<TranscriptItem.Error>().last().message

@@ -98,6 +98,13 @@ class UnreadTest {
     }
 
     @Test
+    fun aSessionShownOfflineMidTurnIsUnreadOnlyOnceItsMachineReturnsIdle() {
+        val away = ReadMarks().after(listOf(session(status = Working)), listOf(session(status = SessionStatus.Offline)))
+        assertEquals(emptySet<SessionKey>(), away.unread)
+        assertEquals(setOf(s1), away.next(listOf(session(status = Idle)), viewing = null).unread)
+    }
+
+    @Test
     fun aReadSessionStaysReadThroughAReconnect() {
         val read = ReadMarks()
             .after(listOf(session(status = Working)), listOf(session(status = Idle)))

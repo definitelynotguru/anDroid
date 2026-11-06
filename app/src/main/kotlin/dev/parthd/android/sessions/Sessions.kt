@@ -4,8 +4,11 @@ import dev.parthd.android.missions.missionRole
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.OpenedSession
 
-/** Desktop's sidebar statuses. The daemon's list gives the first three; Unread is the phone's own, from [UnreadSessions]. */
-enum class SessionStatus { Working, WaitingForYou, Unread, Idle }
+/**
+ * Desktop's sidebar statuses. The daemon's list gives the first three; Unread is the phone's own, from [UnreadSessions].
+ * Offline is a session from the last list of a machine that is not connected now, so its live state is unknown.
+ */
+enum class SessionStatus { Working, WaitingForYou, Unread, Idle, Offline }
 
 /** States observed live: idle, thinking, streaming_assistant_message, executing_tool, waiting_for_tool_confirmation. */
 fun sessionStatus(workingState: String?, pendingPermissions: Int, pendingQuestions: Int): SessionStatus = when {

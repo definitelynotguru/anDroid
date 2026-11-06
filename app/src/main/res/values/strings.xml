@@ -13,6 +13,7 @@
     <string name="session_status_waiting">Waiting for you</string>
     <string name="session_status_unread">Unread</string>
     <string name="session_status_idle">Idle</string>
+    <string name="session_status_offline">Offline</string>
     <string name="home_all_sessions">All sessions</string>
     <string name="all_sessions_title">All Sessions</string>
     <string name="all_sessions_search">Search sessions</string>
@@ -20,9 +21,13 @@
     <string name="all_sessions_status">Status</string>
     <string name="all_sessions_all">All</string>
     <string name="all_sessions_empty">No sessions match these filters.</string>
-    <string name="all_sessions_searching">Searching sessions</string>
+    <string name="all_sessions_none">No sessions yet.</string>
+    <string name="all_sessions_no_filtered_matches">No matches with these filters.</string>
+    <string name="all_sessions_clear_filters">Clear filters</string>
+    <string name="all_sessions_searching">Searching %1$s</string>
     <string name="all_sessions_search_failed">Search did not answer on %1$s.</string>
     <string name="all_sessions_no_matches">No sessions mention \"%1$s\".</string>
+    <string name="all_sessions_no_matches_partial">Nothing found for \"%1$s\" in what could be searched.</string>
     <string name="all_sessions_untitled">Untitled</string>
     <string name="all_sessions_activity">Activity</string>
     <string name="all_sessions_activity_day">Last 24 hours</string>
@@ -37,6 +42,10 @@
     <plurals name="all_sessions_capped">
         <item quantity="one">Showing the first match on %2$s.</item>
         <item quantity="other">Showing the first %1$d matches on %2$s.</item>
+    </plurals>
+    <plurals name="all_sessions_cloud_only">
+        <item quantity="one">%1$s is offline. Only its session titles and its sessions synced to the cloud were searched.</item>
+        <item quantity="other">%1$s are offline. Only their session titles and their sessions synced to the cloud were searched.</item>
     </plurals>
     <plurals name="all_sessions_cloud_capped">
         <item quantity="one">Hosted search stops at the newest match, so %2$s may have more.</item>
@@ -189,6 +198,9 @@
     <string name="session_action_not_ready">Available once the session loads</string>
     <string name="session_no_directory">The working directory is not known yet</string>
     <string name="session_rename_title">Rename session</string>
+    <string name="session_fork_title">Fork session</string>
+    <string name="session_archive_title">Archive this session?</string>
+    <string name="session_archive_body">It leaves Home and All sessions. Only desktop can unarchive it.</string>
     <string name="session_rename_placeholder">Session title</string>
     <string name="session_unknown">Unknown</string>
     <string name="session_detail_id">Session ID</string>
@@ -321,8 +333,8 @@
     <string name="settings_preset">Preset</string>
     <string name="settings_swatch" translatable="false">Aa</string>
     <string name="settings_preferences">Preferences</string>
-    <string name="settings_disable_dynamic_statuses">Disable dynamic loading statuses</string>
-    <string name="settings_disable_dynamic_statuses_help">Choose whether Droid shows dynamic loading messages.</string>
+    <string name="settings_dynamic_statuses">Dynamic loading statuses</string>
+    <string name="settings_dynamic_statuses_help">Show rotating messages in the status line while Droid works.</string>
 
     <string name="home_log_out">Log out</string>
     <string name="home_log_out_title">Log out?</string>

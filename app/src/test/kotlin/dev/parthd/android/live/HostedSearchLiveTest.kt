@@ -107,7 +107,7 @@ class HostedSearchLiveTest {
         val machine = machines.single { it.id == match.machineId }
         println("LIVE lane 1 token=$token machines=${machines.map { it.name to it.hostId }} match=$match asked=${results.asked} failed=${results.failed}")
         assertEquals(BYOM_NAME, machine.name)
-        assertTrue("the snippet lacks the token: ${match.snippet}", match.snippet.orEmpty().contains(token))
+        assertTrue("the snippet lacks the token: ${match.snippet}", match.snippet?.text.orEmpty().contains(token))
         assertEquals(machines.map { it.id }.toSet(), results.asked)
         assertEquals(emptySet<String>(), results.failed)
         compose.onNodeWithText(title(token)).performClick()
@@ -167,7 +167,7 @@ class HostedSearchLiveTest {
                     }
                 }
             }
-            waitUntil(LOAD_MS) { count("No sessions mention") > 0 }
+            waitUntil(LOAD_MS) { count("Nothing found for") > 0 }
         }) { screen(search, machines) }
         val after = search.state.value as SearchState.Results
         println("LIVE lane 3 token=$token before=$before after=$after")

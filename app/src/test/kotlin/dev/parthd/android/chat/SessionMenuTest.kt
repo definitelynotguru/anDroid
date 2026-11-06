@@ -4,15 +4,20 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.foundation.layout.Column
@@ -38,6 +43,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -199,10 +205,31 @@ class SessionMenuTest {
         }))
 
         openMenu("Archive")
+        compose.onNodeWithText("Archive").performClick()
         compose.waitUntil(5_000) { closed == 1 }
         withTimeout(5_000) { repository.refreshing.first { !it } }
         assertEquals(listOf("other"), withTimeout(5_000) { shownIds(repository.state.first { shownIds(it) == listOf("other") }) })
         assertEquals(2, pages.get())
+    }
+
+    @Test
+    fun archiveFromTheMenuAsksFirstAndCancelArchivesNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}"""))
+        val chat = ready(daemon)
+        var closed = 0
+        compose.setContent(screen(chat, onArchived = { closed++ }))
+
+        openMenu("Archive")
+        compose.onNodeWithText("Archive this session?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Archive this session?").assertDoesNotExist()
+        assertTrue(daemon.calls.none { it.first == "daemon.archive_session" })
+
+        openMenu("Archive")
+        compose.onNodeWithText("Archive").performClick()
+        compose.waitUntil(5_000) { closed == 1 }
+        assertEquals(1, daemon.calls.count { it.first == "daemon.archive_session" })
     }
 
     @Test
@@ -237,9 +264,42 @@ class SessionMenuTest {
         compose.setContent(screen(chat, onOpenSession = { opened += it }))
 
         openMenu("Fork")
+        compose.onNodeWithText("Fork").performClick()
         compose.waitUntil(5_000) { opened.isNotEmpty() }
         assertEquals(listOf("s-fork"), opened)
         assertEquals(OpenSession("box-2", "s-fork", ""), OpenSession("box-2", SESSION, "Fix the build").onSameMachine("s-fork"))
+    }
+
+    @Test
+    fun forkFromTheMenuOffersATitleThatMarksTheCopyAndSendsTheOneTyped() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
+        val chat = ready(daemon)
+        val opened = mutableListOf<String>()
+        compose.setContent(screen(chat, onOpenSession = { opened += it }))
+
+        openMenu("Fork")
+        compose.onNodeWithText("Fork session").assertExists()
+        assertTrue(daemon.calls.none { it.first == "daemon.fork_session" })
+        compose.onNode(hasSetTextAction() and hasText("[Fork] Fix the build")).performTextReplacement("Try the other fix")
+        compose.onNodeWithText("Fork").performClick()
+        compose.waitUntil(5_000) { opened.isNotEmpty() }
+        assertEquals(listOf("s-fork"), opened)
+        assertEquals("Try the other fix", daemon.calls.single { it.first == "daemon.fork_session" }.second.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
+    fun forkStaysDimAndSendsNothingWhileItsTitleIsBlank() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
+        val chat = ready(daemon)
+        compose.setContent(screen(chat))
+
+        openMenu("Fork")
+        compose.onNode(hasSetTextAction() and hasText("[Fork] Fix the build")).assertIsFocused().performTextClearance()
+        compose.onNodeWithText("Fork").assertIsNotEnabled().performClick()
+        compose.onNode(hasSetTextAction() and isFocused()).performTextReplacement("   ")
+        compose.onNodeWithText("Fork").assertIsNotEnabled().performClick()
+        compose.waitForIdle()
+        assertTrue(daemon.calls.none { it.first == "daemon.fork_session" })
     }
 
     @Test
@@ -265,6 +325,22 @@ class SessionMenuTest {
         compose.onNodeWithText("Rename session").assertDoesNotExist()
         compose.onNodeWithText("Fix the flaky build").assertExists()
         assertEquals("Fix the flaky build", daemon.calls.single { it.first == "daemon.rename_session" }.second.getValue("title").jsonPrimitive.content)
+    }
+
+    @Test
+    fun renameAndForkFocusTheirFieldWithTheWholeTitleSelected() {
+        val chat = ready(ScriptedDaemon("[]"))
+        compose.setContent(screen(chat))
+        fun field(title: String) = compose.onNode(hasSetTextAction() and hasText(title)).assertIsFocused()
+            .fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange]
+
+        openMenu("Rename")
+        assertEquals(TextRange(0, "Fix the build".length), field("Fix the build"))
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+
+        openMenu("Fork")
+        assertEquals(TextRange(0, "[Fork] Fix the build".length), field("[Fork] Fix the build"))
     }
 
     @Test

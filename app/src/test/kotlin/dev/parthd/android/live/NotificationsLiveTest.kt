@@ -74,10 +74,14 @@ class NotificationsLiveTest {
         val id = live.newSession("anDroid live notify approve").sessionId
         send(live, id, command("touch approved.txt"))
 
-        val posted = awaitInput()
+        // The request can land before the phone's list names the new session, and the title follows once it does.
+        val posted = await("the request never showed its session's title", TURN_MS) {
+            active(Notifier.INPUT_ID).firstOrNull()?.notification?.takeIf { it.extras.getString(Notification.EXTRA_TITLE) != "Untitled" }
+        }
         val text = posted.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
         println("LIVE input text=${text.replace('\n', '|')} loads=${phone.loads}")
-        assertEquals("Droid needs input", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("anDroid live notify approve", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Droid needs input", posted.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).toString())
         assertEquals(listOf("Deny", "Approve"), posted.actions.map { it.title.toString() })
         assertTrue(text, text.contains("touch approved.txt"))
 

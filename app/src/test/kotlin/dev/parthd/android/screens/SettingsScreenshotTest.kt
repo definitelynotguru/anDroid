@@ -73,7 +73,7 @@ class SettingsScreenshotTest {
         name,
         dark = dark,
         appearance = appearance,
-        prepare = { if (bottom) onNodeWithText("Disable dynamic loading statuses").performScrollTo() },
+        prepare = { if (bottom) onNodeWithText("Dynamic loading statuses").performScrollTo() },
     ) {
         Box(Modifier.size(400.dp, 800.dp)) { SettingsScreen(AppSettings(appearance), dark = dark, onPickPreset = {}, onDisableDynamicLoadingStatuses = {}, onBack = {}) }
     }

@@ -90,7 +90,8 @@ class NotifierTest {
         daemon.request("req-1", "daemon.request_permission", EXEC)
 
         val posted = awaitNotification(Notifier.INPUT_ID)
-        assertEquals("Droid needs input", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Fix the build", posted.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Droid needs input", posted.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).toString())
         assertEquals(listOf("Deny", "Approve"), posted.actions.map { it.title.toString() })
 
         val approve = shadowOf(posted.actions[1].actionIntent).savedIntent
@@ -129,18 +130,63 @@ class NotifierTest {
     }
 
     @Test
-    fun nothingIsPostedWhileTheAppIsInFrontAndGoingBackPostsIt() {
+    fun inFrontARequestShowsQuietlyWithItsSessionCommandAndButtonsAndLeavingTheAppAlertsIt() {
         foreground.value = true
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        sessions.value = loaded(SessionStatus.WaitingForYou, title = "Stopwatch test")
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+
+        val quiet = awaitNotification(Notifier.INPUT_ID)
+        assertEquals("Stopwatch test", quiet.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Execute: ls", quiet.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals("Droid needs input", quiet.extras.getCharSequence(Notification.EXTRA_SUB_TEXT).toString())
+        assertEquals(listOf("Deny", "Approve"), quiet.actions.map { it.title.toString() })
+        assertEquals(Notifier.CHANNEL_SESSIONS, quiet.channelId)
+
+        foreground.value = false
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.notification.channelId } != listOf(Notifier.CHANNEL_INPUT)) {
+            check(System.nanoTime() < deadline) { "channels were ${active(Notifier.INPUT_ID).map { it.notification.channelId }}" }
+            idle()
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun aRequestPostedWithSoundIsPostedQuietlyOnceTheAppComesToTheFront() {
         val daemon = ScriptedDaemon("[]")
         runBlocking { daemons.connect(daemon) }
         sessions.value = loaded(SessionStatus.WaitingForYou)
         daemon.request("req-1", "daemon.request_permission", EXEC)
-        runBlocking { broker.pending.awaitNonEmpty() }
-        idle()
-        assertTrue(active(Notifier.INPUT_ID).isEmpty())
+        assertEquals(Notifier.CHANNEL_INPUT, awaitNotification(Notifier.INPUT_ID).channelId)
 
-        foreground.value = false
-        awaitNotification(Notifier.INPUT_ID)
+        foreground.value = true
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.notification.channelId } != listOf(Notifier.CHANNEL_SESSIONS)) {
+            check(System.nanoTime() < deadline) { "channels were ${active(Notifier.INPUT_ID).map { it.notification.channelId }}" }
+            idle()
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun aRequestPostedBeforeTheListNamesItsSessionTakesTheTitleOnceListedWithoutAlertingAgain() {
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+        assertEquals("Untitled", awaitNotification(Notifier.INPUT_ID).extras.getString(Notification.EXTRA_TITLE))
+
+        sessions.value = loaded(SessionStatus.WaitingForYou, title = "Stopwatch test")
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.notification.extras.getString(Notification.EXTRA_TITLE) } != listOf("Stopwatch test")) {
+            check(System.nanoTime() < deadline) { "titles were ${active(Notifier.INPUT_ID).map { it.notification.extras.getString(Notification.EXTRA_TITLE) }}" }
+            idle()
+            Thread.sleep(10)
+        }
+        val renamed = active(Notifier.INPUT_ID).single().notification
+        assertEquals(Notifier.CHANNEL_INPUT, renamed.channelId)
+        assertTrue("the rename alerts again", renamed.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
     }
 
     @Test

@@ -108,6 +108,71 @@ class NewMissionSheetTest {
     }
 
     @Test
+    fun theOriginFolderStaysWhenItsMachineConnectsAfterTheSheetOpens() {
+        startsWithOnlineAt(emptyList())
+    }
+
+    @Test
+    fun theOriginFolderComesBackWhenItsMachineConnectsAfterAnotherShowedFirst() {
+        startsWithOnlineAt(machines.take(1))
+    }
+
+    private fun startsWithOnlineAt(atOpening: List<MachineUi>) {
+        var online by mutableStateOf(atOpening)
+        compose.setContent {
+            FactoryTheme {
+                NewMissionSheet(
+                    visible = true,
+                    machines = online,
+                    folders = { it.machine.repoDirs },
+                    state = NewMissionState.Idle,
+                    onStart = { started += it },
+                    onProceed = {},
+                    onBackToForm = {},
+                    onDismiss = {},
+                    initialMachineId = "b",
+                    initialFolder = "/origin",
+                )
+            }
+        }
+        compose.waitForIdle()
+        online = machines
+        compose.waitForIdle()
+        field(NAME).performTextInput("Name")
+        field(GOAL).performTextInput("Goal")
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("b", "/origin", "Name", "Goal")), started)
+    }
+
+    @Test
+    fun aKeptDraftsFolderFollowsTheMachineWhenThePickedOneGoesOffline() {
+        var online by mutableStateOf(machines)
+        compose.setContent {
+            FactoryTheme {
+                NewMissionSheet(
+                    visible = true,
+                    machines = online,
+                    folders = { it.machine.repoDirs },
+                    state = NewMissionState.Idle,
+                    onStart = { started += it },
+                    onProceed = {},
+                    onBackToForm = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Beta").performScrollTo().performClick()
+        field(NAME).performTextInput("Name")
+        field(GOAL).performTextInput("Goal")
+        field(FOLDER).performTextInput("/typed")
+
+        online = machines.take(1)
+        compose.waitForIdle()
+        compose.onNodeWithText("Start mission").performScrollTo().performClick()
+        assertEquals(listOf(MissionDraft("a", "/alpha", "Name", "Goal")), started)
+    }
+
+    @Test
     fun theFormOpens() {
         show()
         compose.onNodeWithText("New Mission").assertIsDisplayed()

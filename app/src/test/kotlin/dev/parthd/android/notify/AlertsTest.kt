@@ -93,6 +93,14 @@ class AlertsTest {
         assertEquals(emptyList<SessionSummary>(), watch.update(listOf(session(SessionStatus.Idle)), 90_000))
     }
 
+    @Test
+    fun aSessionShownOfflineDoesNotFinishATurnWhenItsMachineReturns() {
+        val watch = TurnWatch()
+        watch.update(listOf(session(SessionStatus.Working)), 0)
+        watch.update(listOf(session(SessionStatus.Offline)), 30_000)
+        assertEquals(emptyList<SessionSummary>(), watch.update(listOf(session(SessionStatus.Idle)), 90_000))
+    }
+
     private fun session(status: SessionStatus) = SessionSummary("s1", "box", "Fix the build", status, "/repo", 0)
 
     private fun permission(type: String, options: String = """[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]""") = decode(

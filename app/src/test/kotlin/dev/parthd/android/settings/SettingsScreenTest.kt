@@ -107,19 +107,38 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun theDynamicStatusesSwitchCopiesDesktop() {
+    fun theDynamicStatusesSwitchIsOnWhileTheyShowAndItsOffThumbStandsOutOnMidnight() {
         var settings by mutableStateOf(AppSettings())
         compose.setContent {
             FactoryTheme(dark = true) {
                 SettingsScreen(settings, dark = true, onPickPreset = {}, onDisableDynamicLoadingStatuses = { settings = settings.copy(disableDynamicLoadingStatuses = it) }, onBack = {})
             }
         }
-        compose.onNodeWithText("Choose whether Droid shows dynamic loading messages.").performScrollTo().assertIsDisplayed()
-        val switch = compose.onNodeWithText("Disable dynamic loading statuses")
-        switch.assertIsOff()
-        switch.performClick()
+        val switch = compose.onNodeWithText("Dynamic loading statuses").performScrollTo()
         switch.assertIsOn()
+        switch.performClick()
+        switch.assertIsOff()
         assertEquals(true, settings.disableDynamicLoadingStatuses)
+
+        compose.waitForIdle()
+        val row = switch.getUnclippedBoundsInRoot()
+        val bitmap = compose.onRoot().captureToImage().asAndroidBitmap()
+        val px = { dp: Float -> (dp * bitmap.density / 160f) }
+        val right = px(row.right.value)
+        val centerY = px((row.top.value + row.bottom.value) / 2).toInt()
+        val thumb = bitmap.getPixel((right - px(26f)).toInt(), centerY)
+        val backdrop = bitmap.getPixel((right - px(1f)).toInt(), px(row.top.value + 1f).toInt())
+        val ratio = contrast(thumb, backdrop)
+        assertTrue("off thumb #%06x on #%06x is %.2f:1".format(thumb and 0xFFFFFF, backdrop and 0xFFFFFF, ratio), ratio >= 3.0)
+    }
+
+    private fun contrast(a: Int, b: Int): Double {
+        fun luminance(color: Int) = listOf(16, 8, 0).map { shift ->
+            val s = (color shr shift and 0xFF) / 255.0
+            if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }.let { (r, g, b) -> 0.2126 * r + 0.7152 * g + 0.0722 * b }
+        val (hi, lo) = listOf(luminance(a), luminance(b)).sortedDescending()
+        return (hi + 0.05) / (lo + 0.05)
     }
 
     @Test
@@ -131,7 +150,7 @@ class SettingsScreenTest {
             }
         }
         val width = compose.onRoot().getUnclippedBoundsInRoot().right
-        val switch = compose.onNodeWithText("Disable dynamic loading statuses").performScrollTo()
+        val switch = compose.onNodeWithText("Dynamic loading statuses").performScrollTo()
         switch.assertIsDisplayed()
         assertTrue(switch.getUnclippedBoundsInRoot().right <= width)
         val synthwave = compose.onNodeWithText("Synthwave '84").performScrollTo()

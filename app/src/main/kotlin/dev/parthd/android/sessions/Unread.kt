@@ -21,8 +21,8 @@ data class ReadMarks(
 /**
  * The marks after a session list. A session seen working or waiting that is now idle ended a turn,
  * which leaves it unread unless it is [viewing], the session on screen with the app in front, and
- * viewing a session reads it. A session missing from [sessions] keeps its marks, since its machine
- * may only be reconnecting.
+ * viewing a session reads it. A session missing from [sessions] or offline keeps its marks, since its
+ * machine may only be reconnecting.
  */
 fun ReadMarks.next(sessions: List<SessionSummary>, viewing: SessionKey?): ReadMarks {
     val unread = unread.toMutableSet()
@@ -30,6 +30,7 @@ fun ReadMarks.next(sessions: List<SessionSummary>, viewing: SessionKey?): ReadMa
     val left = left.toMutableMap()
     for (session in sessions) {
         val key = session.key
+        if (session.status == SessionStatus.Offline) continue
         if (session.status != SessionStatus.Idle) {
             active += key
             left -= key

@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.setTextAndSelectAll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -150,7 +151,7 @@ fun ChatScreen(
     val exitTo by rememberUpdatedState<(SessionExit) -> Unit> { exit ->
         when (exit) {
             SessionExit.Back -> onBack()
-            SessionExit.Fork -> controller.fork()
+            is SessionExit.Fork -> controller.fork(exit.title)
             SessionExit.Archive -> controller.archive()
             SessionExit.Archived -> onArchived()
             is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
@@ -173,6 +174,7 @@ fun ChatScreen(
     LaunchedEffect(controller) { controller.archived.collect { leaveFor(SessionExit.Archived) } }
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
+    val forkField = rememberTextFieldState()
     if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { leaveFor(SessionExit.Handoff(it)) } }
     if (onRewound != null) {
         LaunchedEffect(controller) {
@@ -430,11 +432,14 @@ fun ChatScreen(
                     sessionSheet = null
                     when (action) {
                         SessionAction.Rename -> {
-                            renameField.setTextAndPlaceCursorAtEnd(state.title.orEmpty())
+                            renameField.setTextAndSelectAll(state.title.orEmpty())
                             sessionSheet = SessionSheet.Rename
                         }
-                        SessionAction.Fork -> leaveFor(SessionExit.Fork)
-                        SessionAction.Archive -> leaveFor(SessionExit.Archive)
+                        SessionAction.Fork -> {
+                            forkField.setTextAndSelectAll(ChatController.forkTitle(state.title))
+                            sessionSheet = SessionSheet.Fork
+                        }
+                        SessionAction.Archive -> sessionSheet = SessionSheet.Archive
                         SessionAction.CopyId -> copy(controller.sessionId)
                         SessionAction.CopyDirectory -> state.cwd?.let(copy)
                         SessionAction.Details -> sessionSheet = SessionSheet.Details
@@ -446,6 +451,21 @@ fun ChatScreen(
                     onSave = { newTitle ->
                         controller.rename(newTitle)
                         sessionSheet = null
+                    },
+                    onCancel = { sessionSheet = null },
+                )
+                SessionSheet.Fork -> ForkSession(
+                    forkField,
+                    onFork = { title ->
+                        sessionSheet = null
+                        leaveFor(SessionExit.Fork(title))
+                    },
+                    onCancel = { sessionSheet = null },
+                )
+                SessionSheet.Archive -> ArchiveConfirm(
+                    onArchive = {
+                        sessionSheet = null
+                        leaveFor(SessionExit.Archive)
                     },
                     onCancel = { sessionSheet = null },
                 )
@@ -587,7 +607,7 @@ private fun workingLabel(state: String): String? = when (state) {
 }
 
 /** Placeholders the daemon and the session list use before a session has a real title. */
-private val PLACEHOLDER_TITLES = setOf("new session", "untitled")
+internal val PLACEHOLDER_TITLES = setOf("new session", "untitled")
 
 /**
  * The session's own title once it is real, else the session list's, else the first line of the
@@ -650,7 +670,7 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onM
     }
 }
 
-internal enum class SessionSheet { Menu, Rename, Details }
+internal enum class SessionSheet { Menu, Rename, Fork, Archive, Details }
 
 @Composable
 internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {

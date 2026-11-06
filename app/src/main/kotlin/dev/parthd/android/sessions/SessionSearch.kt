@@ -42,8 +42,47 @@ data class SearchMatch(
     val title: String?,
     /** Unix epoch milliseconds. */
     val updatedAt: Long?,
-    val snippet: String?,
+    val snippet: Snippet?,
 )
+
+/** A hit's text as one plain line, with the spans the daemon marked as matching the query. */
+data class Snippet(val text: String, val marks: List<IntRange>)
+
+/**
+ * Reads a daemon snippet, whose matched words sit in `<mark>` tags inside raw markdown, as plain words on one line.
+ * The text before the first match is cut to a short lead, so the match shows within the two lines a row gives it.
+ */
+internal fun snippetOf(raw: String): Snippet {
+    val joined = raw.lines().filterNot { TABLE_RULE.matches(it) }.joinToString(" ") { it.replace(LINE_MARKER, "") }
+    val text = StringBuilder()
+    val marks = mutableListOf<IntRange>()
+    var markStart = 0
+    SNIPPET_TOKEN.findAll(joined).forEach { token ->
+        when {
+            token.value == "<mark>" -> markStart = text.length
+            token.value == "</mark>" -> {
+                // A match can end in a space, which the text loses when it is trimmed.
+                val end = text.trimEnd().length
+                if (end > markStart) marks += markStart until end
+            }
+            token.value.isBlank() || token.value == "|" -> if (text.isNotEmpty() && text.last() != ' ') text.append(' ')
+            token.value in MARKDOWN -> Unit
+            else -> text.append(token.value)
+        }
+    }
+    val plain = text.trimEnd().toString()
+    val first = marks.firstOrNull()?.first ?: return Snippet(plain, marks)
+    if (first <= SNIPPET_LEAD) return Snippet(plain, marks)
+    val cut = plain.lastIndexOf(' ', first - SNIPPET_LEAD).let { if (it < 0) first - SNIPPET_LEAD else it + 1 }
+    val shift = 1 - cut
+    return Snippet("…" + plain.substring(cut), marks.map { (it.first + shift)..(it.last + shift) })
+}
+
+private const val SNIPPET_LEAD = 24
+private val TABLE_RULE = Regex("""^\s*\|?[\s:|-]*-[\s:|-]*$""")
+private val LINE_MARKER = Regex("""^\s*(#+|>+|[*+-])\s+""")
+private val SNIPPET_TOKEN = Regex("""</?mark>|\*\*|[*`|]|\s+|[^<*`|\s]+|<""")
+private val MARKDOWN = setOf("**", "*", "`")
 
 /** Factory's hosted search, for the machines with no Ready connection. */
 interface HostedSessionSearch {
@@ -82,6 +121,8 @@ sealed interface SearchState {
         val capped: Set<String> = emptySet(),
         /** Covered by a hosted answer of [SessionSearch.HOSTED_LIMIT] sessions, which can leave out their older matches. */
         val cloudCapped: Set<String> = emptySet(),
+        /** Shown from the hosted answer, since they have no Ready connection. */
+        val onCloud: Set<String> = emptySet(),
     ) : SearchState
 }
 
@@ -118,8 +159,7 @@ class SessionSearch(
     /** The hosted answer for the search shown now, shared by every machine it covers. Guarded by [lock]. */
     private var cloud: Cloud = Cloud.Off
 
-    /** Machines whose matches come from [cloud], since they have no Ready connection. Guarded by [lock]. */
-    private val onCloud = HashSet<String>()
+    private val onCloud: Set<String> get() = (_state.value as? SearchState.Results)?.onCloud.orEmpty()
 
     /** A session never moves to another host, so each is looked up once. Guarded by [lock]. */
     private val hosts = HashMap<String, SessionHost>()
@@ -206,7 +246,6 @@ class SessionSearch(
         synchronized(lock) {
             generation++
             askedOn.clear()
-            onCloud.clear()
             cloud = Cloud.Off
             _state.value = SearchState.Idle
         }
@@ -217,7 +256,6 @@ class SessionSearch(
         asked = text to machineIds
         val mine = synchronized(lock) {
             askedOn.clear()
-            onCloud.clear()
             cloud = Cloud.Off
             _state.value = SearchState.Results(text)
             ++generation
@@ -238,8 +276,7 @@ class SessionSearch(
                     if (machineIds != null && machineId !in machineIds) continue
                     val ask = synchronized(lock) {
                         if (generation != mine || askedOn[machineId]?.connection === connection) return@synchronized null
-                        onCloud -= machineId
-                        update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId) }
+                        update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId, onCloud = it.onCloud - machineId) }
                         Ask(connection).also { askedOn[machineId] = it }
                     } ?: continue
                     calls.remove(machineId)?.cancel()
@@ -270,7 +307,7 @@ class SessionSearch(
         if (hosted == null || text.length < MIN_HOSTED_QUERY || generation != mine) return@synchronized false
         val uncovered = listed.map { it.id }.filter { it !in ready && it !in askedOn && it !in onCloud && (machineIds == null || it in machineIds) }
         if (uncovered.isEmpty()) return@synchronized false
-        onCloud += uncovered
+        update { it.copy(onCloud = it.onCloud + uncovered) }
         val first = cloud == Cloud.Off
         if (first) cloud = Cloud.Asking
         uncovered.forEach { cover(it, listed) }
@@ -403,7 +440,7 @@ class SessionSearch(
         sessionId = session.sessionId,
         title = session.title?.takeIf { it.isNotBlank() },
         updatedAt = session.updatedAt?.toLong(),
-        snippet = session.hits.firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }?.replace(MARK, "")?.trim(),
+        snippet = session.hits.firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }?.let(::snippetOf),
     )
 
     companion object {
@@ -420,6 +457,5 @@ class SessionSearch(
 
         /** Desktop's minimum for its cloud search; the API answers 400 below it. */
         const val MIN_HOSTED_QUERY = 3
-        private val MARK = Regex("</?mark>")
     }
 }

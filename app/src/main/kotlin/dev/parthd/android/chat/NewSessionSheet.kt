@@ -10,14 +10,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -67,12 +70,9 @@ fun NewSessionSheet(
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()
     val suggestions = machine?.let(folders).orEmpty()
     val folder = rememberTextFieldState()
-    val fill = rememberFolderFill(folder, suggestions)
-    LaunchedEffect(machine?.machine?.id) {
-        if (folder.text.isBlank()) suggestions.firstOrNull()?.let(fill)
-    }
-    val creating = state == NewSessionState.Creating
     val machineId = machine?.machine?.id
+    rememberMachineFolder(folder, machineId, suggestions)
+    val creating = state == NewSessionState.Creating
     LaunchedEffect(visible, machineId) {
         if (visible && machine != null) {
             onLoadDefaults(machine.machine.id)
@@ -94,7 +94,9 @@ fun NewSessionSheet(
         }
     }
 
-    BottomSheet(visible, onDismiss = { if (picker != null) picker = null else onDismiss() }, scrollable = pickerScrolls(picker)) {
+    val picking = picker != null && loaded != null && chosen != null
+    // The form scrolls its body itself, so Cancel and Start stay pinned under any number of folders.
+    BottomSheet(visible, onDismiss = { if (picker != null) picker = null else onDismiss() }, scrollable = picking && pickerScrolls(picker)) {
         val open = picker
         val settings = chosen
         if (open != null && loaded != null && settings != null) {
@@ -126,19 +128,17 @@ fun NewSessionSheet(
             )
             return@BottomSheet
         }
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 16.dp, end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             BasicText(stringResource(R.string.new_session), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             SectionLabel(stringResource(R.string.new_session_machine), Modifier.padding(top = 8.dp))
             if (machines.isEmpty()) {
                 BasicText(stringResource(R.string.new_session_no_machine), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
             }
             machines.forEach { ui ->
-                PickRow(ui.machine.name, selected = ui == machine) {
-                    if (ui != machine) {
-                        picked = ui.machine.id
-                        folders(ui).firstOrNull()?.let(fill)
-                    }
-                }
+                PickRow(ui.machine.name, selected = ui == machine) { picked = ui.machine.id }
             }
             SectionLabel(stringResource(R.string.new_session_folder), Modifier.padding(top = 8.dp))
             FactoryTextField(folder, placeholder = stringResource(R.string.new_session_folder_hint), keyboardType = KeyboardType.Uri)
@@ -167,6 +167,8 @@ fun NewSessionSheet(
                     )
                 }
             }
+        }
+        Column(Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state is NewSessionState.Failed && attempted == "$machineId\n${folder.text}") {
                 BasicText(stringResource(R.string.new_session_failed, state.message), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             }
@@ -201,23 +203,53 @@ private val settingsSaver = Saver<SessionSettings?, String>(
 )
 
 /**
- * Returns what fills [folder] with a suggestion, or clears it for null. A fill the user has not
- * edited since moves to the first of [suggestions] once it drops out of them, as a folder its
- * machine reports missing does. A folder the user typed or picked stays.
+ * Keeps [folder] on the folder of [machineId], the machine the sheet shows, which changes without a tap when the picked one goes
+ * offline. Each machine keeps its own text, so one that drops out and comes back gets back what was typed or picked for it, and
+ * a machine with none starts at its first suggestion. A fill the user has not edited since moves to the first of [suggestions]
+ * once it drops out of them, as a folder its machine reports missing does. A folder the user typed or picked stays.
+ * Returns what gives a machine its folder before it shows, and clears the rest.
  */
 @Composable
-internal fun rememberFolderFill(folder: TextFieldState, suggestions: List<String>): (String?) -> Unit {
+internal fun rememberMachineFolder(folder: TextFieldState, machineId: String?, suggestions: List<String>): (machineId: String?, path: String?) -> Unit {
     var filled by rememberSaveable { mutableStateOf<String?>(null) }
+    var kept by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
+    var fills by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var shown by rememberSaveable { mutableStateOf<String?>(null) }
+    var seeds by rememberSaveable { mutableIntStateOf(0) }
     fun fill(path: String?) {
         if (path == null) folder.clearText() else folder.setTextAndPlaceCursorAtEnd(path)
         filled = path
     }
+    fun type(path: String) {
+        folder.setTextAndPlaceCursorAtEnd(path)
+        filled = null
+    }
     LaunchedEffect(folder) { snapshotFlow { folder.text.toString() }.collect { if (it != filled) filled = null } }
-    LaunchedEffect(suggestions) {
+    // One effect, so a machine's switch is settled before its suggestions can move the field.
+    LaunchedEffect(machineId, suggestions, seeds) {
+        if (machineId != shown) {
+            shown?.let {
+                kept = kept + (it to folder.text.toString())
+                fills = if (filled == folder.text.toString()) fills + it else fills - it
+            }
+            val own = machineId?.let(kept::get)
+            when {
+                own == null -> fill(suggestions.firstOrNull())
+                machineId in fills -> fill(own)
+                else -> type(own)
+            }
+            shown = machineId
+        }
         val path = filled ?: return@LaunchedEffect
         if (path !in suggestions && folder.text.toString() == path) fill(suggestions.firstOrNull())
     }
-    return ::fill
+    return { id, path ->
+        kept = if (id != null && path != null) mapOf(id to path) else emptyMap()
+        fills = emptySet()
+        if (path != null) type(path) else fill(null)
+        shown = null
+        seeds++
+    }
 }
 
 @Composable
