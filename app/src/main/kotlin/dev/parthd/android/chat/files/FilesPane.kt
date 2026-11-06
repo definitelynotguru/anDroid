@@ -21,23 +21,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -47,9 +56,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.ParagraphStyle
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -70,7 +84,7 @@ internal const val FILE_SEARCH_TAG = "file-search"
 
 /** The Files tab: the tree and search, or the open file. */
 @Composable
-fun FilesPane(controller: FilesController, modifier: Modifier = Modifier) {
+fun FilesPane(controller: FilesController, marks: GitMarks, modifier: Modifier = Modifier) {
     val state by controller.state.collectAsStateWithLifecycle()
     val open = state.open
     BackHandler(enabled = open != null && !open.editing, onBack = controller::close)
@@ -78,13 +92,13 @@ fun FilesPane(controller: FilesController, modifier: Modifier = Modifier) {
         if (open != null) {
             FileViewer(controller, open, state.offline)
         } else {
-            Browser(controller, state)
+            Browser(controller, state, marks)
         }
     }
 }
 
 @Composable
-private fun ColumnScope.Browser(controller: FilesController, state: FilesState) {
+private fun ColumnScope.Browser(controller: FilesController, state: FilesState, marks: GitMarks) {
     val colors = FactoryTheme.colors
     LaunchedEffect(controller) { snapshotFlow { controller.searchField.text.toString() }.collect(controller::search) }
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -115,7 +129,7 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState) 
                         }
                     }
                     items(rows, key = { it.path }) { row ->
-                        TreeRowView(row, onClick = { if (row.folder) controller.toggle(row.path) else controller.open(row.path) })
+                        TreeRowView(row, marks, onClick = { if (row.folder) controller.toggle(row.path) else controller.open(row.path) })
                     }
                 }
             }
@@ -169,13 +183,17 @@ fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
     val state by controller.state.collectAsStateWithLifecycle()
     val saving = state.open?.saving == true
     val leave = state.leave
+    // The prompt keeps its title while it slides away, after the leave it asked about is gone.
+    val last = remember { mutableStateOf(leave) }
+    SideEffect { if (leave != null) last.value = leave }
+    val asked = leave ?: last.value
     val stay = {
         controller.stay()
         onStay()
     }
     BottomSheet(leave != null && !leave.go, onDismiss = { if (!saving) stay() }) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            BasicText(stringResource(R.string.files_leave_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+            BasicText(stringResource(if (asked?.exit == null) R.string.files_close_title else R.string.files_leave_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             BasicText(stringResource(R.string.files_leave_body, state.open?.path.orEmpty()), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
             if (leave?.failed == true) BasicText(stringResource(R.string.files_leave_failed), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             FlowRow(
@@ -196,8 +214,10 @@ fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
 }
 
 @Composable
-private fun TreeRowView(row: TreeRow, onClick: () -> Unit) {
+private fun TreeRowView(row: TreeRow, marks: GitMarks, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
+    val mark = if (row.folder) null else marks.statusOf(row.path)?.let(FileMark::of)
+    val markColor = if (mark == FileMark.Added) colors.successText else colors.warningText
     val chevron by animateFloatAsState(if (row.open) 0f else -90f, tween(200), label = "folder chevron")
     Row(
         Modifier
@@ -219,7 +239,34 @@ private fun TreeRowView(row: TreeRow, onClick: () -> Unit) {
             Modifier.size(14.dp),
             colorFilter = ColorFilter.tint(colors.textSecondary),
         )
-        BasicText(row.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicText(
+            row.name,
+            Modifier.weight(1f, fill = false),
+            style = FactoryTheme.type.ui.copy(color = if (mark != null) markColor else colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (mark != null) {
+            val label = stringResource(mark.label)
+            BasicText(mark.letter, Modifier.semantics { contentDescription = label }, style = FactoryTheme.type.mono.copy(color = markColor))
+        } else if (row.folder && marks.holdsChanges(row.path)) {
+            val label = stringResource(R.string.files_git_holds_changes)
+            Box(Modifier.size(6.dp).background(colors.warningText, CircleShape).semantics { contentDescription = label })
+        }
+    }
+}
+
+/**
+ * The letters `git status` uses, for the statuses `get_git_diff` names. Another status reads as modified.
+ * A deleted file has no letter, since the tree lists only files on disk.
+ */
+private enum class FileMark(val status: String, val letter: String, val label: Int) {
+    Added("added", "A", R.string.files_git_added),
+    Modified("modified", "M", R.string.files_git_modified),
+    Renamed("renamed", "R", R.string.files_git_renamed);
+
+    companion object {
+        fun of(status: String) = entries.firstOrNull { it.status == status } ?: Modified
     }
 }
 
@@ -268,7 +315,9 @@ private fun Message(text: String) {
 private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, offline: Boolean) {
     val colors = FactoryTheme.colors
     val locked = offline || open.saving || open.reloading
-    ViewerBar(controller, open, locked)
+    // Outlives the editor, so Cancel and Save come back to the lines in view.
+    val lines = rememberSaveable(open.path, saver = LazyListState.Saver) { LazyListState() }
+    ViewerBar(controller, open, locked) { controller.edit(lines.firstVisibleItemIndex) }
     (open.saveError ?: open.reloadFound?.let { unshownText(it) })?.let {
         BasicText(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), style = FactoryTheme.type.caption.copy(color = colors.errorText))
     }
@@ -291,7 +340,7 @@ private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, 
     Box(Modifier.fillMaxWidth().weight(1f)) {
         when (val view = open.view) {
             FileView.Loading -> Spinner(Modifier.align(Alignment.Center))
-            is FileView.Text -> if (open.editing) Editor(controller, readOnly = open.saving || open.reloading) else Lines(open.path, view.content)
+            is FileView.Text -> if (open.editing) Editor(controller, readOnly = open.saving || open.reloading) else Lines(open.path, view.content, lines)
             else -> unshownText(view)?.let { Message(it) }
         }
     }
@@ -306,7 +355,7 @@ private fun unshownText(view: FileView): String? = when (view) {
 }
 
 @Composable
-private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boolean) {
+private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boolean, onEdit: () -> Unit) {
     val colors = FactoryTheme.colors
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 8.dp),
@@ -342,9 +391,9 @@ private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boole
             overflow = TextOverflow.StartEllipsis,
         )
         if (open.editing) {
-            FactoryButton(stringResource(if (open.saving) R.string.files_saving else R.string.save), controller::save, enabled = !locked)
+            FactoryButton(stringResource(if (open.saving) R.string.files_saving else R.string.save), controller::save, enabled = !locked && controller.hasUnsavedEdit())
         } else if (open.view is FileView.Text) {
-            FactoryButton(stringResource(R.string.files_edit), controller::edit, style = ButtonStyle.Secondary)
+            FactoryButton(stringResource(R.string.files_edit), onEdit, style = ButtonStyle.Secondary)
         }
     }
 }
@@ -352,18 +401,83 @@ private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boole
 @Composable
 private fun Editor(controller: FilesController, readOnly: Boolean) {
     val colors = FactoryTheme.colors
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(focus) { focus.requestFocus() }
+    val hanging = rememberHangingIndent()
+    var width by remember { mutableIntStateOf(0) }
+    val indents = remember(hanging) {
+        OutputTransformation {
+            val columns = hanging.columns(width)
+            val text = asCharSequence()
+            var start = 0
+            while (start < length) {
+                var end = start
+                var used = 0
+                while (end < length && text[end] != '\n') {
+                    used += if (text[end] == '\t') TAB_COLUMNS else 1
+                    end++
+                }
+                // A line that fits never wraps, and each styled line costs the field a paragraph of its own.
+                if (used > columns) addStyle(ParagraphStyle(textIndent = hanging.of(leadOf(text, start, end), width)), start, end)
+                start = end + 1
+            }
+        }
+    }
     BasicTextField(
         controller.editor,
-        Modifier.fillMaxSize().testTag(FILE_EDITOR_TAG).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier
+            .fillMaxSize()
+            .testTag(FILE_EDITOR_TAG)
+            .focusRequester(focus)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .onSizeChanged { width = it.width },
         readOnly = readOnly,
         textStyle = FactoryTheme.type.mono.copy(color = colors.textPrimary),
+        outputTransformation = indents,
         cursorBrush = SolidColor(colors.accentFill),
     )
 }
 
+/** The widest a tab can draw, so a line counted with it is never thought shorter than it is. */
+private const val TAB_COLUMNS = 8
+
+private fun leadOf(text: CharSequence, start: Int, end: Int): String {
+    var at = start
+    while (at < end && (text[at] == ' ' || text[at] == '\t')) at++
+    return text.substring(start, at)
+}
+
+/**
+ * A wrapped code line's later rows start two columns past the line's own indent, so a continuation
+ * never reads as a new line at a shallower depth. The hang stops at half of a row [widthPx] wide, so
+ * a deeply indented line still has room for its text.
+ */
+private class HangingIndent(private val measurer: TextMeasurer, private val mono: TextStyle, private val density: Density) {
+    private val prefixes = HashMap<String, Float>()
+    private val column = measurer.measure("0", mono).size.width
+
+    fun of(lead: String, widthPx: Int): TextIndent {
+        val prefix = prefixes.getOrPut(lead) {
+            measurer.measure("$lead  0", mono).getHorizontalPosition(lead.length + 2, usePrimaryDirection = true)
+        }
+        return TextIndent(restLine = with(density) { minOf(prefix, widthPx / 2f).toSp() })
+    }
+
+    /** How many columns a row [widthPx] wide holds, or 0 before the width is known. */
+    fun columns(widthPx: Int): Int = if (column == 0) 0 else widthPx / column
+}
+
+@Composable
+private fun rememberHangingIndent(): HangingIndent {
+    val measurer = rememberTextMeasurer()
+    val mono = FactoryTheme.type.mono
+    val density = LocalDensity.current
+    return remember(measurer, mono, density) { HangingIndent(measurer, mono, density) }
+}
+
 /** The file's lines, numbered, highlighted once the highlighter answers. */
 @Composable
-private fun Lines(path: String, content: String) {
+private fun Lines(path: String, content: String, state: LazyListState) {
     val colors = FactoryTheme.colors
     val mono = FactoryTheme.type.mono
     val lines = remember(content) { fileLines(content) }
@@ -372,14 +486,20 @@ private fun Lines(path: String, content: String) {
     }
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val hanging = rememberHangingIndent()
     val numbers = remember(lines.size, mono, density) {
         with(density) { measurer.measure("9".repeat(lines.size.toString().length), mono).size.width.toDp() }
     }
-    LazyColumn(Modifier.fillMaxSize()) {
+    var width by remember { mutableIntStateOf(0) }
+    LazyColumn(Modifier.fillMaxSize().onSizeChanged { width = it.width }, state) {
         items(lines.size) { index ->
             Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 BasicText((index + 1).toString(), Modifier.width(numbers), style = mono.copy(color = colors.textTertiary, textAlign = TextAlign.End))
-                BasicText(highlighted?.getOrNull(index) ?: AnnotatedString(lines[index]), Modifier.weight(1f), style = mono.copy(color = colors.textPrimary))
+                BasicText(
+                    highlighted?.getOrNull(index) ?: AnnotatedString(lines[index]),
+                    Modifier.weight(1f),
+                    style = mono.copy(color = colors.textPrimary, textIndent = hanging.of(leadOf(lines[index], 0, lines[index].length), width)),
+                )
             }
         }
     }

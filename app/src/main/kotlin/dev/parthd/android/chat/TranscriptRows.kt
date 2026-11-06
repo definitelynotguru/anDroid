@@ -146,6 +146,7 @@ fun TranscriptRow(item: TranscriptItem, rewind: RewindOffer? = null) {
             style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
         )
         is TranscriptItem.Error -> BasicText(item.message, style = FactoryTheme.type.caption.copy(color = colors.errorText))
+        is TranscriptItem.Notice -> BasicText(item.text, Modifier.padding(horizontal = 6.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
     }
 }
 
@@ -265,6 +266,7 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
     val colors = FactoryTheme.colors
     val running = run.status == ToolStatus.Running || run.status == ToolStatus.Pending
     val failed = stringResource(R.string.chat_tool_failed)
+    val declined = stringResource(R.string.chat_spec_kept_iterating)
     val additions = run.diff.sumOf { it.additions }
     val deletions = run.diff.sumOf { it.deletions }
     val stat = if (run.diff.isNotEmpty()) diffStat(additions, deletions) else null
@@ -276,6 +278,7 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
             append(stat)
         }
         if (run.status == ToolStatus.Error) withStyle(SpanStyle(color = colors.errorText)) { append(failed) }
+        if (run.status == ToolStatus.Declined) withStyle(SpanStyle(color = colors.textTertiary)) { append(declined) }
     }
     Disclosure(label, toolIcon(run.name), running, status = run.status, nested = nested) {
         if (run.diff.isNotEmpty() && run.status != ToolStatus.Error) {
@@ -299,6 +302,7 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
         val text = when {
             run.status == ToolStatus.Cancelled -> stringResource(R.string.chat_tool_cancelled)
             run.result.isNullOrBlank() -> stringResource(if (running) R.string.chat_tool_running else R.string.chat_tool_no_output)
+            run.status == ToolStatus.Declined -> run.result.removePrefix("Error: ").trimEnd()
             else -> run.result.trimEnd()
         }
         SelectionContainer {

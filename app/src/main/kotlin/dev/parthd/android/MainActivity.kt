@@ -369,7 +369,7 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        empty = { EmptyPane(onNewSession = startNewSession, canStart = online.isNotEmpty()) },
+                        empty = { EmptyPane() },
                         overlayShown = sheetOpen,
                         overlay = {
                             MachineSheet(

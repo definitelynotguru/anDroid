@@ -10,9 +10,14 @@ import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.LoadSessionResult
 import dev.parthd.protocol.SessionSettings
 import kotlinx.serialization.builtins.serializer
+import dev.parthd.protocol.SessionEvent
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private const val KEPT_ITERATING = "Plan not approved - remaining in Spec Mode. Provide feedback to refine the spec."
 
 class TranscriptTest {
     private fun load(json: String) = FrameCodec.json.decodeFromString(LoadSessionResult.serializer(), json)
@@ -188,8 +193,68 @@ class TranscriptTest {
             userBlocks("<system-notification>\nSay hi to Bob in one word.\n\n</system-notification>", id = "n1"),
             userBlocks("/greet is running", visibility = "user_only", id = "r1"),
         )
-        assertEquals(listOf(UserMessage("r1", "/greet is running")), transcriptOf(messages))
+        val items = transcriptOf(messages)
+        assertEquals(listOf("r1"), items.map { it.key })
+        assertEquals(emptyList<UserMessage>(), items.filterIsInstance<UserMessage>())
     }
+
+    @Test
+    fun keepIteratingOnASpecIsNeitherAFailureNorAUserMessage() {
+        // As the daemon stores Keep iterating, measured by CliNoticesLiveTest lane 1: an error result, then a user-only note.
+        val messages = listOf(
+            json("""{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"ExitSpecMode","input":{"plan":"- one\n- two"}}]}"""),
+            json("""{"id":"r1","role":"tool","visibility":"both","content":[{"type":"tool_result","toolUseId":"t1","isError":true,"content":"Error: $KEPT_ITERATING"}]}"""),
+            json("""{"id":"n1","role":"user","visibility":"user_only","content":[{"type":"text","text":"$KEPT_ITERATING"}]}"""),
+        )
+        val items = transcriptOf(messages)
+        val run = items.filterIsInstance<ToolRun>().single()
+        assertTrue("keeping on iterating reads as a failure", run.status != ToolStatus.Error)
+        assertEquals(listOf("t1", "n1"), items.map { it.key })
+        assertEquals(emptyList<UserMessage>(), items.filterIsInstance<UserMessage>())
+    }
+
+    @Test
+    fun aStreamedKeepIteratingResultIsNotAFailure() {
+        val running = transcriptOf(
+            listOf(json("""{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"ExitSpecMode","input":{}}]}""")),
+            inProgress = true,
+        )
+        val state = reduce(
+            SessionState(items = running),
+            SessionEvent.ToolResult("s1", "r1", "t1", JsonPrimitive("Error: $KEPT_ITERATING"), isError = true),
+        )
+        val run = state.items.filterIsInstance<ToolRun>().single()
+        assertTrue("keeping on iterating reads as a failure", run.status != ToolStatus.Error && run.status != ToolStatus.Running)
+    }
+
+    @Test
+    fun aRealExitSpecModeErrorStillFails() {
+        val messages = listOf(
+            json("""{"id":"a1","role":"assistant","content":[{"type":"tool_use","id":"t1","name":"ExitSpecMode","input":{}}]}"""),
+            json("""{"id":"r1","role":"tool","content":[{"type":"tool_result","toolUseId":"t1","isError":true,"content":"Error: plan is required"}]}"""),
+        )
+        assertEquals(ToolStatus.Error, transcriptOf(messages).filterIsInstance<ToolRun>().single().status)
+    }
+
+    @Test
+    fun theLegacyModelNoticeIsNotAUserMessage() {
+        val notice = "gpt-6-sol is a legacy model, so this session uses gpt-6.1-sol (reasoning level: High) instead. " +
+            "To keep using gpt-6-sol, select it in the model picker and choose \\\"Keep using legacy\\\", or add it to legacyModelOverrides in settings.json."
+        // The CLI writes it as a user-only system message (droid 0.244 bundle), and the QA phone drew a user-only user message.
+        for (role in listOf("user", "system")) {
+            val items = transcriptOf(listOf(json("""{"id":"n1","role":"$role","visibility":"user_only","content":[{"type":"text","text":"$notice"}]}""")))
+            assertEquals(role, listOf(TranscriptItem.Notice("n1", notice.replace("\\\"", "\""))), items)
+        }
+    }
+
+    @Test
+    fun aUserOnlyMessageWithAnAttachmentKeepsItsAttachment() {
+        val message = """{"id":"u1","role":"user","visibility":"user_only","content":[{"type":"text","text":"See this"},""" +
+            """{"type":"image","source":{"type":"base64","data":"aGk=","mediaType":"image/png"}}]}"""
+        assertEquals(listOf(UserMessage("u1", "See this", images = listOf(MessageImage("aGk=", "image/png")))), transcriptOf(listOf(json(message))))
+    }
+
+    private fun json(text: String) = FrameCodec.json.parseToJsonElement(text) as JsonObject
 
     @Test
     fun anImagePathReminderBlockIsDroppedAndThePhotoAndTextStay() {
@@ -288,9 +353,9 @@ class TranscriptTest {
         assertEquals(emptyList<TranscriptItem>(), transcriptOf(listOf(user(marker, "llm_only"))))
         assertEquals(listOf(UserMessage("u1", marker)), transcriptOf(listOf(user(marker, null))))
         val surrounded = "hello\n$marker"
-        assertEquals(listOf(UserMessage("u1", surrounded)), transcriptOf(listOf(user(surrounded, "user_only"))))
+        assertEquals(emptyList<UserMessage>(), transcriptOf(listOf(user(surrounded, "user_only"))).filterIsInstance<UserMessage>())
         val view = "<factory-git-action>\nview-pull-request\n</factory-git-action>"
-        assertEquals(listOf(UserMessage("u1", view)), transcriptOf(listOf(user(view, "user_only"))))
+        assertEquals(emptyList<UserMessage>(), transcriptOf(listOf(user(view, "user_only"))).filterIsInstance<UserMessage>())
         assertEquals(listOf(TranscriptItem.GitActionRow("u1", GitAction.Commit)), transcriptOf(listOf(user("  $marker\n", "user_only"))))
     }
 

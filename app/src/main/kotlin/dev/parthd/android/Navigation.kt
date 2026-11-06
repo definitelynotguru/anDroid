@@ -2,9 +2,7 @@ package dev.parthd.android
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -33,7 +31,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.LocalCovered
 import dev.parthd.android.ui.theme.FactoryTheme
 
@@ -276,14 +273,8 @@ private val startInsets @Composable get() = WindowInsets.safeDrawing.only(Window
 
 /** The right pane with nothing open. Desktop has no such pane, so the copy is ours. */
 @Composable
-internal fun EmptyPane(onNewSession: () -> Unit, canStart: Boolean) {
-    val colors = FactoryTheme.colors
-    Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-    ) {
-        BasicText(stringResource(R.string.two_pane_empty), style = FactoryTheme.type.ui.copy(color = colors.textSecondary, textAlign = TextAlign.Center))
-        FactoryButton(stringResource(R.string.new_session), onNewSession, enabled = canStart)
+internal fun EmptyPane() {
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
+        BasicText(stringResource(R.string.two_pane_empty), style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textSecondary, textAlign = TextAlign.Center))
     }
 }

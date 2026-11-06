@@ -223,6 +223,7 @@
     <string name="chat_rewind_running">Rewinding…</string>
     <string name="chat_rewind_failed">Failed to rewind conversation. %1$s</string>
     <string name="chat_tool_failed">" (failed)"</string>
+    <string name="chat_spec_kept_iterating">" (kept iterating)"</string>
     <plurals name="chat_exploring_files">
         <item quantity="one">Exploring %1$d file</item>
         <item quantity="other">Exploring %1$d files</item>
@@ -407,7 +408,12 @@
     <string name="files_offline">Offline. Reconnect to save.</string>
     <string name="files_visibility">File visibility options</string>
     <string name="files_show_hidden">Show hidden files</string>
+    <string name="files_git_added">Added</string>
+    <string name="files_git_modified">Modified</string>
+    <string name="files_git_renamed">Renamed</string>
+    <string name="files_git_holds_changes">Holds changes</string>
     <string name="files_leave_title">Save changes before leaving this session?</string>
+    <string name="files_close_title">Save changes before closing the editor?</string>
     <string name="files_leave_body">Your edits to %1$s are not saved.</string>
     <string name="files_leave_failed">Could not save your edits. Try again or cancel.</string>
     <string name="files_discard">Discard</string>
@@ -473,12 +479,14 @@
     <string name="diff_empty_committed">No committed changes detected.</string>
     <string name="diff_empty_branch">No branch changes detected.</string>
     <string name="diff_comparing">Comparing %1$s to %2$s</string>
+    <string name="diff_no_base">On %1$s, so there is no base branch to compare.</string>
     <string name="diff_unavailable">Git diff unavailable</string>
     <string name="diff_unavailable_missing_cwd">Session is not ready or does not have a working directory.</string>
     <string name="diff_unavailable_not_git">This session working directory is not a Git repository.</string>
     <string name="diff_unavailable_no_git">Git is not available in this session environment.</string>
     <string name="diff_unavailable_unknown">Git diff is unavailable for this session.</string>
     <string name="diff_commit_message">Commit message…</string>
+    <string name="diff_commit_hint">Commit uses this message. The button below asks Droid, which writes its own.</string>
     <string name="diff_refresh">Refresh</string>
     <string name="diff_collapse_all">Collapse all diffs</string>
     <string name="diff_expand_all">Expand all diffs</string>

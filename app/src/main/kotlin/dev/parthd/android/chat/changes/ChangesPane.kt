@@ -305,7 +305,7 @@ private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, o
                 if (scope == DiffScope.Branch || scope == DiffScope.Committed) {
                     val (branch, base) = comparedBranches(diff)
                     BasicText(
-                        stringResource(R.string.diff_comparing, branch, base),
+                        if (branch == base) stringResource(R.string.diff_no_base, branch) else stringResource(R.string.diff_comparing, branch, base),
                         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -435,6 +435,7 @@ private fun CommitBox(state: ChangesState, working: Boolean, onCommit: (String, 
                 enabled = canCommit,
             )
         }
+        BasicText(stringResource(R.string.diff_commit_hint), Modifier.padding(top = 4.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
         state.commitError?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.errorText)) }
     }
 }

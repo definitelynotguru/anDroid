@@ -6,10 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -126,10 +125,15 @@ private fun Block(block: MdBlock, style: TextStyle) {
         is MdBlock.Code -> CodeBlock(block.language, block.text)
         is MdBlock.Math -> MathBlock(block.tex, style)
         is MdBlock.Mermaid -> MermaidBlock(block.source, block.closed)
-        is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(4.dp).fillMaxHeight().background(colors.borderInner))
-            MarkdownBlocks(block.blocks, style.copy(color = colors.textSecondary), Modifier.padding(horizontal = 16.dp))
-        }
+        // The bar is drawn rather than laid out beside the text, since a fill-height bar needs intrinsic
+        // measurement, which a table's or a math block's BoxWithConstraints cannot answer.
+        is MdBlock.Quote -> MarkdownBlocks(
+            block.blocks,
+            style.copy(color = colors.textSecondary),
+            Modifier
+                .drawBehind { drawRect(colors.borderInner, size = Size(4.dp.toPx(), size.height)) }
+                .padding(start = 20.dp, end = 16.dp),
+        )
         is MdBlock.ListBlock -> ListBlock(block, style, depth = 0)
         is MdBlock.Table -> Table(block, style.scaled(12f))
         MdBlock.Rule -> Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
@@ -189,7 +193,8 @@ private fun TaskBox(checked: Boolean) {
 
 /**
  * A grid whose columns take their widest cell, up to 320dp, so a short table hugs its content
- * like desktop's `width: max-content` and a wide one scrolls sideways.
+ * like desktop's `width: max-content`. A table wider than the screen wraps its cells to fit, as a
+ * browser's auto table layout does, and only one whose cells cannot wrap that far scrolls sideways.
  */
 @Composable
 private fun Table(table: MdBlock.Table, style: TextStyle) {
@@ -201,62 +206,84 @@ private fun Table(table: MdBlock.Table, style: TextStyle) {
     val maxColumn = with(LocalDensity.current) { 320.dp.roundToPx() }
     val rows = listOf(table.header) + table.rows
     val grid = remember { GridLines() }
-    Box(Modifier.horizontalScroll(rememberScrollState())) {
-        Layout(
-            modifier = Modifier
-                .border(1.dp, border, shape)
-                .padding(1.dp)
-                .drawBehind {
-                    val stroke = 1.dp.toPx()
-                    grid.xs.forEach { drawRect(border, Offset(it.toFloat(), 0f), Size(stroke, size.height)) }
-                    grid.ys.forEach { drawRect(border, Offset(0f, it.toFloat()), Size(size.width, stroke)) }
-                },
-            content = {
-                rows.forEachIndexed { rowIndex, row ->
-                    for (column in 0 until columns) {
-                        val cell = row.getOrNull(column).orEmpty()
-                        val align = when (table.aligns.getOrNull(column)) {
-                            MdBlock.Align.Center -> TextAlign.Center
-                            MdBlock.Align.End -> TextAlign.End
-                            else -> TextAlign.Start
+    BoxWithConstraints {
+        val room = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+        Box(Modifier.horizontalScroll(rememberScrollState())) {
+            Layout(
+                modifier = Modifier
+                    .border(1.dp, border, shape)
+                    .padding(1.dp)
+                    .drawBehind {
+                        val stroke = 1.dp.toPx()
+                        grid.xs.forEach { drawRect(border, Offset(it.toFloat(), 0f), Size(stroke, size.height)) }
+                        grid.ys.forEach { drawRect(border, Offset(0f, it.toFloat()), Size(size.width, stroke)) }
+                    },
+                content = {
+                    rows.forEachIndexed { rowIndex, row ->
+                        for (column in 0 until columns) {
+                            val cell = row.getOrNull(column).orEmpty()
+                            val align = when (table.aligns.getOrNull(column)) {
+                                MdBlock.Align.Center -> TextAlign.Center
+                                MdBlock.Align.End -> TextAlign.End
+                                else -> TextAlign.Start
+                            }
+                            val cellStyle = style.copy(
+                                textAlign = align,
+                                fontWeight = if (rowIndex == 0) FontWeight.SemiBold else style.fontWeight,
+                            )
+                            Inlines(cell, cellStyle, Modifier.padding(horizontal = 13.dp, vertical = 8.dp))
                         }
-                        val cellStyle = style.copy(
-                            textAlign = align,
-                            fontWeight = if (rowIndex == 0) FontWeight.SemiBold else style.fontWeight,
-                        )
-                        Inlines(cell, cellStyle, Modifier.padding(horizontal = 13.dp, vertical = 8.dp))
                     }
+                },
+            ) { measurables, _ ->
+                val rowCount = rows.size
+                val most = IntArray(columns) { column ->
+                    (0 until rowCount).maxOf { row -> measurables[row * columns + column].maxIntrinsicWidth(Constraints.Infinity) }
+                        .coerceAtMost(maxColumn)
                 }
-            },
-        ) { measurables, _ ->
-            val rowCount = rows.size
-            val widths = IntArray(columns) { column ->
-                (0 until rowCount).maxOf { row -> measurables[row * columns + column].maxIntrinsicWidth(Constraints.Infinity) }
-                    .coerceAtMost(maxColumn)
-            }
-            val placeables = measurables.mapIndexed { index, measurable ->
-                val width = widths[index % columns]
-                measurable.measure(Constraints(minWidth = width, maxWidth = width))
-            }
-            val heights = IntArray(rowCount) { row -> (0 until columns).maxOf { placeables[row * columns + it].height } }
-            val line = 1.dp.roundToPx()
-            val totalWidth = widths.sum() + line * (columns - 1)
-            val totalHeight = heights.sum() + line * (rowCount - 1)
-            grid.xs = IntArray(columns - 1) { column -> (0..column).sumOf { widths[it] } + line * column }
-            grid.ys = IntArray(rowCount - 1) { row -> (0..row).sumOf { heights[it] } + line * row }
-            layout(totalWidth, totalHeight) {
-                var y = 0
-                for (row in 0 until rowCount) {
-                    var x = 0
-                    for (column in 0 until columns) {
-                        placeables[row * columns + column].place(x, y)
-                        x += widths[column] + line
+                val least = IntArray(columns) { column ->
+                    (0 until rowCount).maxOf { row -> measurables[row * columns + column].minIntrinsicWidth(Constraints.Infinity) }
+                        .coerceAtMost(most[column])
+                }
+                val line = 1.dp.roundToPx()
+                val widths = columnWidths(least, most, room - line * (columns + 1))
+                val placeables = measurables.mapIndexed { index, measurable ->
+                    val width = widths[index % columns]
+                    measurable.measure(Constraints(minWidth = width, maxWidth = width))
+                }
+                val heights = IntArray(rowCount) { row -> (0 until columns).maxOf { placeables[row * columns + it].height } }
+                val totalWidth = widths.sum() + line * (columns - 1)
+                val totalHeight = heights.sum() + line * (rowCount - 1)
+                grid.xs = IntArray(columns - 1) { column -> (0..column).sumOf { widths[it] } + line * column }
+                grid.ys = IntArray(rowCount - 1) { row -> (0..row).sumOf { heights[it] } + line * row }
+                layout(totalWidth, totalHeight) {
+                    var y = 0
+                    for (row in 0 until rowCount) {
+                        var x = 0
+                        for (column in 0 until columns) {
+                            placeables[row * columns + column].place(x, y)
+                            x += widths[column] + line
+                        }
+                        y += heights[row] + line
                     }
-                    y += heights[row] + line
                 }
             }
         }
     }
+}
+
+/**
+ * Each column's width when the cells get [room] in all: its widest cell when every column fits, its
+ * longest word when not even those fit, and otherwise its longest word plus a share of the room left
+ * in proportion to how much it wanted beyond that.
+ */
+internal fun columnWidths(least: IntArray, most: IntArray, room: Int): IntArray {
+    val wanted = most.sum()
+    val needed = least.sum()
+    if (wanted <= room) return most
+    if (needed >= room) return least
+    val spare = (room - needed).toLong()
+    return IntArray(most.size) { least[it] + (spare * (most[it] - least[it]) / (wanted - needed)).toInt() }
 }
 
 /** Where the last layout put the cell gaps, read back when drawing the grid lines. */

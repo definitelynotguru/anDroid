@@ -340,6 +340,13 @@ internal fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawB
     drawRoundRect(border, Offset(stroke / 2, top + stroke / 2), Size(size.width - stroke, h - stroke), radius, style = Stroke(stroke))
 }
 
+/** Spec and Mission mark the chip with the theme's accent, so the label keeps the text color on every preset. */
+@Composable
+internal fun Modifier.modeChipFrame(active: Boolean): Modifier {
+    val colors = FactoryTheme.colors
+    return if (active) chipFrame(colors.accentFill, colors.accentDim, 26.dp) else chipFrame(colors.borderInner, null, 26.dp)
+}
+
 @Composable
 internal fun chipText() = FactoryTheme.type.caption.copy(fontSize = 12.sp, color = FactoryTheme.colors.textPrimary)
 
@@ -378,18 +385,17 @@ internal fun RowScope.LoadingChips() {
 }
 
 @Composable
-private fun TextChip(text: String, filled: Boolean, onClick: (() -> Unit)?) {
-    val colors = FactoryTheme.colors
+private fun TextChip(text: String, active: Boolean, onClick: (() -> Unit)?) {
     Row(
         Modifier
             .heightIn(min = 40.dp)
-            .chipFrame(if (filled) colors.textPrimary else colors.borderInner, if (filled) colors.textPrimary else null, 26.dp)
+            .modeChipFrame(active)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
             .semantics { contentDescription = text }
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BasicText(text, style = chipText().let { if (filled) it.copy(color = colors.page) else it }, maxLines = 1)
+        BasicText(text, style = chipText(), maxLines = 1)
     }
 }
 
@@ -476,11 +482,11 @@ internal fun SettingsChips(
         }
     }
     if (isMission(settings)) {
-        TextChip(stringResource(R.string.mode_mission), filled = true, onClick = null)
+        TextChip(stringResource(R.string.mode_mission), active = true, onClick = null)
         return
     }
     val spec = isSpec(settings)
-    TextChip(stringResource(if (spec) R.string.mode_spec else R.string.mode_normal), filled = spec) { onOpen(ComposerPicker.Mode) }
+    TextChip(stringResource(if (spec) R.string.mode_spec else R.string.mode_normal), active = spec) { onOpen(ComposerPicker.Mode) }
 }
 
 /** Vertically centers a text inside its 40dp touch height, which large text does not grow. */

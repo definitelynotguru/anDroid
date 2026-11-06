@@ -3,6 +3,17 @@ package dev.parthd.android.chat.files
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.GraphicsMode
+import dev.parthd.android.screens.saveShot
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -22,17 +33,26 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -399,6 +419,7 @@ class FilesTabTest {
         held.countDown()
         awaitGone("File changed since the edit started")
         compose.onNodeWithTag(FILE_EDITOR_TAG).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, true))
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine again\n")
         compose.onNodeWithText("Save").assertIsEnabled()
     }
 
@@ -425,6 +446,135 @@ class FilesTabTest {
         awaitText("fun main() { println(2) }")
         compose.onNodeWithText("Edit").assertIsDisplayed()
         assertEquals("fun main() { println(2) }\n", disk["src/hello.kt"])
+    }
+
+    @Test
+    fun saveWaitsForAChangeAndGoesQuietWhenTheTextIsBackAsRead() {
+        openFile()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("fun main() { println(2) }\n")
+        compose.onNodeWithText("Save").assertIsEnabled()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("fun main() {}\n")
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+    }
+
+    @Test
+    fun editTakesTheKeyboardWithTheCursorOnTheTopLineInView() {
+        disk["src/hello.kt"] = (1..200).joinToString("\n", postfix = "\n") { "line $it" }
+        openFile()
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("line 1"))).performScrollToIndex(119)
+        compose.onNodeWithText("Edit").performClick()
+        val editor = compose.onNodeWithTag(FILE_EDITOR_TAG)
+        editor.assertIsFocused()
+        val start = disk.getValue("src/hello.kt").indexOf("line 120\n")
+        editor.assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(start)))
+    }
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun everyLineInTheViewerReachesTalkBackWithItsText() {
+        val manager = compose.activity.getSystemService(AccessibilityManager::class.java)
+        shadowOf(manager).setEnabled(true)
+        shadowOf(manager).setTouchExplorationEnabled(true)
+        shadowOf(manager).setEnabledAccessibilityServiceList(listOf(android.accessibilityservice.AccessibilityServiceInfo()))
+        disk["src/deep/deeper/x.py"] = STOPWATCH
+        openPython()
+        awaitUntil("the docstring to be highlighted") {
+            compose.onAllNodesWithText(fileLines(STOPWATCH).first(), useUnmergedTree = true).fetchSemanticsNodes().firstOrNull()
+                ?.config?.getOrElseNullable(SemanticsProperties.Text) { null }?.firstOrNull()?.spanStyles?.isNotEmpty() == true
+        }
+        val read = fileLines(STOPWATCH).filter { it.isNotBlank() }.mapNotNull { line ->
+            val nodes = compose.onAllNodesWithText(line, useUnmergedTree = true).fetchSemanticsNodes()
+            nodes.firstOrNull()?.let { line to nodeInfo(it.id).text?.toString() }
+        }
+        assertTrue("no lines on screen", read.size >= 10)
+        assertEquals(read.map { it.first }, read.map { it.second })
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aWrappedLineHangsBelowItsOwnIndentInTheViewerAndTheEditor() {
+        val long = "        self.elapsed += time.perf_counter() - self._start + " + (1..12).joinToString(" + ") { "part$it" }
+        disk["src/deep/deeper/x.py"] = "def stop(self):\n$long\n    return self.elapsed\n"
+        openPython()
+        val viewer = layoutOf(compose.onNodeWithText(long, useUnmergedTree = true))
+        compose.saveShot("90-viewer")
+        assertTrue("the line does not wrap", viewer.lineCount > 1)
+        assertTrue(
+            "the viewer's continuation starts at ${viewer.getHorizontalPosition(viewer.getLineStart(1), true)}, the code at ${viewer.getHorizontalPosition(8, true)}",
+            viewer.getHorizontalPosition(viewer.getLineStart(1), true) > viewer.getHorizontalPosition(8, true),
+        )
+        compose.onNodeWithText("Edit").performClick()
+        val editor = layoutOf(compose.onNodeWithTag(FILE_EDITOR_TAG))
+        val start = disk.getValue("src/deep/deeper/x.py").indexOf(long)
+        val next = editor.getLineStart(editor.getLineForOffset(start) + 1)
+        assertTrue("the line does not wrap in the editor", next < start + long.length)
+        assertTrue(
+            "the editor's continuation starts at ${editor.getHorizontalPosition(next, true)}, the code at ${editor.getHorizontalPosition(start + 8, true)}",
+            editor.getHorizontalPosition(next, true) > editor.getHorizontalPosition(start + 8, true),
+        )
+    }
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theTreeMarksEachUncommittedFileAndTheFoldersThatHoldOne() {
+        val daemon = scripted()
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"master","baseBranch":"master","unstagedFiles":[
+            {"path":"README.md","additions":2,"deletions":1,"status":"modified"},
+            {"path":"src/deep/deeper/x.py","additions":1,"deletions":0,"status":"added"}]}}"""
+        openChat(daemon)
+        compose.onNodeWithText("Files").performClick()
+        awaitUntil("README.md to read as modified") {
+            compose.onAllNodes(hasText("README.md") and hasText("M") and hasContentDescription("Modified")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("src") and hasContentDescription("Holds changes")).assertExists()
+        compose.onNode(hasText("docs") and hasContentDescription("Holds changes")).assertDoesNotExist()
+        for (name in listOf("src", "deep", "deeper")) compose.onNodeWithText(name).performClick()
+        awaitText("x.py")
+        compose.onNode(hasText("x.py") and hasText("A") and hasContentDescription("Added")).assertExists()
+        compose.onNode(hasText("hello.kt") and hasContentDescription("Holds changes")).assertDoesNotExist()
+        compose.saveShot("92-tree")
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aDeeplyIndentedWrappedLineStaysOnScreenInTheViewerAndTheEditor() {
+        val deep = " ".repeat(48) + "value = compute(" + (1..10).joinToString(", ") { "argument$it" } + ")"
+        disk["src/deep/deeper/x.py"] = "def f():\n$deep\n"
+        openPython()
+        val viewer = compose.onNodeWithText(deep, useUnmergedTree = true)
+        val shown = layoutOf(viewer)
+        val viewerWidth = viewer.fetchSemanticsNode().size.width
+        assertTrue("the line does not wrap", shown.lineCount > 1)
+        for (row in 1 until shown.lineCount) {
+            val left = shown.getHorizontalPosition(shown.getLineStart(row), true)
+            assertTrue("the viewer's row $row starts at $left, past the ${viewerWidth}px line", left < viewerWidth)
+        }
+        compose.onNodeWithText("Edit").performClick()
+        val field = compose.onNodeWithTag(FILE_EDITOR_TAG)
+        val edited = layoutOf(field)
+        val editorWidth = field.fetchSemanticsNode().size.width
+        val start = disk.getValue("src/deep/deeper/x.py").indexOf(deep)
+        val first = edited.getLineForOffset(start)
+        val last = edited.getLineForOffset(start + deep.length - 1)
+        assertTrue("the line does not wrap in the editor", last > first)
+        for (row in first + 1..last) {
+            val left = edited.getHorizontalPosition(edited.getLineStart(row), true)
+            assertTrue("the editor's row $row starts at $left, past the ${editorWidth}px field", left < editorWidth)
+        }
+    }
+
+    @Test
+    fun rotatingTheViewerKeepsTheLineInViewForEdit() {
+        disk["src/hello.kt"] = (1..200).joinToString("\n", postfix = "\n") { "line $it" }
+        lateinit var content: @Composable () -> Unit
+        openFile { content = it }
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("line 1"))).performScrollToIndex(119)
+        keepOnRecreate { content }
+        compose.activityRule.scenario.recreate()
+        awaitText("line 120")
+        compose.onNodeWithText("Edit").performClick()
+        val start = disk.getValue("src/hello.kt").indexOf("line 120\n")
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(start)))
     }
 
     @Test
@@ -571,6 +721,7 @@ class FilesTabTest {
         compose.onNodeWithText("hello.kt").performClick()
         awaitText("fun main() {}")
         compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
         daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
         compose.onNodeWithText("Save").performClick()
         awaitText("File changed since the edit started")
@@ -608,8 +759,9 @@ class FilesTabTest {
         awaitGone(LEAVE_TITLE)
         compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
         assertEquals("mine\n", chat.files.editor.text.toString())
+        // Cancel brought back the Files tab, where Back asks only about closing the editor.
         pressBack()
-        awaitText(LEAVE_TITLE)
+        awaitText(CLOSE_TITLE)
     }
 
     @Test
@@ -867,6 +1019,7 @@ class FilesTabTest {
         cleanups += { held.countDown() }
         compose.onNodeWithText("Save").performClick()
         awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        compose.onNodeWithText("Chat").performClick()
         pressBack()
         awaitText(LEAVE_TITLE)
         held.countDown()
@@ -979,6 +1132,7 @@ class FilesTabTest {
         val held = holdWrites(daemon)
         compose.onNodeWithText("Save").performClick()
         awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
+        compose.onNodeWithText("Chat").performClick()
         pressBack()
         awaitText(LEAVE_TITLE)
         held.countDown()
@@ -1201,7 +1355,8 @@ class FilesTabTest {
         assertEquals(SESSION, routed?.sessionId)
 
         pressBack()
-        awaitText(LEAVE_TITLE)
+        awaitText(CLOSE_TITLE)
+        assertEquals(SESSION, routed?.sessionId)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
     }
 
@@ -1257,8 +1412,65 @@ class FilesTabTest {
         openHello()
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        compose.onNodeWithText("Chat").performClick()
         pressBack()
         awaitText(HOME)
+    }
+
+    @Test
+    fun backInAnEditorThatChangedNothingReturnsToTheViewerWithoutAsking() {
+        openSessionRoute()
+        compose.onNodeWithText("Files").performClick()
+        openHello()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        pressBack()
+        awaitText("Edit")
+        assertTrue(compose.onAllNodesWithTag(FILE_EDITOR_TAG).fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText(CLOSE_TITLE).fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun backInTheEditorWithAnUnsavedEditAsksAndDiscardReturnsToTheViewerThenTheTree() {
+        val daemon = editInSessionRoute()
+        pressBack()
+        awaitText(CLOSE_TITLE)
+        compose.onNodeWithText("Your edits to src/hello.kt are not saved.").assertIsDisplayed()
+        compose.onNodeWithText("Discard").performClick()
+        awaitGone(CLOSE_TITLE)
+        awaitText("Edit")
+        compose.onNodeWithText("fun main() {}").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+
+        pressBack()
+        awaitText("README.md")
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun saveInTheEditorsBackPromptWritesTheEditAndReturnsToTheViewer() {
+        val daemon = editInSessionRoute()
+        pressBack()
+        awaitText(CLOSE_TITLE)
+        compose.onAllNodesWithText("Save").onLast().performClick()
+        awaitGone(CLOSE_TITLE)
+        awaitText("Edit")
+        compose.onNodeWithText("mine").assertIsDisplayed()
+        assertEquals("mine\n", calls(daemon, "daemon.write_workspace_file_content").single()["content"]?.jsonPrimitive?.content)
+        assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun cancelInTheEditorsBackPromptKeepsTheEdit() {
+        editInSessionRoute()
+        pressBack()
+        awaitText(CLOSE_TITLE)
+        compose.onAllNodesWithText("Cancel").onLast().performClick()
+        awaitGone(CLOSE_TITLE)
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        assertEquals("mine\n", chat.files.editor.text.toString())
     }
 
     @Test
@@ -1453,6 +1665,34 @@ class FilesTabTest {
         compose.onNodeWithText("Files").performClick()
         awaitCalls(daemon, "daemon.list_files", 1)
         return daemon
+    }
+
+    /** src/deep/deeper/x.py open in the viewer. */
+    private fun openPython() {
+        openFiles()
+        for (name in listOf("src", "deep", "deeper", "x.py")) {
+            awaitText(name)
+            compose.onNodeWithText(name).performClick()
+        }
+        awaitText(disk.getValue("src/deep/deeper/x.py").lineSequence().first())
+    }
+
+    private fun layoutOf(node: SemanticsNodeInteraction): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        return results.single()
+    }
+
+    /** What TalkBack and UIAutomator get for semantics node [id]: the platform node the Compose delegate builds. */
+    private fun nodeInfo(id: Int): AccessibilityNodeInfo {
+        val view = composeView(compose.activity.window.decorView) ?: error("no AndroidComposeView")
+        return view.accessibilityNodeProvider.createAccessibilityNodeInfo(id) ?: error("no node $id")
+    }
+
+    private fun composeView(view: View): View? {
+        if (view.javaClass.simpleName == "AndroidComposeView") return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) composeView(view.getChildAt(i))?.let { return it }
+        return null
     }
 
     /** src/hello.kt open in the viewer. */
@@ -1739,6 +1979,7 @@ class FilesTabTest {
         val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
         const val SIGNED_OUT = "signed out"
         const val LEAVE_TITLE = "Save changes before leaving this session?"
+        const val CLOSE_TITLE = "Save changes before closing the editor?"
         const val SUPERSEDED = "This model is no longer the latest version"
         const val LEAVE_FAILED = "Could not save your edits. Try again or cancel."
         const val REWIND = "daemon.execute_rewind"
@@ -1752,3 +1993,6 @@ class FilesTabTest {
         fun fingerprintOf(content: String) = "fp-${content.hashCode()}"
     }
 }
+
+/** The QA run's file, whose docstring line went missing for TalkBack. */
+private const val STOPWATCH = "\"\"\"A tiny stopwatch utility.\"\"\"\n\nimport time\n\n\nclass Stopwatch:\n    def __init__(self):\n        self._start = None\n        self.elapsed = 0.0\n\n    def start(self):\n        self._start = time.perf_counter()\n\n    def stop(self):\n        if self._start is None:\n            return self.elapsed\n        self.elapsed += time.perf_counter() - self._start\n        self._start = None\n        return self.elapsed\n"

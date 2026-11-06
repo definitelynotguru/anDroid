@@ -509,7 +509,7 @@ private fun PendingToolRow(tool: ToolConfirmation) {
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.ic_terminal), null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(colors.accentFill))
+            Image(painterResource(toolIcon(tool.toolUse.name)), null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(colors.accentFill))
             BasicText(
                 if (shield) stringResource(R.string.chat_droid_shield_title) else toolTitle(tool),
                 Modifier.weight(1f),

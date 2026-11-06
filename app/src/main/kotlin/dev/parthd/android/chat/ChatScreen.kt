@@ -66,6 +66,7 @@ import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.diff.diffStat
 import dev.parthd.android.chat.files.FilesPane
+import dev.parthd.android.chat.files.GitMarks
 import dev.parthd.android.chat.files.LeaveWithEditSheet
 import dev.parthd.android.chat.terminal.TerminalPane
 import dev.parthd.android.missions.lastSegment
@@ -210,7 +211,10 @@ fun ChatScreen(
     val editingFile by remember(controller) { controller.files.state.map { it.open?.editing == true }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
     val leave = { leaveFor(SessionExit.Back) }
-    BackHandler(enabled = editingFile && !embedded, onBack = leave)
+    // Back in the Files tab's editor goes back a level, as Back in its viewer does, so only Back from another tab leaves.
+    BackHandler(enabled = editingFile && (tab == ChatTab.Files || !embedded)) {
+        if (tab == ChatTab.Files) controller.files.closeEditor() else leave()
+    }
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
             requestUrl(changes.diff)?.let(uriHandler::openUri)
@@ -238,7 +242,8 @@ fun ChatScreen(
                 return@Column
             }
             if (tab == ChatTab.Files) {
-                FilesPane(controller.files, Modifier.fillMaxWidth().weight(1f))
+                val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
+                FilesPane(controller.files, marks, Modifier.fillMaxWidth().weight(1f))
                 return@Column
             }
             if (tab == ChatTab.Terminal) {
@@ -261,7 +266,7 @@ fun ChatScreen(
                 }
             }
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).widthIn(max = ColumnWidth).align(Alignment.CenterHorizontally),
+                modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = ColumnWidth).fillMaxWidth().align(Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val pendingPermission = state.pendingPermissions.isNotEmpty()
@@ -712,7 +717,7 @@ internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, worki
     // Reversed so a long list opens at the newest row; Top keeps a short one at the top of the pane.
     LazyColumn(
         state = list,
-        modifier = Modifier.fillMaxSize().widthIn(max = ColumnWidth).testTag(TRANSCRIPT_TAG),
+        modifier = Modifier.widthIn(max = ColumnWidth).fillMaxSize().testTag(TRANSCRIPT_TAG),
         reverseLayout = true,
         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Top),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),

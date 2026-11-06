@@ -158,7 +158,7 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
                 val known = state.streamedOutputs[run.key] ?: StreamedOutput(shown = run.result, pending = emptyList())
                 state.streamedOutputs + (run.key to known.copy(pending = known.pending.filterNot { it.first == event.messageId } + (event.messageId to output)))
             }
-            state.copy(streamedOutputs = outputs).mapItem(run.key) { run.copy(status = if (failed) ToolStatus.Error else ToolStatus.Done, result = output) }
+            state.copy(streamedOutputs = outputs).mapItem(run.key) { run.copy(status = settledStatus(run.name, failed, output), result = output) }
         }
     }
     is SessionEvent.WorkingStateChanged ->
@@ -244,8 +244,11 @@ private fun createMessage(streamed: SessionState, message: JsonObject): SessionS
         return state.copy(items = items, queued = queued)
     }
     if (message.string("role") == "system") {
-        val interrupted = incoming.singleOrNull() as? TranscriptItem.Interrupted ?: return state
-        return state.withInterrupted(interrupted.key)
+        return when (val item = incoming.singleOrNull()) {
+            is TranscriptItem.Interrupted -> state.withInterrupted(item.key)
+            is TranscriptItem.Notice -> state.copy(items = state.items.filterNot { it.key == item.key } + item)
+            else -> state
+        }
     }
     val existing = state.items.filterIsInstance<TranscriptItem.ToolRun>().associateBy { it.key }
     val merged = incoming.map { item ->
