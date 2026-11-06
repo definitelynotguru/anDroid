@@ -42,9 +42,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
@@ -55,6 +58,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 class AllSessionsScreenTest {
@@ -78,26 +82,32 @@ class AllSessionsScreenTest {
         clock: () -> Long = System::currentTimeMillis,
     ) = compose.setContent { FactoryTheme { AllSessionsScreen(sessions, machines, search, onSearch, onRetry, {}, onOpen, clock) } }
 
-    // Robolectric draws text narrower than a device, so a narrow screen stands in for a Pixel 6 the Activity row overflowed.
     @Test
-    @Config(qualifiers = "w240dp-h800dp")
-    fun everyFilterChipFitsOnAPhoneAndTheRowsLineUpAtAnEvenPitch() {
-        // Rows below the filters repeat machine names and statuses, so each chip is the first node with its text.
-        show()
-        val width = compose.onRoot().fetchSemanticsNode().size.width
-        val chips = listOf("cachyos", "aevum", "Working", "Waiting for you", "Unread", "Idle", "Last 24 hours", "1–3 days ago", "3–7 days ago", "7–30 days ago", "Over 30 days ago")
-        chips.forEach { chip ->
-            // boundsInRoot clips to a scrolling row, so the chip's own extent shows what the row hides.
-            val node = compose.onAllNodesWithText(chip)[0].assertIsDisplayed().fetchSemanticsNode()
-            val right = node.positionInRoot.x + node.size.width
-            assertTrue("$chip ends at $right past $width", right <= width)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w411dp-h914dp-xxhdpi")
+    fun theFilterRowsSitAtAnEvenPitchFromOneEdgeAndARowWiderThanAPixel6FadesWhereItScrolls() {
+        var page = Color.Unspecified
+        compose.setContent {
+            FactoryTheme {
+                page = FactoryTheme.colors.page
+                AllSessionsScreen(loaded, machines, SearchState.Idle, { _, _ -> }, {}, {}, { _, _, _ -> })
+            }
         }
         val alls = compose.onAllNodesWithText("All").fetchSemanticsNodes().map { it.boundsInRoot }
         assertEquals(3, alls.size)
         assertEquals("each row's chips start at one edge", 1, alls.map { it.left }.distinct().size)
-        val firstRows = listOf("cachyos", "Working").map { compose.onAllNodesWithText(it)[0].fetchSemanticsNode().boundsInRoot.top }
         val pitch = with(compose.density) { 48.dp.toPx() }
-        assertEquals("Machine to Status", pitch, firstRows[1] - firstRows[0], 0.5f)
+        assertEquals("Machine to Status", pitch, alls[1].top - alls[0].top, 0.5f)
+        assertEquals("Status to Activity", pitch, alls[2].top - alls[1].top, 0.5f)
+
+        val activity = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))[2]
+        val range = activity.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertTrue("the Activity row scrolls on a Pixel 6", range.maxValue() > 0f)
+        val bitmap = activity.captureToImage().asAndroidBitmap()
+        val chipMiddle = bitmap.height / 2
+        val edge = Color(bitmap.getPixel(bitmap.width - 2, chipMiddle))
+        val close = listOf(page.red - edge.red, page.green - edge.green, page.blue - edge.blue).all { kotlin.math.abs(it) < 0.02f }
+        assertTrue("the edge with more to scroll fades to the page, but is $edge", close)
     }
 
     @Test
