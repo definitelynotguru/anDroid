@@ -77,8 +77,8 @@ internal fun snippetOf(raw: String): Snippet {
 private const val SNIPPET_LEAD = 24
 private val TABLE_RULE = Regex("""^\s*\|?[\s:|-]*-[\s:|-]*$""")
 private val LINE_MARKER = Regex("""^\s*(#+|>+|[*+-])\s+""")
-private val SNIPPET_TOKEN = Regex("""</?mark>|\*\*|__|[*`|]|\s+|[^<*_`|\s]+|[<_]""")
-private val MARKDOWN = setOf("**", "__", "*", "`")
+private val SNIPPET_TOKEN = Regex("""</?mark>|\*\*|[*`|]|\s+|[^<*`|\s]+|<""")
+private val MARKDOWN = setOf("**", "*", "`")
 
 /** Factory's hosted search, for the machines with no Ready connection. */
 interface HostedSessionSearch {
