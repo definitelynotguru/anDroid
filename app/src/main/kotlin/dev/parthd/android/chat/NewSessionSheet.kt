@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -99,7 +101,9 @@ fun NewSessionSheet(
         }
     }
 
-    BottomSheet(visible, onDismiss = { if (picker != null) picker = null else onDismiss() }, scrollable = pickerScrolls(picker)) {
+    val picking = picker != null && loaded != null && chosen != null
+    // The form scrolls its body itself, so Cancel and Start stay pinned under any number of folders.
+    BottomSheet(visible, onDismiss = { if (picker != null) picker = null else onDismiss() }, scrollable = picking && pickerScrolls(picker)) {
         val open = picker
         val settings = chosen
         if (open != null && loaded != null && settings != null) {
@@ -131,7 +135,10 @@ fun NewSessionSheet(
             )
             return@BottomSheet
         }
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 16.dp, top = 16.dp, end = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             BasicText(stringResource(R.string.new_session), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             SectionLabel(stringResource(R.string.new_session_machine), Modifier.padding(top = 8.dp))
             if (machines.isEmpty()) {
@@ -167,6 +174,8 @@ fun NewSessionSheet(
                     )
                 }
             }
+        }
+        Column(Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (state is NewSessionState.Failed && attempted == "$machineId\n${folder.text}") {
                 BasicText(stringResource(R.string.new_session_failed, state.message), style = FactoryTheme.type.caption.copy(color = colors.errorText))
             }
