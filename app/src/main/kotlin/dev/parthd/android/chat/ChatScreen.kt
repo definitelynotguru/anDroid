@@ -66,6 +66,7 @@ import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.diff.diffStat
 import dev.parthd.android.chat.files.FilesPane
+import dev.parthd.android.chat.files.GitMarks
 import dev.parthd.android.chat.files.LeaveWithEditSheet
 import dev.parthd.android.chat.terminal.TerminalPane
 import dev.parthd.android.missions.lastSegment
@@ -241,7 +242,8 @@ fun ChatScreen(
                 return@Column
             }
             if (tab == ChatTab.Files) {
-                FilesPane(controller.files, Modifier.fillMaxWidth().weight(1f))
+                val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
+                FilesPane(controller.files, marks, Modifier.fillMaxWidth().weight(1f))
                 return@Column
             }
             if (tab == ChatTab.Terminal) {

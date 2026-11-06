@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.OutputTransformation
@@ -82,7 +83,7 @@ internal const val FILE_SEARCH_TAG = "file-search"
 
 /** The Files tab: the tree and search, or the open file. */
 @Composable
-fun FilesPane(controller: FilesController, modifier: Modifier = Modifier) {
+fun FilesPane(controller: FilesController, marks: GitMarks, modifier: Modifier = Modifier) {
     val state by controller.state.collectAsStateWithLifecycle()
     val open = state.open
     BackHandler(enabled = open != null && !open.editing, onBack = controller::close)
@@ -90,13 +91,13 @@ fun FilesPane(controller: FilesController, modifier: Modifier = Modifier) {
         if (open != null) {
             FileViewer(controller, open, state.offline)
         } else {
-            Browser(controller, state)
+            Browser(controller, state, marks)
         }
     }
 }
 
 @Composable
-private fun ColumnScope.Browser(controller: FilesController, state: FilesState) {
+private fun ColumnScope.Browser(controller: FilesController, state: FilesState, marks: GitMarks) {
     val colors = FactoryTheme.colors
     LaunchedEffect(controller) { snapshotFlow { controller.searchField.text.toString() }.collect(controller::search) }
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -127,7 +128,7 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState) 
                         }
                     }
                     items(rows, key = { it.path }) { row ->
-                        TreeRowView(row, onClick = { if (row.folder) controller.toggle(row.path) else controller.open(row.path) })
+                        TreeRowView(row, marks, onClick = { if (row.folder) controller.toggle(row.path) else controller.open(row.path) })
                     }
                 }
             }
@@ -212,8 +213,14 @@ fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
 }
 
 @Composable
-private fun TreeRowView(row: TreeRow, onClick: () -> Unit) {
+private fun TreeRowView(row: TreeRow, marks: GitMarks, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
+    val mark = if (row.folder) null else marks.statusOf(row.path)?.let(FileMark::of)
+    val markColor = when (mark) {
+        FileMark.Added -> colors.successText
+        FileMark.Deleted -> colors.errorText
+        else -> colors.warningText
+    }
     val chevron by animateFloatAsState(if (row.open) 0f else -90f, tween(200), label = "folder chevron")
     Row(
         Modifier
@@ -235,7 +242,32 @@ private fun TreeRowView(row: TreeRow, onClick: () -> Unit) {
             Modifier.size(14.dp),
             colorFilter = ColorFilter.tint(colors.textSecondary),
         )
-        BasicText(row.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicText(
+            row.name,
+            Modifier.weight(1f, fill = false),
+            style = FactoryTheme.type.ui.copy(color = if (mark != null) markColor else colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (mark != null) {
+            val label = stringResource(mark.label)
+            BasicText(mark.letter, Modifier.semantics { contentDescription = label }, style = FactoryTheme.type.mono.copy(color = markColor))
+        } else if (row.folder && marks.holdsChanges(row.path)) {
+            val label = stringResource(R.string.files_git_holds_changes)
+            Box(Modifier.size(6.dp).background(colors.warningText, CircleShape).semantics { contentDescription = label })
+        }
+    }
+}
+
+/** The letters `git status` uses, for the statuses `get_git_diff` names. Another status reads as modified. */
+private enum class FileMark(val status: String, val letter: String, val label: Int) {
+    Added("added", "A", R.string.files_git_added),
+    Modified("modified", "M", R.string.files_git_modified),
+    Deleted("deleted", "D", R.string.files_git_deleted),
+    Renamed("renamed", "R", R.string.files_git_renamed);
+
+    companion object {
+        fun of(status: String) = entries.firstOrNull { it.status == status } ?: Modified
     }
 }
 
