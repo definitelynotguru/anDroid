@@ -138,6 +138,13 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    fun aFailedHostedSearchIsNotCalledCloudCoverage() {
+        show(SearchState.Results("stopwatch", asked = setOf("cachyos"), failed = setOf("cachyos")), keptOffline, offlineLocal)
+        compose.onNodeWithText("Search did not answer on cachyos.").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("cachyos is offline", substring = true).fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun aSearchThatCouldNotReachAMachineDoesNotClaimNothingMatches() {
         show(SearchState.Results("Mission", asked = setOf("cachyos", "aevum")), keptOffline, offlineLocal)
         compose.onNodeWithText("Nothing found for \"Mission\" in what could be searched.").assertIsDisplayed()

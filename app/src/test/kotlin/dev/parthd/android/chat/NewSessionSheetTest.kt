@@ -134,6 +134,38 @@ class NewSessionSheetTest {
     }
 
     @Test
+    fun aFolderTypedForAMachineComesBackWhenItDropsOutAndReturns() {
+        val home = MachineUi(Machine("home", "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val computer = MachineUi(Machine("dc", "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var online by mutableStateOf(listOf(home, computer))
+        val starts = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionSheet(
+                    visible = true,
+                    machines = online,
+                    folders = { it.machine.repoDirs },
+                    defaults = { null },
+                    onLoadDefaults = {},
+                    state = NewSessionState.Idle,
+                    onStart = { machineId, cwd, _ -> starts += machineId to cwd },
+                    onDismiss = {},
+                )
+            }
+        }
+        compose.onNodeWithText("aevum").performClick()
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("/srv/typed")
+
+        online = listOf(home)
+        compose.waitForIdle()
+        online = listOf(home, computer)
+        compose.waitForIdle()
+        compose.onNodeWithText(START).performClick()
+        assertEquals(listOf("dc" to "/srv/typed"), starts)
+    }
+
+    @Test
     fun startStaysOnScreenUnderManyRecentFoldersWhichScrollOnTheirOwn() {
         val folders = (1..8).map { "/home/parthd/Projects/repo-$it" }
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", folders, null, ConnectionMode.RELAY), MachineStatus.Online)

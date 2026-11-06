@@ -59,6 +59,12 @@ class ChatControllerTest {
     private val acknowledging = CoroutineScope(chatScope.coroutineContext + acknowledgements)
 
     private suspend fun acknowledged() = acknowledgements.children.toList().joinAll()
+
+    @Test
+    fun aForkOfASessionWithAPlaceholderTitleIsNotNamedAfterThePlaceholder() {
+        assertEquals("[Fork] Untitled", ChatController.forkTitle("New Session"))
+        assertEquals("[Fork] Fix the build", ChatController.forkTitle("Fix the build"))
+    }
     @Test
     fun loadsStreamsSendsAndReloadsOnANewConnection() = runBlocking {
         val first = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""")

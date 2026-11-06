@@ -60,6 +60,11 @@ class SessionSearchTest {
     private fun ScriptedDaemon.searches() = calls.count { it.first == SEARCH }
 
     @Test
+    fun aSnippetKeepsTheUnderscoresOfCodeIdentifiers() {
+        assertEquals("call __init__ on snake__case", snippetOf("call `__init__` on **snake__case**").text)
+    }
+
+    @Test
     fun everyReadyMachineIsSearchedAndTheNewestMatchComesFirst() = runBlocking {
         val search = search("cachyos" to cachyos, "aevum" to aevum)
         search.search("  flaky ")

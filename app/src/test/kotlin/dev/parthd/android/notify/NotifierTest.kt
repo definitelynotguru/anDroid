@@ -154,6 +154,23 @@ class NotifierTest {
     }
 
     @Test
+    fun aRequestPostedWithSoundIsPostedQuietlyOnceTheAppComesToTheFront() {
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+        assertEquals(Notifier.CHANNEL_INPUT, awaitNotification(Notifier.INPUT_ID).channelId)
+
+        foreground.value = true
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.notification.channelId } != listOf(Notifier.CHANNEL_SESSIONS)) {
+            check(System.nanoTime() < deadline) { "channels were ${active(Notifier.INPUT_ID).map { it.notification.channelId }}" }
+            idle()
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
     fun aRequestPostedBeforeTheListNamesItsSessionTakesTheTitleOnceListedWithoutAlertingAgain() {
         val daemon = ScriptedDaemon("[]")
         runBlocking { daemons.connect(daemon) }
