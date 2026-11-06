@@ -23,7 +23,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
 import dev.parthd.android.chat.PickRow
-import dev.parthd.android.chat.rememberFolderFill
+import dev.parthd.android.chat.rememberMachineFolder
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
@@ -59,16 +59,7 @@ fun NewMissionSheet(
     val name = rememberTextFieldState()
     val goal = rememberTextFieldState()
     val folder = rememberTextFieldState(initialFolder.orEmpty())
-    val fill = rememberFolderFill(folder, suggestions)
-    var folderFor by rememberSaveable { mutableStateOf<String?>(null) }
-    // The machine changes without a tap when the picked one goes offline. The last machine's folder
-    // means nothing on the next, so it goes even when there is no suggestion.
-    LaunchedEffect(machine?.machine?.id) {
-        if (machine?.machine?.id != folderFor) {
-            fill(suggestions.firstOrNull())
-            folderFor = machine?.machine?.id
-        }
-    }
+    val seedFolder = rememberMachineFolder(folder, machine?.machine?.id, suggestions)
     LaunchedEffect(visible, machine?.machine?.id) { if (visible) machine?.let(onCheckFolders) }
     // The sheet stays composed while hidden. Back or the scrim keep a started draft for the next
     // opening; Cancel, a started mission, or closing with nothing written clear it, and the next
@@ -86,13 +77,7 @@ fun NewMissionSheet(
             if (name.text.isBlank() && goal.text.isBlank()) clear()
         } else if (!seeded) {
             picked = initialMachineId
-            val start = machines.firstOrNull { it.machine.id == initialMachineId } ?: machines.firstOrNull()
-            if (initialFolder != null) {
-                folder.setTextAndPlaceCursorAtEnd(initialFolder)
-            } else {
-                fill(start?.let(folders)?.let(::missionFolders)?.firstOrNull())
-            }
-            folderFor = start?.machine?.id
+            seedFolder(initialMachineId, initialFolder)
             seeded = true
         }
     }
