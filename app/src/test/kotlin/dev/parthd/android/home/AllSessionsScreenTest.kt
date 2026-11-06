@@ -41,9 +41,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -450,6 +454,39 @@ class AllSessionsScreenTest {
             compose.waitUntil(5_000) { compose.onAllNodesWithText("why is it flaky").fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithText("No sessions mention \"flaky\".").assertIsDisplayed()
             assertEquals(1, daemon.calls.count { it.first == "daemon.search_sessions" })
+        } finally {
+            scope.cancel()
+            daemons.close()
+        }
+    }
+
+    @Test
+    fun aSnippetReadsAsPlainWordsAroundItsBoldMatch() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val daemons = DaemonHarness(ApprovalsBroker())
+        try {
+            val raw = "Summary of the run so far, which covers a lot of ground before it reaches the match\\n\\n| File | Lines |\\n|---|---|\\n| `ci.yml` | 12 |\\n\\nThe **<mark>flaky</mark>** test"
+            val daemon = ScriptedDaemon(
+                "[]",
+                answers = mapOf(
+                    "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message","snippets":["$raw"]}]}]}""",
+                ),
+            )
+            val search = SessionSearch(scope, MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) })))
+            compose.setContent {
+                val state by search.state.collectAsState()
+                FactoryTheme { AllSessionsScreen(loaded, machines, state, search::search, search::retry, {}, { _, _, _ -> }) }
+            }
+            compose.onNode(hasSetTextAction()).performTextInput("flaky")
+            val snippet = hasText("flaky", substring = true) and !hasSetTextAction()
+            compose.waitUntil(5_000) { compose.onAllNodes(snippet, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+
+            val text = compose.onNode(snippet, useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Text].single()
+            listOf("*", "|", "`", "\n", "---").forEach { assertFalse("'$it' shows in ${text.text}", text.text.contains(it)) }
+            assertTrue("the table's words stay: ${text.text}", text.text.contains("ci.yml 12"))
+            assertTrue("the match leads the two lines: ${text.text}", text.text.indexOf("flaky") in 0..40)
+            val bold = text.spanStyles.filter { it.item.fontWeight == FontWeight.Bold }.map { text.text.substring(it.start, it.end) }
+            assertEquals(listOf("flaky"), bold)
         } finally {
             scope.cancel()
             daemons.close()
