@@ -564,6 +564,20 @@ class FilesTabTest {
     }
 
     @Test
+    fun rotatingTheViewerKeepsTheLineInViewForEdit() {
+        disk["src/hello.kt"] = (1..200).joinToString("\n", postfix = "\n") { "line $it" }
+        lateinit var content: @Composable () -> Unit
+        openFile { content = it }
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("line 1"))).performScrollToIndex(119)
+        keepOnRecreate { content }
+        compose.activityRule.scenario.recreate()
+        awaitText("line 120")
+        compose.onNodeWithText("Edit").performClick()
+        val start = disk.getValue("src/hello.kt").indexOf("line 120\n")
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(start)))
+    }
+
+    @Test
     fun cancelLeavesTheFileAsItWas() {
         val daemon = openFile()
         compose.onNodeWithText("Edit").performClick()
