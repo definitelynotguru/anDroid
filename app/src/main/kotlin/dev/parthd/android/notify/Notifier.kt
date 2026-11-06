@@ -97,8 +97,10 @@ class Notifier(
     data class Ongoing(val working: Int, val waiting: Int)
 
     private var running = false
-    /** Each posted request's tag, and whether it went out with sound. */
-    private val posted = mutableMapOf<String, Boolean>()
+    /** Each posted request's tag, with what it showed and whether it went out with sound. */
+    private val posted = mutableMapOf<String, Posted>()
+
+    private data class Posted(val alert: InputAlert, val loud: Boolean)
     private val finishedPosted = mutableSetOf<String>()
     private val loading = mutableSetOf<Pair<String, String>>()
     private val turns = TurnWatch()
@@ -192,8 +194,11 @@ class Notifier(
         // In front a request still shows in the shade, which can cover the app, but without sound or a heads-up.
         val loud = !now.foreground
         for (alert in current) {
-            if (posted[alert.tag] == loud) continue
-            if (post(alert.tag, INPUT_ID, inputNotification(alert, loud))) posted[alert.tag] = loud
+            val shown = Posted(alert, loud)
+            val before = posted[alert.tag]
+            if (before == shown) continue
+            // A request can arrive before the list names its session, so a later title updates it, without sound unless it just went loud.
+            if (post(alert.tag, INPUT_ID, inputNotification(alert, loud, onlyAlertOnce = before?.loud == loud))) posted[alert.tag] = shown
         }
         if (now.foreground) {
             cancelFinished()
@@ -255,8 +260,9 @@ class Notifier(
         return true
     }
 
-    private fun inputNotification(alert: InputAlert, loud: Boolean): Notification {
+    private fun inputNotification(alert: InputAlert, loud: Boolean, onlyAlertOnce: Boolean): Notification {
         val builder = Notification.Builder(context, if (loud) CHANNEL_INPUT else CHANNEL_SESSIONS)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setSmallIcon(R.drawable.ic_bot)
             .setContentTitle(alert.sessionTitle)
             .setContentText(alert.text)
