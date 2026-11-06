@@ -112,7 +112,7 @@ class TwoPaneScreenshotTest {
                     onBack = {},
                     home = { Home(selected = (top as? Screen.Session)?.open?.sessionId) },
                     screen = { screen() },
-                    empty = { EmptyPane(onNewSession = {}, canStart = true) },
+                    empty = { EmptyPane() },
                     overlay = overlay,
                 )
             }

@@ -264,7 +264,7 @@ fun ChatScreen(
                 }
             }
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).widthIn(max = ColumnWidth).align(Alignment.CenterHorizontally),
+                modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = ColumnWidth).fillMaxWidth().align(Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val pendingPermission = state.pendingPermissions.isNotEmpty()
@@ -715,7 +715,7 @@ internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, worki
     // Reversed so a long list opens at the newest row; Top keeps a short one at the top of the pane.
     LazyColumn(
         state = list,
-        modifier = Modifier.fillMaxSize().widthIn(max = ColumnWidth).testTag(TRANSCRIPT_TAG),
+        modifier = Modifier.widthIn(max = ColumnWidth).fillMaxSize().testTag(TRANSCRIPT_TAG),
         reverseLayout = true,
         verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Top),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),

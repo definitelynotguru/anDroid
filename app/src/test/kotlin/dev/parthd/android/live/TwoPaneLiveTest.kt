@@ -162,7 +162,7 @@ class TwoPaneLiveTest {
                             ChatScreen(chats.open(LIVE_MACHINE, screen.open.sessionId), screen.open.title, onBack = { navigate(stack.close(screen)) }, onLogOut = logOut)
                         }
                     },
-                    empty = { EmptyPane(onNewSession = {}, canStart = true) },
+                    empty = { EmptyPane() },
                 )
             }
         }
@@ -215,7 +215,7 @@ class TwoPaneLiveTest {
                             else -> BasicText("Inbox")
                         }
                     },
-                    empty = { EmptyPane(onNewSession = {}, canStart = true) },
+                    empty = { EmptyPane() },
                 )
             }
         }

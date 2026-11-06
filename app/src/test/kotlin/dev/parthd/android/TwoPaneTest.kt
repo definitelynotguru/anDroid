@@ -154,7 +154,7 @@ class TwoPaneTest {
         show()
         compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed().assertWidthIsEqualTo(320.dp)
         compose.onNodeWithText(EMPTY).assertIsDisplayed()
-        compose.onNodeWithText("New session").assertIsDisplayed()
+        assertTrue(compose.onAllNodesWithText("New session").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -312,7 +312,7 @@ class TwoPaneTest {
                     onBack = { saved = saved.pop() },
                     home = { BasicText("Home list") },
                     screen = { screen -> BasicText(if (screen is Screen.Session) "Session ${screen.open.sessionId}" else "Inbox screen") },
-                    empty = { EmptyPane(onNewSession = {}, canStart = true) },
+                    empty = { EmptyPane() },
                 )
             }
         }
@@ -512,7 +512,7 @@ class TwoPaneTest {
                     else -> BasicText("Other screen")
                 }
             },
-            empty = { EmptyPane(onNewSession = {}, canStart = true) },
+            empty = { EmptyPane() },
             overlay = overlay,
         )
     }
