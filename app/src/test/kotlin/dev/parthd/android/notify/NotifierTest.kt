@@ -154,6 +154,25 @@ class NotifierTest {
     }
 
     @Test
+    fun aRequestPostedBeforeTheListNamesItsSessionTakesTheTitleOnceListedWithoutAlertingAgain() {
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+        assertEquals("Untitled", awaitNotification(Notifier.INPUT_ID).extras.getString(Notification.EXTRA_TITLE))
+
+        sessions.value = loaded(SessionStatus.WaitingForYou, title = "Stopwatch test")
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (active(Notifier.INPUT_ID).map { it.notification.extras.getString(Notification.EXTRA_TITLE) } != listOf("Stopwatch test")) {
+            check(System.nanoTime() < deadline) { "titles were ${active(Notifier.INPUT_ID).map { it.notification.extras.getString(Notification.EXTRA_TITLE) }}" }
+            idle()
+            Thread.sleep(10)
+        }
+        val renamed = active(Notifier.INPUT_ID).single().notification
+        assertEquals(Notifier.CHANNEL_INPUT, renamed.channelId)
+        assertTrue("the rename alerts again", renamed.flags and Notification.FLAG_ONLY_ALERT_ONCE != 0)
+    }
+
+    @Test
     fun aSessionWaitingInTheBackgroundWithoutItsRequestIsLoadedOnce() {
         sessions.value = loaded(SessionStatus.WaitingForYou)
         idle()
