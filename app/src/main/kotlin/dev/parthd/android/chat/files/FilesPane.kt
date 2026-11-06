@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -315,7 +316,7 @@ private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, 
     val colors = FactoryTheme.colors
     val locked = offline || open.saving || open.reloading
     // Outlives the editor, so Cancel and Save come back to the lines in view.
-    val lines = remember(open.path) { LazyListState() }
+    val lines = rememberSaveable(open.path, saver = LazyListState.Saver) { LazyListState() }
     ViewerBar(controller, open, locked) { controller.edit(lines.firstVisibleItemIndex) }
     (open.saveError ?: open.reloadFound?.let { unshownText(it) })?.let {
         BasicText(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), style = FactoryTheme.type.caption.copy(color = colors.errorText))
