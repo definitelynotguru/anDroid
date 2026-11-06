@@ -36,6 +36,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -513,6 +514,27 @@ class FilesTabTest {
             editor.getHorizontalPosition(next, true) > editor.getHorizontalPosition(start + 8, true),
         )
     }
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theTreeMarksEachUncommittedFileAndTheFoldersThatHoldOne() {
+        val daemon = scripted()
+        daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"master","baseBranch":"master","unstagedFiles":[
+            {"path":"README.md","additions":2,"deletions":1,"status":"modified"},
+            {"path":"src/deep/deeper/x.py","additions":1,"deletions":0,"status":"added"}]}}"""
+        openChat(daemon)
+        compose.onNodeWithText("Files").performClick()
+        awaitUntil("README.md to read as modified") {
+            compose.onAllNodes(hasText("README.md") and hasText("M") and hasContentDescription("Modified")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNode(hasText("src") and hasContentDescription("Holds changes")).assertExists()
+        compose.onNode(hasText("docs") and hasContentDescription("Holds changes")).assertDoesNotExist()
+        for (name in listOf("src", "deep", "deeper")) compose.onNodeWithText(name).performClick()
+        awaitText("x.py")
+        compose.onNode(hasText("x.py") and hasText("A") and hasContentDescription("Added")).assertExists()
+        compose.onNode(hasText("hello.kt") and hasContentDescription("Holds changes")).assertDoesNotExist()
+        compose.saveShot("92-tree")
+    }
+
     @Test
     fun cancelLeavesTheFileAsItWas() {
         val daemon = openFile()
