@@ -607,7 +607,7 @@ private fun workingLabel(state: String): String? = when (state) {
 }
 
 /** Placeholders the daemon and the session list use before a session has a real title. */
-private val PLACEHOLDER_TITLES = setOf("new session", "untitled")
+internal val PLACEHOLDER_TITLES = setOf("new session", "untitled")
 
 /**
  * The session's own title once it is real, else the session list's, else the first line of the

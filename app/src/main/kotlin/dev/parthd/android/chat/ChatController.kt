@@ -981,7 +981,7 @@ class ChatController(
         const val UNTITLED = "Untitled"
 
         /** Desktop's starting title for a fork of a session titled [title]. */
-        fun forkTitle(title: String?) = "[Fork] ${title?.takeIf { it.isNotBlank() } ?: UNTITLED}"
+        fun forkTitle(title: String?) = "[Fork] ${title?.trim()?.takeIf { it.isNotEmpty() && it.lowercase() !in PLACEHOLDER_TITLES } ?: UNTITLED}"
     }
 }
 
