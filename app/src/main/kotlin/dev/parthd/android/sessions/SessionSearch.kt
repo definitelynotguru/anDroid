@@ -60,7 +60,11 @@ internal fun snippetOf(raw: String): Snippet {
     SNIPPET_TOKEN.findAll(joined).forEach { token ->
         when {
             token.value == "<mark>" -> markStart = text.length
-            token.value == "</mark>" -> if (text.length > markStart) marks += markStart until text.length
+            token.value == "</mark>" -> {
+                // A match can end in a space, which the text loses when it is trimmed.
+                val end = text.trimEnd().length
+                if (end > markStart) marks += markStart until end
+            }
             token.value.isBlank() || token.value == "|" -> if (text.isNotEmpty() && text.last() != ' ') text.append(' ')
             token.value in MARKDOWN -> Unit
             else -> text.append(token.value)
