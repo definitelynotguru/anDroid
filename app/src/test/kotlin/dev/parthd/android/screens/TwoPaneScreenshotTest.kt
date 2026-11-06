@@ -5,9 +5,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.width
 import dev.parthd.android.AdaptiveNav
+import dev.parthd.android.DETAIL_PANE_TAG
 import dev.parthd.android.EmptyPane
 import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
@@ -21,6 +28,7 @@ import dev.parthd.android.chat.MODE_NORMAL
 import dev.parthd.android.chat.NewSessionSheet
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.TRANSCRIPT_TAG
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionDefaults
 import dev.parthd.android.chat.await
@@ -53,6 +61,7 @@ import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
 import java.io.File
+import kotlin.math.abs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +69,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -204,6 +214,24 @@ class TwoPaneScreenshotTest {
         val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
         NewSessionSheet(true, listOf(machine), { it.machine.repoDirs }, { defaults }, {}, NewSessionState.Idle, { _, _, _ -> }, {})
     })
+
+    @Test
+    fun inTwoPanesTheChatAndComposerKeepTheirReadingWidth() {
+        session(dark = true)
+        val pane = compose.onNodeWithTag(DETAIL_PANE_TAG).getBoundsInRoot()
+        val transcript = compose.onNodeWithTag(TRANSCRIPT_TAG).getBoundsInRoot()
+        val composer = compose.onNode(hasSetTextAction()).getBoundsInRoot()
+        assertTrue("the transcript is ${transcript.width} wide", transcript.width <= 768.dp)
+        assertTrue("the composer is ${composer.width} wide", composer.width <= 768.dp)
+        val offCentre = (transcript.left + transcript.right) - (pane.left + pane.right)
+        assertTrue("the transcript sits ${offCentre / 2} off the pane's centre", abs(offCentre.value) <= 2f)
+    }
+
+    @Test
+    fun theEmptyPaneLeavesNewSessionToHome() {
+        empty(dark = true)
+        compose.onAllNodesWithText("New session").assertCountEquals(1)
+    }
 
     @Test fun sessionDark() = session(dark = true)
     @Test fun sessionLight() = session(dark = false)
