@@ -410,7 +410,6 @@
     <string name="files_show_hidden">Show hidden files</string>
     <string name="files_git_added">Added</string>
     <string name="files_git_modified">Modified</string>
-    <string name="files_git_deleted">Deleted</string>
     <string name="files_git_renamed">Renamed</string>
     <string name="files_git_holds_changes">Holds changes</string>
     <string name="files_leave_title">Save changes before leaving this session?</string>

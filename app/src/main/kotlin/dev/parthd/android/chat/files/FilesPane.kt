@@ -216,11 +216,7 @@ fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
 private fun TreeRowView(row: TreeRow, marks: GitMarks, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
     val mark = if (row.folder) null else marks.statusOf(row.path)?.let(FileMark::of)
-    val markColor = when (mark) {
-        FileMark.Added -> colors.successText
-        FileMark.Deleted -> colors.errorText
-        else -> colors.warningText
-    }
+    val markColor = if (mark == FileMark.Added) colors.successText else colors.warningText
     val chevron by animateFloatAsState(if (row.open) 0f else -90f, tween(200), label = "folder chevron")
     Row(
         Modifier
@@ -259,11 +255,13 @@ private fun TreeRowView(row: TreeRow, marks: GitMarks, onClick: () -> Unit) {
     }
 }
 
-/** The letters `git status` uses, for the statuses `get_git_diff` names. Another status reads as modified. */
+/**
+ * The letters `git status` uses, for the statuses `get_git_diff` names. Another status reads as modified.
+ * A deleted file has no letter, since the tree lists only files on disk.
+ */
 private enum class FileMark(val status: String, val letter: String, val label: Int) {
     Added("added", "A", R.string.files_git_added),
     Modified("modified", "M", R.string.files_git_modified),
-    Deleted("deleted", "D", R.string.files_git_deleted),
     Renamed("renamed", "R", R.string.files_git_renamed);
 
     companion object {
