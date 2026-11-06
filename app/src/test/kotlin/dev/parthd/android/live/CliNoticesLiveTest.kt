@@ -1,5 +1,9 @@
 package dev.parthd.android.live
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
@@ -8,6 +12,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ToolStatus
 import dev.parthd.android.chat.TranscriptItem
+import dev.parthd.android.screens.saveShot
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.UpdateSessionSettingsParams
@@ -53,19 +58,22 @@ class CliNoticesLiveTest {
         val chat = live.chat(id)
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, PLAN_PROMPT)) }
+        // A test rule sets content once, so the reopened session replaces the first one in the same composition.
+        var shown by mutableStateOf(chat)
         live.screenshot(compose, "keep-iterating", prepare = {
             waitUntil(TURN_MS) { chat.state.value.pendingPermissions.isNotEmpty() }
             waitUntil(LOAD_MS) { onAllNodes(hasText(KEEP_ITERATING)).fetchSemanticsNodes().isNotEmpty() }
             runCatching { onNode(hasText(KEEP_ITERATING)).performScrollTo() }
             onNode(hasText(KEEP_ITERATING)).performClick()
             waitUntil(TURN_MS) { stored(live, id).any { NOTE in describe(it) && it.text("role") == "user" } }
-        }) { ChatScreen(chat, "Live note", onBack = {}) }
+        }) { key(shown) { ChatScreen(shown, "Live note", onBack = {}) } }
         stored(live, id).forEachIndexed { index, message -> println("LIVE lane 1 message $index ${describe(message)}") }
 
         val reopened = live.chat(id)
-        live.screenshot(compose, "keep-iterating-reopened", prepare = {
-            waitUntil(LOAD_MS) { reopened.state.value.transcript.any { it is TranscriptItem.Notice } }
-        }) { ChatScreen(reopened, "Live note", onBack = {}) }
+        shown = reopened
+        compose.waitUntil(LOAD_MS) { reopened.state.value.transcript.any { it is TranscriptItem.Notice } }
+        compose.waitForIdle()
+        compose.saveShot("keep-iterating-reopened", live.shots)
         val items = reopened.state.value.transcript
         println("LIVE lane 1 reopened rows=${items.map { it::class.simpleName + ":" + it.toString().take(140) }}")
         assertEquals(listOf(ToolStatus.Declined), items.filterIsInstance<TranscriptItem.ToolRun>().filter { it.name == "ExitSpecMode" }.map { it.status })
