@@ -475,12 +475,14 @@
     <string name="diff_empty_committed">No committed changes detected.</string>
     <string name="diff_empty_branch">No branch changes detected.</string>
     <string name="diff_comparing">Comparing %1$s to %2$s</string>
+    <string name="diff_no_base">On %1$s, so there is no base branch to compare.</string>
     <string name="diff_unavailable">Git diff unavailable</string>
     <string name="diff_unavailable_missing_cwd">Session is not ready or does not have a working directory.</string>
     <string name="diff_unavailable_not_git">This session working directory is not a Git repository.</string>
     <string name="diff_unavailable_no_git">Git is not available in this session environment.</string>
     <string name="diff_unavailable_unknown">Git diff is unavailable for this session.</string>
     <string name="diff_commit_message">Commit message…</string>
+    <string name="diff_commit_hint">Commit uses this message. The button below asks Droid, which writes its own.</string>
     <string name="diff_refresh">Refresh</string>
     <string name="diff_collapse_all">Collapse all diffs</string>
     <string name="diff_expand_all">Expand all diffs</string>
