@@ -117,6 +117,8 @@ sealed interface SearchState {
         val capped: Set<String> = emptySet(),
         /** Covered by a hosted answer of [SessionSearch.HOSTED_LIMIT] sessions, which can leave out their older matches. */
         val cloudCapped: Set<String> = emptySet(),
+        /** Shown from the hosted answer, since they have no Ready connection. */
+        val onCloud: Set<String> = emptySet(),
     ) : SearchState
 }
 
@@ -153,8 +155,7 @@ class SessionSearch(
     /** The hosted answer for the search shown now, shared by every machine it covers. Guarded by [lock]. */
     private var cloud: Cloud = Cloud.Off
 
-    /** Machines whose matches come from [cloud], since they have no Ready connection. Guarded by [lock]. */
-    private val onCloud = HashSet<String>()
+    private val onCloud: Set<String> get() = (_state.value as? SearchState.Results)?.onCloud.orEmpty()
 
     /** A session never moves to another host, so each is looked up once. Guarded by [lock]. */
     private val hosts = HashMap<String, SessionHost>()
@@ -241,7 +242,6 @@ class SessionSearch(
         synchronized(lock) {
             generation++
             askedOn.clear()
-            onCloud.clear()
             cloud = Cloud.Off
             _state.value = SearchState.Idle
         }
@@ -252,7 +252,6 @@ class SessionSearch(
         asked = text to machineIds
         val mine = synchronized(lock) {
             askedOn.clear()
-            onCloud.clear()
             cloud = Cloud.Off
             _state.value = SearchState.Results(text)
             ++generation
@@ -273,8 +272,7 @@ class SessionSearch(
                     if (machineIds != null && machineId !in machineIds) continue
                     val ask = synchronized(lock) {
                         if (generation != mine || askedOn[machineId]?.connection === connection) return@synchronized null
-                        onCloud -= machineId
-                        update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId) }
+                        update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId, onCloud = it.onCloud - machineId) }
                         Ask(connection).also { askedOn[machineId] = it }
                     } ?: continue
                     calls.remove(machineId)?.cancel()
@@ -305,7 +303,7 @@ class SessionSearch(
         if (hosted == null || text.length < MIN_HOSTED_QUERY || generation != mine) return@synchronized false
         val uncovered = listed.map { it.id }.filter { it !in ready && it !in askedOn && it !in onCloud && (machineIds == null || it in machineIds) }
         if (uncovered.isEmpty()) return@synchronized false
-        onCloud += uncovered
+        update { it.copy(onCloud = it.onCloud + uncovered) }
         val first = cloud == Cloud.Off
         if (first) cloud = Cloud.Asking
         uncovered.forEach { cover(it, listed) }

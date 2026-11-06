@@ -123,6 +123,7 @@ class HostedSearchTest {
         assertEquals(4_000L, done.matches.first().updatedAt)
         assertEquals(listOf("flaky" to SessionSearch.HOSTED_LIMIT), cloud.queries)
         assertEquals(setOf("cachyos", "aevum"), done.asked)
+        assertEquals(setOf("aevum"), done.onCloud)
         assertEquals(emptySet<String>(), done.failed)
         assertEquals(emptySet<String>(), done.capped)
     }
@@ -136,6 +137,7 @@ class HostedSearchTest {
         delay(200)
         assertEquals(emptyList<Pair<String, Int>>(), cloud.queries)
         assertEquals(setOf("cachyos"), done.asked)
+        assertEquals(emptySet<String>(), done.onCloud)
     }
 
     @Test
@@ -165,6 +167,7 @@ class HostedSearchTest {
         ready.value = mapOf("aevum" to connect(aevum))
         val done = search.done { aevum.searches() == 1 && it.matches.none { m -> m.sessionId == "c1" } }
         assertEquals(listOf("c4" to "cachyos", "s9" to "aevum"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(setOf("cachyos"), done.onCloud)
         assertEquals(1, cloud.queries.size)
     }
 
@@ -179,6 +182,7 @@ class HostedSearchTest {
         ready.value = emptyMap()
         val done = search.done { it.matches.none { m -> m.sessionId == "s9" } }
         assertEquals(listOf("c1" to "aevum", "c4" to "cachyos", "c2" to "aevum"), done.matches.map { it.sessionId to it.machineId })
+        assertEquals(setOf("cachyos", "aevum"), done.onCloud)
         assertEquals(emptySet<String>(), done.failed)
         assertEquals(1, cloud.queries.size)
     }

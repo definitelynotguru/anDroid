@@ -114,7 +114,7 @@ internal fun filterMatches(
  * machine's sessions only when it syncs them to the cloud. A Droid Computer's are always there.
  */
 private fun cloudOnly(search: SearchState.Results, machines: List<MachineUi>): Set<String> = machines
-    .filter { it.machine.id in search.asked && it.machine.id !in search.searching && it.machine.id !in search.failed && it.machine.kind == Kind.BYOM && it.status != MachineStatus.Online }
+    .filter { it.machine.id in search.onCloud && it.machine.id !in search.searching && it.machine.id !in search.failed && it.machine.kind == Kind.BYOM && it.status != MachineStatus.Online }
     .mapTo(mutableSetOf()) { it.machine.id }
 
 /** Kept sessions on [cloudOnly] machines whose title holds the query, as matches without a snippet. */
