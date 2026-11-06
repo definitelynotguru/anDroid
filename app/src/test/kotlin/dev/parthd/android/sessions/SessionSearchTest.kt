@@ -67,6 +67,16 @@ class SessionSearchTest {
     }
 
     @Test
+    fun aSnippetWhoseMatchEndsInASpaceKeepsItsMarksInsideItsText() {
+        val short = snippetOf("the build is <mark>flaky </mark>")
+        assertEquals("the build is flaky", short.text)
+        assertEquals(listOf("flaky"), short.marks.map { short.text.substring(it.first, it.last + 1) })
+        val cut = snippetOf("a much longer lead before the build is <mark>flaky </mark>")
+        assertTrue(cut.marks.all { it.first >= 0 && it.last < cut.text.length })
+        assertEquals(listOf("flaky"), cut.marks.map { cut.text.substring(it.first, it.last + 1) })
+    }
+
+    @Test
     fun aSnippetKeepsTheUnderscoresOfCodeIdentifiers() {
         assertEquals("call __init__ on snake__case", snippetOf("call `__init__` on **snake__case**").text)
     }

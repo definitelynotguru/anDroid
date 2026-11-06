@@ -172,6 +172,21 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    fun aMatchWhoseMarkEndsInASpaceShowsItsRow() {
+        val match = SearchMatch("cachyos", "s1", "Fix CI", 1_000, snippetOf("the build is <mark>flaky </mark>"))
+        show(SearchState.Results("flaky", listOf(match), asked = setOf("cachyos")))
+        compose.onNodeWithText("the build is flaky").assertIsDisplayed()
+    }
+
+    @Test
+    fun anEmptyListWithNoFiltersSaysNoSessionsYet() {
+        show(sessions = SessionsState.Loaded(groupProjects(emptyList(), emptyMap())))
+        compose.onNodeWithText("No sessions yet.").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("No sessions match these filters.").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Clear filters").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun aListThatFiltersEmptyOffersClearFilters() {
         show()
         compose.onNodeWithText("Last 24 hours").performClick()
