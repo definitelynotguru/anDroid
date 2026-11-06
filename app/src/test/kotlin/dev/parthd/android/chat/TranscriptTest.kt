@@ -240,9 +240,11 @@ class TranscriptTest {
     fun theLegacyModelNoticeIsNotAUserMessage() {
         val notice = "gpt-6-sol is a legacy model, so this session uses gpt-6.1-sol (reasoning level: High) instead. " +
             "To keep using gpt-6-sol, select it in the model picker and choose \\\"Keep using legacy\\\", or add it to legacyModelOverrides in settings.json."
-        val items = transcriptOf(listOf(json("""{"id":"n1","role":"user","visibility":"user_only","content":[{"type":"text","text":"$notice"}]}""")))
-        assertEquals(listOf("n1"), items.map { it.key })
-        assertEquals(emptyList<UserMessage>(), items.filterIsInstance<UserMessage>())
+        // The CLI writes it as a user-only system message (droid 0.244 bundle), and the QA phone drew a user-only user message.
+        for (role in listOf("user", "system")) {
+            val items = transcriptOf(listOf(json("""{"id":"n1","role":"$role","visibility":"user_only","content":[{"type":"text","text":"$notice"}]}""")))
+            assertEquals(role, listOf(TranscriptItem.Notice("n1", notice.replace("\\\"", "\""))), items)
+        }
     }
 
     private fun json(text: String) = FrameCodec.json.parseToJsonElement(text) as JsonObject
