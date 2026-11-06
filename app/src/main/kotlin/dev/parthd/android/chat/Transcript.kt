@@ -288,7 +288,7 @@ private fun rowsOf(message: JsonObject, fallbackId: String, streaming: Boolean):
                 action != null -> listOf(TranscriptItem.GitActionRow(id, action))
                 text.isEmpty() && images.isEmpty() && files.isEmpty() -> emptyList()
                 // The model never sees a user-only message, so the user did not write it to the droid.
-                message.string("visibility") == "user_only" -> if (text.isEmpty()) emptyList() else listOf(TranscriptItem.Notice(id, joined))
+                message.string("visibility") == "user_only" && images.isEmpty() && files.isEmpty() -> listOf(TranscriptItem.Notice(id, joined))
                 else -> listOf(TranscriptItem.UserMessage(id, joined, images = images, files = files))
             }
         }
