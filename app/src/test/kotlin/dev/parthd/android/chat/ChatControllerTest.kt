@@ -277,6 +277,45 @@ class ChatControllerTest {
         chat.close()
     }
 
+    private suspend fun ChatController.failedRename(): String {
+        rename("Better title")
+        return state.await { state -> state.items.any { it is TranscriptItem.Error } }.items.filterIsInstance<TranscriptItem.Error>().single().key
+    }
+
+    @Test
+    fun aKeptErrorStaysWhereItHappenedAcrossAReload() = runBlocking {
+        val hi = """{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}"""
+        val reply = """{"id":"a1","role":"assistant","content":[{"type":"text","text":"Hello"}]}"""
+        val first = ScriptedDaemon("[$hi]", failing = setOf("daemon.rename_session"))
+        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val error = chat.failedRename()
+        first.notify("""{"type":"create_message","message":$reply}""")
+        chat.state.await { state -> state.items.any { it.key == "a1/0" } }
+
+        val later = """{"id":"u2","role":"user","content":[{"type":"text","text":"Later"}]}"""
+        connections.value = mapOf("box" to connect(ScriptedDaemon("[$hi,$reply,$later]")))
+        val reloaded = chat.state.await { state -> state.items.any { it.key == "u2" } }
+        assertEquals(listOf("u1", error, "a1/0", "u2"), reloaded.items.map { it.key })
+        chat.close()
+    }
+
+    @Test
+    fun aKeptErrorOlderThanTheLoadedMessagesIsDropped() = runBlocking {
+        val first = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""", failing = setOf("daemon.rename_session"))
+        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.failedRename()
+
+        val newer = ScriptedDaemon("""[{"id":"a9","role":"assistant","content":[{"type":"text","text":"Much later"}]}]""", loadExtra = ""","hasOlderMessages":true""")
+        connections.value = mapOf("box" to connect(newer))
+        val reloaded = chat.state.await { state -> state.items.any { it.key == "a9/0" } }
+        assertEquals(listOf("a9/0"), reloaded.items.map { it.key })
+        chat.close()
+    }
+
     @Test
     fun aGitActionRecordsAMarkerThenHandsTheDroidItsInstructions() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = ""","cwd":"/repo"""")
