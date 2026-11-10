@@ -412,6 +412,23 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aGitActionThatNeverStartedLeavesTheNextTurnsRefreshAlone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"), answers = mapOf("daemon.resolve_pull_request_statuses" to resolved("feature")))
+        val chat = gitReady(daemon)
+        assertTrue(chat.runGitAction(GitAction.CreatePullRequest))
+        chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
+        val fetches = daemon.calls.count { it.first == "daemon.get_git_diff" }
+
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        chat.state.await { it.working }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.get_git_diff" } <= fetches) delay(10) }
+        delay(300)
+        assertEquals(0, daemon.calls.count { it.first == "daemon.resolve_pull_request_statuses" })
+        chat.close()
+    }
+
+    @Test
     fun aManualRefreshLooksUpThePrPastTheDaemonsCache() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.resolve_pull_request_statuses" to resolved("feature")))
         val chat = gitReady(daemon)
