@@ -119,9 +119,9 @@ fun unsent(state: SessionState, id: String, message: String): SessionState = sta
 
 /**
  * A reload's [fresh] rows with each [kept] error back where it sat among the [shown] rows, after
- * the newest row before it that [fresh] holds. When [fresh] holds none of the rows before it and
- * starts partway through the history, the error happened before the loaded messages and is
- * dropped. Otherwise it goes before the oldest row after it that [fresh] holds, or last.
+ * the newest row before it that [fresh] holds. When rows came before it, [fresh] holds none of
+ * them, and [fresh] starts partway through the history, the error happened before the loaded
+ * messages and is dropped. Otherwise it goes before the oldest row after it that [fresh] holds, or last.
  */
 internal fun keptInPlace(shown: List<TranscriptItem>, fresh: List<TranscriptItem>, kept: List<TranscriptItem.Error>, wholeHistory: Boolean): List<TranscriptItem> {
     val freshIndex = fresh.withIndex().associate { (index, item) -> item.key to index }
