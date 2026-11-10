@@ -368,7 +368,7 @@ class ChatController(
         onTurnStarted()
         scope.launch {
             try {
-                failInto("git/$id", keep = true) {
+                val started = failInto("git/$id", keep = true) {
                     val connection = connection()
                     connection.call(
                         DaemonMethods.AddUserMessage,
@@ -385,6 +385,7 @@ class ChatController(
                     // Working only flips when the daemon's events arrive, so the guard holds until then.
                     withTimeoutOrNull(TURN_START_TIMEOUT_MS) { session.first { it.working } }
                 }
+                if (!started) gitActionTurn.set(false)
             } finally {
                 gitActionInFlight.set(false)
             }
