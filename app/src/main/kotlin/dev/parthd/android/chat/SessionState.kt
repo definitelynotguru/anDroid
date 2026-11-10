@@ -43,6 +43,8 @@ data class SessionState(
     val turnsEnded: Int = 0,
     /** By tool use id, a shown run's streamed results whose messages have not yet said whether user views show them. */
     val streamedOutputs: Map<String, StreamedOutput> = emptyMap(),
+    /** Numbers the rows an event adds with no id of its own. The list can shrink, so its size would repeat a key. */
+    val liveRows: Int = 0,
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }.dedupeInterrupted()), working)
@@ -164,13 +166,13 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     is SessionEvent.WorkingStateChanged ->
         state.copy(workingState = event.newState, turnsEnded = state.turnsEnded + if (state.working && event.newState == SessionState.IDLE) 1 else 0)
     is SessionEvent.AgentTurnCompleted -> {
-        val settled = state.copy(items = state.items.map(::settle))
-        if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: settled.items.size}") else settled
+        val settled = state.copy(items = state.items.map(::settle), liveRows = state.liveRows + 1)
+        if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: "live-${state.liveRows}"}") else settled
     }
     is SessionEvent.SettingsUpdated -> state.copy(settings = state.settings?.let { merge(it, event.settings) })
     is SessionEvent.TitleUpdated -> state.copy(title = event.title)
     is SessionEvent.McpStatusChanged -> state.copy(mcpServers = event.servers)
-    is SessionEvent.DroidError -> state.copy(items = state.items + TranscriptItem.Error("error/${state.items.size}", event.message))
+    is SessionEvent.DroidError -> state.copy(items = state.items + TranscriptItem.Error("error/live-${state.liveRows}", event.message), liveRows = state.liveRows + 1)
     // Desktop ignores a state it does not know, so the last known one stays.
     is SessionEvent.MissionStateChanged -> state.withMission {
         it.copy(state = if (event.state == MissionState.Unknown) it.state else event.state, updatedAt = event.updatedAt ?: it.updatedAt)
