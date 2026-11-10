@@ -1,5 +1,6 @@
 package dev.parthd.android.chat.markdown
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
@@ -11,7 +12,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.screens.screenshot
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -69,6 +72,41 @@ class MarkdownTableTest {
         val end = Color(bitmap.getPixel(bitmap.width - 2, 1))
         assertTrue("the start edge, with nothing before it, shows the border, but is $start", close(start, border))
         assertTrue("the end edge, with more to scroll, fades to the page, but is $end", close(end, page))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h914dp-xxhdpi")
+    fun inRightToLeftTheTableFadesOnlyTheEdgeWithMoreToSeeAtBothEndsOfItsScroll() {
+        var page = Color.Unspecified
+        var border = Color.Unspecified
+        compose.screenshot("117-table-rtl", width = 380.dp, dir = File("build/screenshots")) {
+            page = FactoryTheme.colors.page
+            border = FactoryTheme.colors.borderInner
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                Markdown(FILES_TABLE, FactoryTheme.type.body.copy(color = FactoryTheme.colors.textPrimary))
+            }
+        }
+        val table = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
+        fun range() = table.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        fun pixel(x: (Int) -> Int, y: (Int) -> Int) = table.captureToImage().asAndroidBitmap().let { Color(it.getPixel(x(it.width), y(it.height))) }
+        val left = { _: Int -> 1 }
+        val right = { width: Int -> width - 2 }
+        val middle = { height: Int -> height / 2 }
+        val top = { _: Int -> 1 }
+        assertTrue("the table scrolls", range().maxValue() > 0f)
+
+        val startEdge = pixel(right, middle)
+        val hiddenEdge = pixel(left, top)
+        assertTrue("at the start, the right edge, with nothing before it, shows the border, but is $startEdge", close(startEdge, border))
+        assertTrue("at the start, the left edge, with more to scroll, fades to the page, but is $hiddenEdge", close(hiddenEdge, page))
+
+        table.performSemanticsAction(SemanticsActions.ScrollBy) { it(100_000f, 0f) }
+        if (range().value() < range().maxValue()) table.performSemanticsAction(SemanticsActions.ScrollBy) { it(-100_000f, 0f) }
+        assertEquals("the table scrolled to its end", range().maxValue(), range().value(), 0.5f)
+        val endEdge = pixel(left, middle)
+        val passedEdge = pixel(right, top)
+        assertTrue("at the end, the left edge, with nothing after it, shows the border, but is $endEdge", close(endEdge, border))
+        assertTrue("at the end, the right edge, with columns scrolled past, fades to the page, but is $passedEdge", close(passedEdge, page))
     }
 
     private fun close(a: Color, b: Color) = listOf(a.red - b.red, a.green - b.green, a.blue - b.blue).all { abs(it) < 0.02f }
