@@ -530,6 +530,26 @@ class FilesTabTest {
         assertTrue("the line does not wrap in the editor", last > first)
         val rows = listOf(0, file.indexOf("            return"), start, start + long.length - 1, file.indexOf("        self._start = None")).map { editor.getLineForOffset(it) }
         assertEquals("each line starts on the row after the one before it ends", listOf(0, 1, 2, last, last + 1), rows)
+        for (line in listOf(0, 1, 2, last + 1)) {
+            assertEquals("row $line, a line's first, starts at the edge", 0f, editor.getHorizontalPosition(editor.getLineStart(line), true), 0.5f)
+        }
+        assertEquals(
+            "the continuation hangs two columns past its 8-column lead",
+            editor.getHorizontalPosition(start + 10, true),
+            editor.getHorizontalPosition(editor.getLineStart(first + 1), true),
+            0.5f,
+        )
+
+        val deeper = "        $long"
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement(file.replace(long, deeper))
+        val typed = layoutOf(compose.onNodeWithTag(FILE_EDITOR_TAG))
+        val at = file.indexOf(long)
+        assertEquals(
+            "a deeper wrapping line typed in moves the hang two columns past its 16-column lead",
+            typed.getHorizontalPosition(at + 18, true),
+            typed.getHorizontalPosition(typed.getLineStart(typed.getLineForOffset(at) + 1), true),
+            0.5f,
+        )
     }
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
