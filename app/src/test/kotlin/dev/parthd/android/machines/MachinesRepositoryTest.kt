@@ -107,6 +107,10 @@ class MachinesRepositoryTest {
     private val activity = ConcurrentLinkedQueue<String>()
 
     @Volatile private var restartCode = 200
+    @Volatile private var restartDelayMs = 0L
+
+    /** How many relay attempts aevum answers with 4000 before its daemon is up. */
+    @Volatile private var aevumPausedAttempts = 1
     @Volatile private var computersCode = 200
     @Volatile private var rejectToken = false
     @Volatile private var cachyosOnly = false
@@ -139,7 +143,11 @@ class MachinesRepositoryTest {
                 }
                 "/api/v0/computers/$AEVUM/restart" -> {
                     restarts.incrementAndGet()
-                    if (restartCode == 200) json("""{"wasRestarted":true}""") else MockResponse.Builder().code(restartCode).body("unavailable").build()
+                    if (restartCode == 200) {
+                        json("""{"wasRestarted":true}""").newBuilder().headersDelay(restartDelayMs, TimeUnit.MILLISECONDS).build()
+                    } else {
+                        MockResponse.Builder().code(restartCode).body("unavailable").build()
+                    }
                 }
                 "/api/v0/computers/$AEVUM/activity", "/api/v0/computers/$CACHYOS/activity" -> {
                     activity += target.removePrefix("/api/v0/computers/").removeSuffix("/activity")
@@ -147,7 +155,7 @@ class MachinesRepositoryTest {
                 }
                 else -> {
                     // aevum starts paused: its first relay attempt closes with 4000.
-                    val paused = (target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() == 0) ||
+                    val paused = (target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() < aevumPausedAttempts) ||
                         (target == "/relay/$CACHYOS" && cachyosOffRelay)
                     val relay = FakeRelay(closeWith4000 = paused, rejectToken = rejectToken, afterAuth = afterAuth).also {
                         if (target == "/relay/$CACHYOS") relays += it
@@ -193,8 +201,8 @@ class MachinesRepositoryTest {
         recheckInterval: kotlin.time.Duration = MachinesRepository.RECHECK_INTERVAL,
         requests: ServerRequestBroker = ApprovalsBroker(),
         activityInterval: kotlin.time.Duration = MachinesRepository.ACTIVITY_INTERVAL,
+        client: OkHttpClient = OkHttpClient(),
     ): MachinesRepository {
-        val client = OkHttpClient()
         return MachinesRepository(
             scope = repoScope,
             client = client,
@@ -406,6 +414,25 @@ class MachinesRepositoryTest {
         withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
         assertEquals(1, restarts.get())
         assertEquals(2, aevumAttempts.get())
+        assertNull("the error clears once aevum is Connected", withTimeout(5_000) { repository.notice.first { it == null } })
+    }
+
+    @Test
+    fun aWakeWhoseRestartCallTimesOutKeepsKnockingUntilConnectedAndShowsNoError() = runBlocking {
+        // The restart goes on after the call stops waiting, as on Factory, and the daemon needs two more knocks.
+        restartDelayMs = 1_500
+        aevumPausedAttempts = 2
+        val repository = repository(MemoryPrefs(), client = OkHttpClient.Builder().readTimeout(java.time.Duration.ofMillis(300)).build())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+        repository.wake(AEVUM)
+
+        repository.awaitStatus(AEVUM, MachineStatus.Online)
+        assertNull(repository.notice.value)
+        assertEquals(1, restarts.get())
+        assertEquals(3, aevumAttempts.get())
     }
 
     @Test
