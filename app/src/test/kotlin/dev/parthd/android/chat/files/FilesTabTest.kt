@@ -487,6 +487,8 @@ class FilesTabTest {
             val nodes = compose.onAllNodesWithText(line, useUnmergedTree = true).fetchSemanticsNodes()
             nodes.firstOrNull()?.let { line to nodeInfo(it.id).text?.toString() }
         }
+        val docstring = fileLines(STOPWATCH).first()
+        assertEquals("the docstring line's text", docstring, read.firstOrNull { it.first == docstring }?.second)
         assertTrue("no lines on screen", read.size >= 10)
         assertEquals(read.map { it.first }, read.map { it.second })
     }
