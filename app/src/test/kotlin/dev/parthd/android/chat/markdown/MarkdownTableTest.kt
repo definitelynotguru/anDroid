@@ -20,6 +20,7 @@ import dev.parthd.android.screens.screenshot
 import dev.parthd.android.ui.theme.FactoryTheme
 import java.io.File
 import kotlin.math.abs
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -107,6 +108,11 @@ class MarkdownTableTest {
         val passedEdge = pixel(right, top)
         assertTrue("at the end, the left edge, with nothing after it, shows the border, but is $endEdge", close(endEdge, border))
         assertTrue("at the end, the right edge, with columns scrolled past, fades to the page, but is $passedEdge", close(passedEdge, page))
+    }
+
+    @Test
+    fun minimumWidthsThatExactlyFitTheRoomFitRatherThanScroll() {
+        assertArrayEquals(intArrayOf(40, 60), columnWidths(intArrayOf(40, 60), intArrayOf(80, 160), room = 100))
     }
 
     private fun close(a: Color, b: Color) = listOf(a.red - b.red, a.green - b.green, a.blue - b.blue).all { abs(it) < 0.02f }
