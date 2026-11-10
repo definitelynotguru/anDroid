@@ -50,6 +50,7 @@ import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
+import java.net.SocketTimeoutException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -445,10 +446,18 @@ class MachinesRepository(
             debug.record(Category.Machines, "wake restart ok", machine = machine.name)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SocketTimeoutException) {
+            // Factory carries on with a restart the call stopped waiting for, so the computer is still starting.
+            debug.record(Category.Machines, "wake restart timed out, still starting", machine = machine.name, error = e)
         } catch (e: Exception) {
             debug.record(Category.Machines, "wake restart failed", machine = machine.name, data = buildJsonObject { put("message", describe(e)) }, error = e)
-            showNotice("Could not wake ${machine.name}. ${describe(e)}")
-            establish(machine)
+            val notice = "Could not wake ${machine.name}. ${describe(e)}"
+            showNotice(notice)
+            val connection = establish(machine) ?: return
+            links.value[machine.id]?.takeIf { it.connection === connection }?.scope?.launch {
+                connection.state.first { it is ConnectionState.Ready }
+                _notice.compareAndSet(notice, null)
+            }
             return
         }
         // The relay keeps answering 4000 until the daemon inside has booted, so keep knocking.

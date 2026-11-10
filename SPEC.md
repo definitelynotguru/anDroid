@@ -61,7 +61,7 @@ The device-code flow is the one `droid /login` uses. `POST https://api.workos.co
 | Machine kind | Condition to be reachable | Wake | Status |
 |---|---|---|---|
 | BYOM over relay | `droid daemon --remote-access` runs, or the Factory App has **Remote Access** on | none. The relay closes with code `4000` "computer not connected" while the daemon is off | measured |
-| Managed over relay | always, after a wake | `POST /api/v0/computers/{id}/restart` returned `{"wasRestarted":true}` after 12.6 s from paused | measured |
+| Managed over relay | always, after a wake | `POST /api/v0/computers/{id}/restart` returned `{"wasRestarted":true}` after 12.6 s from paused, past OkHttp's 10 s default read timeout, which on v0.1.1 cut the call off while the restart went on. A restart call that times out counts as still starting, so the app keeps knocking until the daemon answers and shows no error. Any other failure shows "Could not wake {name}. {reason}", which clears once the machine is Connected | measured |
 | Any machine, direct | `droid daemon --host <ip> --port <port>` runs and the phone can reach that address | none | measured over the LAN IP |
 
 `POST /api/v0/computers/{id}/activity` advances the idle clock of a managed computer and answers `{"lastActiveAt": <epoch ms>}`. The app sends it while a session or mission screen on a Droid Computer is in front: once the machine's connection is ready, then every 5 minutes while it stays ready. A paused computer gets nothing, so viewing a session does not wake one, and BYOM machines are skipped. The idle timeout itself is not measured; 5 minutes is a guess well under any plausible one.
