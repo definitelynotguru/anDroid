@@ -284,7 +284,7 @@ private fun Table(table: MdBlock.Table, style: TextStyle) {
 internal fun columnWidths(least: IntArray, most: IntArray, room: Int): IntArray {
     val wanted = most.sum()
     val needed = least.sum()
-    if (wanted <= room || needed >= room) return most
+    if (wanted <= room || needed > room) return most
     val spare = (room - needed).toLong()
     return IntArray(most.size) { least[it] + (spare * (most[it] - least[it]) / (wanted - needed)).toInt() }
 }
