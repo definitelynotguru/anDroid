@@ -110,8 +110,12 @@ class TerminalController(
          */
         class Online(val connection: DaemonConnection) : Link
 
-        /** The session loaded, then lost its connection. Calls still go to [last] and fail at its socket. */
-        class Offline(val last: DaemonConnection) : Link
+        /**
+         * The session loaded, then left Ready. Calls still go to [last]. [dropped] once its socket went
+         * down too, since only then can output be missing. A failed load retried on a socket that
+         * stayed up kept every byte, and a redraw would only wipe the scrollback.
+         */
+        class Offline(val last: DaemonConnection, val dropped: Boolean) : Link
     }
 
     private val link = MutableStateFlow<Link>(Link.Unloaded)
@@ -139,20 +143,30 @@ class TerminalController(
         }
         scope.launch { readInbox() }
         scope.launch {
-            combine(ready.distinctUntilChanged(), opened, ::Pair).collect { (connection, open) ->
+            combine(connections, ready.distinctUntilChanged(), opened, ::Triple).collect { (socket, connection, open) ->
                 val previous = link.value
                 when {
-                    connection == null -> if (previous is Link.Online) {
-                        link.value = Link.Offline(previous.connection)
-                        _state.update { it.copy(offline = true) }
+                    connection == null -> when {
+                        previous is Link.Online -> {
+                            link.value = Link.Offline(previous.connection, dropped = socket == null)
+                            _state.update { it.copy(offline = true) }
+                        }
+                        previous is Link.Offline && socket == null && !previous.dropped -> link.value = Link.Offline(previous.last, dropped = true)
                     }
+                    // The socket can move before the readiness built on it does, which starts no new stretch.
+                    previous is Link.Online && previous.connection === connection -> Unit
                     open -> {
+                        val reconnected = when (previous) {
+                            Link.Unloaded -> false
+                            is Link.Online -> true
+                            is Link.Offline -> previous.dropped || previous.last !== connection
+                        }
                         // Taken before the link lets a waiting PTY start. One created after may be missing from the list, so only these can be gone.
                         val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
                         link.value = Link.Online(connection)
                         _state.update { it.copy(offline = false) }
                         // Undispatched, so each sync takes its place at the lock before the next link is read.
-                        launch(start = CoroutineStart.UNDISPATCHED) { syncs.withLock { sync(connection, reconnected = previous != Link.Unloaded, before) } }
+                        launch(start = CoroutineStart.UNDISPATCHED) { syncs.withLock { sync(connection, reconnected, before) } }
                     }
                 }
             }
