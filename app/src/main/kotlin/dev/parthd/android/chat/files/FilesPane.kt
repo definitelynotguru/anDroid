@@ -408,7 +408,7 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
     // field takes one indent for every line. It hangs past the deepest line that wraps, so no
     // continuation starts shallower than its own line's code.
     val indent by remember(hanging) {
-        derivedStateOf { hanging.of(deepestWrappingLead(controller.editor.text, hanging.columns(width)), width) }
+        derivedStateOf { hanging.deepest(wrappingLeads(controller.editor.text, hanging.columns(width)), width) }
     }
     BasicTextField(
         controller.editor,
@@ -427,9 +427,9 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
 /** The widest a tab can draw, so a line counted with it is never thought shorter than it is. */
 private const val TAB_COLUMNS = 8
 
-/** The indent of the most indented line in [text] wider than [columns], or none when no line wraps. */
-private fun deepestWrappingLead(text: CharSequence, columns: Int): String {
-    var deepest = ""
+/** The indents of the lines in [text] wider than [columns]. */
+private fun wrappingLeads(text: CharSequence, columns: Int): Set<String> {
+    val leads = HashSet<String>()
     var start = 0
     while (start < text.length) {
         var end = start
@@ -438,16 +438,11 @@ private fun deepestWrappingLead(text: CharSequence, columns: Int): String {
             used += if (text[end] == '\t') TAB_COLUMNS else 1
             end++
         }
-        if (used > columns) {
-            val lead = leadOf(text, start, end)
-            if (columnsOf(lead) > columnsOf(deepest)) deepest = lead
-        }
+        if (used > columns) leads += leadOf(text, start, end)
         start = end + 1
     }
-    return deepest
+    return leads
 }
-
-private fun columnsOf(lead: String): Int = lead.sumOf { if (it == '\t') TAB_COLUMNS else 1 }
 
 private fun leadOf(text: CharSequence, start: Int, end: Int): String {
     var at = start
@@ -464,12 +459,14 @@ private class HangingIndent(private val measurer: TextMeasurer, private val mono
     private val prefixes = HashMap<String, Float>()
     private val column = measurer.measure("0", mono).size.width
 
-    fun of(lead: String, widthPx: Int): TextIndent {
-        val prefix = prefixes.getOrPut(lead) {
-            measurer.measure("$lead  0", mono).getHorizontalPosition(lead.length + 2, usePrimaryDirection = true)
-        }
-        return TextIndent(restLine = with(density) { minOf(prefix, widthPx / 2f).toSp() })
+    private fun prefix(lead: String): Float = prefixes.getOrPut(lead) {
+        measurer.measure("$lead  0", mono).getHorizontalPosition(lead.length + 2, usePrimaryDirection = true)
     }
+
+    fun of(lead: String, widthPx: Int): TextIndent = TextIndent(restLine = with(density) { minOf(prefix(lead), widthPx / 2f).toSp() })
+
+    /** The hang of whichever of [leads] draws widest, since a tab draws narrower than the columns it counts for. */
+    fun deepest(leads: Set<String>, widthPx: Int): TextIndent = of(leads.maxByOrNull(::prefix).orEmpty(), widthPx)
 
     /** How many columns a row [widthPx] wide holds, or 0 before the width is known. */
     fun columns(widthPx: Int): Int = if (column == 0) 0 else widthPx / column
