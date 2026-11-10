@@ -8,6 +8,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +16,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -495,6 +499,113 @@ class TerminalControllerTest {
 
         terminals.show()
         awaitCall(daemon, LIST)
+    }
+
+    @Test
+    fun aSocketThatDropsAndComesBackRedrawsARunningTerminalFromTheDaemonsCopy() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val connection = runBlocking { daemons.connect(daemon, sockets = 2) }
+        // As in MachinesRepository, the same connection object leaves the map while its socket is down and comes back.
+        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(scope, SharingStarted.Eagerly, mapOf("box" to connection))
+        val terminals = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope).terminals
+        terminals.show()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+        daemon.notify(data(tab.id, "before the drop$ "))
+        awaitScreen(tab.session.emulator) { it == "before the drop$" }
+
+        daemon.answers = mapOf(LIST to listed(tab.id, "the daemon's copy$ "))
+        checkNotNull(daemon.socket).close(1001, null)
+        runBlocking { terminals.state.awaitValue { it.offline } }
+
+        awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
+        assertFalse(terminals.state.value.offline)
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
+    fun anExistingTerminalWhoseScreenFailsToLoadLoadsItWhenTheSameConnectionComesBack() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
+        val (terminals, ready) = open(daemon)
+        val connection = ready.value
+        val tab = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }.tabs.single()
+        daemon.failing = setOf(LIST)
+        tab.session.updateSize(80, 24, 10, 20)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (daemon.calls.count { it.first == LIST } < 2) {
+            check(System.nanoTime() < deadline) { "the screen was not fetched" }
+            Thread.sleep(10)
+        }
+
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        daemon.failing = emptySet()
+        daemon.answers = mapOf(LIST to listed("t-desk", "the daemon's copy$ "))
+        ready.value = connection
+
+        awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
+    fun aTerminalCreatedWhileOfflineStartsOnceTheSessionIsBack() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, ready) = open(daemon)
+        val connection = ready.value
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        Thread.sleep(300)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(terminals.state.value.tabs.single().exited)
+        assertTrue(daemon.calls.none { it.first == CREATE })
+
+        ready.value = connection
+        assertEquals(tab.id, awaitCall(daemon, CREATE).string("terminalId"))
+        Thread.sleep(200)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
+    fun aResizeMadeWhileOfflineReachesTheMachineOnceTheSessionIsBack() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, ready) = open(daemon)
+        val connection = ready.value
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        // The socket is gone, so the resize never reaches the machine.
+        daemon.failing = setOf(RESIZE)
+        tab.session.updateSize(100, 30, 10, 20)
+        Thread.sleep(300)
+
+        daemon.failing = emptySet()
+        daemon.answers = daemon.answers + (LIST to listed(tab.id, "$ "))
+        val whileOffline = daemon.calls.size
+        ready.value = connection
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            val resize = daemon.calls.drop(whileOffline).lastOrNull { it.first == RESIZE }?.second
+            if (resize != null) {
+                assertEquals("100", resize.string("cols"))
+                assertEquals("30", resize.string("rows"))
+                break
+            }
+            check(System.nanoTime() < deadline) { "the size was not sent once back; calls were ${daemon.calls.map { it.first }}" }
+            Thread.sleep(10)
+        }
     }
 
     private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<DaemonConnection?>> {
