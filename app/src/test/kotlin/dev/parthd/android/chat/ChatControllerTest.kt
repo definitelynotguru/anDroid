@@ -567,6 +567,28 @@ class ChatControllerTest {
         chat.close()
     }
 
+    @Test
+    fun settingsTapsAndStopWhileTheMachineIsAwayAddNoErrorRow() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = ""","isAgentLoopInProgress":true,"workingState":"thinking"""")
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.models.await { it.isNotEmpty() }
+        val settings = chat.state.await { it.settings != null && it.working }.settings
+
+        connections.value = emptyMap()
+        chat.status.await { it == ChatStatus.Connecting }
+        chat.setAutonomy("low")
+        chat.setInteractionMode(MODE_SPEC)
+        chat.cycleReasoningEffort()
+        chat.stop()
+        delay(300)
+
+        assertEquals(settings, chat.state.value.settings)
+        assertEquals(emptyList<TranscriptItem>(), chat.state.value.items.filterIsInstance<TranscriptItem.Error>())
+        chat.close()
+    }
+
     private suspend fun ScriptedDaemon.settingsCalls(count: Int) = withTimeout(5_000) {
         while (calls.count { it.first == "daemon.update_session_settings" } < count) delay(10)
         calls.filter { it.first == "daemon.update_session_settings" }.map { it.second }
