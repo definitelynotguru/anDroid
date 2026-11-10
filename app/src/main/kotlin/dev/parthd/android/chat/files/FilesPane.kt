@@ -27,10 +27,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.OutputTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +56,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -405,23 +404,11 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
     LaunchedEffect(focus) { focus.requestFocus() }
     val hanging = rememberHangingIndent()
     var width by remember { mutableIntStateOf(0) }
-    val indents = remember(hanging) {
-        OutputTransformation {
-            val columns = hanging.columns(width)
-            val text = asCharSequence()
-            var start = 0
-            while (start < length) {
-                var end = start
-                var used = 0
-                while (end < length && text[end] != '\n') {
-                    used += if (text[end] == '\t') TAB_COLUMNS else 1
-                    end++
-                }
-                // A line that fits never wraps, and each styled line costs the field a paragraph of its own.
-                if (used > columns) addStyle(ParagraphStyle(textIndent = hanging.of(leadOf(text, start, end), width)), start, end)
-                start = end + 1
-            }
-        }
+    // Compose indents a paragraph, not a line, and draws a blank row at each paragraph's edge, so the
+    // field takes one indent for every line. It hangs past the deepest line that wraps, so no
+    // continuation starts shallower than its own line's code.
+    val indent by remember(hanging) {
+        derivedStateOf { hanging.deepest(wrappingLeads(controller.editor.text, hanging.columns(width)), width) }
     }
     BasicTextField(
         controller.editor,
@@ -432,14 +419,30 @@ private fun Editor(controller: FilesController, readOnly: Boolean) {
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .onSizeChanged { width = it.width },
         readOnly = readOnly,
-        textStyle = FactoryTheme.type.mono.copy(color = colors.textPrimary),
-        outputTransformation = indents,
+        textStyle = FactoryTheme.type.mono.copy(color = colors.textPrimary, textIndent = indent),
         cursorBrush = SolidColor(colors.accentFill),
     )
 }
 
 /** The widest a tab can draw, so a line counted with it is never thought shorter than it is. */
 private const val TAB_COLUMNS = 8
+
+/** The indents of the lines in [text] wider than [columns]. */
+private fun wrappingLeads(text: CharSequence, columns: Int): Set<String> {
+    val leads = HashSet<String>()
+    var start = 0
+    while (start < text.length) {
+        var end = start
+        var used = 0
+        while (end < text.length && text[end] != '\n') {
+            used += if (text[end] == '\t') TAB_COLUMNS else 1
+            end++
+        }
+        if (used > columns) leads += leadOf(text, start, end)
+        start = end + 1
+    }
+    return leads
+}
 
 private fun leadOf(text: CharSequence, start: Int, end: Int): String {
     var at = start
@@ -456,12 +459,14 @@ private class HangingIndent(private val measurer: TextMeasurer, private val mono
     private val prefixes = HashMap<String, Float>()
     private val column = measurer.measure("0", mono).size.width
 
-    fun of(lead: String, widthPx: Int): TextIndent {
-        val prefix = prefixes.getOrPut(lead) {
-            measurer.measure("$lead  0", mono).getHorizontalPosition(lead.length + 2, usePrimaryDirection = true)
-        }
-        return TextIndent(restLine = with(density) { minOf(prefix, widthPx / 2f).toSp() })
+    private fun prefix(lead: String): Float = prefixes.getOrPut(lead) {
+        measurer.measure("$lead  0", mono).getHorizontalPosition(lead.length + 2, usePrimaryDirection = true)
     }
+
+    fun of(lead: String, widthPx: Int): TextIndent = TextIndent(restLine = with(density) { minOf(prefix(lead), widthPx / 2f).toSp() })
+
+    /** The hang of whichever of [leads] draws widest, since a tab draws narrower than the columns it counts for. */
+    fun deepest(leads: Set<String>, widthPx: Int): TextIndent = of(leads.maxByOrNull(::prefix).orEmpty(), widthPx)
 
     /** How many columns a row [widthPx] wide holds, or 0 before the width is known. */
     fun columns(widthPx: Int): Int = if (column == 0) 0 else widthPx / column

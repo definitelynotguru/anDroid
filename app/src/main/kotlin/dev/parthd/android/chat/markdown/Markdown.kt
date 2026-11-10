@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import dev.parthd.android.R
+import dev.parthd.android.ui.components.edgeFade
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.android.ui.theme.GeistMono
 
@@ -194,7 +195,8 @@ private fun TaskBox(checked: Boolean) {
 /**
  * A grid whose columns take their widest cell, up to 320dp, so a short table hugs its content
  * like desktop's `width: max-content`. A table wider than the screen wraps its cells to fit, as a
- * browser's auto table layout does, and only one whose cells cannot wrap that far scrolls sideways.
+ * browser's auto table layout does. One whose cells cannot wrap that far scrolls sideways, and fades
+ * at an edge with more to see.
  */
 @Composable
 private fun Table(table: MdBlock.Table, style: TextStyle) {
@@ -208,7 +210,8 @@ private fun Table(table: MdBlock.Table, style: TextStyle) {
     val grid = remember { GridLines() }
     BoxWithConstraints {
         val room = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
-        Box(Modifier.horizontalScroll(rememberScrollState())) {
+        val scroll = rememberScrollState()
+        Box(Modifier.edgeFade(scroll).horizontalScroll(scroll)) {
             Layout(
                 modifier = Modifier
                     .border(1.dp, border, shape)
@@ -273,15 +276,15 @@ private fun Table(table: MdBlock.Table, style: TextStyle) {
 }
 
 /**
- * Each column's width when the cells get [room] in all: its widest cell when every column fits, its
- * longest word when not even those fit, and otherwise its longest word plus a share of the room left
- * in proportion to how much it wanted beyond that.
+ * Each column's width when the cells get [room] in all: its widest cell when every column fits, and
+ * otherwise its longest word plus a share of the room left in proportion to how much it wanted beyond
+ * that. When not even the longest words fit, the table scrolls anyway, so each column takes its widest
+ * cell again, and a long-text column reads as lines rather than a word a row.
  */
 internal fun columnWidths(least: IntArray, most: IntArray, room: Int): IntArray {
     val wanted = most.sum()
     val needed = least.sum()
-    if (wanted <= room) return most
-    if (needed >= room) return least
+    if (wanted <= room || needed > room) return most
     val spare = (room - needed).toLong()
     return IntArray(most.size) { least[it] + (spare * (most[it] - least[it]) / (wanted - needed)).toInt() }
 }

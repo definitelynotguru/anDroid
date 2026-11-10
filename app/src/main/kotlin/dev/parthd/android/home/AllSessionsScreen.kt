@@ -315,7 +315,7 @@ private fun FilterRow(label: String, chips: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         BasicText(label, Modifier.widthIn(min = 64.dp).padding(end = 6.dp), style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
         Row(
-            Modifier.weight(1f).edgeFade(scroll, FactoryTheme.colors.page).horizontalScroll(scroll).padding(end = 12.dp),
+            Modifier.weight(1f).edgeFade(scroll).horizontalScroll(scroll).padding(end = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) { chips() }
     }

@@ -73,7 +73,7 @@ internal fun AttachmentStrip(draft: AttachmentDraft, noImagesModel: String?, noP
             BasicText(pluralStringResource(R.plurals.attach_count, count, count), style = caption.copy(color = colors.textSecondary))
             val scroll = rememberScrollState()
             Row(
-                Modifier.fillMaxWidth().edgeFade(scroll, colors.surface).horizontalScroll(scroll),
+                Modifier.fillMaxWidth().edgeFade(scroll).horizontalScroll(scroll),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

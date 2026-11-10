@@ -487,6 +487,8 @@ class FilesTabTest {
             val nodes = compose.onAllNodesWithText(line, useUnmergedTree = true).fetchSemanticsNodes()
             nodes.firstOrNull()?.let { line to nodeInfo(it.id).text?.toString() }
         }
+        val docstring = fileLines(STOPWATCH).first()
+        assertEquals("the docstring line's text", docstring, read.firstOrNull { it.first == docstring }?.second)
         assertTrue("no lines on screen", read.size >= 10)
         assertEquals(read.map { it.first }, read.map { it.second })
     }
@@ -512,6 +514,64 @@ class FilesTabTest {
         assertTrue(
             "the editor's continuation starts at ${editor.getHorizontalPosition(next, true)}, the code at ${editor.getHorizontalPosition(start + 8, true)}",
             editor.getHorizontalPosition(next, true) > editor.getHorizontalPosition(start + 8, true),
+        )
+    }
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aWrappedLineInTheEditorAddsOnlyItsOwnRows() {
+        val long = "        self.elapsed += time.perf_counter() - self._start + " + (1..12).joinToString(" + ") { "part$it" }
+        val file = "    def stop(self):\n            return self.elapsed\n$long\n        self._start = None\n"
+        disk["src/deep/deeper/x.py"] = file
+        openPython()
+        compose.onNodeWithText("Edit").performClick()
+        val editor = layoutOf(compose.onNodeWithTag(FILE_EDITOR_TAG))
+        compose.saveShot("116-editor")
+        val start = file.indexOf(long)
+        val first = editor.getLineForOffset(start)
+        val last = editor.getLineForOffset(start + long.length - 1)
+        assertTrue("the line does not wrap in the editor", last > first)
+        val rows = listOf(0, file.indexOf("            return"), start, start + long.length - 1, file.indexOf("        self._start = None")).map { editor.getLineForOffset(it) }
+        assertEquals("each line starts on the row after the one before it ends", listOf(0, 1, 2, last, last + 1), rows)
+        for (line in listOf(0, 1, 2, last + 1)) {
+            assertEquals("row $line, a line's first, starts at the edge", 0f, editor.getHorizontalPosition(editor.getLineStart(line), true), 0.5f)
+        }
+        assertEquals(
+            "the continuation hangs two columns past its 8-column lead",
+            editor.getHorizontalPosition(start + 10, true),
+            editor.getHorizontalPosition(editor.getLineStart(first + 1), true),
+            0.5f,
+        )
+
+        val deeper = "        $long"
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement(file.replace(long, deeper))
+        val typed = layoutOf(compose.onNodeWithTag(FILE_EDITOR_TAG))
+        val at = file.indexOf(long)
+        assertEquals(
+            "a deeper wrapping line typed in moves the hang two columns past its 16-column lead",
+            typed.getHorizontalPosition(at + 18, true),
+            typed.getHorizontalPosition(typed.getLineStart(typed.getLineForOffset(at) + 1), true),
+            0.5f,
+        )
+    }
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theEditorHangsPastTheWrappingLeadThatDrawsDeepestWhenTabsAndSpacesMix() {
+        val tail = "self.elapsed += time.perf_counter() - self._start + " + (1..12).joinToString(" + ") { "part$it" }
+        val file = "\t$tail\n      $tail\n"
+        disk["src/deep/deeper/x.py"] = file
+        openPython()
+        compose.onNodeWithText("Edit").performClick()
+        val editor = layoutOf(compose.onNodeWithTag(FILE_EDITOR_TAG))
+        val spaced = file.indexOf("      ")
+        assertTrue(
+            "a tab draws at ${editor.getHorizontalPosition(1, true)}, six spaces at ${editor.getHorizontalPosition(spaced + 6, true)}",
+            editor.getHorizontalPosition(1, true) < editor.getHorizontalPosition(spaced + 6, true),
+        )
+        assertEquals(
+            "the spaced line's continuation hangs two columns past its own six",
+            editor.getHorizontalPosition(spaced + 8, true),
+            editor.getHorizontalPosition(editor.getLineStart(editor.getLineForOffset(spaced) + 1), true),
+            0.5f,
         )
     }
     @Test
