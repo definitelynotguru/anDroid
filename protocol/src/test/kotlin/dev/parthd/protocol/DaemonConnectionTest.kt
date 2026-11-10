@@ -101,6 +101,72 @@ class DaemonConnectionTest {
             AskUserAnswer(request.questions.map { AskUserAnswer.Answer(it.index, it.question, it.options.first()) })
     }
 
+    @Test
+    fun aPathThatGoesSilentWithoutACloseLeavesReady() = runBlocking {
+        server.start()
+        val socket = ServerSocket()
+        upgrade(socket)
+        SilentProxy(server.hostName, server.port).use { proxy ->
+            val connection = DaemonConnection(
+                Endpoint.Direct("ws://127.0.0.1:${proxy.port}/"),
+                DaemonCredential.ApiKey("test-key"),
+                OkHttpClient(),
+                handlers,
+                scope,
+                pingInterval = 200.milliseconds,
+            )
+            connection.connect()
+            authenticate(connection, socket)
+
+            proxy.goSilent()
+
+            withTimeout(5_000) { connection.state.first { it !is ConnectionState.Ready } }
+            Unit
+        }
+    }
+
+    /** Forwards bytes both ways until [goSilent], then drops them and keeps the sockets open, as a network path that dies does. */
+    private class SilentProxy(host: String, port: Int) : AutoCloseable {
+        private val listener = java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
+        private val sockets = CopyOnWriteArrayList<java.net.Socket>()
+
+        @Volatile private var silent = false
+        val port: Int get() = listener.localPort
+
+        init {
+            kotlin.concurrent.thread(isDaemon = true) {
+                while (true) {
+                    val client = runCatching { listener.accept() }.getOrNull() ?: break
+                    val upstream = java.net.Socket(host, port)
+                    sockets += client
+                    sockets += upstream
+                    pump(client, upstream)
+                    pump(upstream, client)
+                }
+            }
+        }
+
+        fun goSilent() {
+            silent = true
+        }
+
+        private fun pump(from: java.net.Socket, to: java.net.Socket) = kotlin.concurrent.thread(isDaemon = true) {
+            val buffer = ByteArray(8192)
+            runCatching {
+                while (true) {
+                    val read = from.getInputStream().read(buffer)
+                    if (read < 0) break
+                    if (!silent) to.getOutputStream().apply { write(buffer, 0, read); flush() }
+                }
+            }
+        }
+
+        override fun close() {
+            listener.close()
+            sockets.forEach { runCatching { it.close() } }
+        }
+    }
+
     private fun upgrade(socket: ServerSocket) {
         server.enqueue(MockResponse.Builder().webSocketUpgrade(socket).build())
     }
