@@ -644,6 +644,31 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun aSocketThatDropsWhileTheSessionLoadIsRetriedRedrawsOnItsReturn() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, connections, ready) = openApart(daemon)
+        val connection = ready.value
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+        daemon.notify(data(tab.id, "before the load failed$ "))
+        awaitScreen(tab.session.emulator) { it == "before the load failed$" }
+
+        // The load fails, so the chat leaves Ready on a socket that is still up. Then the socket drops too.
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        connections.value = null
+        Thread.sleep(200)
+        daemon.answers = daemon.answers + (LIST to listed(tab.id, "the daemon's copy$ "))
+        connections.value = connection
+        ready.value = connection
+
+        awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
+        assertFalse(terminals.state.value.offline)
+    }
+
+    @Test
     fun aSecondReconnectBeforeTheFirstListAnswersLeavesNoStaleError() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
         val (terminals, ready) = open(daemon)
