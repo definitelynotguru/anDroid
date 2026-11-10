@@ -18,6 +18,7 @@ import dev.parthd.protocol.WriteTerminalDataParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -28,10 +29,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
@@ -98,8 +99,25 @@ class TerminalController(
     private val lock = Any()
     private val opened = MutableStateFlow(false)
 
-    /** The connection the last `daemon.list_terminals` went out on, null before the session first loads. */
-    private val current = MutableStateFlow<DaemonConnection?>(null)
+    /** Where the session's connection stands since the tab opened. Only the collector in `init` moves it. */
+    private sealed interface Link {
+        /** The session has not loaded since the tab opened. */
+        data object Unloaded : Link
+
+        /**
+         * One stretch of the session being loaded. A socket that drops and comes back keeps its
+         * [DaemonConnection], so each stretch is its own object and a new one always means a reconnect.
+         */
+        class Online(val connection: DaemonConnection) : Link
+
+        /** The session loaded, then lost its connection. Calls still go to [last] and fail at its socket. */
+        class Offline(val last: DaemonConnection) : Link
+    }
+
+    private val link = MutableStateFlow<Link>(Link.Unloaded)
+
+    /** One `sync` at a time, in the order the session came back. */
+    private val syncs = Mutex()
     private var counter = 0
 
     /** Closed here. Their output and list entries can trail the close, and must not bring the tab back. */
@@ -121,12 +139,23 @@ class TerminalController(
         }
         scope.launch { readInbox() }
         scope.launch {
-            ready.collect { connection -> if (connection == null && current.value != null) _state.update { it.copy(offline = true) } }
-        }
-        scope.launch {
-            combine(ready.distinctUntilChanged(), opened) { connection, open -> connection.takeIf { open } }
-                .filterNotNull()
-                .collect { connection -> sync(connection) }
+            combine(ready.distinctUntilChanged(), opened, ::Pair).collect { (connection, open) ->
+                val previous = link.value
+                when {
+                    connection == null -> if (previous is Link.Online) {
+                        link.value = Link.Offline(previous.connection)
+                        _state.update { it.copy(offline = true) }
+                    }
+                    open -> {
+                        // Taken before the link lets a waiting PTY start. One created after may be missing from the list, so only these can be gone.
+                        val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
+                        link.value = Link.Online(connection)
+                        _state.update { it.copy(offline = false) }
+                        // Undispatched, so each sync takes its place at the lock before the next link is read.
+                        launch(start = CoroutineStart.UNDISPATCHED) { syncs.withLock { sync(connection, reconnected = previous != Link.Unloaded, before) } }
+                    }
+                }
+            }
         }
         // Leaving the chat keeps its PTYs on the machine for the next visit, but each session's writer
         // thread and transcript live on the phone and would otherwise outlive the chat.
@@ -186,12 +215,7 @@ class TerminalController(
         state.copy(tabs = state.tabs.map { if (it.id == id) it.copy(exited = true) else it })
     }
 
-    private suspend fun sync(connection: DaemonConnection) {
-        val previous = current.getAndUpdate { connection }
-        val reconnected = previous != null && previous !== connection
-        _state.update { it.copy(offline = false) }
-        // A PTY created while the list is out may be missing from it, so only older ones can be gone.
-        val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
+    private suspend fun sync(connection: DaemonConnection, reconnected: Boolean, before: List<DaemonTerminal>) {
         try {
             listInOrder(connection) { listed ->
                 val byId = listed.associateBy { it.id }
@@ -340,7 +364,7 @@ class TerminalController(
             this.sink = sink
             job = scope.launch {
                 // A tab can lay out before the session loads, and its PTY then waits for the load.
-                current.filterNotNull().first()
+                link.first { it is Link.Online }
                 if (existing) {
                     // Desktop or an earlier visit made it, so its screen so far comes from the daemon.
                     val info = listed()
@@ -370,7 +394,8 @@ class TerminalController(
                     }
                 }
                 launch { for (text in writes) call("write_terminal_data") { connection().call(DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text)) } }
-                sizes.filterNotNull().collect { (cols, rows) ->
+                // A resize that failed while offline is not sent again by itself, so each return sends the size.
+                combine(sizes.filterNotNull(), link.filterIsInstance<Link.Online>()) { size, _ -> size }.collect { (cols, rows) ->
                     call("resize_terminal") { connection().call(DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows)) }
                 }
             }
@@ -445,21 +470,25 @@ class TerminalController(
         /** Draws the daemon's screen and returns this PTY's entry, null once it is not listed. A failed fetch waits for the next connection. */
         private suspend fun listed(): TerminalInfo? {
             while (true) {
-                val connection = current.filterNotNull().first()
+                val online = link.filterIsInstance<Link.Online>().first()
                 try {
                     var info: TerminalInfo? = null
-                    listInOrder(connection) { terminals -> info = terminals.firstOrNull { it.id == id }?.also(::redraw) }
+                    listInOrder(online.connection) { terminals -> info = terminals.firstOrNull { it.id == id }?.also(::redraw) }
                     return info
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     debug.record(Category.Sessions, "list_terminals failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                    current.first { it != null && it !== connection }
+                    link.first { it is Link.Online && it !== online }
                 }
             }
         }
 
-        private fun connection(): DaemonConnection = current.value ?: throw IOException("The machine is not connected.")
+        private fun connection(): DaemonConnection = when (val now = link.value) {
+            Link.Unloaded -> throw IOException("The machine is not connected.")
+            is Link.Online -> now.connection
+            is Link.Offline -> now.last
+        }
     }
 
     private companion object {

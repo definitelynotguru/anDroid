@@ -549,6 +549,9 @@ class TerminalControllerTest {
 
         awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
         assertFalse(terminals.state.value.tabs.single().exited)
+        // Keys go out only once the terminal's own start has its screen.
+        tab.session.write("x")
+        assertEquals("x", awaitCall(daemon, WRITE).string("data"))
     }
 
     @Test
