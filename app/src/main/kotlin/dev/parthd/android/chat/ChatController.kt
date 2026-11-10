@@ -483,11 +483,15 @@ class ChatController(
         }
     }
 
-    /** Without a title the daemon gives the copy this session's, so the two read the same on Home (measured, droid 1.4.1). */
+    /**
+     * Without a title the daemon gives the copy this session's, so the two read the same on Home (measured, droid 1.4.1).
+     * The opened list names no titles and the stored list is polled once a minute, so [onForked] asks for the lists now.
+     */
     fun fork(title: String = forkTitle(session.value.title)) {
         scope.launch {
             failInto("fork/${UUID.randomUUID()}", keep = true) {
                 _forks.send(connection().call(DaemonMethods.ForkSession, ForkSessionParams(sessionId, title)).newSessionId)
+                onForked()
             }
         }
     }

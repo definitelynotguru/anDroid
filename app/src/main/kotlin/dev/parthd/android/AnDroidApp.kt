@@ -184,6 +184,7 @@ class AnDroidApp : Application() {
                 sessions.markArchived(machineId, sessionId, archivedAt)
                 search.archived(machineId, sessionId, archivedAt)
             },
+            onForked = { sessions.refresh() },
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
