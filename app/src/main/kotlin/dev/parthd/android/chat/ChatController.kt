@@ -649,7 +649,6 @@ class ChatController(
     }
 
     fun keepLegacy(model: ModelInfo) {
-        if (_status.value != ChatStatus.Ready) return
         connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
         setModel(model)
     }
