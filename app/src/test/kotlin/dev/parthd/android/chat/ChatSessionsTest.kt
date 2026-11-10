@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.sessions.SessionsRepository
+import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +23,8 @@ import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.hours
 
 class ChatSessionsTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -298,5 +302,37 @@ class ChatSessionsTest {
         reporting.release("box", SESSION)
         assertEquals(emptyList<Pair<String, String>>(), left.toList())
         assertNotSame(background, reporting.open("box", SESSION))
+    }
+
+    @Test
+    fun aForkShowsOnTheSessionListUnderItsChosenTitleWithoutWaitingForThePoll() = runBlocking {
+        val forked = AtomicBoolean(false)
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, _ ->
+            val fork = """{"sessionId":"s-fork","updatedAt":1700000200,"title":"[Fork] Fix the build","cwd":"/work/alpha"}"""
+            val source = """{"sessionId":"$SESSION","updatedAt":1700000100,"title":"Fix the build","cwd":"/work/alpha"}"""
+            when (method) {
+                "daemon.fork_session" -> """{"newSessionId":"s-fork"}""".also { forked.set(true) }
+                "daemon.list_available_sessions" -> """{"sessions":[${if (forked.get()) "$fork," else ""}$source],"hasMore":false}"""
+                // The opened list carries no title (measured, droid 1.5.0 and 1.7.0).
+                "daemon.list_opened_sessions" -> if (forked.get()) """{"sessions":[{"sessionId":"s-fork","updatedAt":1700000200,"workingState":"idle","cwd":"/work/alpha"}]}""" else """{"sessions":[]}"""
+                else -> null
+            }
+        }
+        val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
+        try {
+            val list = SessionsRepository(listScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 1.hours, availableInterval = 1.hours)
+            val forking = ChatSessions(scope, connections, syntheticCredentials, broker, onForked = list::refresh)
+            connections.value = mapOf("box" to daemons.connect(daemon))
+            list.state.await { it is SessionsState.Loaded && it.groups.isNotEmpty() }
+            val chat = forking.open("box", SESSION)
+            chat.status.await { it == ChatStatus.Ready }
+
+            chat.fork("[Fork] Fix the build")
+            val shown = list.state.await { state -> state is SessionsState.Loaded && state.groups.any { g -> g.sessions.any { it.id == "s-fork" } } }
+            assertEquals("[Fork] Fix the build", (shown as SessionsState.Loaded).groups.flatMap { it.sessions }.single { it.id == "s-fork" }.title)
+        } finally {
+            listScope.cancel()
+        }
     }
 }

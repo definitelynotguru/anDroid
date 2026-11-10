@@ -121,6 +121,7 @@ class ChatController(
     private val specHandoffs: SpecHandoffs = SpecHandoffs(),
     private val onRenamed: (title: String) -> Unit = {},
     private val onArchived: (archivedAt: String) -> Unit = {},
+    private val onForked: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -1168,6 +1169,7 @@ class ChatSessions(
     private val onLeftWorking: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
     private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
     private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
+    private val onForked: () -> Unit = {},
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
@@ -1305,6 +1307,7 @@ class ChatSessions(
                 specHandoffs = handoffs,
                 onRenamed = { onRenamed(machineId, sessionId, it) },
                 onArchived = { onArchived(machineId, sessionId, it) },
+                onForked = onForked,
             )
         }
 
