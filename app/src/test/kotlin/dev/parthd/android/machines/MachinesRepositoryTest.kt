@@ -46,6 +46,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 private const val AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
 private const val CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
@@ -205,6 +206,7 @@ class MachinesRepositoryTest {
         requests: ServerRequestBroker = ApprovalsBroker(),
         activityInterval: kotlin.time.Duration = MachinesRepository.ACTIVITY_INTERVAL,
         client: OkHttpClient = OkHttpClient(),
+        wakeTimeout: kotlin.time.Duration = MachinesRepository.WAKE_TIMEOUT,
     ): MachinesRepository {
         return MachinesRepository(
             scope = repoScope,
@@ -214,6 +216,7 @@ class MachinesRepositoryTest {
             restFor = { dev.parthd.protocol.FactoryRest(it, client, base) },
             autoDirectTimeout = 500.milliseconds,
             recheckInterval = recheckInterval,
+            wakeTimeout = wakeTimeout,
             activityInterval = activityInterval,
             debug = debug,
             requests = requests,
@@ -441,7 +444,11 @@ class MachinesRepositoryTest {
     @Test
     fun aWakeWhoseRestartCallTimesOutAndThatNeverConnectsSaysItCouldNotWake() = runBlocking {
         restartDelayMs = 1_500
-        val repository = repository(MemoryPrefs(), client = OkHttpClient.Builder().readTimeout(java.time.Duration.ofMillis(300)).build())
+        val repository = repository(
+            MemoryPrefs(),
+            client = OkHttpClient.Builder().readTimeout(java.time.Duration.ofMillis(300)).build(),
+            wakeTimeout = 2.seconds,
+        )
 
         repository.setSignedIn(true)
         repository.setForeground(true)
