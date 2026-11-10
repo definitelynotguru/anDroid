@@ -51,6 +51,40 @@ class QueuedDiscardTest {
     }
 
     @Test
+    fun aStopThatDrainsTwoOfThisPhonesSendsBringsBackBothPhotosInQueueOrder() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val chat = ready(daemon)
+        val second = Attachment.Image("i2", byteArrayOf(4, 5, 6), 2048, 1536, byteArrayOf(9))
+        val first = queue(daemon, chat, "First")
+        val next = queue(daemon, chat, "Second", second)
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.interrupt_session") daemon.notify(discarded(listOf(first, next), listOf(first to "First", next to "Second")))
+        }
+
+        chat.stop()
+
+        assertEquals("First\n\nSecond", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals(listOf("i1", "i2"), chat.draft.await { it.items.size == 2 }.items.map { it.id })
+        chat.close()
+    }
+
+    /** As the mission screen's Pause can do, on a session that is not working. */
+    @Test
+    fun aStopThatDrainedNothingLeavesALaterStopFromAnotherClientAlone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
+        val chat = ready(daemon)
+        daemon.afterAnswer = { method ->
+            if (method == "daemon.interrupt_session") daemon.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
+        }
+
+        chat.stop()
+
+        chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        chat.close()
+    }
+
+    @Test
     fun aStopFromAnotherClientEmptiesTheStripAndLeavesTheComposerAlone() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
         val chat = ready(daemon)
@@ -126,10 +160,10 @@ class QueuedDiscardTest {
         return chat
     }
 
-    /** Queues [text] with [image] behind the running turn and returns the JSON-RPC id its send went out with. */
-    private suspend fun queue(daemon: ScriptedDaemon, chat: ChatController, text: String): String {
+    /** Queues [text] with [photo] behind the running turn and returns the JSON-RPC id its send went out with. */
+    private suspend fun queue(daemon: ScriptedDaemon, chat: ChatController, text: String, photo: Attachment.Image = image): String {
         val before = daemon.requestIds.count { it.first == "daemon.add_user_message" }
-        assertTrue(chat.send(text, listOf(image)))
+        assertTrue(chat.send(text, listOf(photo)))
         chat.state.await { state -> state.queued.any { it.text == text } }
         return withTimeout(5_000) {
             while (daemon.requestIds.count { it.first == "daemon.add_user_message" } == before) delay(10)
