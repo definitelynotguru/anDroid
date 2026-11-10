@@ -327,6 +327,7 @@ fun ChatScreen(
                         }
                     },
                     onStop = controller::stop,
+                    ready = ready,
                     controls = {
                         AttachButton(controller::attachLater)
                         val settings = state.settings
@@ -337,8 +338,9 @@ fun ChatScreen(
                                 onOpen = { picker = ComposerPicker.Model },
                                 onCycleEffort = controller::cycleReasoningEffort,
                                 modifier = Modifier.weight(1f, fill = false),
+                                enabled = ready,
                             )
-                            SessionSettingsChip(settings) { settingsOpen = true }
+                            SessionSettingsChip(settings, enabled = ready) { settingsOpen = true }
                         } else if (status !is ChatStatus.Failed) {
                             LoadingChips()
                         }

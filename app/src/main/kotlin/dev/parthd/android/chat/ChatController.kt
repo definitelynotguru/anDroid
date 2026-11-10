@@ -639,6 +639,7 @@ class ChatController(
     }
 
     fun stop() {
+        if (_status.value != ChatStatus.Ready) return
         scope.launch { failInto("interrupt/${UUID.randomUUID()}") { connection().call(DaemonMethods.InterruptSession, SessionIdParams(sessionId)) } }
     }
 
@@ -648,6 +649,7 @@ class ChatController(
     }
 
     fun keepLegacy(model: ModelInfo) {
+        if (_status.value != ChatStatus.Ready) return
         connections.value[machineId]?.let { legacy.keep(machineId, it, model.id) }
         setModel(model)
     }
@@ -702,11 +704,11 @@ class ChatController(
      * Shown at once, so a second tap on a cycling chip steps from the new value. The settings shown
      * are the daemon's plus every tap it has not answered yet, in tap order, so a refusal drops only
      * its own tap. Callers read [session], since [state] trails it by a dispatch and a quick second
-     * tap would repeat the first.
+     * tap would repeat the first. A tap while the session is not Ready sends nothing.
      */
     private fun updateSettings(params: UpdateSessionSettingsParams) {
         synchronized(settingsLock) {
-            if (confirmedSettings == null) return
+            if (confirmedSettings == null || _status.value != ChatStatus.Ready) return
             pendingSettings.addLast(params)
             showSettings()
         }

@@ -108,7 +108,7 @@ enum class ComposerPicker { Model, Autonomy, Mode, Skills, Mcp }
  * without double borders. [controls] share one row with the mic, Stop, and Send. [answer], set
  * while a permission or question waits on the user, takes the input's place and hides Send and
  * the mic. [onPasteImages], when set, takes pictures pasted into the input: from the keyboard's
- * clipboard strip, a long-press Paste, or a keyboard's image picker.
+ * clipboard strip, a long-press Paste, or a keyboard's image picker. Stop takes no taps unless [ready].
  */
 @Composable
 internal fun Composer(
@@ -128,6 +128,7 @@ internal fun Composer(
     hasAttachments: Boolean = false,
     noPdfsModel: String? = null,
     onPasteImages: ((PastedImages) -> Unit)? = null,
+    ready: Boolean = true,
 ) {
     val colors = FactoryTheme.colors
     val shape = FactoryTheme.shapes.surface
@@ -161,7 +162,7 @@ internal fun Composer(
             if (answer == null) {
                 VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
             }
-            if (working) StopButton(onStop)
+            if (working) StopButton(ready, onStop)
             if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) SendButton(block, noImagesModel, noPdfsModel, onSend)
         }
     }
@@ -283,7 +284,7 @@ private fun SendButton(block: SendBlock?, noImagesModel: String?, noPdfsModel: S
 }
 
 @Composable
-private fun StopButton(onStop: () -> Unit) {
+private fun StopButton(enabled: Boolean, onStop: () -> Unit) {
     val colors = FactoryTheme.colors
     val label = stringResource(R.string.chat_stop)
     val interaction = remember { MutableInteractionSource() }
@@ -291,11 +292,11 @@ private fun StopButton(onStop: () -> Unit) {
     Box(
         Modifier
             .size(40.dp)
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onStop)
+            .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onStop)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.size(24.dp).background(if (pressed) StopPressed else StopFill, FactoryTheme.shapes.control), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(24.dp).alpha(if (enabled) 1f else 0.5f).background(if (pressed) StopPressed else StopFill, FactoryTheme.shapes.control), contentAlignment = Alignment.Center) {
             Box(Modifier.size(8.dp).background(if (colors.isDark) Color(0xFFD8D4D2) else Color(0xFFF2F0F0), RoundedCornerShape(1.dp)))
         }
     }
@@ -410,19 +411,20 @@ internal fun ModelChip(
     onOpen: () -> Unit,
     onCycleEffort: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = FactoryTheme.colors
     val model = models.firstOrNull { it.id == settings.modelId }
     val supported = model?.supportedReasoningEfforts.orEmpty()
     val meter = reasoningMeter(settings.reasoningEffort, supported)
-    Row(modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 28.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 28.dp).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
         val title = stringResource(R.string.model_title, modelLabel(settings.modelId, models))
         BasicText(
             chipModelLabel(settings.modelId, models),
             Modifier
                 .weight(1f, fill = false)
                 .heightIn(min = 40.dp)
-                .clickable(role = Role.Button, onClick = onOpen)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onOpen)
                 .semantics { contentDescription = title }
                 .padding(start = 8.dp, end = if (meter == null) 8.dp else 4.dp)
                 .wrapCenter(),
@@ -435,7 +437,7 @@ internal fun ModelChip(
             Box(
                 Modifier
                     .heightIn(min = 40.dp)
-                    .clickable(enabled = effortCycle(supported).size > 1, role = Role.Button, onClick = onCycleEffort)
+                    .clickable(enabled = enabled && effortCycle(supported).size > 1, role = Role.Button, onClick = onCycleEffort)
                     .semantics { contentDescription = level }
                     .padding(start = 4.dp, end = 8.dp),
                 contentAlignment = Alignment.Center,
