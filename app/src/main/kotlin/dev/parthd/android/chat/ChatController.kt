@@ -127,7 +127,7 @@ class ChatController(
     private val session = MutableStateFlow(SessionState())
     private val retries = MutableStateFlow(0)
 
-    // load_session replaces the transcript and never contains a message the daemon refused.
+    // load_session replaces the transcript and never contains a message the daemon refused, so a reload puts these back where they sat.
     private val failedSends = MutableStateFlow<List<TranscriptItem.Error>>(emptyList())
 
     val state: StateFlow<SessionState> = combine(session, broker.pending) { current, pending ->
@@ -831,8 +831,11 @@ class ChatController(
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
+            val kept = failedSends.value
+            val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
+            failedSends.update { now -> now.filter { it in items || it !in kept } }
             session.value = fresh.copy(
-                items = fresh.items + failedSends.value,
+                items = items,
                 mcpServers = session.value.mcpServers,
                 turnsEnded = session.value.turnsEnded,
                 olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },

@@ -117,6 +117,27 @@ fun unsent(state: SessionState, id: String, message: String): SessionState = sta
     queued = state.queued.filterNot { it.id == id },
 )
 
+/**
+ * A reload's [fresh] rows with each [kept] error where it sat among the [shown] rows: after the
+ * newest row before it that [fresh] holds. With none, it goes before the oldest row after it that
+ * [fresh] holds, or last. An error that followed rows the reload no longer holds, when [fresh] is
+ * not the [wholeHistory], happened before the loaded messages and is dropped.
+ */
+internal fun keptInPlace(shown: List<TranscriptItem>, fresh: List<TranscriptItem>, kept: List<TranscriptItem.Error>, wholeHistory: Boolean): List<TranscriptItem> {
+    val freshIndex = fresh.withIndex().associate { (index, item) -> item.key to index }
+    // Slot n is just before fresh[n], and slot fresh.size is last.
+    val slots = kept.mapNotNull { error ->
+        val at = shown.indexOfFirst { it.key == error.key }.takeIf { it >= 0 } ?: return@mapNotNull fresh.size to error
+        val before = shown.subList(0, at)
+        val slot = before.asReversed().firstNotNullOfOrNull { freshIndex[it.key] }?.plus(1) ?: when {
+            before.isEmpty() || wholeHistory -> shown.subList(at + 1, shown.size).firstNotNullOfOrNull { freshIndex[it.key] } ?: fresh.size
+            else -> null
+        }
+        slot?.let { it to error }
+    }.groupBy({ it.first }, { it.second })
+    return (0..fresh.size).flatMap { slot -> slots[slot].orEmpty() + listOfNotNull(fresh.getOrNull(slot)) }
+}
+
 fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event) {
     is SessionEvent.AssistantTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = false)
     is SessionEvent.ThinkingTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = true)
