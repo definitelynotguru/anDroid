@@ -264,6 +264,36 @@ sealed interface SessionEvent {
     ) : SessionEvent
 
     /**
+     * The daemon took queued messages out of its queue without running them. A Stop drains
+     * [drainedRequestIds] and lists in [messages] those it hands back to a composer, which leaves out
+     * end-of-loop and automation messages. Ids are the JSON-RPC ids of the `add_user_message` calls.
+     * After a [QueuedMessageHandedBack] it comes again with both lists empty.
+     */
+    @Serializable
+    data class QueuedMessagesDiscarded(
+        override val sessionId: String,
+        val drainedRequestIds: List<String>? = null,
+        val messages: List<DiscardedMessage>? = null,
+        val text: String = "",
+        val requestId: String? = null,
+    ) : SessionEvent {
+        // Without the lists, which the SDK reads as an older daemon's event, it names one message.
+        val handedBack: List<DiscardedMessage> get() = messages ?: listOf(DiscardedMessage(requestId, text))
+        val drained: List<String> get() = drainedRequestIds ?: handedBack.mapNotNull { it.requestId }
+    }
+
+    @Serializable
+    data class DiscardedMessage(val requestId: String? = null, val text: String)
+
+    /** A queued message whose attachments the daemon could not prepare, handed back unsent. */
+    @Serializable
+    data class QueuedMessageHandedBack(
+        override val sessionId: String,
+        val requestId: String,
+        val text: String,
+    ) : SessionEvent
+
+    /**
      * Published by [DaemonConnection.callMarked] where the response to [requestId] arrived among
      * the events. Never decoded from a notification.
      */
@@ -334,6 +364,8 @@ object SessionEventSerializer : JsonContentPolymorphicSerializer<SessionEvent>(S
             "mission_heartbeat" -> SessionEvent.MissionHeartbeat.serializer()
             "mission_worker_started" -> SessionEvent.MissionWorkerStarted.serializer()
             "mission_worker_completed" -> SessionEvent.MissionWorkerCompleted.serializer()
+            "queued_messages_discarded" -> SessionEvent.QueuedMessagesDiscarded.serializer()
+            "queued_message_handed_back" -> SessionEvent.QueuedMessageHandedBack.serializer()
             "daemon.terminal_data" -> SessionEvent.TerminalData.serializer()
             "daemon.terminal_exit" -> SessionEvent.TerminalExit.serializer()
             SessionEvent.ARCHIVE_STATE_CHANGED -> SessionEvent.ArchiveStateChanged.serializer()

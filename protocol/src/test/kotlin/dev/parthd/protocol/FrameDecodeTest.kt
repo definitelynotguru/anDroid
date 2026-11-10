@@ -183,6 +183,30 @@ class FrameDecodeTest {
         assertTrue(working.all { it.sessionId.isNotEmpty() })
     }
 
+    /** Frames droid 1.7.1 sent for a Stop that drained one message and for a message whose photo it could not prepare. */
+    @Test
+    fun aRecordedDrainAndHandBackDecodeWithTheirRequestIds() {
+        fun event(text: String) = SessionEvent.fromNotification(FrameCodec.decode(text) as Frame.Notification)
+        val stop = event(
+            """{"type":"notification","jsonrpc":"2.0","method":"daemon.session_notification","params":{"sessionId":"s1","notification":{"type":"queued_messages_discarded",""" +
+                """"messages":[{"requestId":"3c0e61e7","text":"Queued while the sleep runs"}],"drainedRequestIds":["3c0e61e7"],"text":"Queued while the sleep runs","requestId":"3c0e61e7"}}}""",
+        ) as SessionEvent.QueuedMessagesDiscarded
+        assertEquals(listOf("3c0e61e7"), stop.drained)
+        assertEquals(listOf(SessionEvent.DiscardedMessage("3c0e61e7", "Queued while the sleep runs")), stop.handedBack)
+
+        val handedBack = event(
+            """{"type":"notification","jsonrpc":"2.0","method":"daemon.session_notification","params":{"sessionId":"s1","notification":{"type":"queued_message_handed_back",""" +
+                """"requestId":"8164bbb2","text":"Queued with a broken photo"}}}""",
+        )
+        assertEquals(SessionEvent.QueuedMessageHandedBack("s1", "8164bbb2", "Queued with a broken photo"), handedBack)
+        val after = event(
+            """{"type":"notification","jsonrpc":"2.0","method":"daemon.session_notification","params":{"sessionId":"s1","notification":{"type":"queued_messages_discarded",""" +
+                """"messages":[],"drainedRequestIds":[],"text":"Queued with a broken photo","requestId":"8164bbb2"}}}""",
+        ) as SessionEvent.QueuedMessagesDiscarded
+        assertEquals(emptyList<String>(), after.drained)
+        assertEquals(emptyList<SessionEvent.DiscardedMessage>(), after.handedBack)
+    }
+
     @Test
     fun terminalDataDecodesWithLiteralContent() {
         val events = framesOf("live-session")

@@ -147,14 +147,26 @@ class SessionReducerTest {
         val images = listOf(MessageImage("/9j/4AAQ", "image/jpeg"))
         val files = listOf(MessageFile("a.pdf", "application/pdf"))
         val queued = sent(SessionState(workingState = "thinking"), "m-3", "", images, files)
-        assertEquals(listOf(QueuedMessage("m-3", "", images, files)), queued.queued)
+        assertEquals(listOf(QueuedMessage("m-3", "", images, files, sent = emptyList())), queued.queued)
+    }
+
+    @Test
+    fun aDrainOrAHandBackTakesItsMessagesOutOfTheQueueByRequestId() {
+        val state = SessionState(
+            workingState = "executing_tool",
+            queued = listOf(QueuedMessage("m1", "a", requestId = "r1"), QueuedMessage("m2", "b", requestId = "r2"), QueuedMessage("m3", "c", requestId = "r3")),
+        )
+        val drained = SessionEvent.QueuedMessagesDiscarded("s1", drainedRequestIds = listOf("r1", "r3"), messages = listOf(SessionEvent.DiscardedMessage("r1", "a")))
+        assertEquals(listOf("m2"), reduce(state, drained).queued.map { it.id })
+        assertEquals(listOf("m1", "m3"), reduce(state, SessionEvent.QueuedMessageHandedBack("s1", "r2", "b")).queued.map { it.id })
+        assertEquals(listOf("m1", "m3"), reduce(state, SessionEvent.QueuedMessagesDiscarded("s1", text = "b", requestId = "r2")).queued.map { it.id })
     }
 
     @Test
     fun aMessageSentWhileWorkingQueuesUntilTheDaemonEchoesIt() {
         val working = SessionState(workingState = "thinking")
         val queued = sent(working, "m-2", "And then this")
-        assertEquals(listOf(QueuedMessage("m-2", "And then this")), queued.queued)
+        assertEquals(listOf(QueuedMessage("m-2", "And then this", sent = emptyList())), queued.queued)
         assertEquals(emptyList<TranscriptItem>(), queued.items)
 
         val echoed = reduce(queued, createMessage("""{"id":"m-2","role":"user","content":[{"type":"text","text":"And then this"}]}"""))

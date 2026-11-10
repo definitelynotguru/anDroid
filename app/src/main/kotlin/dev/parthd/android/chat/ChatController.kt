@@ -589,17 +589,18 @@ class ChatController(
         val message = text.trim()
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
         val id = UUID.randomUUID().toString()
+        val requestId = UUID.randomUUID().toString()
         val images = imageSources(attachments)
         val files = fileSources(attachments)
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
-        session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles) }
+        session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles, requestId, attachments) }
         onTurnStarted()
         val params = AddUserMessageParams(sessionId, message, messageId = id, images = images.ifEmpty { null }, files = files.ifEmpty { null })
         scope.launch {
             var reason: String? = null
             val delivered = failInto(id, keep = true) {
                 try {
-                    connection().call(DaemonMethods.AddUserMessage, params)
+                    connection().call(DaemonMethods.AddUserMessage, params, requestId = requestId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -638,9 +639,33 @@ class ChatController(
         return exists
     }
 
+    /** From a Stop until the turn goes idle, which droid 1.7.1 reports after the queue it drained (measured). */
+    @Volatile
+    private var stopping = false
+
     fun stop() {
         if (_status.value != ChatStatus.Ready) return
+        stopping = true
         scope.launch { failInto("interrupt/${UUID.randomUUID()}") { connection().call(DaemonMethods.InterruptSession, SessionIdParams(sessionId)) } }
+    }
+
+    /**
+     * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
+     * from here gives back every message it drained, as the CLI does for a remote session it stopped,
+     * since the client that stops is the one the user is at. Of a hand back, only this phone's own
+     * send comes back here. Its own sends bring their attachments back too.
+     */
+    private fun giveBack(event: SessionEvent) {
+        val queued = session.value.queued.associateBy { it.requestId }
+        val returned = when (event) {
+            is SessionEvent.QueuedMessagesDiscarded -> if (stopping) event.handedBack else return
+            is SessionEvent.QueuedMessageHandedBack ->
+                if (queued[event.requestId]?.sent != null) listOf(SessionEvent.DiscardedMessage(event.requestId, event.text)) else return
+            else -> return
+        }
+        val texts = returned.map { it.text }.filter { it.isNotBlank() }
+        if (texts.isNotEmpty()) _unsentTexts.trySend(texts.joinToString("\n\n"))
+        restore(returned.flatMap { queued[it.requestId]?.sent.orEmpty() })
     }
 
     fun setModel(model: ModelInfo) {
@@ -835,6 +860,7 @@ class ChatController(
             failedSends.update { now -> now.filter { it in items || it !in kept } }
             session.value = fresh.copy(
                 items = items,
+                queued = keepSent(fresh.queued, session.value.queued),
                 mcpServers = session.value.mcpServers,
                 turnsEnded = session.value.turnsEnded,
                 olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },
@@ -883,7 +909,11 @@ class ChatController(
             when (event) {
                 is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
                 is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
-                else -> session.update { reduce(it, event) }
+                else -> {
+                    if (event is SessionEvent.WorkingStateChanged && event.newState == SessionState.IDLE) stopping = false
+                    giveBack(event)
+                    session.update { reduce(it, event) }
+                }
             }
         }
     }
