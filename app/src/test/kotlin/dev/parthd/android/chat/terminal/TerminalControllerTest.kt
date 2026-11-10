@@ -8,6 +8,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,19 +16,24 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The Terminal tab's controller against a scripted daemon, with Termux's emulator on the main looper. */
 @RunWith(RobolectricTestRunner::class)
@@ -495,6 +501,205 @@ class TerminalControllerTest {
 
         terminals.show()
         awaitCall(daemon, LIST)
+    }
+
+    @Test
+    fun aSocketThatDropsAndComesBackRedrawsARunningTerminalFromTheDaemonsCopy() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val connection = runBlocking { daemons.connect(daemon, sockets = 2) }
+        // As in MachinesRepository, the same connection object leaves the map while its socket is down and comes back.
+        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(scope, SharingStarted.Eagerly, mapOf("box" to connection))
+        val terminals = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope).terminals
+        terminals.show()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+        daemon.notify(data(tab.id, "before the drop$ "))
+        awaitScreen(tab.session.emulator) { it == "before the drop$" }
+
+        daemon.answers = mapOf(LIST to listed(tab.id, "the daemon's copy$ "))
+        checkNotNull(daemon.socket).close(1001, null)
+        runBlocking { terminals.state.awaitValue { it.offline } }
+
+        awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
+        assertFalse(terminals.state.value.offline)
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
+    fun anExistingTerminalWhoseScreenFailsToLoadLoadsItWhenTheSameConnectionComesBack() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
+        val (terminals, ready) = open(daemon)
+        val connection = ready.value
+        val tab = runBlocking { terminals.state.awaitValue { it.tabs.isNotEmpty() } }.tabs.single()
+        daemon.failing = setOf(LIST)
+        tab.session.updateSize(80, 24, 10, 20)
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (daemon.calls.count { it.first == LIST } < 2) {
+            check(System.nanoTime() < deadline) { "the screen was not fetched" }
+            Thread.sleep(10)
+        }
+
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        daemon.failing = emptySet()
+        daemon.answers = mapOf(LIST to listed("t-desk", "the daemon's copy$ "))
+        ready.value = connection
+
+        awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
+        assertFalse(terminals.state.value.tabs.single().exited)
+        // Keys go out only once the terminal's own start has its screen.
+        tab.session.write("x")
+        assertEquals("x", awaitCall(daemon, WRITE).string("data"))
+    }
+
+    @Test
+    fun aTerminalCreatedWhileOfflineStartsOnceTheSessionIsBack() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, ready) = open(daemon)
+        val connection = ready.value
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        Thread.sleep(300)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(terminals.state.value.tabs.single().exited)
+        assertTrue(daemon.calls.none { it.first == CREATE })
+
+        ready.value = connection
+        assertEquals(tab.id, awaitCall(daemon, CREATE).string("terminalId"))
+        Thread.sleep(200)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
+    fun aResizeMadeWhileOfflineReachesTheMachineOnceTheSessionIsBack() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, ready) = open(daemon)
+        val connection = ready.value
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        // The socket is gone, so the resize never reaches the machine.
+        daemon.failing = setOf(RESIZE)
+        tab.session.updateSize(100, 30, 10, 20)
+        Thread.sleep(300)
+
+        daemon.failing = emptySet()
+        daemon.answers = daemon.answers + (LIST to listed(tab.id, "$ "))
+        val whileOffline = daemon.calls.size
+        ready.value = connection
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            val resize = daemon.calls.drop(whileOffline).lastOrNull { it.first == RESIZE }?.second
+            if (resize != null) {
+                assertEquals("100", resize.string("cols"))
+                assertEquals("30", resize.string("rows"))
+                break
+            }
+            check(System.nanoTime() < deadline) { "the size was not sent once back; calls were ${daemon.calls.map { it.first }}" }
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun aSessionLoadRetriedOnTheSameSocketKeepsTheScreen() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _, ready) = openApart(daemon)
+        val connection = ready.value
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+        daemon.notify(data(tab.id, "before the retry$ "))
+        awaitScreen(tab.session.emulator) { it == "before the retry$" }
+
+        // A load that failed, then Retry: the chat leaves Ready and comes back on a socket that never dropped.
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        daemon.answers = daemon.answers + (LIST to listed(tab.id, "the daemon's copy$ "))
+        val lists = daemon.calls.count { it.first == LIST }
+        ready.value = connection
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (daemon.calls.count { it.first == LIST } == lists) {
+            check(System.nanoTime() < deadline) { "the terminals were not listed again" }
+            Thread.sleep(10)
+        }
+        Thread.sleep(300)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals("before the retry$", tab.session.emulator?.screen?.transcriptText?.trim())
+        assertFalse(terminals.state.value.offline)
+    }
+
+    @Test
+    fun aSocketThatDropsWhileTheSessionLoadIsRetriedRedrawsOnItsReturn() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, connections, ready) = openApart(daemon)
+        val connection = ready.value
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+        daemon.notify(data(tab.id, "before the load failed$ "))
+        awaitScreen(tab.session.emulator) { it == "before the load failed$" }
+
+        // The load fails, so the chat leaves Ready on a socket that is still up. Then the socket drops too.
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        connections.value = null
+        Thread.sleep(200)
+        daemon.answers = daemon.answers + (LIST to listed(tab.id, "the daemon's copy$ "))
+        connections.value = connection
+        ready.value = connection
+
+        awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
+        assertFalse(terminals.state.value.offline)
+    }
+
+    @Test
+    fun aSecondReconnectBeforeTheFirstListAnswersLeavesNoStaleError() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
+        val (terminals, ready) = open(daemon)
+        val connection = ready.value
+        val held = CountDownLatch(1)
+        val holdNext = AtomicBoolean(true)
+        val failNext = AtomicBoolean(false)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == LIST && holdNext.getAndSet(false) } }
+        // Only the held list fails, as the first return's list would once its socket dropped again.
+        daemon.beforeAnswer = { method -> if (method == LIST) daemon.failing = if (failNext.getAndSet(false)) setOf(LIST) else emptySet() }
+
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        val lists = daemon.calls.count { it.first == LIST }
+        ready.value = connection
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (daemon.calls.count { it.first == LIST } == lists) {
+            check(System.nanoTime() < deadline) { "the first return did not list the terminals" }
+            Thread.sleep(10)
+        }
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        ready.value = connection
+        Thread.sleep(200)
+        failNext.set(true)
+        held.countDown()
+
+        val settled = runBlocking { terminals.state.awaitValue { !it.loading && daemon.calls.count { call -> call.first == LIST } >= lists + 2 } }
+        Thread.sleep(300)
+        assertNull(terminals.state.value.error)
+        assertFalse(settled.offline)
     }
 
     private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<DaemonConnection?>> {
