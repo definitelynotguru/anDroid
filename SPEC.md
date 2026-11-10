@@ -170,6 +170,8 @@ Terminal output arrives as `daemon.session_notification` with `notification.type
 
 `daemon.connection_status` arrives once after connecting. Types observed in `daemon.session_notification`: `assistant_text_delta`, `assistant_text_complete`, `thinking_text_delta`, `thinking_text_complete`, `create_message`, `tool_call`, `tool_execution_phase_changed`, `tool_progress_update`, `tool_result`, `permission_resolved`, `droid_working_state_changed`, `settings_updated`, `session_title_updated`, `session_token_usage_changed`, `mcp_status_changed`, `agent_turn_completed`, `daemon.terminal_data`, `daemon.terminal_exit`.
 
+A session the app starts has no title. On the first message the daemon titles it with the prompt, cut to 150 characters and "...", then asks a model for a short title. When it rejects that title (`too_long` or `too_many_words` in its log) the prompt stays the title and no `session_title_updated` follows, with or without an attachment (measured, droid 1.5.0 and 1.7.0, 90 s). The app shows what the daemon names it.
+
 The SDK also defines these, not observed yet: `assistant_message_retracted`, `structured_output`, `mcp_auth_required`, `mcp_auth_completed`, `hook_execution_started`, `hook_execution_completed`, `session_unsubscribed`, and the `mission_*` family. Unknown types must render as nothing, not crash.
 
 ## Multi-client behavior
