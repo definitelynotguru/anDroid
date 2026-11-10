@@ -42,7 +42,7 @@ class SessionSearchTest {
 
     private fun hits(vararg sessions: Triple<String, String, Long>) = """{"query":"flaky","sessions":[${
         sessions.joinToString(",") { (id, title, at) ->
-            """{"sessionId":"$id","title":"$title","updatedAt":$at,"hits":[{"docId":"d","kind":"message","snippets":["  why is the build flaky  ","second"]}]}"""
+            """{"sessionId":"$id","title":"$title","updatedAt":$at,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["  why is the build flaky  ","second"]}]}"""
         }
     }]}"""
 
@@ -262,6 +262,28 @@ class SessionSearchTest {
     }
 
     @Test
+    fun aSnippetComesOnlyFromUserOrAssistantTextAndAToolOnlyMatchShowsItsTitleAlone() = runBlocking {
+        // Hit kinds and order as droid 1.7.0 answered a search for "Stopwatch".
+        val toolCall = """{"docId":"s1:tool_use:m1:t1","kind":"tool_use","snippets":["{\\\"command\\\":\\\"cat <mark>stopwatch</mark>.py\\\"}"]}"""
+        val toolOutput = """{"docId":"s1:tool_result:m2:t1","kind":"tool_result","snippets":["v.setMergedMcpConfigs(q),await v.<mark>stopWatching</mark>()}let T=await S"]}"""
+        val assistant = """{"docId":"s1:message_text:m3:0","kind":"message_text","messageRole":"assistant","snippets":["Done. Added the <mark>stopwatch</mark> with one test."]}"""
+        val real = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                SEARCH to """{"query":"stopwatch","sessions":[
+                    |{"sessionId":"s1","title":"Add stopwatch","updatedAt":2,"hits":[$toolCall,$toolOutput,$assistant]},
+                    |{"sessionId":"s2","title":"Read the bundle","updatedAt":1,"hits":[$toolOutput,$toolCall]}]}""".trimMargin().replace("\n", ""),
+            ),
+        )
+        val search = search("cachyos" to real)
+        search.search("stopwatch")
+        val done = search.done()
+        assertEquals(listOf("Add stopwatch", "Read the bundle"), done.matches.map { it.title })
+        assertEquals("Done. Added the stopwatch with one test.", done.matches[0].snippet?.text)
+        assertEquals(null, done.matches[1].snippet)
+    }
+
+    @Test
     fun aLateAnswerAfterClearLeavesTheListShown() = runBlocking {
         val held = CountDownLatch(1)
         cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
@@ -278,7 +300,7 @@ class SessionSearchTest {
     fun aBlankTitleIsNullAndTheFirstNonBlankSnippetIsUsed() = runBlocking {
         val blank = ScriptedDaemon(
             "[]",
-            answers = mapOf(SEARCH to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"  ","updatedAt":5,"hits":[{"docId":"a","kind":"message","snippets":["  "]},{"docId":"b","kind":"message","snippets":["", "  the flaky one  "]}]}]}"""),
+            answers = mapOf(SEARCH to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"  ","updatedAt":5,"hits":[{"docId":"a","kind":"message_text","messageRole":"user","snippets":["  "]},{"docId":"b","kind":"message_text","messageRole":"user","snippets":["", "  the flaky one  "]}]}]}"""),
         )
         val search = search("cachyos" to blank)
         search.search("flaky")

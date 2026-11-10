@@ -26,6 +26,7 @@ import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.screens.saveShot
 import dev.parthd.android.sessions.AgeBucket
 import dev.parthd.android.sessions.SearchMatch
 import dev.parthd.android.sessions.SearchState
@@ -464,7 +465,7 @@ class AllSessionsScreenTest {
             val daemon = ScriptedDaemon(
                 "[]",
                 answers = mapOf(
-                    "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"$SESSION","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message","snippets":["why is it flaky"]}]}]}""",
+                    "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"$SESSION","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["why is it flaky"]}]}]}""",
                     "daemon.rename_session" to """{"success":true}""",
                     "daemon.archive_session" to """{"success":true,"archivedAt":"2026-10-21T06:00:00Z"}""",
                 ),
@@ -501,7 +502,7 @@ class AllSessionsScreenTest {
             val daemon = ScriptedDaemon(
                 "[]",
                 answers = mapOf(
-                    "daemon.search_sessions" to """{"query":"fl","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message","snippets":["why is it flaky"]}]}]}""",
+                    "daemon.search_sessions" to """{"query":"fl","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["why is it flaky"]}]}]}""",
                 ),
             )
             val connections = MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) }))
@@ -534,7 +535,7 @@ class AllSessionsScreenTest {
             val daemon = ScriptedDaemon(
                 "[]",
                 answers = mapOf(
-                    "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message","snippets":["$raw"]}]}]}""",
+                    "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["$raw"]}]}]}""",
                 ),
             )
             val search = SessionSearch(scope, MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) })))
@@ -559,6 +560,43 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w411dp-h914dp-xxhdpi")
+    fun aMatchFoundOnlyInToolCallsOrOutputShowsNoToolTextAsItsSnippet() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val daemons = DaemonHarness(ApprovalsBroker())
+        try {
+            val toolCall = """{"docId":"t1","kind":"tool_use","snippets":["{\\\"command\\\":\\\"cat <mark>stopwatch</mark>.py\\\"}"]}"""
+            val toolOutput = """{"docId":"t2","kind":"tool_result","snippets":["v.setMergedMcpConfigs(q),await v.<mark>stopWatching</mark>()}let T=await S"]}"""
+            val user = """{"docId":"m1","kind":"message_text","messageRole":"user","snippets":["Add <mark>stopwatch</mark>.py with a Stopwatch class"]}"""
+            val daemon = ScriptedDaemon(
+                "[]",
+                answers = mapOf(
+                    "daemon.search_sessions" to """{"query":"stopwatch","sessions":[
+                        |{"sessionId":"s7","title":"Add stopwatch","updatedAt":3000,"hits":[$toolCall,$user]},
+                        |{"sessionId":"s8","title":"Read the bundle","updatedAt":2000,"hits":[$toolOutput,$toolCall]}]}""".trimMargin().replace("\n", ""),
+                ),
+            )
+            val search = SessionSearch(scope, MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) })))
+            compose.setContent {
+                val state by search.state.collectAsState()
+                FactoryTheme { AllSessionsScreen(loaded, machines, state, search::search, search::retry, {}, { _, _, _ -> }) }
+            }
+            compose.onNode(hasSetTextAction()).performTextInput("stopwatch")
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Read the bundle").fetchSemanticsNodes().isNotEmpty() }
+            compose.saveShot("121-search-snippets")
+
+            compose.onNodeWithText("Add stopwatch.py with a Stopwatch class").assertIsDisplayed()
+            listOf("command", "McpConfigs", "\\").forEach {
+                assertEquals("'$it' shows in a snippet", 0, compose.onAllNodesWithText(it, substring = true).fetchSemanticsNodes().size)
+            }
+        } finally {
+            scope.cancel()
+            daemons.close()
+        }
+    }
+
+    @Test
     fun recreationKeepsTheQueryAndTheRealResultsWithoutAskingAgain() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val daemons = DaemonHarness(ApprovalsBroker())
@@ -566,7 +604,7 @@ class AllSessionsScreenTest {
             val daemon = ScriptedDaemon(
                 "[]",
                 answers = mapOf(
-                    "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message","snippets":["why is it flaky"]}]}]}""",
+                    "daemon.search_sessions" to """{"query":"flaky","sessions":[{"sessionId":"s1","title":"Fix CI","updatedAt":1000,"hits":[{"docId":"d","kind":"message_text","messageRole":"user","snippets":["why is it flaky"]}]}]}""",
                 ),
             )
             val search = SessionSearch(scope, MutableStateFlow(mapOf("cachyos" to runBlocking { daemons.connect(daemon) })))
