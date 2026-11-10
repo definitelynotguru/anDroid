@@ -516,6 +516,23 @@ class FilesTabTest {
     }
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aWrappedLineInTheEditorAddsOnlyItsOwnRows() {
+        val long = "        self.elapsed += time.perf_counter() - self._start + " + (1..12).joinToString(" + ") { "part$it" }
+        val file = "    def stop(self):\n            return self.elapsed\n$long\n        self._start = None\n"
+        disk["src/deep/deeper/x.py"] = file
+        openPython()
+        compose.onNodeWithText("Edit").performClick()
+        val editor = layoutOf(compose.onNodeWithTag(FILE_EDITOR_TAG))
+        compose.saveShot("116-editor")
+        val start = file.indexOf(long)
+        val first = editor.getLineForOffset(start)
+        val last = editor.getLineForOffset(start + long.length - 1)
+        assertTrue("the line does not wrap in the editor", last > first)
+        val rows = listOf(0, file.indexOf("            return"), start, start + long.length - 1, file.indexOf("        self._start = None")).map { editor.getLineForOffset(it) }
+        assertEquals("each line starts on the row after the one before it ends", listOf(0, 1, 2, last, last + 1), rows)
+    }
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun theTreeMarksEachUncommittedFileAndTheFoldersThatHoldOne() {
         val daemon = scripted()
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"master","baseBranch":"master","unstagedFiles":[
