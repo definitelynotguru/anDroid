@@ -553,6 +553,27 @@ class FilesTabTest {
     }
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theEditorHangsPastTheWrappingLeadThatDrawsDeepestWhenTabsAndSpacesMix() {
+        val tail = "self.elapsed += time.perf_counter() - self._start + " + (1..12).joinToString(" + ") { "part$it" }
+        val file = "\t$tail\n      $tail\n"
+        disk["src/deep/deeper/x.py"] = file
+        openPython()
+        compose.onNodeWithText("Edit").performClick()
+        val editor = layoutOf(compose.onNodeWithTag(FILE_EDITOR_TAG))
+        val spaced = file.indexOf("      ")
+        assertTrue(
+            "a tab draws at ${editor.getHorizontalPosition(1, true)}, six spaces at ${editor.getHorizontalPosition(spaced + 6, true)}",
+            editor.getHorizontalPosition(1, true) < editor.getHorizontalPosition(spaced + 6, true),
+        )
+        assertEquals(
+            "the spaced line's continuation hangs two columns past its own six",
+            editor.getHorizontalPosition(spaced + 8, true),
+            editor.getHorizontalPosition(editor.getLineStart(editor.getLineForOffset(spaced) + 1), true),
+            0.5f,
+        )
+    }
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun theTreeMarksEachUncommittedFileAndTheFoldersThatHoldOne() {
         val daemon = scripted()
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"master","baseBranch":"master","unstagedFiles":[
