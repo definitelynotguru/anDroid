@@ -26,12 +26,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The Terminal tab's controller against a scripted daemon, with Termux's emulator on the main looper. */
 @RunWith(RobolectricTestRunner::class)
@@ -609,6 +611,70 @@ class TerminalControllerTest {
             check(System.nanoTime() < deadline) { "the size was not sent once back; calls were ${daemon.calls.map { it.first }}" }
             Thread.sleep(10)
         }
+    }
+
+    @Test
+    fun aSessionLoadRetriedOnTheSameSocketKeepsTheScreen() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val (terminals, _, ready) = openApart(daemon)
+        val connection = ready.value
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+        daemon.notify(data(tab.id, "before the retry$ "))
+        awaitScreen(tab.session.emulator) { it == "before the retry$" }
+
+        // A load that failed, then Retry: the chat leaves Ready and comes back on a socket that never dropped.
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        daemon.answers = daemon.answers + (LIST to listed(tab.id, "the daemon's copy$ "))
+        val lists = daemon.calls.count { it.first == LIST }
+        ready.value = connection
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (daemon.calls.count { it.first == LIST } == lists) {
+            check(System.nanoTime() < deadline) { "the terminals were not listed again" }
+            Thread.sleep(10)
+        }
+        Thread.sleep(300)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals("before the retry$", tab.session.emulator?.screen?.transcriptText?.trim())
+        assertFalse(terminals.state.value.offline)
+    }
+
+    @Test
+    fun aSecondReconnectBeforeTheFirstListAnswersLeavesNoStaleError() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
+        val (terminals, ready) = open(daemon)
+        val connection = ready.value
+        val held = CountDownLatch(1)
+        val holdNext = AtomicBoolean(true)
+        val failNext = AtomicBoolean(false)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == LIST && holdNext.getAndSet(false) } }
+        // Only the held list fails, as the first return's list would once its socket dropped again.
+        daemon.beforeAnswer = { method -> if (method == LIST) daemon.failing = if (failNext.getAndSet(false)) setOf(LIST) else emptySet() }
+
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        val lists = daemon.calls.count { it.first == LIST }
+        ready.value = connection
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (daemon.calls.count { it.first == LIST } == lists) {
+            check(System.nanoTime() < deadline) { "the first return did not list the terminals" }
+            Thread.sleep(10)
+        }
+        ready.value = null
+        runBlocking { terminals.state.awaitValue { it.offline } }
+        ready.value = connection
+        Thread.sleep(200)
+        failNext.set(true)
+        held.countDown()
+
+        val settled = runBlocking { terminals.state.awaitValue { !it.loading && daemon.calls.count { call -> call.first == LIST } >= lists + 2 } }
+        Thread.sleep(300)
+        assertNull(terminals.state.value.error)
+        assertFalse(settled.offline)
     }
 
     private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<DaemonConnection?>> {
