@@ -124,10 +124,13 @@ class DaemonConnection(
      * [call], and when its response arrives a [SessionEvent.ResponseMark] for [sessionId] goes into
      * [events] in wire order: every event before the mark reached the socket before the response.
      */
-    suspend fun <P, R> callMarked(method: DaemonMethod<P, R>, params: P, sessionId: String, timeout: Duration = DEFAULT_CALL_TIMEOUT): Marked<R> {
-        val id = UUID.randomUUID().toString()
-        return Marked(exchange(method, params, timeout, id, markSession = sessionId), id)
-    }
+    suspend fun <P, R> callMarked(
+        method: DaemonMethod<P, R>,
+        params: P,
+        sessionId: String,
+        timeout: Duration = DEFAULT_CALL_TIMEOUT,
+        requestId: String = UUID.randomUUID().toString(),
+    ): Marked<R> = Marked(exchange(method, params, timeout, requestId, markSession = sessionId), requestId)
 
     private suspend fun <P, R> exchange(method: DaemonMethod<P, R>, params: P, timeout: Duration, id: String, markSession: String?): R {
         val box = withTimeoutOrNull(timeout) {

@@ -85,6 +85,7 @@ import java.io.IOException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -639,14 +640,27 @@ class ChatController(
         return exists
     }
 
-    /** From a Stop until the turn goes idle, which droid 1.7.1 reports after the queue it drained (measured). */
-    @Volatile
-    private var stopping = false
+    /**
+     * This phone's interrupts until their answer passes in the event stream. The daemon drains the
+     * queue before it answers, so a drain that comes while one is listed is this phone's Stop.
+     */
+    private val interrupts: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     fun stop() {
         if (_status.value != ChatStatus.Ready) return
-        stopping = true
-        scope.launch { failInto("interrupt/${UUID.randomUUID()}") { connection().call(DaemonMethods.InterruptSession, SessionIdParams(sessionId)) } }
+        val requestId = UUID.randomUUID().toString()
+        interrupts += requestId
+        scope.launch {
+            failInto("interrupt/$requestId") {
+                try {
+                    connection().callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
+                } catch (e: Exception) {
+                    // A refusal is an answer too, and its mark still comes. Without an answer none does.
+                    if (e !is DaemonError) interrupts -= requestId
+                    throw e
+                }
+            }
+        }
     }
 
     /**
@@ -658,7 +672,7 @@ class ChatController(
     private fun giveBack(event: SessionEvent) {
         val queued = session.value.queued.associateBy { it.requestId }
         val returned = when (event) {
-            is SessionEvent.QueuedMessagesDiscarded -> if (stopping) event.handedBack else return
+            is SessionEvent.QueuedMessagesDiscarded -> if (interrupts.isNotEmpty()) event.handedBack else return
             is SessionEvent.QueuedMessageHandedBack ->
                 if (queued[event.requestId]?.sent != null) listOf(SessionEvent.DiscardedMessage(event.requestId, event.text)) else return
             else -> return
@@ -803,6 +817,8 @@ class ChatController(
     }
 
     private suspend fun attach(connection: DaemonConnection) = coroutineScope {
+        // The marks of interrupts sent before this socket went to no one.
+        interrupts.clear()
         _status.value = ChatStatus.Loading
         // The model list does not depend on the session, and a long session can take a minute to
         // load, so it is fetched alongside and the model chip has its name when the settings arrive.
@@ -895,6 +911,7 @@ class ChatController(
         var missionSettings: MissionSettings? = null
         for (event in events) {
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
+            if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
             if (event is SessionEvent.McpStatusChanged) mcp = event
             // The notification is not in the snapshot, so one sent while the session loads still counts.
             if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
@@ -910,8 +927,8 @@ class ChatController(
                 is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
                 is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
                 else -> {
-                    if (event is SessionEvent.WorkingStateChanged && event.newState == SessionState.IDLE) stopping = false
                     giveBack(event)
+                    if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
                     session.update { reduce(it, event) }
                 }
             }

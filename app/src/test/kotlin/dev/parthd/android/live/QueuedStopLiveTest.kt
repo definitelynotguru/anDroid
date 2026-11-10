@@ -124,10 +124,13 @@ class QueuedStopLiveTest {
 
     private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
 
-    /** Every frame the daemon sent about the queue, and the working state and turn frames around them, in order. */
+    /** Every frame the daemon sent about the queue, the working state and turn frames around them, and its answers to a Stop, in order. */
     private fun printQueueFrames() {
+        val interrupts = frames.filter { it.first == FrameDirection.Up }.map { json(it.second) }
+            .filter { it["method"]?.jsonPrimitive?.content == "daemon.interrupt_session" }
+            .mapNotNull { it["id"]?.jsonPrimitive?.content }
         frames.filter { it.first == FrameDirection.Down }.map { it.second }
-            .filter { "queued_message" in it || "droid_working_state_changed" in it || "agent_turn_completed" in it }
+            .filter { frame -> "queued_message" in frame || "droid_working_state_changed" in frame || "agent_turn_completed" in frame || interrupts.any { "\"$it\"" in frame } }
             .forEach { println("LIVE frame ${shortened(it)}") }
     }
 
