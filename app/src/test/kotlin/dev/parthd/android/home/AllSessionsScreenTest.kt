@@ -139,9 +139,35 @@ class AllSessionsScreenTest {
     }
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w411dp-h914dp-xxhdpi")
+    fun withThePhoneOfflineTheKeptTitlesStillMatchAndTheNoteSaysOnlyTitlesWereSearched() {
+        val kept = SessionsState.Loaded(
+            groupProjects(
+                listOf(
+                    SessionSummary("stop", "cachyos", "Stopwatch test", SessionStatus.Offline, "/repo", 100),
+                    SessionSummary("watch", "aevum", "Stopwatch on the computer", SessionStatus.Offline, "/app", 90),
+                    SessionSummary("other", "cachyos", "Fix CI", SessionStatus.Offline, "/repo", 80),
+                ),
+                emptyMap(),
+            ),
+        )
+        val unreachable = offlineLocal.map { it.copy(status = MachineStatus.Offline) }
+        val both = setOf("cachyos", "aevum")
+        show(SearchState.Results("Stopwatch", asked = both, failed = both, onCloud = both), kept, unreachable)
+        compose.saveShot("120-offline-search")
+
+        compose.onNodeWithText("Stopwatch test").assertIsDisplayed()
+        compose.onNodeWithText("Stopwatch on the computer").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Fix CI").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Search did not answer on aevum, cachyos. Only their session titles on this phone were searched.").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+    }
+
+    @Test
     fun aFailedHostedSearchIsNotCalledCloudCoverage() {
         show(SearchState.Results("stopwatch", asked = setOf("cachyos"), failed = setOf("cachyos"), onCloud = setOf("cachyos")), keptOffline, offlineLocal)
-        compose.onNodeWithText("Search did not answer on cachyos.").assertIsDisplayed()
+        compose.onNodeWithText("Search did not answer on cachyos. Only its session titles on this phone were searched.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("cachyos is offline", substring = true).fetchSemanticsNodes().size)
     }
 
@@ -427,7 +453,7 @@ class AllSessionsScreenTest {
     fun aFailedMachineIsNamedWithRetryAndNoEmptyMessage() {
         var retried = 0
         show(search = SearchState.Results("flaky", asked = setOf("aevum"), failed = setOf("aevum")), onRetry = { retried++ })
-        compose.onNodeWithText("Search did not answer on aevum.").assertIsDisplayed()
+        compose.onNodeWithText("Search did not answer on aevum. Only its session titles on this phone were searched.").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("No sessions mention \"flaky\".").fetchSemanticsNodes().size)
         compose.onNodeWithText("Retry").performClick()
         assertEquals(1, retried)
