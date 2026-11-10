@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 
 private val EdgeFadeWidth = 24.dp
@@ -21,10 +22,14 @@ private val EdgeFadeWidth = 24.dp
 internal fun Modifier.edgeFade(scroll: ScrollState) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
     drawContent()
     val fade = EdgeFadeWidth.toPx()
-    if (scroll.canScrollBackward) {
+    // horizontalScroll starts at the right edge in right-to-left, so backward is physically to the right.
+    val rtl = layoutDirection == LayoutDirection.Rtl
+    val moreLeft = if (rtl) scroll.canScrollForward else scroll.canScrollBackward
+    val moreRight = if (rtl) scroll.canScrollBackward else scroll.canScrollForward
+    if (moreLeft) {
         drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), startX = 0f, endX = fade), size = Size(fade, size.height), blendMode = BlendMode.DstIn)
     }
-    if (scroll.canScrollForward) {
+    if (moreRight) {
         val start = size.width - fade
         drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = start, endX = size.width), Offset(start, 0f), Size(fade, size.height), blendMode = BlendMode.DstIn)
     }
