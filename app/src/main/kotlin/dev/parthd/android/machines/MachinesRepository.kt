@@ -50,6 +50,7 @@ import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.IOException
+import java.net.SocketTimeoutException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -80,6 +81,7 @@ class MachinesRepository(
     private val restFor: (String) -> FactoryRest = { FactoryRest(it, client) },
     private val autoDirectTimeout: Duration = AUTO_DIRECT_TIMEOUT,
     private val recheckInterval: Duration = RECHECK_INTERVAL,
+    private val wakeTimeout: Duration = WAKE_TIMEOUT,
     private val activityInterval: Duration = ACTIVITY_INTERVAL,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val debug: DebugLog = DebugLog.None,
@@ -440,19 +442,24 @@ class MachinesRepository(
 
     private suspend fun wakeAndConnect(machine: Machine) {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
+        var unanswered: SocketTimeoutException? = null
         try {
             restFor(credential.bearer).restartComputer(machine.id)
             debug.record(Category.Machines, "wake restart ok", machine = machine.name)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: SocketTimeoutException) {
+            // Factory carries on with a restart the call stopped waiting for, so the computer may still be starting.
+            debug.record(Category.Machines, "wake restart timed out, still starting", machine = machine.name, error = e)
+            unanswered = e
         } catch (e: Exception) {
             debug.record(Category.Machines, "wake restart failed", machine = machine.name, data = buildJsonObject { put("message", describe(e)) }, error = e)
-            showNotice("Could not wake ${machine.name}. ${describe(e)}")
+            failWake(machine, e)
             establish(machine)
             return
         }
         // The relay keeps answering 4000 until the daemon inside has booted, so keep knocking.
-        withTimeoutOrNull(WAKE_TIMEOUT) {
+        withTimeoutOrNull(wakeTimeout) {
             while (true) {
                 val connection = establish(machine) ?: return@withTimeoutOrNull
                 val settled = connection.state.first { it is ConnectionState.Ready || it is ConnectionState.Offline }
@@ -465,8 +472,19 @@ class MachinesRepository(
                 delay(WAKE_RETRY)
             }
         }
+        // A connect timeout looks like a slow restart, so only a computer that never connects tells them apart.
+        if (unanswered != null && links.value[machine.id]?.connection?.state?.value !is ConnectionState.Ready) failWake(machine, unanswered)
     }
 
+    /** Shows why [machine] did not wake until it is Connected, through this wake or any later one. */
+    private suspend fun failWake(machine: Machine, e: Exception) {
+        val notice = "Could not wake ${machine.name}. ${describe(e)}"
+        showNotice(notice)
+        session?.launch {
+            combine(_notice, readyConnections) { shown, ready -> shown != notice || machine.id in ready }.first { it }
+            _notice.compareAndSet(notice, null)
+        }
+    }
     private fun closeAll() {
         val ids = (jobs.keys + links.value.keys).toList()
         if (ids.isNotEmpty()) debug.record(Category.Machines, "all connections closed", data = buildJsonObject { put("count", ids.size) })

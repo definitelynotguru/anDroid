@@ -25,7 +25,10 @@
     <string name="all_sessions_no_filtered_matches">No matches with these filters.</string>
     <string name="all_sessions_clear_filters">Clear filters</string>
     <string name="all_sessions_searching">Searching %1$s</string>
-    <string name="all_sessions_search_failed">Search did not answer on %1$s.</string>
+    <plurals name="all_sessions_search_failed">
+        <item quantity="one">Search did not answer on %1$s. Only its session titles on this phone were searched.</item>
+        <item quantity="other">Search did not answer on %1$s. Only their session titles on this phone were searched.</item>
+    </plurals>
     <string name="all_sessions_no_matches">No sessions mention \"%1$s\".</string>
     <string name="all_sessions_no_matches_partial">Nothing found for \"%1$s\" in what could be searched.</string>
     <string name="all_sessions_untitled">Untitled</string>

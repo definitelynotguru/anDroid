@@ -121,6 +121,7 @@ class ChatController(
     private val specHandoffs: SpecHandoffs = SpecHandoffs(),
     private val onRenamed: (title: String) -> Unit = {},
     private val onArchived: (archivedAt: String) -> Unit = {},
+    private val onForked: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -482,11 +483,15 @@ class ChatController(
         }
     }
 
-    /** Without a title the daemon gives the copy this session's, so the two read the same on Home (measured, droid 1.4.1). */
+    /**
+     * Without a title the daemon gives the copy this session's, so the two read the same on Home (measured, droid 1.4.1).
+     * The opened list names no titles and the stored list is polled once a minute, so [onForked] asks for the lists now.
+     */
     fun fork(title: String = forkTitle(session.value.title)) {
         scope.launch {
             failInto("fork/${UUID.randomUUID()}", keep = true) {
                 _forks.send(connection().call(DaemonMethods.ForkSession, ForkSessionParams(sessionId, title)).newSessionId)
+                onForked()
             }
         }
     }
@@ -1168,6 +1173,7 @@ class ChatSessions(
     private val onLeftWorking: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
     private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
     private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
+    private val onForked: () -> Unit = {},
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
@@ -1305,6 +1311,7 @@ class ChatSessions(
                 specHandoffs = handoffs,
                 onRenamed = { onRenamed(machineId, sessionId, it) },
                 onArchived = { onArchived(machineId, sessionId, it) },
+                onForked = onForked,
             )
         }
 

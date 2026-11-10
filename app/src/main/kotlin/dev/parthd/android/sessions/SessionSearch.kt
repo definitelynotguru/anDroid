@@ -440,10 +440,17 @@ class SessionSearch(
         sessionId = session.sessionId,
         title = session.title?.takeIf { it.isNotBlank() },
         updatedAt = session.updatedAt?.toLong(),
-        snippet = session.hits.firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }?.let(::snippetOf),
+        snippet = session.hits
+            .filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }
+            .firstNotNullOfOrNull { hit -> hit.snippets.firstOrNull { it.isNotBlank() } }
+            ?.let(::snippetOf),
     )
 
     companion object {
+        /** A hit in what the user or the droid wrote. `tool_use` and `tool_result` hits hold escaped JSON and raw tool output. */
+        private const val MESSAGE_TEXT = "message_text"
+        private val SPOKEN = setOf("user", "assistant")
+
         /** A cold search took 7.9 s on one machine, so this doubles the usual 30 s call timeout for room to spare. */
         val SEARCH_TIMEOUT = 60.seconds
         const val LIMIT_SESSIONS = 50
