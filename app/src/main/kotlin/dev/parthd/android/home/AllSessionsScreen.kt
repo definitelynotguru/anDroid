@@ -117,11 +117,14 @@ private fun cloudOnly(search: SearchState.Results, machines: List<MachineUi>): S
     .filter { it.machine.id in search.onCloud && it.machine.id !in search.searching && it.machine.id !in search.failed && it.machine.kind == Kind.BYOM && it.status != MachineStatus.Online }
     .mapTo(mutableSetOf()) { it.machine.id }
 
-/** Kept sessions on [cloudOnly] machines whose title holds the query, as matches without a snippet. */
-private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSummary>, cloudOnly: Set<String>): List<SearchMatch> {
+/**
+ * Kept sessions whose title holds the query, as matches without a snippet, on [titlesOnly]: the machines whose
+ * full text could not be searched, because the hosted index lacks them or their search did not answer.
+ */
+private fun keptTitleMatches(search: SearchState.Results, known: List<SessionSummary>, titlesOnly: Set<String>): List<SearchMatch> {
     val matched = search.matches.mapTo(mutableSetOf()) { it.machineId to it.sessionId }
     return known
-        .filter { it.machineId in cloudOnly && (it.machineId to it.id) !in matched && it.title.contains(search.query, ignoreCase = true) }
+        .filter { it.machineId in titlesOnly && (it.machineId to it.id) !in matched && it.title.contains(search.query, ignoreCase = true) }
         .map { SearchMatch(it.machineId, it.id, it.title, it.activityAt * 1000, null) }
 }
 
@@ -229,13 +232,13 @@ fun AllSessionsScreen(
                 }
                 is SearchState.Results -> {
                     val cloudOnly = cloudOnly(search, machines)
-                    val shown = filterMatches(search.matches + keptTitleMatches(search, known, cloudOnly), known, statusFilter, activityFilter, filterNow)
+                    val shown = filterMatches(search.matches + keptTitleMatches(search, known, cloudOnly + search.failed), known, statusFilter, activityFilter, filterNow)
                     val listed = known.associateBy { it.machineId to it.id }
                     if (search.failed.isNotEmpty()) {
                         item(key = "failed") {
                             Row(Modifier.fillMaxWidth().padding(start = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 BasicText(
-                                    stringResource(R.string.all_sessions_search_failed, search.failed.sorted().joinToString { names[it] ?: it }),
+                                    pluralStringResource(R.plurals.all_sessions_search_failed, search.failed.size, search.failed.sorted().joinToString { names[it] ?: it }),
                                     Modifier.weight(1f).padding(vertical = 8.dp),
                                     style = FactoryTheme.type.caption.copy(color = colors.warningText),
                                 )
