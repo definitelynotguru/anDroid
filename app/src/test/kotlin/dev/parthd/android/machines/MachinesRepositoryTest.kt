@@ -111,6 +111,9 @@ class MachinesRepositoryTest {
 
     /** How many relay attempts aevum answers with 4000 before its daemon is up. */
     @Volatile private var aevumPausedAttempts = 1
+
+    /** aevum's relay refuses the upgrade, as when the phone has no route to it. */
+    @Volatile private var aevumRelayDown = false
     @Volatile private var computersCode = 200
     @Volatile private var rejectToken = false
     @Volatile private var cachyosOnly = false
@@ -153,7 +156,7 @@ class MachinesRepositoryTest {
                     activity += target.removePrefix("/api/v0/computers/").removeSuffix("/activity")
                     json("""{"lastActiveAt":1791380050081}""")
                 }
-                else -> {
+                else -> if (target == "/relay/$AEVUM" && aevumRelayDown) MockResponse.Builder().code(503).body("unavailable").build() else {
                     // aevum starts paused: its first relay attempt closes with 4000.
                     val paused = (target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() < aevumPausedAttempts) ||
                         (target == "/relay/$CACHYOS" && cachyosOffRelay)
@@ -433,6 +436,41 @@ class MachinesRepositoryTest {
         assertNull(repository.notice.value)
         assertEquals(1, restarts.get())
         assertEquals(3, aevumAttempts.get())
+    }
+
+    @Test
+    fun aWakeWhoseRestartCallTimesOutAndThatNeverConnectsSaysItCouldNotWake() = runBlocking {
+        restartDelayMs = 1_500
+        val repository = repository(MemoryPrefs(), client = OkHttpClient.Builder().readTimeout(java.time.Duration.ofMillis(300)).build())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+        // A phone that cannot reach Factory times out the restart and cannot reach the relay either.
+        aevumRelayDown = true
+        repository.wake(AEVUM)
+
+        assertEquals("Could not wake aevum. Check your connection.", withTimeout(10_000) { repository.notice.first { it != null } })
+    }
+
+    @Test
+    fun aWakeAfterAFailedWakeClearsTheErrorOnceTheComputerConnects() = runBlocking {
+        restartCode = 503
+        aevumPausedAttempts = 100
+        val repository = repository(MemoryPrefs())
+
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+        repository.wake(AEVUM)
+        assertEquals("Could not wake aevum. Factory returned HTTP 503.", withTimeout(5_000) { repository.notice.first { it != null } })
+        withTimeout(5_000) { repository.machines.first { list -> list.single { it.machine.id == AEVUM }.waking.not() } }
+
+        restartCode = 200
+        aevumPausedAttempts = aevumAttempts.get() + 1
+        repository.wake(AEVUM)
+        repository.awaitStatus(AEVUM, MachineStatus.Online)
+        assertNull("the error clears once aevum is Connected", withTimeout(5_000) { repository.notice.first { it == null } })
     }
 
     @Test
