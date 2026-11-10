@@ -219,6 +219,38 @@ class SessionReducerTest {
     private fun createMessage(json: String) =
         SessionEvent.CreateMessage("s", FrameCodec.json.parseToJsonElement(json) as JsonObject)
 
+    // The transcript's list throws on a repeated key.
+    private fun assertDistinctKeys(state: SessionState) = assertEquals(state.items.map { it.key }.distinct(), state.items.map { it.key })
+
+    @Test
+    fun anErrorAfterARetractionGetsItsOwnKey() {
+        val state = listOf(
+            SessionEvent.AssistantTextDelta("s", "a1", 0, "Let me"),
+            SessionEvent.DroidError("s", "Provider overloaded"),
+            SessionEvent.AssistantMessageRetracted("s", "a1"),
+            SessionEvent.DroidError("s", "Provider overloaded again"),
+        ).fold(SessionState(), ::reduce)
+
+        assertEquals(listOf("Provider overloaded", "Provider overloaded again"), state.items.map { (it as TranscriptItem.Error).message })
+        assertDistinctKeys(state)
+    }
+
+    @Test
+    fun anInterruptionAfterARetractionGetsItsOwnKey() {
+        val state = listOf(
+            SessionEvent.AssistantTextDelta("s", "a1", 0, "One"),
+            SessionEvent.AssistantTextDelta("s", "a2", 0, "Two"),
+            SessionEvent.AgentTurnCompleted("s", "cancelled"),
+            SessionEvent.AssistantMessageRetracted("s", "a1"),
+            SessionEvent.AssistantMessageRetracted("s", "a2"),
+            SessionEvent.AssistantTextDelta("s", "a3", 0, "Three"),
+            SessionEvent.AgentTurnCompleted("s", "cancelled"),
+        ).fold(SessionState(), ::reduce)
+
+        assertEquals(2, state.items.count { it is Interrupted })
+        assertDistinctKeys(state)
+    }
+
     @Test
     fun aLateDeltaForACompletedBlockLeavesItsTextAlone() {
         val streamed = listOf(
