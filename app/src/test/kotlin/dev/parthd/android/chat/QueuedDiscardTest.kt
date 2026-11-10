@@ -1,0 +1,154 @@
+package dev.parthd.android.chat
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** What happens to the queued strip and the composer when the daemon drains or hands back queued messages. */
+class QueuedDiscardTest {
+    private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+
+    @After
+    fun tearDown() {
+        chatScope.cancel()
+        daemons.close()
+    }
+
+    private val image = Attachment.Image("i1", byteArrayOf(1, 2, 3), 2048, 1536, byteArrayOf(9))
+
+    @Test
+    fun aStopFromThisPhoneGivesEveryDrainedMessageBackAndEmptiesTheStrip() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
+        val chat = ready(daemon)
+        val phone = queue(daemon, chat, "Queued from the phone")
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.interrupt_session") {
+                daemon.notify(discarded(listOf("r-desk", "r-loop", phone), listOf("r-desk" to "From desktop", phone to "Queued from the phone")))
+                daemon.notify(IDLE)
+            }
+        }
+
+        chat.stop()
+
+        assertEquals("From desktop\n\nQueued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
+        chat.state.await { it.queued.isEmpty() }
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        chat.close()
+    }
+
+    @Test
+    fun aStopFromAnotherClientEmptiesTheStripAndLeavesTheComposerAlone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
+        val chat = ready(daemon)
+        val phone = queue(daemon, chat, "Queued from the phone")
+
+        daemon.notify(discarded(listOf("r-desk", "r-loop", phone), listOf("r-desk" to "From desktop", phone to "Queued from the phone")))
+
+        chat.state.await { it.queued.isEmpty() }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(emptyList<Attachment>(), chat.draft.value.items)
+        chat.close()
+    }
+
+    @Test
+    fun aSendWhoseAttachmentsCannotBePreparedComesBackOnce() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val chat = ready(daemon)
+        val phone = queue(daemon, chat, "Look at this")
+
+        daemon.notify("""{"type":"queued_message_handed_back","requestId":"$phone","text":"Look at this"}""")
+        daemon.notify("""{"type":"queued_messages_discarded","text":"Look at this","requestId":"$phone","drainedRequestIds":[],"messages":[]}""")
+
+        assertEquals("Look at this", withTimeout(5_000) { chat.unsentTexts.first() })
+        chat.state.await { it.queued.isEmpty() }
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        chat.close()
+    }
+
+    @Test
+    fun anotherClientsSendHandedBackLeavesTheStripAndTheComposerAlone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
+        val chat = ready(daemon)
+
+        daemon.notify("""{"type":"queued_message_handed_back","requestId":"r-desk","text":"From desktop"}""")
+
+        chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        chat.close()
+    }
+
+    @Test
+    fun aSendQueuedBeforeAReconnectStillBringsItsPhotoBack() = runBlocking {
+        val first = ScriptedDaemon("[]", loadExtra = WORKING)
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val phone = queue(first, chat, "Queued from the phone")
+        val messageId = chat.state.value.queued.single().id
+
+        val second = ScriptedDaemon(
+            "[]",
+            loadExtra = WORKING + ""","queuedMessages":[{"messageId":"$messageId","requestId":"$phone","text":"Queued from the phone"}]""",
+        )
+        connections.value = mapOf("box" to daemons.connect(second))
+        withTimeout(5_000) { while (second.calls.none { it.first == "daemon.load_session" }) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
+        second.beforeAnswer = { method ->
+            if (method == "daemon.interrupt_session") second.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
+        }
+
+        chat.stop()
+
+        assertEquals("Queued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
+        chat.state.await { it.queued.isEmpty() }
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        chat.close()
+    }
+
+    private suspend fun ready(daemon: ScriptedDaemon): ChatController {
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        return chat
+    }
+
+    /** Queues [text] with [image] behind the running turn and returns the JSON-RPC id its send went out with. */
+    private suspend fun queue(daemon: ScriptedDaemon, chat: ChatController, text: String): String {
+        val before = daemon.requestIds.count { it.first == "daemon.add_user_message" }
+        assertTrue(chat.send(text, listOf(image)))
+        chat.state.await { state -> state.queued.any { it.text == text } }
+        return withTimeout(5_000) {
+            while (daemon.requestIds.count { it.first == "daemon.add_user_message" } == before) delay(10)
+            daemon.requestIds.last { it.first == "daemon.add_user_message" }.second
+        }
+    }
+
+    private fun discarded(drained: List<String>, messages: List<Pair<String, String>>): String {
+        val ids = drained.joinToString(",") { "\"$it\"" }
+        val listed = messages.joinToString(",") { (id, text) -> """{"requestId":"$id","text":"$text"}""" }
+        return """{"type":"queued_messages_discarded","drainedRequestIds":[$ids],"messages":[$listed],"text":"${messages.joinToString("\\n\\n") { it.second }}"}"""
+    }
+
+    private companion object {
+        const val WORKING = ""","isAgentLoopInProgress":true,"workingState":"executing_tool""""
+        const val IDLE = """{"type":"droid_working_state_changed","newState":"idle"}"""
+
+        /** Desktop's message, and an end-of-loop one a Stop drains without handing back. */
+        const val QUEUED_ELSEWHERE = ""","queuedMessages":[{"messageId":"d1","requestId":"r-desk","text":"From desktop"},""" +
+            """{"messageId":"d2","requestId":"r-loop","text":"After the loop","queuePlacement":"end_of_loop"}]"""
+    }
+}

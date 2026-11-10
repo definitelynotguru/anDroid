@@ -50,6 +50,9 @@ internal class ScriptedDaemon(
     private val mission: MissionMemory? = null,
 ) : WebSocketListener() {
     val calls = ConcurrentLinkedQueue<Pair<String, JsonObject>>()
+
+    /** Each call's method and JSON-RPC id, in arrival order. */
+    val requestIds = ConcurrentLinkedQueue<Pair<String, String>>()
     val responses = LinkedBlockingQueue<JsonObject>()
 
     @Volatile
@@ -104,6 +107,7 @@ internal class ScriptedDaemon(
         val deferred = deferUntil(method, params)
         // Held before it is listed, so a test that sees the call and then closes the harness releases it.
         deferred?.let(::hold)
+        requestIds += method to id
         calls += method to params
         if (deferred == null) {
             answer(webSocket, frame, id, method, params)
