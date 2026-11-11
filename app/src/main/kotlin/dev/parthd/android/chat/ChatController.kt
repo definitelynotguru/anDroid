@@ -594,7 +594,8 @@ class ChatController(
         val images = imageSources(attachments)
         val files = fileSources(attachments)
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
-        session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles, requestId, attachments) }
+        ownSends[requestId] = OwnSend(id, attachments)
+        session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles, requestId) }
         onTurnStarted()
         val params = AddUserMessageParams(sessionId, message, messageId = id, images = images.ifEmpty { null }, files = files.ifEmpty { null })
         scope.launch {
@@ -609,7 +610,10 @@ class ChatController(
                     throw e
                 }
             }
-            if (!delivered) onRefused(message, reason.orEmpty())
+            if (!delivered) {
+                ownSends.remove(requestId)
+                onRefused(message, reason.orEmpty())
+            }
         }
         return true
     }
@@ -663,6 +667,15 @@ class ChatController(
         }
     }
 
+    private class OwnSend(val messageId: String, val attachments: List<Attachment>)
+
+    /**
+     * This phone's sends by the JSON-RPC id they went out with, until the daemon echoes, drains, or
+     * hands them back. A send can wait in the daemon's queue while the phone still shows it as a
+     * pending bubble, since the turn's working state may not have arrived yet.
+     */
+    private val ownSends = ConcurrentHashMap<String, OwnSend>()
+
     /**
      * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
      * from here gives back every message it drained, as the CLI does for a remote session it stopped,
@@ -670,16 +683,22 @@ class ChatController(
      * send comes back here. Its own sends bring their attachments back too.
      */
     private fun giveBack(event: SessionEvent) {
-        val queued = session.value.queued.associateBy { it.requestId }
-        val returned = when (event) {
-            is SessionEvent.QueuedMessagesDiscarded -> if (interrupts.isNotEmpty()) event.handedBack else return
-            is SessionEvent.QueuedMessageHandedBack ->
-                if (queued[event.requestId]?.sent != null) listOf(SessionEvent.DiscardedMessage(event.requestId, event.text)) else return
+        val (left, returned) = when (event) {
+            is SessionEvent.QueuedMessagesDiscarded -> event.drained to if (interrupts.isNotEmpty()) event.handedBack else emptyList()
+            is SessionEvent.QueuedMessageHandedBack -> {
+                val back = SessionEvent.DiscardedMessage(event.requestId, event.text)
+                listOf(event.requestId) to listOfNotNull(back.takeIf { ownSends.containsKey(event.requestId) })
+            }
             else -> return
         }
+        val mine = left.mapNotNull { id -> ownSends.remove(id)?.let { id to it } }.toMap()
         val texts = returned.map { it.text }.filter { it.isNotBlank() }
         if (texts.isNotEmpty()) _unsentTexts.trySend(texts.joinToString("\n\n"))
-        restore(returned.flatMap { queued[it.requestId]?.sent.orEmpty() })
+        restore(returned.flatMap { mine[it.requestId]?.attachments.orEmpty() })
+        val bubbles = mine.values.map { it.messageId }.toSet()
+        if (bubbles.isNotEmpty()) {
+            session.update { state -> state.copy(items = state.items.filterNot { it is TranscriptItem.UserMessage && it.pending && it.key in bubbles }) }
+        }
     }
 
     fun setModel(model: ModelInfo) {
@@ -869,6 +888,8 @@ class ChatController(
         val loaded = marked.result
         val fresh = initialState(loaded)
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
+        // Sends the snapshot no longer queues are done, once the events before its mark have given back any drain.
+        val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
             val kept = failedSends.value
@@ -876,7 +897,6 @@ class ChatController(
             failedSends.update { now -> now.filter { it in items || it !in kept } }
             session.value = fresh.copy(
                 items = items,
-                queued = keepSent(fresh.queued, session.value.queued),
                 mcpServers = session.value.mcpServers,
                 turnsEnded = session.value.turnsEnded,
                 olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },
@@ -911,12 +931,15 @@ class ChatController(
         var missionSettings: MissionSettings? = null
         for (event in events) {
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
+            // The snapshot already left a drained message out, so only the composer still needs it.
+            giveBack(event)
             if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
             if (event is SessionEvent.McpStatusChanged) mcp = event
             // The notification is not in the snapshot, so one sent while the session loads still counts.
             if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
+        ownSends.keys.removeAll(settled)
         mcp?.let { status -> session.update { reduce(it, status) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
@@ -929,6 +952,7 @@ class ChatController(
                 else -> {
                     giveBack(event)
                     if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
+                    if (event is SessionEvent.CreateMessage) event.message.string("id")?.let { id -> ownSends.values.removeIf { it.messageId == id } }
                     session.update { reduce(it, event) }
                 }
             }

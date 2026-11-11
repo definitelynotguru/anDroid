@@ -147,7 +147,7 @@ class SessionReducerTest {
         val images = listOf(MessageImage("/9j/4AAQ", "image/jpeg"))
         val files = listOf(MessageFile("a.pdf", "application/pdf"))
         val queued = sent(SessionState(workingState = "thinking"), "m-3", "", images, files)
-        assertEquals(listOf(QueuedMessage("m-3", "", images, files, sent = emptyList())), queued.queued)
+        assertEquals(listOf(QueuedMessage("m-3", "", images, files)), queued.queued)
     }
 
     @Test
@@ -166,7 +166,7 @@ class SessionReducerTest {
     fun aMessageSentWhileWorkingQueuesUntilTheDaemonEchoesIt() {
         val working = SessionState(workingState = "thinking")
         val queued = sent(working, "m-2", "And then this")
-        assertEquals(listOf(QueuedMessage("m-2", "And then this", sent = emptyList())), queued.queued)
+        assertEquals(listOf(QueuedMessage("m-2", "And then this")), queued.queued)
         assertEquals(emptyList<TranscriptItem>(), queued.items)
 
         val echoed = reduce(queued, createMessage("""{"id":"m-2","role":"user","content":[{"type":"text","text":"And then this"}]}"""))

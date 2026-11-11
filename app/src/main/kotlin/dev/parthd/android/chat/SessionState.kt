@@ -14,8 +14,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * A message waiting behind the running turn. [requestId] is the JSON-RPC id of its `add_user_message`,
- * which the daemon names it by when it drains it. [sent] holds the attachments of this phone's own send,
- * and is null for a message another client queued.
+ * which the daemon names it by when it drains it.
  */
 data class QueuedMessage(
     val id: String,
@@ -23,7 +22,6 @@ data class QueuedMessage(
     val images: List<MessageImage> = emptyList(),
     val files: List<MessageFile> = emptyList(),
     val requestId: String? = null,
-    val sent: List<Attachment>? = null,
 )
 
 /**
@@ -105,11 +103,6 @@ private fun queuedOf(message: JsonObject): QueuedMessage? {
     return QueuedMessage(id, text, shown?.images.orEmpty(), shown?.files.orEmpty(), message.string("requestId"))
 }
 
-/** A reload lists this phone's queued sends without their attachments, so the ones [before] knew keep theirs. */
-fun keepSent(loaded: List<QueuedMessage>, before: List<QueuedMessage>): List<QueuedMessage> {
-    val sent = before.filter { it.requestId != null && it.sent != null }.associateBy { it.requestId }
-    return loaded.map { message -> sent[message.requestId]?.let { message.copy(sent = it.sent) } ?: message }
-}
 
 /**
  * The phone sent [text] as message [id]. While idle it shows at once as a pending bubble; during a
@@ -122,10 +115,9 @@ fun sent(
     images: List<MessageImage> = emptyList(),
     files: List<MessageFile> = emptyList(),
     requestId: String? = null,
-    attachments: List<Attachment> = emptyList(),
 ): SessionState =
     if (state.working) {
-        state.copy(queued = state.queued + QueuedMessage(id, text, images, files, requestId, attachments))
+        state.copy(queued = state.queued + QueuedMessage(id, text, images, files, requestId))
     } else {
         state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true, images = images, files = files))
     }
