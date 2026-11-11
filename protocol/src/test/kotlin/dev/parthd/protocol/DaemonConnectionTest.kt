@@ -102,6 +102,19 @@ class DaemonConnectionTest {
     }
 
     @Test
+    fun aConnectionBuiltWithoutAnIntervalPingsEvery30sOverTheCallersOwnInterval() {
+        val connection = DaemonConnection(
+            Endpoint.Direct("ws://127.0.0.1:1/"),
+            DaemonCredential.ApiKey("test-key"),
+            OkHttpClient.Builder().pingInterval(java.time.Duration.ofSeconds(5)).build(),
+            handlers,
+            scope,
+        )
+
+        assertEquals(30_000, connection.socketClient.pingIntervalMillis)
+    }
+
+    @Test
     fun aPathThatGoesSilentWithoutACloseLeavesReady() = runBlocking {
         server.start()
         val socket = ServerSocket()

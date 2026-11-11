@@ -74,7 +74,8 @@ class DaemonConnection(
 ) {
     private val reducer = ConnectionReducer(relay = endpoint is Endpoint.Relay, backoff = backoff)
 
-    private val socketClient = client.newBuilder().pingInterval(pingInterval.toJavaDuration()).build()
+    /** Internal so tests can read the ping interval production connections get. */
+    internal val socketClient = client.newBuilder().pingInterval(pingInterval.toJavaDuration()).build()
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
