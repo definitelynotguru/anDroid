@@ -125,12 +125,43 @@ class DaemonConnectionTest {
         }
     }
 
-    /** Forwards bytes both ways until [goSilent], then drops them and keeps the sockets open, as a network path that dies does. */
+    @Test
+    fun aSilentPathReconnectsAndAuthenticatesOnANewSocket() = runBlocking {
+        server.start()
+        val first = ServerSocket()
+        upgrade(first)
+        val second = ServerSocket()
+        upgrade(second)
+        SilentProxy(server.hostName, server.port).use { proxy ->
+            val connection = DaemonConnection(
+                Endpoint.Direct("ws://127.0.0.1:${proxy.port}/"),
+                DaemonCredential.ApiKey("test-key"),
+                OkHttpClient(),
+                handlers,
+                scope,
+                backoff = BackoffPolicy(baseMillis = 50, capMillis = 50),
+                pingInterval = 200.milliseconds,
+            )
+            connection.connect()
+            authenticate(connection, first)
+
+            proxy.goSilent()
+
+            withTimeout(5_000) { connection.state.first { it !is ConnectionState.Ready } }
+            authenticate(connection, second)
+            connection.close()
+        }
+    }
+
+    /**
+     * Forwards bytes both ways. [goSilent] drops the bytes of every connection open at that moment and keeps
+     * its sockets open, as a network path that dies does. Connections made after it forward again.
+     */
     private class SilentProxy(host: String, port: Int) : AutoCloseable {
         private val listener = java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())
         private val sockets = CopyOnWriteArrayList<java.net.Socket>()
+        private val silenced = java.util.concurrent.CopyOnWriteArraySet<java.net.Socket>()
 
-        @Volatile private var silent = false
         val port: Int get() = listener.localPort
 
         init {
@@ -147,7 +178,7 @@ class DaemonConnectionTest {
         }
 
         fun goSilent() {
-            silent = true
+            silenced += sockets
         }
 
         private fun pump(from: java.net.Socket, to: java.net.Socket) = kotlin.concurrent.thread(isDaemon = true) {
@@ -156,7 +187,7 @@ class DaemonConnectionTest {
                 while (true) {
                     val read = from.getInputStream().read(buffer)
                     if (read < 0) break
-                    if (!silent) to.getOutputStream().apply { write(buffer, 0, read); flush() }
+                    if (from !in silenced) to.getOutputStream().apply { write(buffer, 0, read); flush() }
                 }
             }
         }
