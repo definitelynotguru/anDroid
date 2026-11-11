@@ -189,25 +189,19 @@ class QueuedDiscardTest {
         chat.close()
     }
 
-    /** Stop shows during a reload, since the session still reads as working from before the drop. */
     @Test
-    fun aStopDuringAReloadGivesBackWhatItDrainedBeforeTheLoadAnswered() = runBlocking {
+    fun aHandBackDuringAReloadGivesBackThisPhonesSendBeforeTheLoadAnswered() = runBlocking {
         val first = ScriptedDaemon("[]", loadExtra = WORKING)
         val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val phone = queue(first, chat, "Queued from the phone")
         val second = ScriptedDaemon("[]", loadExtra = WORKING)
-        val stopped = CountDownLatch(1)
-        second.deferUntil = { method, _ -> stopped.takeIf { method == "daemon.load_session" } }
         second.beforeAnswer = { method ->
-            if (method == "daemon.interrupt_session") second.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
+            if (method == "daemon.load_session") second.notify("""{"type":"queued_message_handed_back","requestId":"$phone","text":"Queued from the phone"}""")
         }
-        second.afterAnswer = { method -> if (method == "daemon.interrupt_session") stopped.countDown() }
-        connections.value = mapOf("box" to daemons.connect(second))
-        withTimeout(5_000) { while (second.calls.none { it.first == "daemon.load_session" }) delay(10) }
 
-        chat.stop()
+        connections.value = mapOf("box" to daemons.connect(second))
 
         assertEquals("Queued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
