@@ -32,6 +32,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 enum class FrameDirection { Up, Down }
 
@@ -64,8 +65,17 @@ class DaemonConnection(
      * to record fixtures; the app journals it with redaction.
      */
     private val trace: ((ConnectionTrace) -> Unit)? = null,
+    /**
+     * How often the socket pings. A path that dies without a close frame fails the socket once a
+     * pong is missed, instead of staying Ready while every call times out. The relay and the
+     * daemon both answer pings (measured 2026-11-11).
+     */
+    pingInterval: Duration = DEFAULT_PING_INTERVAL,
 ) {
     private val reducer = ConnectionReducer(relay = endpoint is Endpoint.Relay, backoff = backoff)
+
+    /** Internal so tests can read the ping interval production connections get. */
+    internal val socketClient = client.newBuilder().pingInterval(pingInterval.toJavaDuration()).build()
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
@@ -178,7 +188,7 @@ class DaemonConnection(
                 val listener = Listener(++generation)
                 this.listener?.stop()
                 this.listener = listener
-                socket = client.newWebSocket(Request.Builder().url(endpoint.url).build(), listener)
+                socket = socketClient.newWebSocket(Request.Builder().url(endpoint.url).build(), listener)
             }
             ConnectionEffect.SendRelayAuth -> {
                 val relay = endpoint as Endpoint.Relay
@@ -441,6 +451,7 @@ class DaemonConnection(
 
     companion object {
         val DEFAULT_CALL_TIMEOUT = 30.seconds
+        val DEFAULT_PING_INTERVAL = 30.seconds
         private val HANDSHAKE_TIMEOUT = 20.seconds
         const val DEFAULT_MAX_QUEUED_CHARACTERS = 32 * 1024 * 1024
         private const val NORMAL_CLOSURE = 1000

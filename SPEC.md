@@ -78,6 +78,8 @@ Each daemon process keeps its own set of live sessions. A daemon started for Dir
 4. Send `daemon.authenticate`. The result is `{ userId, orgId }`.
 5. Send requests, answer server requests, and read notifications on the same socket.
 
+The socket pings every 30 s on a client derived for it, and a missed pong fails the socket, so a path that dies without a close frame reconnects instead of staying Ready. The relay and the daemon both answer pings (measured 2026-11-11: the relay in about 230 ms, a local droid 1.7.1 daemon in 0.3 ms).
+
 Every frame uses this envelope:
 
 ```json
