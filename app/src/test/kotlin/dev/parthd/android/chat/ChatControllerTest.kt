@@ -339,6 +339,33 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aKeptErrorAfterAnInterruptionStaysWhenTheLoadedMessagesStartAtTheInterruptionsSecondMessage() = runBlocking {
+        val count = """{"id":"u1","role":"user","content":[{"type":"text","text":"Count"}]}"""
+        val cancelled = """{"id":"c1","role":"system","parentId":"u1","content":[{"type":"text","text":"Request cancelled by user"}]}"""
+        val interrupted = """{"id":"c2","role":"system","parentId":"c1","content":[{"type":"text","text":"Request interrupted by user"}]}"""
+        val first = ScriptedDaemon("[$count]", failing = setOf("daemon.rename_session"))
+        val connections = MutableStateFlow(mapOf("box" to connect(first)))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        first.notify("""{"type":"create_message","message":$cancelled}""")
+        first.notify("""{"type":"create_message","message":$interrupted}""")
+        first.notify("""{"type":"agent_turn_completed","reason":"cancelled","turnId":"u1"}""")
+        first.notify("""{"type":"session_title_updated","title":"Settled"}""")
+        chat.state.await { it.title == "Settled" }
+        val error = chat.failedRename()
+
+        val later = """{"id":"u2","role":"user","content":[{"type":"text","text":"Later"}]}"""
+        connections.value = emptyMap()
+        chat.status.await { it == ChatStatus.Connecting }
+        val reloaded = ScriptedDaemon("[$interrupted,$later]", loadExtra = ""","hasOlderMessages":true""")
+        connections.value = mapOf("box" to connect(reloaded))
+        chat.status.await { it == ChatStatus.Ready }
+        reloaded.notify("""{"type":"session_title_updated","title":"Reloaded"}""")
+        assertEquals(listOf("interrupted/c2", error, "u2"), chat.state.await { it.title == "Reloaded" }.items.map { it.key })
+        chat.close()
+    }
+
+    @Test
     fun aGitActionRecordsAMarkerThenHandsTheDroidItsInstructions() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = ""","cwd":"/repo"""")
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
