@@ -931,8 +931,9 @@ class ChatController(
         var missionSettings: MissionSettings? = null
         for (event in events) {
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
-            // The snapshot already left a drained message out, so only the composer still needs it.
             giveBack(event)
+            // The snapshot may have read the queue before the drain was sent, and removing a row twice changes nothing.
+            if (event is SessionEvent.QueuedMessagesDiscarded || event is SessionEvent.QueuedMessageHandedBack) session.update { reduce(it, event) }
             if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
             if (event is SessionEvent.McpStatusChanged) mcp = event
             // The notification is not in the snapshot, so one sent while the session loads still counts.
