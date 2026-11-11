@@ -12,7 +12,17 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-data class QueuedMessage(val id: String, val text: String, val images: List<MessageImage> = emptyList(), val files: List<MessageFile> = emptyList())
+/**
+ * A message waiting behind the running turn. [requestId] is the JSON-RPC id of its `add_user_message`,
+ * which the daemon names it by when it drains it.
+ */
+data class QueuedMessage(
+    val id: String,
+    val text: String,
+    val images: List<MessageImage> = emptyList(),
+    val files: List<MessageFile> = emptyList(),
+    val requestId: String? = null,
+)
 
 /**
  * One session as the chat shows it. [items] is the flat transcript, with hidden TodoWrite runs for
@@ -90,8 +100,9 @@ private fun queuedOf(message: JsonObject): QueuedMessage? {
     val asUser = JsonObject(message + ("role" to JsonPrimitive("user")) - "visibility")
     val shown = messageItems(asUser, id).firstOrNull() as? TranscriptItem.UserMessage
     val text = message.string("text") ?: shown?.text ?: return null
-    return QueuedMessage(id, text, shown?.images.orEmpty(), shown?.files.orEmpty())
+    return QueuedMessage(id, text, shown?.images.orEmpty(), shown?.files.orEmpty(), message.string("requestId"))
 }
+
 
 /**
  * The phone sent [text] as message [id]. While idle it shows at once as a pending bubble; during a
@@ -103,9 +114,10 @@ fun sent(
     text: String,
     images: List<MessageImage> = emptyList(),
     files: List<MessageFile> = emptyList(),
+    requestId: String? = null,
 ): SessionState =
     if (state.working) {
-        state.copy(queued = state.queued + QueuedMessage(id, text, images, files))
+        state.copy(queued = state.queued + QueuedMessage(id, text, images, files, requestId))
     } else {
         state.copy(items = state.items + TranscriptItem.UserMessage(id, text, pending = true, images = images, files = files))
     }
@@ -194,6 +206,8 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     is SessionEvent.SettingsUpdated -> state.copy(settings = state.settings?.let { merge(it, event.settings) })
     is SessionEvent.TitleUpdated -> state.copy(title = event.title)
     is SessionEvent.McpStatusChanged -> state.copy(mcpServers = event.servers)
+    is SessionEvent.QueuedMessagesDiscarded -> state.dequeued(event.drained)
+    is SessionEvent.QueuedMessageHandedBack -> state.dequeued(listOf(event.requestId))
     is SessionEvent.DroidError -> state.copy(items = state.items + TranscriptItem.Error("error/live-${state.liveRows}", event.message), liveRows = state.liveRows + 1)
     // Desktop ignores a state it does not know, so the last known one stays.
     is SessionEvent.MissionStateChanged -> state.withMission {
@@ -213,6 +227,8 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     }
     else -> state
 }
+
+private fun SessionState.dequeued(requestIds: List<String>): SessionState = copy(queued = queued.filterNot { it.requestId in requestIds })
 
 // A mission created moments ago can load with no snapshot yet, so its first event starts one.
 private fun SessionState.withMission(transform: (MissionSnapshot) -> MissionSnapshot): SessionState =

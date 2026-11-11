@@ -85,6 +85,7 @@ import java.io.IOException
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -589,17 +590,19 @@ class ChatController(
         val message = text.trim()
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
         val id = UUID.randomUUID().toString()
+        val requestId = UUID.randomUUID().toString()
         val images = imageSources(attachments)
         val files = fileSources(attachments)
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
-        session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles) }
+        ownSends[requestId] = OwnSend(id, attachments)
+        session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles, requestId) }
         onTurnStarted()
         val params = AddUserMessageParams(sessionId, message, messageId = id, images = images.ifEmpty { null }, files = files.ifEmpty { null })
         scope.launch {
             var reason: String? = null
             val delivered = failInto(id, keep = true) {
                 try {
-                    connection().call(DaemonMethods.AddUserMessage, params)
+                    connection().call(DaemonMethods.AddUserMessage, params, requestId = requestId)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -607,7 +610,10 @@ class ChatController(
                     throw e
                 }
             }
-            if (!delivered) onRefused(message, reason.orEmpty())
+            if (!delivered) {
+                ownSends.remove(requestId)
+                onRefused(message, reason.orEmpty())
+            }
         }
         return true
     }
@@ -638,9 +644,67 @@ class ChatController(
         return exists
     }
 
+    /**
+     * This phone's interrupts until their answer passes in the event stream. The daemon drains the
+     * queue before it answers, so a drain that comes while one is listed is this phone's Stop.
+     */
+    private val interrupts: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The current attachment's event queue, read in wire order. */
+    @Volatile
+    private var attached: Channel<SessionEvent>? = null
+
     fun stop() {
         if (_status.value != ChatStatus.Ready) return
-        scope.launch { failInto("interrupt/${UUID.randomUUID()}") { connection().call(DaemonMethods.InterruptSession, SessionIdParams(sessionId)) } }
+        val requestId = UUID.randomUUID().toString()
+        val events = attached
+        interrupts += requestId
+        scope.launch {
+            failInto("interrupt/$requestId") {
+                try {
+                    connection().callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
+                } catch (e: Exception) {
+                    // A refusal is an answer too, and its mark still comes. Without an answer none does, so one
+                    // goes behind the drain this attachment may already hold. If the attachment is gone, the next one clears the id.
+                    if (e !is DaemonError) events?.trySend(SessionEvent.ResponseMark(sessionId, requestId))
+                    throw e
+                }
+            }
+        }
+    }
+
+    private class OwnSend(val messageId: String, val attachments: List<Attachment>)
+
+    /**
+     * This phone's sends by the JSON-RPC id they went out with, until the daemon echoes, drains, or
+     * hands them back. A send can wait in the daemon's queue while the phone still shows it as a
+     * pending bubble, since the turn's working state may not have arrived yet.
+     */
+    private val ownSends = ConcurrentHashMap<String, OwnSend>()
+
+    /**
+     * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
+     * from here gives back every message it drained, as the CLI does for a remote session it stopped,
+     * since the client that stops is the one the user is at. Of a hand back, only this phone's own
+     * send comes back here. Its own sends bring their attachments back too.
+     */
+    private fun giveBack(event: SessionEvent) {
+        val (left, returned) = when (event) {
+            is SessionEvent.QueuedMessagesDiscarded -> event.drained to if (interrupts.isNotEmpty()) event.handedBack else emptyList()
+            is SessionEvent.QueuedMessageHandedBack -> {
+                val back = SessionEvent.DiscardedMessage(event.requestId, event.text)
+                listOf(event.requestId) to listOfNotNull(back.takeIf { ownSends.containsKey(event.requestId) })
+            }
+            else -> return
+        }
+        val mine = left.mapNotNull { id -> ownSends.remove(id)?.let { id to it } }.toMap()
+        val texts = returned.map { it.text }.filter { it.isNotBlank() }
+        if (texts.isNotEmpty()) _unsentTexts.trySend(texts.joinToString("\n\n"))
+        restore(returned.flatMap { mine[it.requestId]?.attachments.orEmpty() })
+        val bubbles = mine.values.map { it.messageId }.toSet()
+        if (bubbles.isNotEmpty()) {
+            session.update { state -> state.copy(items = state.items.filterNot { it is TranscriptItem.UserMessage && it.pending && it.key in bubbles }) }
+        }
     }
 
     fun setModel(model: ModelInfo) {
@@ -778,6 +842,8 @@ class ChatController(
     }
 
     private suspend fun attach(connection: DaemonConnection) = coroutineScope {
+        // The marks of interrupts sent before this socket went to no one.
+        interrupts.clear()
         _status.value = ChatStatus.Loading
         // The model list does not depend on the session, and a long session can take a minute to
         // load, so it is fetched alongside and the model chip has its name when the settings arrive.
@@ -789,6 +855,7 @@ class ChatController(
         // Subscribed before load_session goes out, so no event after its answer is lost. Events that
         // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
         val events = Channel<SessionEvent>(Channel.UNLIMITED)
+        attached = events
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
             connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
         }
@@ -828,6 +895,8 @@ class ChatController(
         val loaded = marked.result
         val fresh = initialState(loaded)
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
+        // Sends the snapshot no longer queues are done, once the events before its mark have given back any drain.
+        val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
             val kept = failedSends.value
@@ -869,11 +938,16 @@ class ChatController(
         var missionSettings: MissionSettings? = null
         for (event in events) {
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
+            giveBack(event)
+            // The snapshot may have read the queue before the drain was sent, and removing a row twice changes nothing.
+            if (event is SessionEvent.QueuedMessagesDiscarded || event is SessionEvent.QueuedMessageHandedBack) session.update { reduce(it, event) }
+            if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
             if (event is SessionEvent.McpStatusChanged) mcp = event
             // The notification is not in the snapshot, so one sent while the session loads still counts.
             if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
+        ownSends.keys.removeAll(settled)
         mcp?.let { status -> session.update { reduce(it, status) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
@@ -883,7 +957,12 @@ class ChatController(
             when (event) {
                 is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
                 is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
-                else -> session.update { reduce(it, event) }
+                else -> {
+                    giveBack(event)
+                    if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
+                    if (event is SessionEvent.CreateMessage) event.message.string("id")?.let { id -> ownSends.values.removeIf { it.messageId == id } }
+                    session.update { reduce(it, event) }
+                }
             }
         }
     }

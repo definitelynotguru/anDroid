@@ -110,19 +110,27 @@ class DaemonConnection(
      * Sends [method] once the connection is [ConnectionState.Ready] and returns its result. Waits
      * through reconnects within [timeout]. Throws [DaemonError] for an error response,
      * [ConnectionLostException] when the socket drops first, [NotConnectedException] when the
-     * connection is idle or offline, and [CallTimeoutException] when time runs out.
+     * connection is idle or offline, and [CallTimeoutException] when time runs out. The call goes
+     * out as [requestId], the id the daemon names a queued message by when it drains it later.
      */
-    suspend fun <P, R> call(method: DaemonMethod<P, R>, params: P, timeout: Duration = DEFAULT_CALL_TIMEOUT): R =
-        exchange(method, params, timeout, UUID.randomUUID().toString(), markSession = null)
+    suspend fun <P, R> call(
+        method: DaemonMethod<P, R>,
+        params: P,
+        timeout: Duration = DEFAULT_CALL_TIMEOUT,
+        requestId: String = UUID.randomUUID().toString(),
+    ): R = exchange(method, params, timeout, requestId, markSession = null)
 
     /**
      * [call], and when its response arrives a [SessionEvent.ResponseMark] for [sessionId] goes into
      * [events] in wire order: every event before the mark reached the socket before the response.
      */
-    suspend fun <P, R> callMarked(method: DaemonMethod<P, R>, params: P, sessionId: String, timeout: Duration = DEFAULT_CALL_TIMEOUT): Marked<R> {
-        val id = UUID.randomUUID().toString()
-        return Marked(exchange(method, params, timeout, id, markSession = sessionId), id)
-    }
+    suspend fun <P, R> callMarked(
+        method: DaemonMethod<P, R>,
+        params: P,
+        sessionId: String,
+        timeout: Duration = DEFAULT_CALL_TIMEOUT,
+        requestId: String = UUID.randomUUID().toString(),
+    ): Marked<R> = Marked(exchange(method, params, timeout, requestId, markSession = sessionId), requestId)
 
     private suspend fun <P, R> exchange(method: DaemonMethod<P, R>, params: P, timeout: Duration, id: String, markSession: String?): R {
         val box = withTimeoutOrNull(timeout) {

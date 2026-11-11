@@ -10,6 +10,7 @@ import dev.parthd.android.screens.screenshot
 import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.ConnectionReducer
 import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.ConnectionTrace
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonCredential
 import dev.parthd.protocol.DaemonError
@@ -97,6 +98,8 @@ class LiveDaemon(
     private val key: String? = System.getenv("FACTORY_API_KEY"),
     laneDir: File = File(System.getenv("LANE_DIR") ?: "/tmp/anDroid-live/manual"),
     private val authRetryBackoff: List<Duration> = AUTH_RETRY_BACKOFF,
+    /** Sees the connection's frames, for a lane that records what the daemon sent. */
+    private val trace: ((ConnectionTrace) -> Unit)? = null,
 ) : AutoCloseable {
     init {
         assumeTrue("LIVE_DAEMON and FACTORY_API_KEY are not both set", !url.isNullOrBlank() && !key.isNullOrBlank())
@@ -118,7 +121,7 @@ class LiveDaemon(
     }
 
     private fun connect(): DaemonConnection {
-        val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope)
+        val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope, trace = trace)
         connection.connect()
         // A closed port only backs off and retries, so its first failure ends the wait at once. A
         // refused key check also backs off, and the connection retries it until it is confirmed.

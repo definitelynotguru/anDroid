@@ -151,6 +151,18 @@ class SessionReducerTest {
     }
 
     @Test
+    fun aDrainOrAHandBackTakesItsMessagesOutOfTheQueueByRequestId() {
+        val state = SessionState(
+            workingState = "executing_tool",
+            queued = listOf(QueuedMessage("m1", "a", requestId = "r1"), QueuedMessage("m2", "b", requestId = "r2"), QueuedMessage("m3", "c", requestId = "r3")),
+        )
+        val drained = SessionEvent.QueuedMessagesDiscarded("s1", drainedRequestIds = listOf("r1", "r3"), messages = listOf(SessionEvent.DiscardedMessage("r1", "a")))
+        assertEquals(listOf("m2"), reduce(state, drained).queued.map { it.id })
+        assertEquals(listOf("m1", "m3"), reduce(state, SessionEvent.QueuedMessageHandedBack("s1", "r2", "b")).queued.map { it.id })
+        assertEquals(listOf("m1", "m3"), reduce(state, SessionEvent.QueuedMessagesDiscarded("s1", text = "b", requestId = "r2")).queued.map { it.id })
+    }
+
+    @Test
     fun aMessageSentWhileWorkingQueuesUntilTheDaemonEchoesIt() {
         val working = SessionState(workingState = "thinking")
         val queued = sent(working, "m-2", "And then this")
