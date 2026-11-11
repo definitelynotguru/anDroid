@@ -317,6 +317,28 @@ class ChatControllerTest {
     }
 
     @Test
+    fun twoKeptErrorsWithNoShownRowBeforeThemSurviveAReloadOfTheSameHistory() = runBlocking {
+        val hidden = """[{"id":"h1","role":"user","hiddenFromUserViews":true,"content":[{"type":"text","text":"Hidden"}]}]"""
+        val partial = ""","hasOlderMessages":true"""
+        val connections = MutableStateFlow(mapOf("box" to connect(ScriptedDaemon(hidden, loadExtra = partial, failing = setOf("daemon.rename_session")))))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.rename("First")
+        chat.state.await { state -> state.items.count { it is TranscriptItem.Error } == 1 }
+        chat.rename("Second")
+        val errors = chat.state.await { state -> state.items.count { it is TranscriptItem.Error } == 2 }.items.map { it.key }
+
+        connections.value = emptyMap()
+        chat.status.await { it == ChatStatus.Connecting }
+        val reloaded = ScriptedDaemon(hidden, loadExtra = partial)
+        connections.value = mapOf("box" to connect(reloaded))
+        chat.status.await { it == ChatStatus.Ready }
+        reloaded.notify("""{"type":"session_title_updated","title":"Reloaded"}""")
+        assertEquals(errors, chat.state.await { it.title == "Reloaded" }.items.map { it.key })
+        chat.close()
+    }
+
+    @Test
     fun aGitActionRecordsAMarkerThenHandsTheDroidItsInstructions() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = ""","cwd":"/repo"""")
         daemon.gitDiff = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","defaultBranch":"main",
