@@ -33,7 +33,7 @@ Tests reproduce this with `DaemonHarness.connect(daemon, sockets = 2)` and a `co
 | Chat status | `ChatStatus` | Explicit |
 | Session load | `ChatController` (`_status`, `session`, `confirmedSettings`, `failedSends`, `retries`) | Implicit, about ten mutation sites |
 | Send pipeline | `ChatController` and `SessionState` (pending bubble, `queued`, `failedSends`, unsent channel, draft) | Implicit |
-| Transcript row keys | `SessionState` reducer | Loaded and sent rows take message ids. An event's row with no id of its own takes a `live-` number from `liveRows`, which only counts up |
+| Transcript row keys | `SessionState` reducer | Loaded and sent rows take message ids. An event's row with no id of its own takes a `live-` number from `liveRows`, which counts up until a reload starts it over along with the rows that used it. Back-to-back interruptions take the newest message's id, live and loaded, since a load can start between them |
 | Settings with rollback | `ChatController` (`confirmedSettings`, `pendingSettings`) | Implicit, lock guarded |
 | Git action | `gitActionInFlight`, `gitActionTurn`, `session.working` | Implicit |
 | Mission settings put back | `MissionSettingsTurns` | Implicit and intricate, well tested |
