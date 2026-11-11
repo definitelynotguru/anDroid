@@ -110,6 +110,8 @@ class QueuedDiscardTest {
 
         assertEquals("Look at this", withTimeout(5_000) { chat.unsentTexts.first() })
         chat.state.await { it.queued.isEmpty() }
+        daemon.notify(IDLE)
+        chat.state.await { !it.working }
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
         chat.close()
@@ -261,6 +263,30 @@ class QueuedDiscardTest {
         chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.queued.size == 2 }
         second.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
+
+        chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(emptyList<Attachment>(), chat.draft.value.items)
+        chat.close()
+    }
+
+    /** The socket comes back on the same connection, so the chat does not attach again. */
+    @Test
+    fun aStopWhoseSocketDropsBeforeItsAnswerLeavesALaterDrainFromAnotherClientAlone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.interrupt_session" } }
+        val connection = daemons.connect(daemon, sockets = 2)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val dropped = checkNotNull(daemon.socket)
+        chat.stop()
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
+
+        dropped.close(1000, "drop")
+        chat.state.await { state -> state.items.any { it.key.startsWith("error/interrupt/") } }
+        withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
+        daemon.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
 
         chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
         assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
