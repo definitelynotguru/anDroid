@@ -4,6 +4,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +56,30 @@ class OfflineComposerTest {
         compose.onNodeWithContentDescription("Model: Model One").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Reasoning Level: High").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Session settings:", substring = true).assertIsNotEnabled()
+        chat.close()
+    }
+
+    @Test
+    fun aModelSheetOpenWhenTheConnectionDropsCloses() {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        runBlocking {
+            chat.status.await { it == ChatStatus.Ready }
+            chat.state.await { it.settings != null }
+            chat.models.await { it.isNotEmpty() }
+        }
+        compose.setContent { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Model: Model One").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Model Three").assertExists()
+
+        connections.value = emptyMap()
+        runBlocking { chat.status.await { it == ChatStatus.Connecting } }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Model Three").assertDoesNotExist()
         chat.close()
     }
 }
