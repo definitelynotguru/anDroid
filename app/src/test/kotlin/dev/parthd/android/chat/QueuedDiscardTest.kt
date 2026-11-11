@@ -212,6 +212,64 @@ class QueuedDiscardTest {
         chat.state.await { it.queued.isEmpty() }
         chat.close()
     }
+    @Test
+    fun aStopTheDaemonRefusesStillGivesBackWhatItDrained() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val chat = ready(daemon)
+        val phone = queue(daemon, chat, "Queued from the phone")
+        daemon.errors = mapOf("daemon.interrupt_session" to """{"code":-32000,"message":"cannot interrupt"}""")
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.interrupt_session") daemon.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
+        }
+
+        chat.stop()
+
+        assertEquals("Queued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
+        chat.state.await { it.queued.isEmpty() }
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        chat.close()
+    }
+
+    @Test
+    fun aDrainOnTheNextSocketIsNotThisPhonesUnansweredStop() = runBlocking {
+        val first = ScriptedDaemon("[]", loadExtra = WORKING)
+        val held = CountDownLatch(1)
+        first.deferUntil = { method, _ -> held.takeIf { method == "daemon.interrupt_session" } }
+        val connections = MutableStateFlow(mapOf("box" to daemons.connect(first)))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.stop()
+        withTimeout(5_000) { while (first.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
+
+        val second = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
+        connections.value = mapOf("box" to daemons.connect(second))
+        withTimeout(5_000) { while (second.calls.none { it.first == "daemon.load_session" }) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.queued.size == 2 }
+        second.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
+
+        chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(emptyList<Attachment>(), chat.draft.value.items)
+        chat.close()
+    }
+
+    @Test
+    fun aStopThatDrainsASendWithOnlyAPhotoBringsThePhotoBackAndNoText() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val chat = ready(daemon)
+        val phone = queue(daemon, chat, "")
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.interrupt_session") daemon.notify(discarded(listOf(phone), listOf(phone to "")))
+        }
+
+        chat.stop()
+
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        chat.state.await { it.queued.isEmpty() }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        chat.close()
+    }
     private suspend fun ready(daemon: ScriptedDaemon): ChatController {
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
