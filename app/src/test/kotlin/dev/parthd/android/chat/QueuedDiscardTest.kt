@@ -212,6 +212,20 @@ class QueuedDiscardTest {
         chat.state.await { it.queued.isEmpty() }
         chat.close()
     }
+
+    /** The daemon read the queue for its answer before another client drained it, and sent the drain first. */
+    @Test
+    fun aDrainBeforeTheLoadAnswerEmptiesTheStripEvenWhenTheSnapshotStillListsIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.load_session") daemon.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
+        }
+        val chat = ready(daemon)
+
+        chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
+        chat.close()
+    }
+
     @Test
     fun aStopTheDaemonRefusesStillGivesBackWhatItDrained() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
