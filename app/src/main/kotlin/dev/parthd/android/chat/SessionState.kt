@@ -122,13 +122,14 @@ fun unsent(state: SessionState, id: String, message: String): SessionState = sta
  * the newest row before it that [fresh] holds. When rows came before it, [fresh] holds none of
  * them, and [fresh] starts partway through the history, the error happened before the loaded
  * messages and is dropped. Otherwise it goes before the oldest row after it that [fresh] holds, or last.
+ * Error rows before it do not count, since no reload holds them.
  */
 internal fun keptInPlace(shown: List<TranscriptItem>, fresh: List<TranscriptItem>, kept: List<TranscriptItem.Error>, wholeHistory: Boolean): List<TranscriptItem> {
     val freshIndex = fresh.withIndex().associate { (index, item) -> item.key to index }
     // Slot n is just before fresh[n], and slot fresh.size is last.
     val slots = kept.mapNotNull { error ->
         val at = shown.indexOfFirst { it.key == error.key }.takeIf { it >= 0 } ?: return@mapNotNull fresh.size to error
-        val before = shown.subList(0, at)
+        val before = shown.subList(0, at).filterNot { it is TranscriptItem.Error }
         val slot = before.asReversed().firstNotNullOfOrNull { freshIndex[it.key] }?.plus(1) ?: when {
             before.isEmpty() || wholeHistory -> shown.subList(at + 1, shown.size).firstNotNullOfOrNull { freshIndex[it.key] } ?: fresh.size
             else -> null
