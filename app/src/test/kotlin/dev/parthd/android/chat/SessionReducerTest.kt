@@ -58,7 +58,7 @@ class SessionReducerTest {
                 ),
                 AssistantText("4d9afeff-3ca8-4e1e-a11c-88f5240e3712/1", "4d9afeff-3ca8-4e1e-a11c-88f5240e3712", counted55, streaming = false),
                 Thinking("4d9afeff-3ca8-4e1e-a11c-88f5240e3712/2", "4d9afeff-3ca8-4e1e-a11c-88f5240e3712", " out.", streaming = false, durationMs = 1),
-                Interrupted("interrupted/1f878e44-58cc-4796-a27f-9e023b2f7734"),
+                Interrupted("interrupted/f7627e89-2b36-4ff8-9bf3-0d952a5c5276"),
             ),
             state.items,
         )
@@ -84,7 +84,7 @@ class SessionReducerTest {
                     "ed07d5d9-b5cf-4c9e-ad52-ae5c16dc0912/1", "ed07d5d9-b5cf-4c9e-ad52-ae5c16dc0912",
                     (1..20).joinToString("") { "$it\n" }, streaming = false,
                 ),
-                Interrupted("interrupted/ad66acb9-abe9-4ff8-a3c1-fa8a8ef26a18"),
+                Interrupted("interrupted/957661e7-2d41-45e5-a6bf-f8045ce867b1"),
             ),
             state.items,
         )
@@ -118,7 +118,7 @@ class SessionReducerTest {
                     "Just output 1 to 200, no tools.", streaming = false, durationMs = 83,
                 ),
                 AssistantText("3d7e1e61-6f5f-45c4-b44e-d49dabf8a9d4/1", "3d7e1e61-6f5f-45c4-b44e-d49dabf8a9d4", "1\n2\n3\n4\n5\n", streaming = false),
-                Interrupted("interrupted/d975bc01-bc61-4e53-a7a7-ccd1f5e18de8"),
+                Interrupted("interrupted/1f8d33c0-524a-4f36-be39-e226113ba31d"),
             ),
             state.items,
         )

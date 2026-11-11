@@ -371,8 +371,13 @@ fun transcriptOf(messages: List<JsonObject>, inProgress: Boolean = false): List<
 /** A tool's latest result [text], and the latest one a user view showed. As on desktop, any successful result means no [error]. */
 private class Outcome(val text: String?, val shown: String?, val error: Boolean)
 
+/**
+ * Back-to-back interruptions show as the newest one. A cancelled turn stores "Request cancelled by user" and then
+ * "Request interrupted by user", and a load that starts between the two holds only the second, so its row keeps
+ * the same key whatever the load's first message is.
+ */
 internal fun List<TranscriptItem>.dedupeInterrupted(): List<TranscriptItem> =
-    filterIndexed { index, item -> !(item is TranscriptItem.Interrupted && getOrNull(index - 1) is TranscriptItem.Interrupted) }
+    filterIndexed { index, item -> !(item is TranscriptItem.Interrupted && getOrNull(index + 1) is TranscriptItem.Interrupted) }
 
 /** Folds runs of two or more consecutive explore tools into [TranscriptItem.ExploredGroup]. */
 fun foldExplored(items: List<TranscriptItem>): List<TranscriptItem> {

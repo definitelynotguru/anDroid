@@ -215,7 +215,7 @@ class HiddenMessagesTest {
         )
 
         assertEquals(listOf("interrupted/s1", "t1", "interrupted/s2"), state.items.map { it.key })
-        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s1")), state.transcript)
+        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s2")), state.transcript)
         assertEquals(listOf(PlanStep("Hidden step", PlanStep.IN_PROGRESS)), state.plan)
     }
 
@@ -236,7 +236,7 @@ class HiddenMessagesTest {
         )
 
         assertEquals(listOf("interrupted/s1", "t1", "interrupted/s2"), state.items.map { it.key })
-        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s1")), state.transcript)
+        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s2")), state.transcript)
     }
 
     @Test
@@ -244,7 +244,7 @@ class HiddenMessagesTest {
         val state = reduce(streamedHiddenTodoWriteAfterAnInterruption(), SessionEvent.AgentTurnCompleted("s", "cancelled", turnId = "turn2"))
 
         assertEquals(listOf("interrupted/s1", "t1", "interrupted/turn2"), state.items.map { it.key })
-        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/s1")), state.transcript)
+        assertEquals(listOf<TranscriptItem>(Interrupted("interrupted/turn2")), state.transcript)
     }
 
     @Test

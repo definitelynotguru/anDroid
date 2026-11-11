@@ -269,7 +269,7 @@ private fun createMessage(streamed: SessionState, message: JsonObject): SessionS
     }
     if (message.string("role") == "system") {
         return when (val item = incoming.singleOrNull()) {
-            is TranscriptItem.Interrupted -> state.withInterrupted(item.key)
+            is TranscriptItem.Interrupted -> state.copy(items = state.items.dropLastWhile { it is TranscriptItem.Interrupted } + item)
             is TranscriptItem.Notice -> state.copy(items = state.items.filterNot { it.key == item.key } + item)
             else -> state
         }
