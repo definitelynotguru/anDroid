@@ -1,12 +1,16 @@
 package dev.parthd.android.chat
 
+import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -261,6 +265,48 @@ class QueuedDiscardTest {
         chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
         assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
         assertEquals(emptyList<Attachment>(), chat.draft.value.items)
+        chat.close()
+    }
+
+    /**
+     * The drain is already in the chat's own queue when the socket drops, and the failed Stop's catch
+     * runs before the chat reads it. A spec handoff whose start waits holds the chat's event loop.
+     */
+    @Test
+    fun aStopWhoseSocketDropsAfterItsDrainReachedTheChatStillGivesItBackOnce() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val unanswered = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> unanswered.takeIf { method == "daemon.interrupt_session" } }
+        val reading = CountDownLatch(1)
+        val handoffs = SpecHandoffs(start = { _, _ -> reading.await() })
+        val connection = daemons.connect(daemon, sockets = 2)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope, specHandoffs = handoffs)
+        chat.status.await { it == ChatStatus.Ready }
+        val phone = queue(daemon, chat, "Queued from the phone")
+        val seen = Channel<SessionEvent>(Channel.UNLIMITED)
+        chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.events.collect { seen.send(it) } }
+        val handoffId = handoffs.ask("box", SESSION)
+        chat.stop()
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
+
+        daemon.notify("""{"type":"spec_handoff_session_created","newSessionId":"s-new","initialPrompt":"Go","timestamp":1,"specHandoffId":"$handoffId"}""")
+        daemon.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
+        daemon.notify(IDLE)
+        daemon.notify(IDLE)
+        // The events flow has no buffer, so a second event after the drain reaching this collector means the chat's collector took the drain.
+        withTimeout(5_000) {
+            while (seen.receive() !is SessionEvent.QueuedMessagesDiscarded) Unit
+            repeat(2) { seen.receive() }
+        }
+        checkNotNull(daemon.socket).close(1000, "drop")
+        chat.state.await { state -> state.items.any { it.key.startsWith("error/interrupt/") } }
+        reading.countDown()
+
+        assertEquals("Queued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        chat.state.await { it.queued.isEmpty() && !it.working }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(listOf(image), chat.draft.value.items)
         chat.close()
     }
 
