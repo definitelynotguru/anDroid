@@ -58,7 +58,7 @@ class TranscriptTest {
                 ToolRun("t2", "Grep", "Grepped for", "\"parse\" in /work/app", ToolStatus.Error, "bad pattern", "m3"),
                 AssistantText("m5/0", "m5", "Done.", streaming = false),
                 ToolRun("t3", "Execute", "Execute", "make test", ToolStatus.Cancelled, null, "m5"),
-                Interrupted("interrupted/m6"),
+                Interrupted("interrupted/m7"),
                 ToolRun("t4", "mystery_tool", "mystery_tool", "", ToolStatus.Running, null, "m8"),
             ),
             state.items,
@@ -68,7 +68,7 @@ class TranscriptTest {
         assertEquals(SessionSettings("glm-5.3-flash", "high", autonomyLevel = "low"), state.settings)
         assertEquals(listOf(QueuedMessage("q1", "After that, run lint")), state.queued)
         assertEquals(true, state.hasOlderMessages)
-        assertEquals(listOf("m1", "m3/0", "explored/t1", "m5/0", "t3", "interrupted/m6", "t4"), state.transcript.map { it.key })
+        assertEquals(listOf("m1", "m3/0", "explored/t1", "m5/0", "t3", "interrupted/m7", "t4"), state.transcript.map { it.key })
     }
 
     @Test

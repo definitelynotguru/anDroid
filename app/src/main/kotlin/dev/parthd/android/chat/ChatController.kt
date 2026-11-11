@@ -127,7 +127,7 @@ class ChatController(
     private val session = MutableStateFlow(SessionState())
     private val retries = MutableStateFlow(0)
 
-    // load_session replaces the transcript and never contains a message the daemon refused.
+    // load_session replaces the transcript and never contains a message the daemon refused, so a reload puts these back where they sat.
     private val failedSends = MutableStateFlow<List<TranscriptItem.Error>>(emptyList())
 
     val state: StateFlow<SessionState> = combine(session, broker.pending) { current, pending ->
@@ -368,7 +368,7 @@ class ChatController(
         onTurnStarted()
         scope.launch {
             try {
-                failInto("git/$id", keep = true) {
+                val started = failInto("git/$id", keep = true) {
                     val connection = connection()
                     connection.call(
                         DaemonMethods.AddUserMessage,
@@ -385,6 +385,7 @@ class ChatController(
                     // Working only flips when the daemon's events arrive, so the guard holds until then.
                     withTimeoutOrNull(TURN_START_TIMEOUT_MS) { session.first { it.working } }
                 }
+                if (!started) gitActionTurn.set(false)
             } finally {
                 gitActionInFlight.set(false)
             }
@@ -638,6 +639,7 @@ class ChatController(
     }
 
     fun stop() {
+        if (_status.value != ChatStatus.Ready) return
         scope.launch { failInto("interrupt/${UUID.randomUUID()}") { connection().call(DaemonMethods.InterruptSession, SessionIdParams(sessionId)) } }
     }
 
@@ -701,11 +703,11 @@ class ChatController(
      * Shown at once, so a second tap on a cycling chip steps from the new value. The settings shown
      * are the daemon's plus every tap it has not answered yet, in tap order, so a refusal drops only
      * its own tap. Callers read [session], since [state] trails it by a dispatch and a quick second
-     * tap would repeat the first.
+     * tap would repeat the first. A tap while the session is not Ready sends nothing.
      */
     private fun updateSettings(params: UpdateSessionSettingsParams) {
         synchronized(settingsLock) {
-            if (confirmedSettings == null) return
+            if (confirmedSettings == null || _status.value != ChatStatus.Ready) return
             pendingSettings.addLast(params)
             showSettings()
         }
@@ -828,8 +830,11 @@ class ChatController(
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
+            val kept = failedSends.value
+            val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
+            failedSends.update { now -> now.filter { it in items || it !in kept } }
             session.value = fresh.copy(
-                items = fresh.items + failedSends.value,
+                items = items,
                 mcpServers = session.value.mcpServers,
                 turnsEnded = session.value.turnsEnded,
                 olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },

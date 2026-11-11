@@ -126,7 +126,14 @@ fun ChatScreen(
     var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var exitingQuestion by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(status) { if (status != ChatStatus.Ready) exitingQuestion = null }
+    // A settings pick is dropped while the session is not Ready, so the sheets that offer one close.
+    LaunchedEffect(status) {
+        if (status != ChatStatus.Ready) {
+            exitingQuestion = null
+            picker = null
+            settingsOpen = false
+        }
+    }
     val draft = rememberTextFieldState()
     LaunchedEffect(controller) {
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
@@ -327,6 +334,7 @@ fun ChatScreen(
                         }
                     },
                     onStop = controller::stop,
+                    ready = ready,
                     controls = {
                         AttachButton(controller::attachLater)
                         val settings = state.settings
@@ -337,8 +345,9 @@ fun ChatScreen(
                                 onOpen = { picker = ComposerPicker.Model },
                                 onCycleEffort = controller::cycleReasoningEffort,
                                 modifier = Modifier.weight(1f, fill = false),
+                                enabled = ready,
                             )
-                            SessionSettingsChip(settings) { settingsOpen = true }
+                            SessionSettingsChip(settings, enabled = ready) { settingsOpen = true }
                         } else if (status !is ChatStatus.Failed) {
                             LoadingChips()
                         }

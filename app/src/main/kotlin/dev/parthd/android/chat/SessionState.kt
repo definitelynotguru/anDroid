@@ -43,6 +43,8 @@ data class SessionState(
     val turnsEnded: Int = 0,
     /** By tool use id, a shown run's streamed results whose messages have not yet said whether user views show them. */
     val streamedOutputs: Map<String, StreamedOutput> = emptyMap(),
+    /** Numbers the rows an event adds with no id of its own. The list can shrink, so its size would repeat a key. */
+    val liveRows: Int = 0,
 ) {
     val working: Boolean get() = workingState != IDLE
     val transcript: List<TranscriptItem> get() = markRunningGitAction(foldExplored(items.filterNot { it is TranscriptItem.ToolRun && it.hidden }.dedupeInterrupted()), working)
@@ -115,6 +117,28 @@ fun unsent(state: SessionState, id: String, message: String): SessionState = sta
     queued = state.queued.filterNot { it.id == id },
 )
 
+/**
+ * A reload's [fresh] rows with each [kept] error back where it sat among the [shown] rows, after
+ * the newest row before it that [fresh] holds. When rows came before it, [fresh] holds none of
+ * them, and [fresh] starts partway through the history, the error happened before the loaded
+ * messages and is dropped. Otherwise it goes before the oldest row after it that [fresh] holds, or last.
+ * Error rows before it do not count, since no reload holds them.
+ */
+internal fun keptInPlace(shown: List<TranscriptItem>, fresh: List<TranscriptItem>, kept: List<TranscriptItem.Error>, wholeHistory: Boolean): List<TranscriptItem> {
+    val freshIndex = fresh.withIndex().associate { (index, item) -> item.key to index }
+    // Slot n is just before fresh[n], and slot fresh.size is last.
+    val slots = kept.mapNotNull { error ->
+        val at = shown.indexOfFirst { it.key == error.key }.takeIf { it >= 0 } ?: return@mapNotNull fresh.size to error
+        val before = shown.subList(0, at).filterNot { it is TranscriptItem.Error }
+        val slot = before.asReversed().firstNotNullOfOrNull { freshIndex[it.key] }?.plus(1) ?: when {
+            before.isEmpty() || wholeHistory -> shown.subList(at + 1, shown.size).firstNotNullOfOrNull { freshIndex[it.key] } ?: fresh.size
+            else -> null
+        }
+        slot?.let { it to error }
+    }.groupBy({ it.first }, { it.second })
+    return (0..fresh.size).flatMap { slot -> slots[slot].orEmpty() + listOfNotNull(fresh.getOrNull(slot)) }
+}
+
 fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event) {
     is SessionEvent.AssistantTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = false)
     is SessionEvent.ThinkingTextDelta -> appendText(state, event.messageId, event.blockIndex, event.textDelta, thinking = true)
@@ -164,13 +188,13 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
     is SessionEvent.WorkingStateChanged ->
         state.copy(workingState = event.newState, turnsEnded = state.turnsEnded + if (state.working && event.newState == SessionState.IDLE) 1 else 0)
     is SessionEvent.AgentTurnCompleted -> {
-        val settled = state.copy(items = state.items.map(::settle))
-        if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: settled.items.size}") else settled
+        val settled = state.copy(items = state.items.map(::settle), liveRows = state.liveRows + 1)
+        if (event.reason == "cancelled") settled.withInterrupted("interrupted/${event.turnId ?: "live-${state.liveRows}"}") else settled
     }
     is SessionEvent.SettingsUpdated -> state.copy(settings = state.settings?.let { merge(it, event.settings) })
     is SessionEvent.TitleUpdated -> state.copy(title = event.title)
     is SessionEvent.McpStatusChanged -> state.copy(mcpServers = event.servers)
-    is SessionEvent.DroidError -> state.copy(items = state.items + TranscriptItem.Error("error/${state.items.size}", event.message))
+    is SessionEvent.DroidError -> state.copy(items = state.items + TranscriptItem.Error("error/live-${state.liveRows}", event.message), liveRows = state.liveRows + 1)
     // Desktop ignores a state it does not know, so the last known one stays.
     is SessionEvent.MissionStateChanged -> state.withMission {
         it.copy(state = if (event.state == MissionState.Unknown) it.state else event.state, updatedAt = event.updatedAt ?: it.updatedAt)
@@ -245,7 +269,7 @@ private fun createMessage(streamed: SessionState, message: JsonObject): SessionS
     }
     if (message.string("role") == "system") {
         return when (val item = incoming.singleOrNull()) {
-            is TranscriptItem.Interrupted -> state.withInterrupted(item.key)
+            is TranscriptItem.Interrupted -> state.copy(items = state.items.dropLastWhile { it is TranscriptItem.Interrupted } + item)
             is TranscriptItem.Notice -> state.copy(items = state.items.filterNot { it.key == item.key } + item)
             else -> state
         }

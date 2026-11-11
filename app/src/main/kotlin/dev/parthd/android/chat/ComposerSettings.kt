@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -39,7 +40,7 @@ internal fun chipModelLabel(modelId: String, models: List<ModelInfo>): String {
 
 /** Autonomy and mode in one chip, so the model chip keeps the rest of a phone's row. It opens [SessionSettingsList]. */
 @Composable
-internal fun SessionSettingsChip(settings: SessionSettings, onClick: () -> Unit) {
+internal fun SessionSettingsChip(settings: SessionSettings, enabled: Boolean = true, onClick: () -> Unit) {
     val level = settings.autonomyLevel
     val label = when {
         isMission(settings) -> stringResource(R.string.session_settings_mission)
@@ -53,7 +54,8 @@ internal fun SessionSettingsChip(settings: SessionSettings, onClick: () -> Unit)
         Modifier
             .heightIn(min = 40.dp)
             .modeChipFrame(isSpec(settings) || isMission(settings))
-            .clickable(role = Role.Button, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.5f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }
             .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
