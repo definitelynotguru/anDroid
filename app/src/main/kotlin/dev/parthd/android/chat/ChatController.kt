@@ -650,17 +650,23 @@ class ChatController(
      */
     private val interrupts: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** The current attachment's event queue, read in wire order. */
+    @Volatile
+    private var attached: Channel<SessionEvent>? = null
+
     fun stop() {
         if (_status.value != ChatStatus.Ready) return
         val requestId = UUID.randomUUID().toString()
+        val events = attached
         interrupts += requestId
         scope.launch {
             failInto("interrupt/$requestId") {
                 try {
                     connection().callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
                 } catch (e: Exception) {
-                    // A refusal is an answer too, and its mark still comes. Without an answer none does.
-                    if (e !is DaemonError) interrupts -= requestId
+                    // A refusal is an answer too, and its mark still comes. Without an answer none does, so one
+                    // goes behind the drain this attachment may already hold. If the attachment is gone, the next one clears the id.
+                    if (e !is DaemonError) events?.trySend(SessionEvent.ResponseMark(sessionId, requestId))
                     throw e
                 }
             }
@@ -849,6 +855,7 @@ class ChatController(
         // Subscribed before load_session goes out, so no event after its answer is lost. Events that
         // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
         val events = Channel<SessionEvent>(Channel.UNLIMITED)
+        attached = events
         val collector = launch(start = CoroutineStart.UNDISPATCHED) {
             connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
         }
