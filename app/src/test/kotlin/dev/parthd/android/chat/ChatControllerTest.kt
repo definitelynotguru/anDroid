@@ -684,6 +684,8 @@ class ChatControllerTest {
 
     private suspend fun readyWithModels(daemon: ScriptedDaemon): ChatController {
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        // The settings show a moment before Ready, and a tap before Ready sends nothing.
+        chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.settings != null }
         chat.models.await { it.isNotEmpty() }
         return chat
@@ -997,6 +999,7 @@ class ChatControllerTest {
         daemon.beforeAnswer = { method -> if (method == "daemon.update_session_defaults") held.await(5, TimeUnit.SECONDS) }
         val legacy = LegacyOverrides(acknowledging)
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope, legacy = legacy)
+        chat.status.await { it == ChatStatus.Ready }
         chat.state.await { it.settings != null }
         chat.models.await { it.isNotEmpty() }
 
