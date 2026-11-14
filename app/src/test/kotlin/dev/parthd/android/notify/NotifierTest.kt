@@ -287,6 +287,24 @@ class NotifierTest {
     }
 
     @Test
+    fun aServiceStartedAgainBeforeTheStoppedOneEndedStillStopsLater() {
+        foreground.value = true
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        sessions.value = loaded(SessionStatus.Idle)
+        idleFor(250)
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        assertEquals(listOf("start", "stop", "start"), service.calls)
+
+        // Android destroys the stopped instance after the new start went out.
+        notifier.serviceEnded()
+        sessions.value = loaded(SessionStatus.Idle)
+        idleFor(250)
+        assertEquals(listOf("start", "stop", "start", "stop"), service.calls)
+    }
+
+    @Test
     fun theServiceStartsInFrontWhileWorkRunsAndStopsAfterTheGracePeriod() {
         sessions.value = loaded(SessionStatus.Working)
         idle()
