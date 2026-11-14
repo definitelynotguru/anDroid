@@ -16,6 +16,8 @@ import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,6 +80,8 @@ class MissionCreator(
     private val _state = MutableStateFlow<NewMissionState>(NewMissionState.Idle)
     val state: StateFlow<NewMissionState> = _state.asStateFlow()
 
+    @Volatile private var running: Job? = null
+
     fun start(draft: MissionDraft) {
         if (_state.value == NewMissionState.Starting) return
         val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
@@ -124,12 +128,21 @@ class MissionCreator(
         _state.value = NewMissionState.Idle
     }
 
+    /** A sign-out drops the start in flight and its result, so the next account starts clean. */
+    suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
+        signedIn.collect { now ->
+            if (now) return@collect
+            running?.cancel()
+            _state.value = NewMissionState.Idle
+        }
+    }
+
     /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
     private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState) {
         // Taken before the readiness check, which the user may not wait out in the app.
         onTurnStarted()
         _state.value = NewMissionState.Starting
-        scope.launch {
+        running = scope.launch {
             _state.value = try {
                 block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
             } catch (e: CancellationException) {
