@@ -87,6 +87,7 @@ import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface ChatStatus {
@@ -593,7 +594,8 @@ class ChatController(
     fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean {
         val message = text.trim()
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
-        val earlier = unanswered.remove(message to attachments)
+        // Only the next send can be the retry, so a later send of the same text is a new message.
+        val earlier = unanswered.getAndSet(null)?.takeIf { it.first == message to attachments }?.second
         val id = earlier ?: UUID.randomUUID().toString()
         if (earlier != null) {
             failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
@@ -619,7 +621,7 @@ class ChatController(
                 } catch (e: Exception) {
                     reason = describe(e)
                     // Without an answer the daemon may have taken it, and it admits a messageId only once.
-                    if (e !is DaemonError) unanswered[message to attachments] = id
+                    if (e !is DaemonError) unanswered.set((message to attachments) to id)
                     throw e
                 }
             }
@@ -695,8 +697,8 @@ class ChatController(
      */
     private val ownSends = ConcurrentHashMap<String, OwnSend>()
 
-    /** The messageId of each send that got no answer, by its text and attachments, so sending it again unchanged cannot post it twice. */
-    private val unanswered = ConcurrentHashMap<Pair<String, List<Attachment>>, String>()
+    /** The last send that got no answer, by its text and attachments, and its messageId, so sending it again unchanged cannot post it twice. */
+    private val unanswered = AtomicReference<Pair<Pair<String, List<Attachment>>, String>?>(null)
 
     /**
      * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
@@ -913,6 +915,10 @@ class ChatController(
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         // Sends the snapshot no longer queues are done, once the events before its mark have given back any drain.
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
+        // A send whose answer was lost and that the reload shows went through, so its error goes.
+        unanswered.get()?.second?.takeIf { id -> fresh.items.any { it.key == id } || fresh.queued.any { it.id == id } }?.let { id ->
+            failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
+        }
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
             val kept = failedSends.value

@@ -129,6 +129,8 @@ class ChatControllerTest {
         chat.status.await { it == ChatStatus.Ready }
         sendIntoADrop(daemon, chat, "Fix the build")
         chat.state.await { state -> state.items.any { it is TranscriptItem.UserMessage && !it.pending } }
+        // The reload shows the message went through, so its error goes.
+        chat.state.await { state -> state.items.none { it is TranscriptItem.Error } }
 
         assertTrue(chat.send("Fix the build"))
 
@@ -137,6 +139,37 @@ class ChatControllerTest {
         val state = chat.state.value
         assertEquals(listOf("Fix the build"), state.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
         assertTrue(state.items.none { it is TranscriptItem.Error })
+    }
+
+    @Test
+    fun aDifferentSendAfterALostAnswerGetsItsOwnMessageIdAndEndsTheRetry() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        sendIntoADrop(daemon, chat, "Fix the build")
+
+        assertTrue(chat.send("Fix the build now"))
+        withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
+        // Only the next send can be the retry, so the same text after another message is a new message.
+        assertTrue(chat.send("Fix the build"))
+
+        withTimeout(5_000) { while (messageIds(daemon).size < 3) delay(10) }
+        assertEquals(3, messageIds(daemon).distinct().size)
+    }
+
+    @Test
+    fun sendingAgainAMessageTheDaemonRefusedGetsANewMessageId() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        assertTrue(chat.send("Fix the build"))
+        assertEquals("Fix the build", withTimeout(5_000) { chat.unsentTexts.first() })
+        daemon.failing = emptySet()
+
+        assertTrue(chat.send("Fix the build"))
+
+        withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
+        assertEquals(2, messageIds(daemon).distinct().size)
     }
 
     @Test
