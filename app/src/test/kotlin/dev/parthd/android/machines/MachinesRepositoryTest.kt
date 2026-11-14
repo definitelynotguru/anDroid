@@ -124,6 +124,7 @@ class MachinesRepositoryTest {
     @Volatile private var aevumRelayDown = false
     @Volatile private var cachyosRelayDown = false
     private val cachyosRelayAttempts = AtomicInteger()
+    private val directAttempts = AtomicInteger()
 
     /** The direct address refuses the upgrade, as when the phone has left the network it is on. */
     @Volatile private var directDown = false
@@ -199,6 +200,7 @@ class MachinesRepositoryTest {
 
     private fun refused(target: String): Boolean {
         if (target == "/relay/$CACHYOS") cachyosRelayAttempts.incrementAndGet()
+        if (target == "/") directAttempts.incrementAndGet()
         return target == "/relay/$CACHYOS" && cachyosRelayDown || target == "/relay/$AEVUM" && aevumRelayDown || target == "/" && directDown
     }
 
@@ -788,6 +790,39 @@ class MachinesRepositoryTest {
 
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
         Unit
+    }
+
+    @Test
+    fun aPullToRefreshReconnectsAMachineWaitingOutItsBackoff() = runBlocking {
+        cachyosOnly = true
+        cachyosRelayDown = true
+        val repository = repository(MemoryPrefs())
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        // The third failure waits 4 s before the next try.
+        withTimeout(10_000) { while (cachyosRelayAttempts.get() < 3) delay(10) }
+        delay(200)
+
+        cachyosRelayDown = false
+        repository.refresh()
+
+        withTimeout(2_000) { repository.machines.first { list -> list.any { it.machine.id == CACHYOS && it.status == MachineStatus.Online } } }
+        Unit
+    }
+
+    @Test
+    fun autoWithBothEndpointsDownBacksOffInsteadOfChoosingAgain() = runBlocking {
+        cachyosOnly = true
+        directDown = true
+        cachyosRelayDown = true
+        val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))))
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+
+        // Backoff waits 1 s, then 2 s, so the relay gets at most 3 tries in 3.5 s and the direct address only its first.
+        delay(3_500)
+        assertEquals(1, directAttempts.get())
+        assertTrue("${cachyosRelayAttempts.get()} relay tries", cachyosRelayAttempts.get() in 1..3)
     }
 
     @Test
