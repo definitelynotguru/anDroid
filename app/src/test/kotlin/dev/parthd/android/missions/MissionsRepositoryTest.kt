@@ -414,6 +414,18 @@ class MissionsRepositoryTest {
     }
 
     @Test
+    fun anEmptyMachineBesideOneThatFailsShowsTheFailureInsteadOfNoMissions() = runBlocking {
+        val empty = FakeDaemon { _, _ -> """{"sessions":[]}""" }
+        val failing = FakeDaemon { method, _ -> if (method == "daemon.list_available_sessions") null else """{"sessions":[]}""" }
+        val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("a" to connect(empty), "b" to connect(failing))), flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        withTimeout(5_000) { while (listOf(empty, failing).any { daemon -> daemon.calls.none { it.first == "daemon.list_opened_sessions" } }) delay(10) }
+        delay(200)
+        assertEquals(MissionsState.Failed, repo.state.value)
+    }
+
+    @Test
     fun aWorkerWaitingOnAQuestionIsToldApartFromOneWaitingOnApproval() = runBlocking {
         val daemon = FakeDaemon { method, _ ->
             when (method) {
