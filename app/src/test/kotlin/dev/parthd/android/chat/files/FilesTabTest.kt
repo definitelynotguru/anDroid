@@ -240,6 +240,17 @@ class FilesTabTest {
     }
 
     @Test
+    fun aSearchTypedOfflineSaysSoInPlaceOfTheSpinner() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        disconnect()
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        awaitText("Offline. Reconnect to see files.")
+        reconnect(daemon)
+        awaitText("src/hello.kt")
+    }
+
+    @Test
     fun aFailedListingThatGoesOfflineSaysSoInPlaceOfRetry() {
         val daemon = openFiles()
         awaitText("README.md")

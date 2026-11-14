@@ -45,6 +45,7 @@ class StartNoticeTest {
     fun aStartThatEndsInItsOpenSheetIsNoNotice() {
         assertEquals(emptyList<StartNotice>(), startNotices(NewSessionState.Failed("Gone."), NewMissionState.Idle, open = HomeSheet.NewSession))
         assertEquals(emptyList<StartNotice>(), startNotices(NewSessionState.Idle, NewMissionState.Failed("Gone."), open = HomeSheet.NewMission))
+        assertEquals(emptyList<StartNotice>(), startNotices(NewSessionState.Idle, NewMissionState.NotReady(draft, "Not ready."), open = HomeSheet.NewMission))
         assertEquals(emptyList<StartNotice>(), startNotices(NewSessionState.Creating, NewMissionState.Starting, open = null))
     }
 
