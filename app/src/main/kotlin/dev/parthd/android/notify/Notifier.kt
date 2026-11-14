@@ -100,6 +100,7 @@ class Notifier(
 
     /** Stops asked for whose service has not ended yet. A start can come before the stopped one ends. */
     private var stopping = 0
+
     /** Each posted request's tag, with what it showed and whether it went out with sound. */
     private val posted = mutableMapOf<String, Posted>()
 

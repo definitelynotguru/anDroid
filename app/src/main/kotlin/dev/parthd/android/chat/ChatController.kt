@@ -593,9 +593,9 @@ class ChatController(
     fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean {
         val message = text.trim()
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
-        val unchanged = unanswered.remove(message to attachments)
-        val id = unchanged ?: UUID.randomUUID().toString()
-        if (unchanged != null) {
+        val earlier = unanswered.remove(message to attachments)
+        val id = earlier ?: UUID.randomUUID().toString()
+        if (earlier != null) {
             failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
             session.update { state -> state.copy(items = state.items.filterNot { it.key == "error/$id" }) }
             // The reload already shows it, so the daemon took the first try.

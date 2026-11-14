@@ -169,10 +169,7 @@ class MachinesRepositoryTest {
                     activity += target.removePrefix("/api/v0/computers/").removeSuffix("/activity")
                     json("""{"lastActiveAt":1791380050081}""")
                 }
-                else -> if (target == "/relay/$CACHYOS" && cachyosRelayAttempts.incrementAndGet() > 0 && cachyosRelayDown ||
-                    target == "/relay/$AEVUM" && aevumRelayDown ||
-                    target == "/" && directDown
-                ) MockResponse.Builder().code(503).body("unavailable").build() else {
+                else -> if (refused(target)) MockResponse.Builder().code(503).body("unavailable").build() else {
                     // aevum starts paused: its first relay attempt closes with 4000.
                     val paused = (target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() < aevumPausedAttempts) ||
                         (target == "/relay/$CACHYOS" && cachyosOffRelay)
@@ -198,6 +195,11 @@ class MachinesRepositoryTest {
         repoScope.cancel()
         server.close()
         blackhole.close()
+    }
+
+    private fun refused(target: String): Boolean {
+        if (target == "/relay/$CACHYOS") cachyosRelayAttempts.incrementAndGet()
+        return target == "/relay/$CACHYOS" && cachyosRelayDown || target == "/relay/$AEVUM" && aevumRelayDown || target == "/" && directDown
     }
 
     private fun json(body: String) = MockResponse.Builder().body(body).addHeader("Content-Type", "application/json").build()

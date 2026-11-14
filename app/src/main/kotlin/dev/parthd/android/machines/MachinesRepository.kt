@@ -323,7 +323,7 @@ class MachinesRepository(
         (jobs.keys + links.value.keys).filter { it !in ids }.forEach(::dispose)
         current.filter { machine ->
             val link = links.value[machine.id]
-            if (jobs[machine.id]?.isActive == true || machine.id in waking.value) return@filter false
+            if (jobs[machine.id]?.isActive == true) return@filter false
             link == null || reopen && link.connection.state.value.let { it is ConnectionState.Offline || it is ConnectionState.Backoff }
         }.forEach { open(it) }
     }
