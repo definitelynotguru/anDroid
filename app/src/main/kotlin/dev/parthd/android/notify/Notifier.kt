@@ -97,6 +97,9 @@ class Notifier(
     data class Ongoing(val working: Int, val waiting: Int)
 
     private var running = false
+
+    /** Stops asked for whose service has not ended yet. A start can come before the stopped one ends. */
+    private var stopping = 0
     /** Each posted request's tag, with what it showed and whether it went out with sound. */
     private val posted = mutableMapOf<String, Posted>()
 
@@ -163,6 +166,10 @@ class Notifier(
      * again from the background, so the next return to the app starts it if work still needs it.
      */
     fun serviceEnded() = synchronized(this) {
+        if (stopping > 0) {
+            stopping--
+            return
+        }
         if (!running) return
         running = false
         debug.record(Category.Lifecycle, "sessions service ended")
@@ -171,6 +178,7 @@ class Notifier(
     private fun stop() = synchronized(this) {
         if (!running) return
         running = false
+        stopping++
         debug.record(Category.Lifecycle, "sessions service stop")
         service.stop()
     }
