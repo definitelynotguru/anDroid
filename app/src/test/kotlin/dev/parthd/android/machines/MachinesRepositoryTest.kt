@@ -71,6 +71,13 @@ private class FakeRelay(
 ) : WebSocketListener() {
     val received = ConcurrentLinkedQueue<String>()
 
+    @Volatile
+    var socket: WebSocket? = null
+
+    override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+        socket = webSocket
+    }
+
     override fun onMessage(webSocket: WebSocket, text: String) {
         received += text
         val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
@@ -115,6 +122,11 @@ class MachinesRepositoryTest {
 
     /** aevum's relay refuses the upgrade, as when the phone has no route to it. */
     @Volatile private var aevumRelayDown = false
+    @Volatile private var cachyosRelayDown = false
+    private val cachyosRelayAttempts = AtomicInteger()
+
+    /** The direct address refuses the upgrade, as when the phone has left the network it is on. */
+    @Volatile private var directDown = false
     @Volatile private var computersCode = 200
     @Volatile private var rejectToken = false
     @Volatile private var cachyosOnly = false
@@ -157,7 +169,10 @@ class MachinesRepositoryTest {
                     activity += target.removePrefix("/api/v0/computers/").removeSuffix("/activity")
                     json("""{"lastActiveAt":1791380050081}""")
                 }
-                else -> if (target == "/relay/$AEVUM" && aevumRelayDown) MockResponse.Builder().code(503).body("unavailable").build() else {
+                else -> if (target == "/relay/$CACHYOS" && cachyosRelayAttempts.incrementAndGet() > 0 && cachyosRelayDown ||
+                    target == "/relay/$AEVUM" && aevumRelayDown ||
+                    target == "/" && directDown
+                ) MockResponse.Builder().code(503).body("unavailable").build() else {
                     // aevum starts paused: its first relay attempt closes with 4000.
                     val paused = (target == "/relay/$AEVUM" && aevumAttempts.getAndIncrement() < aevumPausedAttempts) ||
                         (target == "/relay/$CACHYOS" && cachyosOffRelay)
@@ -712,6 +727,105 @@ class MachinesRepositoryTest {
         // Frames are journaled by shape only, so the relay token never reaches the journal, registered or not.
         frames.forEach { assertFalse("${it.message} ${it.data}", "${it.message} ${it.data}".contains("test-key")) }
         assertTrue(frames.any { it.message.contains("\"method\":\"daemon.authenticate\"") })
+    }
+
+    @Test
+    fun aWakeCancelledBeforeItStartsLeavesTheMachineWakeable() = runBlocking {
+        aevumPausedAttempts = 100
+        val repository = repository(MemoryPrefs())
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+
+        // From one task on the repository's thread, so the session ends before the wake's job gets to run.
+        repoScope.launch {
+            repository.wake(AEVUM)
+            repository.setForeground(false)
+        }.join()
+        assertEquals(0, restarts.get())
+        repository.setForeground(true)
+
+        // A tap while the cancelled job is still winding down is ignored, so keep tapping as a user would.
+        withTimeout(5_000) {
+            while (restarts.get() == 0) {
+                repository.wake(AEVUM)
+                delay(100)
+            }
+        }
+        delay(300)
+        assertEquals(1, restarts.get())
+    }
+
+    @Test
+    fun aPullToRefreshReconnectsAMachineThatSettledOffline() = runBlocking {
+        cachyosOnly = true
+        cachyosOffRelay = true
+        val repository = repository(MemoryPrefs())
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.Offline)
+
+        cachyosOffRelay = false
+        repository.refresh()
+
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+        Unit
+    }
+
+    @Test
+    fun aPullToRefreshRetriesAMachineWhoseKeyWasRejected() = runBlocking {
+        cachyosOnly = true
+        rejectToken = true
+        val repository = repository(MemoryPrefs())
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(CACHYOS, MachineStatus.AuthRejected)
+
+        rejectToken = false
+        repository.refresh()
+
+        repository.awaitStatus(CACHYOS, MachineStatus.Online)
+        Unit
+    }
+
+    @Test
+    fun returningToTheFrontReconnectsAtOnceInsteadOfWaitingOutTheBackoff() = runBlocking {
+        cachyosOnly = true
+        cachyosRelayDown = true
+        val repository = repository(MemoryPrefs())
+        repository.setSignedIn(true)
+        repository.setHeld(true)
+        repository.setForeground(true)
+        // The third failure waits 4 s before the next try.
+        withTimeout(10_000) { while (cachyosRelayAttempts.get() < 3) delay(10) }
+        delay(200)
+
+        cachyosRelayDown = false
+        repository.setForeground(false)
+        repository.setForeground(true)
+
+        withTimeout(2_000) { repository.machines.first { list -> list.any { it.machine.id == CACHYOS && it.status == MachineStatus.Online } } }
+        Unit
+    }
+
+    @Test
+    fun autoChoosesAgainWhenTheDirectAddressItPickedKeepsFailing() = runBlocking {
+        val address = "ws://127.0.0.1:${server.port}"
+        cachyosOnly = true
+        val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, address))))
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        awaitOnline(repository, Endpoint.Direct(address))
+
+        directDown = true
+        checkNotNull(directs.last().socket).close(1001, "left the network")
+
+        awaitOnline(repository, Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"))
+    }
+
+    /** Polled: the list can read Online on the old endpoint, then equal that value again on the new one. */
+    private suspend fun awaitOnline(repository: MachinesRepository, endpoint: Endpoint) = withTimeout(15_000) {
+        while (repository.endpointOf(CACHYOS) != endpoint || repository.machines.value.singleOrNull { it.machine.id == CACHYOS }?.status != MachineStatus.Online) delay(10)
     }
 
     @Test
