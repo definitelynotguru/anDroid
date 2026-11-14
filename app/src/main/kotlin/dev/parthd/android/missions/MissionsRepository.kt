@@ -37,7 +37,7 @@ sealed interface MissionsState {
 
     data object Loading : MissionsState
 
-    /** Every Ready machine was asked and none has answered yet. */
+    /** Nothing to list, and a Ready machine was asked and has not answered yet. */
     data object Failed : MissionsState
 
     /** Newest first. May be empty. */
@@ -84,8 +84,8 @@ class MissionsRepository(
             ready.isEmpty() -> MissionsState.NoMachine
             // Rows from answered machines show at once, but "No missions yet" waits for every machine's first poll.
             rows.isEmpty() && ready.keys.any { it !in known } -> MissionsState.Loading
-            // A machine is known before it answers only when its poll failed.
-            answered.isEmpty() -> MissionsState.Failed
+            // A machine is known before it answers only when its poll failed, so "No missions yet" would not be true.
+            rows.isEmpty() && answered.size < ready.size -> MissionsState.Failed
             else -> MissionsState.Loaded(rows)
         }
     }.stateIn(scope, SharingStarted.Eagerly, MissionsState.NoMachine)
