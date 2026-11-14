@@ -163,8 +163,10 @@ class MachinesRepository(
 
     fun setForeground(value: Boolean) {
         scope.launch {
+            val returning = value && !foreground
             foreground = value
             sync()
+            if (returning) retryBackedOff()
         }
     }
 
@@ -188,8 +190,9 @@ class MachinesRepository(
         }
     }
 
+    /** Loads the list again and reopens every machine whose connection is offline or backing off. */
     fun refresh() {
-        scope.launch { session?.launch { load() } }
+        scope.launch { session?.launch { load(reopen = true) } }
     }
 
     fun savePrefs(machineId: String, value: MachinePrefs) {
@@ -283,7 +286,7 @@ class MachinesRepository(
         }
     }
 
-    private suspend fun load() {
+    private suspend fun load(reopen: Boolean = false) {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
         debug.record(Category.Machines, "load started")
         try {
@@ -300,7 +303,18 @@ class MachinesRepository(
         val current = mergeMachines(computers.value, prefs.value)
         val ids = current.map { it.id }.toSet()
         (jobs.keys + links.value.keys).filter { it !in ids }.forEach(::dispose)
-        current.filter { links.value[it.id] == null && jobs[it.id]?.isActive != true }.forEach { open(it) }
+        current.filter { machine ->
+            val link = links.value[machine.id]
+            if (jobs[machine.id]?.isActive == true || machine.id in waking.value) return@filter false
+            link == null || reopen && link.connection.state.value.let { it is ConnectionState.Offline || it is ConnectionState.Backoff }
+        }.forEach { open(it) }
+    }
+
+    /** Coming back to the front, a connection waiting out its backoff tries again at once. */
+    private fun retryBackedOff() {
+        for (link in links.value.values) {
+            if (link.connection.state.value is ConnectionState.Backoff) link.connection.connect()
+        }
     }
 
     private fun currentMachine(id: String): Machine? = mergeMachines(computers.value, prefs.value).firstOrNull { it.id == id }
