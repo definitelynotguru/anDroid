@@ -948,6 +948,8 @@ class ChatController(
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
         ownSends.keys.removeAll(settled)
+        // The daemon names the new session before its turn ends, so a turn already over lost the handoff with a socket.
+        if (!fresh.working) specHandoffs.ended(machineId, sessionId)
         mcp?.let { status -> session.update { reduce(it, status) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
@@ -959,6 +961,7 @@ class ChatController(
                 is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
                 else -> {
                     giveBack(event)
+                    if (event is SessionEvent.AgentTurnCompleted) specHandoffs.ended(machineId, sessionId)
                     if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
                     if (event is SessionEvent.CreateMessage) event.message.string("id")?.let { id -> ownSends.values.removeIf { it.messageId == id } }
                     session.update { reduce(it, event) }
@@ -1224,6 +1227,9 @@ class SpecHandoffs(private val lock: Any = Any(), private val start: (machineId:
     fun forget(machineId: String, sessionId: String, handoffId: String) =
         _pending.update { if (it[machineId to sessionId] == handoffId) it - (machineId to sessionId) else it }
 
+    /** [sessionId]'s turn ended, and the daemon names the new session before that, so no handoff is coming, as desktop decides. */
+    fun ended(machineId: String, sessionId: String) = _pending.update { it - (machineId to sessionId) }
+
     /**
      * The daemon made the new session. Desktop starts it only when the id is the one it sent, and
      * otherwise just opens it; a handoff this phone did not ask for is left to the client that did.
@@ -1301,7 +1307,10 @@ class ChatSessions(
         for ((connection, machineId) in machineOf) {
             listening.getOrPut(connection) {
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    connection.events.collect { if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it) }
+                    connection.events.collect {
+                        if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it)
+                        if (it is SessionEvent.AgentTurnCompleted) handoffs.ended(machineId, it.sessionId)
+                    }
                 }
             }
         }
