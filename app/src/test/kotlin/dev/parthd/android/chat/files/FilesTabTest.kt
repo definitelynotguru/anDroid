@@ -228,6 +228,33 @@ class FilesTabTest {
     }
 
     @Test
+    fun aFailedSearchOffersRetryThatSearchesAgain() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.search_files")
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        awaitText("Could not load workspace files.")
+        daemon.failing = emptySet()
+        compose.onNodeWithText("Retry").performClick()
+        awaitText("src/hello.kt")
+    }
+
+    @Test
+    fun aFailedListingThatGoesOfflineSaysSoInPlaceOfRetry() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.list_files")
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText("Files").performClick()
+        awaitText("Could not load workspace files.")
+        disconnect()
+        awaitText("Offline. Reconnect to see files.")
+        daemon.failing = emptySet()
+        reconnect(daemon)
+        awaitText("README.md")
+    }
+
+    @Test
     fun theTabOpenedOfflineSaysSoInPlaceOfTheSpinnerAndListsOnceConnected() {
         val daemon = openChat()
         disconnect()

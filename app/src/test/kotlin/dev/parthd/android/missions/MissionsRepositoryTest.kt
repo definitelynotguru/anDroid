@@ -402,6 +402,18 @@ class MissionsRepositoryTest {
     }
 
     @Test
+    fun aMachineThatFailsBesideOneThatAnswersLeavesTheAnsweredRowsShowing() = runBlocking {
+        val ok = FakeDaemon { method, _ -> if (method == "daemon.list_available_sessions") missions else """{"sessions":[]}""" }
+        val failing = FakeDaemon { method, _ -> if (method == "daemon.list_available_sessions") null else """{"sessions":[]}""" }
+        val repo = MissionsRepository(repoScope, MutableStateFlow(mapOf("a" to connect(ok), "b" to connect(failing))), flowOf(emptyMap()), interval = 60.seconds)
+        repo.show()
+
+        withTimeout(5_000) { while (listOf(ok, failing).any { daemon -> daemon.calls.none { it.first == "daemon.list_opened_sessions" } }) delay(10) }
+        delay(200)
+        assertEquals(listOf("o1", "o2", "o3"), (repo.state.value as MissionsState.Loaded).missions.map { it.sessionId })
+    }
+
+    @Test
     fun aWorkerWaitingOnAQuestionIsToldApartFromOneWaitingOnApproval() = runBlocking {
         val daemon = FakeDaemon { method, _ ->
             when (method) {
