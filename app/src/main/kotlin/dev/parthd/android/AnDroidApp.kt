@@ -191,6 +191,9 @@ class AnDroidApp : Application() {
         }
         appScope.launch { chats.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         appScope.launch { newMission.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
+        appScope.launch {
+            auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect { if (!it) chats.acknowledge() }
+        }
         @Suppress("DEPRECATION")
         val packageInfo = packageManager.getPackageInfo(packageName, 0)
         facts = HeaderFacts(

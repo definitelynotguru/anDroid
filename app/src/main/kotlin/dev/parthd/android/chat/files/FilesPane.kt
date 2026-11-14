@@ -278,7 +278,7 @@ private fun SearchResults(state: FilesState, onPick: (String) -> Unit, onRetry: 
     val colors = FactoryTheme.colors
     val results = state.results
     when {
-        state.searchFailed && state.offline -> Message(stringResource(R.string.files_offline_list))
+        state.offline && (results == null || state.searchFailed) -> Message(stringResource(R.string.files_offline_list))
         state.searchFailed -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             Message(stringResource(R.string.files_list_failed))
             FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
