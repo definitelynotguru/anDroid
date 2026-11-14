@@ -80,7 +80,11 @@ class MissionCreator(
     private val _state = MutableStateFlow<NewMissionState>(NewMissionState.Idle)
     val state: StateFlow<NewMissionState> = _state.asStateFlow()
 
-    @Volatile private var running: Job? = null
+    private val lock = Any()
+    private var running: Job? = null
+
+    /** Moves on at each sign-out, so a start that finishes after one cannot write its result. */
+    private var generation = 0
 
     fun start(draft: MissionDraft) {
         if (_state.value == NewMissionState.Starting) return
@@ -132,8 +136,11 @@ class MissionCreator(
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
         signedIn.collect { now ->
             if (now) return@collect
-            running?.cancel()
-            _state.value = NewMissionState.Idle
+            synchronized(lock) {
+                generation++
+                running?.cancel()
+                _state.value = NewMissionState.Idle
+            }
         }
     }
 
@@ -141,9 +148,12 @@ class MissionCreator(
     private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState) {
         // Taken before the readiness check, which the user may not wait out in the app.
         onTurnStarted()
-        _state.value = NewMissionState.Starting
-        running = scope.launch {
-            _state.value = try {
+        val mine = synchronized(lock) {
+            _state.value = NewMissionState.Starting
+            generation
+        }
+        val job = scope.launch {
+            val next = try {
                 block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
             } catch (e: CancellationException) {
                 throw e
@@ -151,7 +161,9 @@ class MissionCreator(
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                 NewMissionState.Failed(if (isMissingFolder(e)) missingFolderMessage(draft.cwd) else describe(e), keep)
             }
+            synchronized(lock) { if (generation == mine) _state.value = next }
         }
+        synchronized(lock) { if (generation == mine) running = job else job.cancel() }
     }
 
     private suspend fun launch(connection: DaemonConnection, draft: MissionDraft): NewMissionState {

@@ -107,8 +107,8 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState, 
     val tree = state.tree
     Box(Modifier.fillMaxWidth().weight(1f)) {
         when {
-            state.query.isNotBlank() -> SearchResults(state, onPick = controller::pick)
-            tree == null && state.offline -> Message(stringResource(R.string.files_offline_list))
+            state.query.isNotBlank() -> SearchResults(state, onPick = controller::pick, onRetry = controller::retry)
+            state.offline && (tree == null || state.listFailed) -> Message(stringResource(R.string.files_offline_list))
             state.listFailed -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Message(stringResource(R.string.files_list_failed))
                 FactoryButton(stringResource(R.string.retry), controller::retry, style = ButtonStyle.Text)
@@ -274,11 +274,15 @@ private enum class FileMark(val status: String, val letter: String, val label: I
 }
 
 @Composable
-private fun SearchResults(state: FilesState, onPick: (String) -> Unit) {
+private fun SearchResults(state: FilesState, onPick: (String) -> Unit, onRetry: () -> Unit) {
     val colors = FactoryTheme.colors
     val results = state.results
     when {
-        state.searchFailed -> Message(stringResource(R.string.files_list_failed))
+        state.searchFailed && state.offline -> Message(stringResource(R.string.files_offline_list))
+        state.searchFailed -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Message(stringResource(R.string.files_list_failed))
+            FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
+        }
         results == null -> Box(Modifier.fillMaxSize()) { Spinner(Modifier.align(Alignment.Center)) }
         results.isEmpty() -> Message(stringResource(R.string.files_no_results))
         else -> LazyColumn(Modifier.fillMaxSize()) {
