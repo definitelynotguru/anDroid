@@ -823,6 +823,22 @@ class MachinesRepositoryTest {
         awaitOnline(repository, Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"))
     }
 
+    @Test
+    fun autoChoosesAgainWhenThePhonesNetworkChanges() = runBlocking {
+        val address = "ws://127.0.0.1:${server.port}"
+        cachyosOnly = true
+        directDown = true
+        val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, address))))
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        awaitOnline(repository, Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"))
+
+        directDown = false
+        repository.networkChanged()
+
+        awaitOnline(repository, Endpoint.Direct(address))
+    }
+
     /** Polled: the list can read Online on the old endpoint, then equal that value again on the new one. */
     private suspend fun awaitOnline(repository: MachinesRepository, endpoint: Endpoint) = withTimeout(15_000) {
         while (repository.endpointOf(CACHYOS) != endpoint || repository.machines.value.singleOrNull { it.machine.id == CACHYOS }?.status != MachineStatus.Online) delay(10)

@@ -195,6 +195,24 @@ class MachinesRepository(
         scope.launch { session?.launch { load(reopen = true) } }
     }
 
+    /**
+     * The phone's default network changed, so an Auto machine may now reach the endpoint it could not
+     * before. Each one that is not on its first choice and Ready chooses again.
+     */
+    fun networkChanged() {
+        scope.launch {
+            val session = session ?: return@launch
+            for ((id, link) in links.value) {
+                val machine = currentMachine(id) ?: continue
+                val direct = machine.direct ?: continue
+                if (id in waking.value || machine.mode != ConnectionMode.AUTO) continue
+                if (link.endpoint == Endpoint.Direct(direct.url) && link.connection.state.value is ConnectionState.Ready) continue
+                debug.record(Category.Machines, "network changed, choosing again", machine = machine.name)
+                session.launch { open(machine) }
+            }
+        }
+    }
+
     fun savePrefs(machineId: String, value: MachinePrefs) {
         scope.launch {
             prefsStorage.save(machineId, value)
@@ -365,7 +383,31 @@ class MachinesRepository(
             put("state", stateLabel(connection.state.value))
         })
         if (credential is Credential.WorkOs) retryRejectedToken(machine.id, connection, afterRefresh)
+        if (endpoints.size > 1) chooseAgainWhenItDrops(machine.id, connection)
         return connection
+    }
+
+    /**
+     * Auto picked [connection]'s endpoint on the network the phone was on. Once it has been Ready and
+     * then drops into backoff, the phone may have moved, so Auto chooses again. A connection that was
+     * never Ready keeps backing off, so two dead endpoints cannot make a loop of choices.
+     */
+    private fun chooseAgainWhenItDrops(id: String, connection: DaemonConnection) {
+        val link = links.value[id]?.takeIf { it.connection === connection } ?: return
+        val session = session ?: return
+        link.scope.launch {
+            var wasReady = false
+            connection.state.first { state ->
+                if (state is ConnectionState.Ready) wasReady = true
+                wasReady && state is ConnectionState.Backoff
+            }
+            session.launch {
+                if (links.value[id]?.connection !== connection || id in waking.value) return@launch
+                val machine = currentMachine(id) ?: return@launch
+                debug.record(Category.Machines, "auto choosing again", machine = machine.name)
+                open(machine)
+            }
+        }
     }
 
     private suspend fun attach(id: String, endpoint: Endpoint, credential: Credential): DaemonConnection {
