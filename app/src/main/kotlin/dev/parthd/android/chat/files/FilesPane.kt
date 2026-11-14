@@ -108,7 +108,11 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState, 
     Box(Modifier.fillMaxWidth().weight(1f)) {
         when {
             state.query.isNotBlank() -> SearchResults(state, onPick = controller::pick)
-            state.listFailed -> Message(stringResource(R.string.files_list_failed))
+            tree == null && state.offline -> Message(stringResource(R.string.files_offline_list))
+            state.listFailed -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Message(stringResource(R.string.files_list_failed))
+                FactoryButton(stringResource(R.string.retry), controller::retry, style = ButtonStyle.Text)
+            }
             tree == null -> Spinner(Modifier.align(Alignment.Center))
             tree.files.isEmpty() -> Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Message(stringResource(R.string.files_empty))

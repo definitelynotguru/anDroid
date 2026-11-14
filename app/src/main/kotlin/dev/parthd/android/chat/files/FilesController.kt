@@ -164,6 +164,10 @@ class FilesController(
         searches.update { it.copy(showHidden = show, revision = it.revision + 1) }
     }
 
+    fun retry() {
+        if (shown.value != null && !_state.value.offline) loadTree()
+    }
+
     private fun loadTree() {
         listing?.cancel()
         restartFolders()
