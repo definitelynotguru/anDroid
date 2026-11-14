@@ -589,7 +589,14 @@ class ChatController(
     fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean {
         val message = text.trim()
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
-        val id = UUID.randomUUID().toString()
+        val unchanged = unanswered.remove(message to attachments)
+        val id = unchanged ?: UUID.randomUUID().toString()
+        if (unchanged != null) {
+            failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
+            session.update { state -> state.copy(items = state.items.filterNot { it.key == "error/$id" }) }
+            // The reload already shows it, so the daemon took the first try.
+            if (session.value.let { state -> state.items.any { it.key == id } || state.queued.any { it.id == id } }) return true
+        }
         val requestId = UUID.randomUUID().toString()
         val images = imageSources(attachments)
         val files = fileSources(attachments)
@@ -607,6 +614,8 @@ class ChatController(
                     throw e
                 } catch (e: Exception) {
                     reason = describe(e)
+                    // Without an answer the daemon may have taken it, and it admits a messageId only once.
+                    if (e !is DaemonError) unanswered[message to attachments] = id
                     throw e
                 }
             }
@@ -681,6 +690,9 @@ class ChatController(
      * pending bubble, since the turn's working state may not have arrived yet.
      */
     private val ownSends = ConcurrentHashMap<String, OwnSend>()
+
+    /** The messageId of each send that got no answer, by its text and attachments, so sending it again unchanged cannot post it twice. */
+    private val unanswered = ConcurrentHashMap<Pair<String, List<Attachment>>, String>()
 
     /**
      * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
