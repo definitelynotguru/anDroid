@@ -37,6 +37,9 @@ sealed interface MissionsState {
 
     data object Loading : MissionsState
 
+    /** Every Ready machine was asked and none has answered yet. */
+    data object Failed : MissionsState
+
     /** Newest first. May be empty. */
     data class Loaded(val missions: List<MissionRow>) : MissionsState
 }
@@ -65,6 +68,13 @@ class MissionsRepository(
     private val refreshRequests = MutableStateFlow(0)
     private val shown = MutableStateFlow(0)
 
+    /** Machines that have not finished a poll since the last [refresh]. */
+    private val owing = MutableStateFlow<Set<String>>(emptySet())
+
+    /** True from [refresh] until every machine Ready at the time has finished a poll. */
+    val refreshing: StateFlow<Boolean> = combine(owing, connections) { owing, ready -> owing.any { it in ready } }
+        .stateIn(scope, SharingStarted.Eagerly, false)
+
     val state: StateFlow<MissionsState> = combine(connections, lists, names) { ready, known, names ->
         val answered = ready.keys.filter { known[it]?.missions != null }
         val rows = answered
@@ -72,9 +82,10 @@ class MissionsRepository(
             .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId })
         when {
             ready.isEmpty() -> MissionsState.NoMachine
-            answered.isEmpty() -> MissionsState.Loading
             // Rows from answered machines show at once, but "No missions yet" waits for every machine's first poll.
             rows.isEmpty() && ready.keys.any { it !in known } -> MissionsState.Loading
+            // A machine is known before it answers only when its poll failed.
+            answered.isEmpty() -> MissionsState.Failed
             else -> MissionsState.Loaded(rows)
         }
     }.stateIn(scope, SharingStarted.Eagerly, MissionsState.NoMachine)
@@ -111,8 +122,13 @@ class MissionsRepository(
         }
     }
 
-    /** Asks every Ready machine now, instead of at its next tick. */
-    fun refresh() = refreshRequests.update { it + 1 }
+    /** Asks every Ready machine now, instead of at its next tick, and shows [refreshing] until each has answered. */
+    fun refresh() = synchronized(owing) {
+        owing.value = connections.value.keys
+        ask()
+    }
+
+    private fun ask() = refreshRequests.update { it + 1 }
 
     private val controls = LinkedHashMap<Pair<String, String>, MissionControls>(16, 0.75f, true)
 
@@ -137,7 +153,7 @@ class MissionsRepository(
     /** Polls only while some caller is shown, asking at once. Call the result when it is hidden again. */
     fun show(): () -> Unit {
         shown.update { it + 1 }
-        refresh()
+        ask()
         return { shown.update { it - 1 } }
     }
 
@@ -153,6 +169,7 @@ class MissionsRepository(
                 val last = known[id]
                 known + (id to Lists(missions ?: last?.missions, if (missions != null) missionsAtMs else last?.missionsAtMs, opened ?: last?.opened.orEmpty()))
             }
+            synchronized(owing) { if (refreshRequests.value == seenRequest) owing.update { it - id } }
             withTimeoutOrNull(interval) { refreshRequests.first { it != seenRequest } }
         }
     }

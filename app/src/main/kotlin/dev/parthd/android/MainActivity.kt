@@ -128,6 +128,7 @@ class MainActivity : ComponentActivity() {
                     // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
                     var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
                     val missions by app.missions.state.collectAsStateWithLifecycle()
+                    val missionsRefreshing by app.missions.refreshing.collectAsStateWithLifecycle()
                     val missionWaits by app.missions.waits.collectAsStateWithLifecycle()
                     val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
                     val folderChecks by app.folders.known.collectAsStateWithLifecycle()
@@ -328,6 +329,7 @@ class MainActivity : ComponentActivity() {
                                             showSheet(HomeSheet.NewMission)
                                         },
                                         canStart = online.isNotEmpty(),
+                                        refreshing = missionsRefreshing,
                                         onRefresh = app.missions::refresh,
                                         entry = missionsEntry,
                                     )
