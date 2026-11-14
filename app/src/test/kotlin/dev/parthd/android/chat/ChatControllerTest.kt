@@ -87,6 +87,22 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aReconnectTheConnectionListNeverShowedMissingStillReloadsTheChat() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connection = daemons.connect(daemon, sockets = 2)
+        // A collector that stalls through the whole drop never sees the machine leave the map.
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val dropped = checkNotNull(daemon.socket)
+
+        dropped.close(1001, "drop")
+
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 2) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
+        Unit
+    }
+
+    @Test
     fun sendingAgainAMessageWhoseAnswerWasLostReusesItsMessageId() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)

@@ -530,6 +530,29 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun aReconnectTheConnectionListNeverShowedMissingStillRedrawsARunningTerminal() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val connection = runBlocking { daemons.connect(daemon, sockets = 2) }
+        // A collector that stalls through the whole drop never sees the machine leave the map.
+        val connections = MutableStateFlow(mapOf("box" to connection))
+        val terminals = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope).terminals
+        terminals.show()
+        runBlocking { terminals.state.awaitValue { !it.loading } }
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+        daemon.notify(data(tab.id, "before the drop$ "))
+        awaitScreen(tab.session.emulator) { it == "before the drop$" }
+
+        daemon.answers = mapOf(LIST to listed(tab.id, "the daemon's copy$ "))
+        checkNotNull(daemon.socket).close(1001, null)
+
+        awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
+        assertFalse(terminals.state.value.tabs.single().exited)
+    }
+
+    @Test
     fun anExistingTerminalWhoseScreenFailsToLoadLoadsItWhenTheSameConnectionComesBack() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t-desk", "desktop prompt$ ")))
         val (terminals, ready) = open(daemon)
