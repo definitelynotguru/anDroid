@@ -5,6 +5,7 @@ import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.changes.DiffScope
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.availabilityOf
+import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
@@ -18,7 +19,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -60,6 +64,82 @@ class ChatControllerTest {
 
     private suspend fun acknowledged() = acknowledgements.children.toList().joinAll()
 
+    /** As in MachinesRepository, the same connection leaves the map while its socket is down and comes back. */
+    private fun followed(connection: DaemonConnection) =
+        connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
+
+    private fun messageIds(daemon: ScriptedDaemon) =
+        daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
+
+    /** Sends [text], then drops the socket before the daemon's answer, and waits for the reconnect's reload. */
+    private suspend fun sendIntoADrop(daemon: ScriptedDaemon, chat: ChatController, text: String) {
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val dropped = checkNotNull(daemon.socket)
+        assertTrue(chat.send(text))
+        withTimeout(5_000) { while (messageIds(daemon).isEmpty()) delay(10) }
+        dropped.close(1001, "drop")
+        assertEquals(text, withTimeout(5_000) { chat.unsentTexts.first() })
+        daemon.deferUntil = { _, _ -> null }
+        withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
+    }
+
+    @Test
+    fun sendingAgainAMessageWhoseAnswerWasLostReusesItsMessageId() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        sendIntoADrop(daemon, chat, "Fix the build")
+
+        assertTrue(chat.send("Fix the build"))
+
+        withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
+        assertEquals(1, messageIds(daemon).distinct().size)
+        chat.state.await { state -> state.items.none { it is TranscriptItem.Error } }
+        Unit
+    }
+
+    @Test
+    fun sendingAgainAMessageTheReloadShowsSendsNothing() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, _ ->
+            messageIds(daemon).firstOrNull()?.takeIf { method == "daemon.load_session" }?.let { id ->
+                """{"session":{"messages":[{"id":"$id","role":"user","content":[{"type":"text","text":"Fix the build"}]}],"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high"}}"""
+            }
+        }
+        val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        sendIntoADrop(daemon, chat, "Fix the build")
+        chat.state.await { state -> state.items.any { it is TranscriptItem.UserMessage && !it.pending } }
+
+        assertTrue(chat.send("Fix the build"))
+
+        delay(300)
+        assertEquals(1, messageIds(daemon).size)
+        val state = chat.state.value
+        assertEquals(listOf("Fix the build"), state.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
+        assertTrue(state.items.none { it is TranscriptItem.Error })
+    }
+
+    @Test
+    fun aRefusedAnswerLeavesNoneOfItsStreamedText() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+
+        // What droid 1.10.0 sends when the model refuses: the partial answer, its retraction, a user-only note, then the turn's end.
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"streaming_assistant_message"}""")
+        daemon.notify("""{"type":"assistant_text_delta","messageId":"a1","blockIndex":0,"textDelta":"Sure, here is"}""")
+        chat.state.await { state -> state.items.any { it is TranscriptItem.AssistantText } }
+        daemon.notify("""{"type":"assistant_message_retracted","messageId":"a1"}""")
+        daemon.notify("""{"type":"agent_turn_completed","reason":"error"}""")
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"idle"}""")
+
+        val settled = chat.state.await { !it.working }
+        assertTrue(settled.items.none { it is TranscriptItem.AssistantText })
+    }
     @Test
     fun aForkOfASessionWithAPlaceholderTitleIsNotNamedAfterThePlaceholder() {
         assertEquals("[Fork] Untitled", ChatController.forkTitle("New Session"))
