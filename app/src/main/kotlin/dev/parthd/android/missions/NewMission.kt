@@ -87,18 +87,21 @@ class MissionCreator(
     private var generation = 0
 
     fun start(draft: MissionDraft) {
-        if (_state.value == NewMissionState.Starting) return
+        val from = _state.value
+        if (from == NewMissionState.Starting) return
         val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
-        val unsent = (_state.value as? NewMissionState.Failed)?.unsent
+        val unsent = (from as? NewMissionState.Failed)?.unsent
         if (clean.name.isEmpty() || clean.goal.isEmpty() || clean.cwd.isEmpty()) {
-            _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.", unsent)
+            synchronized(lock) {
+                if (_state.value === from) _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.", unsent)
+            }
             return
         }
         if (unsent != null && unsent.draft.copy(goal = clean.goal) == clean) {
-            run(clean, keep = unsent) { connection -> sendGoal(connection, clean, unsent.sessionId) }
+            run(clean, from, keep = unsent) { connection -> sendGoal(connection, clean, unsent.sessionId) }
             return
         }
-        run(clean) { connection ->
+        run(clean, from) { connection ->
             // Desktop treats a readiness check that fails as ok, so it never blocks a mission, unless the folder is missing.
             val warning = try {
                 connection.call(DaemonMethods.InspectMissionReadiness, CwdParams(clean.cwd)).warning
@@ -115,8 +118,9 @@ class MissionCreator(
 
     /** "Proceed anyway": acknowledges the warning for the folder and starts the mission. */
     fun proceed() {
-        val draft = (_state.value as? NewMissionState.NotReady)?.draft ?: return
-        run(draft) { connection ->
+        val from = _state.value as? NewMissionState.NotReady ?: return
+        val draft = from.draft
+        run(draft, from) { connection ->
             try {
                 connection.call(DaemonMethods.AcknowledgeMissionReadinessWarning, CwdParams(draft.cwd))
             } catch (e: CancellationException) {
@@ -144,11 +148,15 @@ class MissionCreator(
         }
     }
 
-    /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
-    private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState) {
+    /**
+     * [from] is the state the tap read its draft from; if a sign-out replaced it since, the tap is dropped.
+     * [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another.
+     */
+    private fun run(draft: MissionDraft, from: NewMissionState, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState) {
         // Taken before the readiness check, which the user may not wait out in the app.
         onTurnStarted()
         val mine = synchronized(lock) {
+            if (_state.value !== from) return
             _state.value = NewMissionState.Starting
             generation
         }
