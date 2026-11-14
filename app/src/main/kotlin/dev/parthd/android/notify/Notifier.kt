@@ -70,16 +70,15 @@ class Notifier(
     interface ServiceControl {
         fun start()
 
-        fun stop()
+        /** False when there was no service to stop, so no end will follow. */
+        fun stop(): Boolean
 
         class Android(private val context: Context) : ServiceControl {
             override fun start() {
                 context.startForegroundService(Intent(context, SessionsService::class.java))
             }
 
-            override fun stop() {
-                context.stopService(Intent(context, SessionsService::class.java))
-            }
+            override fun stop(): Boolean = context.stopService(Intent(context, SessionsService::class.java))
         }
     }
 
@@ -179,9 +178,8 @@ class Notifier(
     private fun stop() = synchronized(this) {
         if (!running) return
         running = false
-        stopping++
         debug.record(Category.Lifecycle, "sessions service stop")
-        service.stop()
+        if (service.stop()) stopping++
     }
 
     private fun update(now: Snapshot) = synchronized(this) {

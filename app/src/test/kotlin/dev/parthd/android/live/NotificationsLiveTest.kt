@@ -193,7 +193,7 @@ class NotificationsLiveTest {
                 service = object : Notifier.ServiceControl {
                     override fun start() {}
 
-                    override fun stop() {}
+                    override fun stop() = true
                 },
             )
             main.launch {
