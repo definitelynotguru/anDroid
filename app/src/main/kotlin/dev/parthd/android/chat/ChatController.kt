@@ -212,9 +212,13 @@ class ChatController(
 
     val files = FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = scope, debug = debug)
 
+    /** The session's connection, again on each stretch of readiness, so a reconnect whose drop this missed still counts. */
+    private val stretches: Flow<DaemonConnection?> = connections.map { it[machineId] }.distinctUntilChanged()
+        .flatMapLatest { connection -> connection?.readyStretch?.map { connection } ?: flowOf(null) }
+
     val terminals = TerminalController(
         sessionId,
-        connections = connections.map { it[machineId] }.distinctUntilChanged(),
+        connections = stretches,
         ready = combine(connections.map { it[machineId] }, _status) { connection, status -> connection.takeIf { status == ChatStatus.Ready } },
         scope = scope,
         debug = debug,
@@ -1042,7 +1046,7 @@ class ChatController(
     // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
     init {
         scope.launch {
-            combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
+            combine(stretches, retries) { connection, _ -> connection }
                 .collectLatest { connection ->
                     if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
                 }

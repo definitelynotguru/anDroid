@@ -80,6 +80,14 @@ class DaemonConnection(
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
+    private val _readyStretch = MutableStateFlow(0)
+
+    /**
+     * How many times this connection has become [ConnectionState.Ready]. A socket that drops and
+     * comes back keeps this object, so a consumer that missed the drop tells the reconnect by this.
+     */
+    val readyStretch: StateFlow<Int> = _readyStretch.asStateFlow()
+
     private val _events = MutableSharedFlow<SessionEvent>()
     val events: SharedFlow<SessionEvent> = _events.asSharedFlow()
 
@@ -181,6 +189,7 @@ class DaemonConnection(
         val from = _state.value
         val transition = reducer.reduce(from, input, clock())
         _state.value = transition.state
+        if (transition.state is ConnectionState.Ready && from !is ConnectionState.Ready) _readyStretch.value++
         trace?.invoke(ConnectionTrace.Line(renderTransition(input, from, transition)))
         transition.effects.forEach(::run)
     }

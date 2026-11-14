@@ -107,15 +107,16 @@ class TerminalController(
         /**
          * One stretch of the session being loaded. A socket that drops and comes back keeps its
          * [DaemonConnection], so each stretch is its own object and a new one always means a reconnect.
+         * [stretch] is the connection's [DaemonConnection.readyStretch] then, which tells a reconnect whose drop went unseen.
          */
-        class Online(val connection: DaemonConnection) : Link
+        class Online(val connection: DaemonConnection, val stretch: Int = connection.readyStretch.value) : Link
 
         /**
          * The session loaded, then left Ready. Calls still go to [last]. [dropped] once its socket went
          * down too, since only then can output be missing. A failed load retried on a socket that
          * stayed up kept every byte, and a redraw would only wipe the scrollback.
          */
-        class Offline(val last: DaemonConnection, val dropped: Boolean) : Link
+        class Offline(val last: DaemonConnection, val dropped: Boolean, val stretch: Int) : Link
     }
 
     private val link = MutableStateFlow<Link>(Link.Unloaded)
@@ -148,18 +149,18 @@ class TerminalController(
                 when {
                     connection == null -> when {
                         previous is Link.Online -> {
-                            link.value = Link.Offline(previous.connection, dropped = socket == null)
+                            link.value = Link.Offline(previous.connection, dropped = socket == null, previous.stretch)
                             _state.update { it.copy(offline = true) }
                         }
-                        previous is Link.Offline && socket == null && !previous.dropped -> link.value = Link.Offline(previous.last, dropped = true)
+                        previous is Link.Offline && socket == null && !previous.dropped -> link.value = Link.Offline(previous.last, dropped = true, previous.stretch)
                     }
                     // The socket can move before the readiness built on it does, which starts no new stretch.
-                    previous is Link.Online && previous.connection === connection -> Unit
+                    previous is Link.Online && previous.connection === connection && previous.stretch == connection.readyStretch.value -> Unit
                     open -> {
                         val reconnected = when (previous) {
                             Link.Unloaded -> false
                             is Link.Online -> true
-                            is Link.Offline -> previous.dropped || previous.last !== connection
+                            is Link.Offline -> previous.dropped || previous.last !== connection || previous.stretch != connection.readyStretch.value
                         }
                         // Taken before the link lets a waiting PTY start. One created after may be missing from the list, so only these can be gone.
                         val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
