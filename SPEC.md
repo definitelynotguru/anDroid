@@ -174,7 +174,7 @@ Terminal output arrives as `daemon.session_notification` with `notification.type
 
 A session the app starts has no title. On the first message the daemon titles it with the prompt, cut to 150 characters and "...", then asks a model for a short title. When it rejects that title (`too_long` or `too_many_words` in its log) the prompt stays the title and no `session_title_updated` follows, with or without an attachment (measured, droid 1.5.0 and 1.7.0, 90 s). The app shows what the daemon names it.
 
-The SDK also defines these, not observed yet: `assistant_message_retracted`, `structured_output`, `mcp_auth_required`, `mcp_auth_completed`, `hook_execution_started`, `hook_execution_completed`, `session_unsubscribed`, and the `mission_*` family. Unknown types must render as nothing, not crash.
+`assistant_message_retracted` (`messageId`) removes every row of that message. droid 1.10.0 sends it whenever it drops an answer in flight, a refused one included, before its user-only refusal note and the end of the turn, and desktop 1.10.0 drops the message the same way (both read in the bundles, not measured). The SDK also defines these, not observed yet: `structured_output`, `mcp_auth_required`, `mcp_auth_completed`, `hook_execution_started`, `hook_execution_completed`, `session_unsubscribed`, and the `mission_*` family. Unknown types must render as nothing, not crash.
 
 ## Multi-client behavior
 
