@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -13,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.ui.components.PULL_INDICATOR_TAG
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +30,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -72,5 +77,32 @@ class MissionControlStatesTest {
         daemon.failing = emptySet()
         compose.onNodeWithText("Retry").performClick()
         awaitText("Checkout")
+    }
+
+    @Test
+    fun aRefreshShowsInProgressUntilTheMachineAnswers() {
+        val daemon = scripted()
+        val hold = AtomicBoolean(false)
+        val release = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> release.takeIf { hold.get() && method == "daemon.list_available_sessions" } }
+        val repo = repository(daemon)
+        repo.show()
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    val state by repo.state.collectAsState()
+                    val refreshing by repo.refreshing.collectAsState()
+                    MissionsScreen(state, onBack = {}, onMission = {}, onNewMission = {}, canStart = true, refreshing = refreshing, onRefresh = repo::refresh)
+                }
+            }
+        }
+        awaitText("Checkout")
+        compose.onAllNodesWithTag(PULL_INDICATOR_TAG).assertCountEquals(0)
+
+        hold.set(true)
+        repo.refresh()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(PULL_INDICATOR_TAG).fetchSemanticsNodes().isNotEmpty() }
+        release.countDown()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag(PULL_INDICATOR_TAG).fetchSemanticsNodes().isEmpty() }
     }
 }
