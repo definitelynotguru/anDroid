@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -217,12 +218,9 @@ class MachinesRepository(
             debug.record(Category.Machines, "wake started", machine = machine.name)
             dispose(machineId)
             waking.value += machineId
-            jobs[machineId] = session.launch {
-                try {
-                    wakeAndConnect(machine)
-                } finally {
-                    waking.value -= machineId
-                }
+            // A job cancelled before it starts never runs its body, so the flag is cleared on completion.
+            jobs[machineId] = session.launch { wakeAndConnect(machine) }.also { job ->
+                job.invokeOnCompletion { waking.update { it - machineId } }
             }
         }
     }
