@@ -13,7 +13,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -105,6 +107,28 @@ class MissionCreatorTest {
         creator.start(draft)
         creator.state.await { it is NewMissionState.Created }
         assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), broken.methods())
+    }
+
+    @Test
+    fun signingOutClearsAFailureAndDropsAStartStillRunning() = runBlocking {
+        val signedIn = MutableStateFlow(true)
+        scope.launch { creator.clearWhenSignedOut(signedIn) }
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Failed }
+        signedIn.value = false
+        creator.state.await { it == NewMissionState.Idle }
+
+        signedIn.value = true
+        val release = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]").apply { deferUntil = { method, _ -> release.takeIf { method == "daemon.initialize_session" } } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        creator.start(draft)
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.initialize_session" }) delay(10) }
+        signedIn.value = false
+        creator.state.await { it == NewMissionState.Idle }
+        release.countDown()
+        delay(300)
+        assertEquals(NewMissionState.Idle, creator.state.value)
     }
 
     @Test
