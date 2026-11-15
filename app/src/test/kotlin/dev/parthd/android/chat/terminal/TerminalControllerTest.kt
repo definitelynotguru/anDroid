@@ -106,7 +106,11 @@ class TerminalControllerTest {
 
         session.write("l")
         awaitCall(daemon, WRITE)
-        "s -la\r".forEach { session.write(it.toString()) }
+        // Apart, as typed, so the writer thread hands each key over on its own.
+        "s -la\r".forEach {
+            session.write(it.toString())
+            Thread.sleep(50)
+        }
         Thread.sleep(300)
         answer.countDown()
 
