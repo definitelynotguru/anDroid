@@ -276,7 +276,7 @@ class MissionCreatorTest {
             ),
         )
         connections.value = mapOf("box" to daemons.connect(daemon))
-        // The hold is taken after a tap reads its draft and before its start begins, so a sign-out here lands in between.
+        // The hold is taken after a tap is admitted and before its job starts, so a sign-out here lands in between.
         var signOutAtHold = false
         lateinit var raced: MissionCreator
         raced = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" }, onTurnStarted = {
