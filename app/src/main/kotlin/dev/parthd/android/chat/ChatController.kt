@@ -857,7 +857,7 @@ class ChatController(
     }
 
     /** [events] is the connection's events for this session, and outlives the attachment, so a drain it did not get to reaches the next one. */
-    private suspend fun attach(connection: DaemonConnection, events: Channel<SessionEvent>) = coroutineScope {
+    private suspend fun attach(connection: DaemonConnection, events: SessionEvents) = coroutineScope {
         _status.value = ChatStatus.Loading
         // The model list does not depend on the session, and a long session can take a minute to
         // load, so it is fetched alongside and the model chip has its name when the settings arrive.
@@ -896,9 +896,7 @@ class ChatController(
             sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
             _status.value = ChatStatus.Failed(describe(e), gone)
             outcome.complete(null)
-            // Nothing else reads the events until the next load, so what its snapshot cannot show still lands.
-            for (event in events) settle(event)
-            return@coroutineScope
+            settleUntilCancelled(events)
         }
         val loaded = marked.result
         val fresh = initialState(loaded)
@@ -947,7 +945,8 @@ class ChatController(
         // load_session carries no MCP status, so the newest report before its mark still applies.
         var mcp: SessionEvent.McpStatusChanged? = null
         var missionSettings: MissionSettings? = null
-        for (event in events) {
+        while (true) {
+            val event = events.next()
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
             settle(event)
             if (event is SessionEvent.McpStatusChanged) mcp = event
@@ -961,8 +960,8 @@ class ChatController(
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
         outcome.complete(LoadOutcome(dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null, echoed = missionSettings))
-        for (event in events) {
-            when (event) {
+        while (true) {
+            when (val event = events.next()) {
                 is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
                 is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
                 else -> {
@@ -974,6 +973,14 @@ class ChatController(
                 }
             }
         }
+    }
+
+    /**
+     * A failed load's events. Nothing else reads them until a retry, the next stretch, or another
+     * connection cancels this, so what the next snapshot cannot show still lands.
+     */
+    private suspend fun settleUntilCancelled(events: SessionEvents): Nothing {
+        while (true) settle(events.next())
     }
 
     /** What a later snapshot cannot show: drains given back and off the strip, answered Stops, and named spec handoffs. */
@@ -1055,9 +1062,9 @@ class ChatController(
                     // Kept across drops, so a drain one attachment did not get to reaches the next. Subscribed before any
                     // load_session goes out, so no event after its answer is lost. Events that reached the socket before
                     // the answer are already in the snapshot and are dropped up to its mark.
-                    val events = Channel<SessionEvent>(Channel.UNLIMITED)
+                    val events = SessionEvents()
                     launch(start = CoroutineStart.UNDISPATCHED) {
-                        connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
+                        connection.events.collect { if (it.sessionId == sessionId) events.add(it) }
                     }
                     // The stretch is read rather than taken from combine, since its count can reach combine after the map shows the connection.
                     combine(shown, connection.readyStretch, retries) { current, _, retry -> if (current === connection) connection.readyStretch.value to retry else null }
