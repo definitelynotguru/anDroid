@@ -148,7 +148,7 @@ class TerminalControllerTest {
             Thread.sleep(10)
         }
         val later = writes(daemon).drop(1)
-        assertTrue("one write per piece or less: ${later.map { it.length }}", later.size > 1)
+        assertTrue("the paste went out in more than one write: ${later.map { it.length }}", later.size > 1)
         assertTrue("each write at most 4096 plus one piece: ${later.map { it.length }}", later.all { it.length <= 4096 + 4096 })
     }
 
