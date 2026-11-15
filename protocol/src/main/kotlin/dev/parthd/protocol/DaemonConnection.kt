@@ -188,8 +188,9 @@ class DaemonConnection(
     private fun dispatch(input: ConnectionInput) = synchronized(lock) {
         val from = _state.value
         val transition = reducer.reduce(from, input, clock())
-        _state.value = transition.state
+        // Counted first, so whoever sees the connection Ready also sees its new stretch and does not attach twice.
         if (transition.state is ConnectionState.Ready && from !is ConnectionState.Ready) _readyStretch.value++
+        _state.value = transition.state
         trace?.invoke(ConnectionTrace.Line(renderTransition(input, from, transition)))
         transition.effects.forEach(::run)
     }

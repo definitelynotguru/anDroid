@@ -23,8 +23,10 @@ import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ExecuteRewindParams
+import dev.parthd.protocol.FileSource
 import dev.parthd.protocol.ForkSessionParams
 import dev.parthd.protocol.GetSessionMessagesParams
+import dev.parthd.protocol.ImageSource
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.ListFilesParams
 import dev.parthd.protocol.ListModelsParams
@@ -594,8 +596,11 @@ class ChatController(
     fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean {
         val message = text.trim()
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
+        val images = imageSources(attachments)
+        val files = fileSources(attachments)
+        val content = SendContent(message, images, files)
         // Only the next send can be the retry, so a later send of the same text is a new message.
-        val earlier = unanswered.getAndSet(null)?.takeIf { it.first == message to attachments }?.second
+        val earlier = unanswered.getAndSet(null)?.takeIf { it.first == content }?.second
         val id = earlier ?: UUID.randomUUID().toString()
         if (earlier != null) {
             failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
@@ -604,8 +609,6 @@ class ChatController(
             if (session.value.let { state -> state.items.any { it.key == id } || state.queued.any { it.id == id } }) return true
         }
         val requestId = UUID.randomUUID().toString()
-        val images = imageSources(attachments)
-        val files = fileSources(attachments)
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
         ownSends[requestId] = OwnSend(id, attachments)
         session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles, requestId) }
@@ -621,7 +624,7 @@ class ChatController(
                 } catch (e: Exception) {
                     reason = describe(e)
                     // Without an answer the daemon may have taken it, and it admits a messageId only once.
-                    if (e !is DaemonError) unanswered.set((message to attachments) to id)
+                    if (e !is DaemonError) unanswered.set(content to id)
                     throw e
                 }
             }
@@ -697,8 +700,11 @@ class ChatController(
      */
     private val ownSends = ConcurrentHashMap<String, OwnSend>()
 
-    /** The last send that got no answer, by its text and attachments, and its messageId, so sending it again unchanged cannot post it twice. */
-    private val unanswered = AtomicReference<Pair<Pair<String, List<Attachment>>, String>?>(null)
+    /** What a send carries, compared by its encoded bytes, so a file picked again still matches. */
+    private data class SendContent(val text: String, val images: List<ImageSource>, val files: List<FileSource>)
+
+    /** The last send that got no answer, by what it carried, and its messageId, so sending it again unchanged cannot post it twice. */
+    private val unanswered = AtomicReference<Pair<SendContent, String>?>(null)
 
     /**
      * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
