@@ -123,6 +123,36 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun aPasteQueuedWhileAWriteIsOutGoesInBoundedPiecesInOrder() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val answer = CountDownLatch(1)
+        val first = AtomicBoolean(true)
+        daemon.deferUntil = { method, _ -> answer.takeIf { method == WRITE && first.getAndSet(false) } }
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val session = terminals.state.value.tabs.single().session
+        session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        session.write("l")
+        awaitCall(daemon, WRITE)
+        // The writer thread hands a paste over in pieces of at most its 4 KiB buffer.
+        val paste = (0 until 2_000).joinToString("") { "%05d".format(it) }
+        session.write(paste)
+        Thread.sleep(300)
+        answer.countDown()
+
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(daemon).joinToString("") != "l$paste") {
+            check(System.nanoTime() < deadline) { "writes were ${writes(daemon).map { it.length }}" }
+            Thread.sleep(10)
+        }
+        val later = writes(daemon).drop(1)
+        assertTrue("one write per piece or less: ${later.map { it.length }}", later.size > 1)
+        assertTrue("each write at most 4096 plus one piece: ${later.map { it.length }}", later.all { it.length <= 4096 + 4096 })
+    }
+
+    @Test
     fun aTerminalThatExitsShowsAsExited() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         val (terminals, _) = open(daemon)
