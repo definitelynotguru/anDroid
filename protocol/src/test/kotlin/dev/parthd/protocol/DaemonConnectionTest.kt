@@ -371,6 +371,24 @@ class DaemonConnectionTest {
     }
 
     @Test
+    fun whoeverSeesAConnectionReadyAlsoSeesItsNewStretch() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        // Unconfined runs the watcher inside the state change, before anything that follows it.
+        val seen = CompletableDeferred<Int>()
+        val watching = scope.launch(Dispatchers.Unconfined) {
+            connection.state.first { it is ConnectionState.Ready }
+            seen.complete(connection.readyStretch.value)
+        }
+
+        authenticate(connection, socket)
+
+        assertEquals(1, withTimeout(5_000) { seen.await() })
+        watching.cancel()
+        connection.close()
+    }
+
+    @Test
     fun directCallRoundTripsAndMapsErrors() = runBlocking {
         val socket = ServerSocket()
         val connection = connect(Endpoint.Direct(""), socket)

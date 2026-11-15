@@ -178,6 +178,41 @@ class SpecHandoffTest {
         assertFalse(chat.startingNewChat.await { !it })
     }
 
+    @Test
+    fun aTurnThatEndsWithoutTheHandoffStopsStartingANewChat() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = ready(daemon)
+        askSpec(daemon, chat)
+        chat.answer("req-1", PermissionAnswer("proceed_new_session_medium", clientStartsHandoffSession = true))
+        reply(daemon)
+        assertTrue(chat.startingNewChat.await { it })
+
+        daemon.notify("""{"type":"agent_turn_completed","reason":"error"}""")
+
+        assertFalse(chat.startingNewChat.await { !it })
+    }
+
+    @Test
+    fun aHandoffLostWithItsSocketStopsStartingANewChatOnceTheReloadFindsTheTurnOver() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connection = daemons.connect(daemon)
+        val connections = MutableStateFlow(mapOf("box" to connection))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        askSpec(daemon, chat)
+        chat.answer("req-1", PermissionAnswer("proceed_new_session_medium", clientStartsHandoffSession = true))
+        reply(daemon)
+        assertTrue(chat.startingNewChat.await { it })
+
+        // The handoff and the end of the turn went out while the socket was down, so neither arrives.
+        connections.value = emptyMap()
+        chat.status.await { it != ChatStatus.Ready }
+        connections.value = mapOf("box" to connection)
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertFalse(chat.startingNewChat.await { !it })
+    }
+
     private suspend fun handoffAsked(daemon: ScriptedDaemon, chats: ChatSessions): String {
         val source = chats.open("box", SESSION)
         source.status.await { it == ChatStatus.Ready }

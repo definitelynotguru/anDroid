@@ -108,7 +108,6 @@ class AnDroidApp : Application() {
         debug.record(Category.App, "process started")
         settings = SettingsStore.open(CoroutineScope(SupervisorJob() + Dispatchers.IO)) { preferencesDataStoreFile("settings") }
         val client = OkHttpClient.Builder().eventListenerFactory(HttpEventListener(debug)).build()
-        NetworkMonitor(this, debug).start()
         auth = AuthController(
             vault = CredentialStore(this, KeystoreKeyProvider()),
             workOs = WorkOsAuth(client),
@@ -125,6 +124,7 @@ class AnDroidApp : Application() {
             debug = debug,
             requests = approvals,
         )
+        NetworkMonitor(this, debug, onSwitched = machines::networkChanged).start()
         val machineNames = machines.machines.map { list -> list.associate { it.machine.id to it.machine.name } }
         search = SessionSearch(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),

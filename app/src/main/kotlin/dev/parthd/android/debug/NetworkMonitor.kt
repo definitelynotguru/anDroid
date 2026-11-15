@@ -12,17 +12,25 @@ import kotlinx.serialization.json.put
  * Journals which network the app is on. One entry at startup describes the active network; after
  * that only availability changes and real capability changes (transport, validated, metered) are
  * recorded, since [onCapabilitiesChanged] fires for noise like bandwidth re-estimates too.
+ * [onSwitched] runs when the default network becomes a different one than before.
  */
-class NetworkMonitor(context: Context, private val debug: DebugLog) {
+class NetworkMonitor(context: Context, private val debug: DebugLog, private val onSwitched: () -> Unit = {}) {
     private val manager = context.getSystemService(ConnectivityManager::class.java)
 
     /** The last reported (transport, validated, metered), so capability spam dedupes. */
     @Volatile
     private var lastShape: Triple<String, Boolean, Boolean>? = null
 
+    @Volatile
+    private var lastNetwork: Network? = null
+
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             record("network available", manager?.getNetworkCapabilities(network))
+            val previous = lastNetwork
+            lastNetwork = network
+            // Registering reports the network the app is already on, which is no switch.
+            if (previous != null && previous != network) onSwitched()
         }
 
         override fun onLost(network: Network) {
@@ -49,6 +57,7 @@ class NetworkMonitor(context: Context, private val debug: DebugLog) {
             return
         }
         val active = manager.activeNetwork
+        lastNetwork = active
         val capabilities = active?.let(manager::getNetworkCapabilities)
         lastShape = capabilities?.let(::shapeOf)
         record("network at startup", capabilities)

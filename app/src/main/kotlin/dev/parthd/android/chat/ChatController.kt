@@ -23,8 +23,10 @@ import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ExecuteRewindParams
+import dev.parthd.protocol.FileSource
 import dev.parthd.protocol.ForkSessionParams
 import dev.parthd.protocol.GetSessionMessagesParams
+import dev.parthd.protocol.ImageSource
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.ListFilesParams
 import dev.parthd.protocol.ListModelsParams
@@ -87,6 +89,7 @@ import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface ChatStatus {
@@ -212,9 +215,13 @@ class ChatController(
 
     val files = FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = scope, debug = debug)
 
+    /** The session's connection, again on each stretch of readiness, so a reconnect whose drop this missed still counts. */
+    private val stretches: Flow<DaemonConnection?> = connections.map { it[machineId] }.distinctUntilChanged()
+        .flatMapLatest { connection -> connection?.readyStretch?.map { connection } ?: flowOf(null) }
+
     val terminals = TerminalController(
         sessionId,
-        connections = connections.map { it[machineId] }.distinctUntilChanged(),
+        connections = stretches,
         ready = combine(connections.map { it[machineId] }, _status) { connection, status -> connection.takeIf { status == ChatStatus.Ready } },
         scope = scope,
         debug = debug,
@@ -589,10 +596,19 @@ class ChatController(
     fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean {
         val message = text.trim()
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
-        val id = UUID.randomUUID().toString()
-        val requestId = UUID.randomUUID().toString()
         val images = imageSources(attachments)
         val files = fileSources(attachments)
+        val content = SendContent(message, images, files)
+        // Only the next send can be the retry, so a later send of the same text is a new message.
+        val earlier = unanswered.getAndSet(null)?.takeIf { it.first == content }?.second
+        val id = earlier ?: UUID.randomUUID().toString()
+        if (earlier != null) {
+            failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
+            session.update { state -> state.copy(items = state.items.filterNot { it.key == "error/$id" }) }
+            // The reload already shows it, so the daemon took the first try.
+            if (session.value.let { state -> state.items.any { it.key == id } || state.queued.any { it.id == id } }) return true
+        }
+        val requestId = UUID.randomUUID().toString()
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
         ownSends[requestId] = OwnSend(id, attachments)
         session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles, requestId) }
@@ -607,6 +623,8 @@ class ChatController(
                     throw e
                 } catch (e: Exception) {
                     reason = describe(e)
+                    // Without an answer the daemon may have taken it, and it admits a messageId only once.
+                    if (e !is DaemonError) unanswered.set(content to id)
                     throw e
                 }
             }
@@ -681,6 +699,12 @@ class ChatController(
      * pending bubble, since the turn's working state may not have arrived yet.
      */
     private val ownSends = ConcurrentHashMap<String, OwnSend>()
+
+    /** What a send carries, compared by its encoded bytes, so a file picked again still matches. */
+    private data class SendContent(val text: String, val images: List<ImageSource>, val files: List<FileSource>)
+
+    /** The last send that got no answer, by what it carried, and its messageId, so sending it again unchanged cannot post it twice. */
+    private val unanswered = AtomicReference<Pair<SendContent, String>?>(null)
 
     /**
      * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
@@ -897,6 +921,9 @@ class ChatController(
         val olderPlanNeeded = fresh.settledPlan == null && loaded.hasOlderMessages
         // Sends the snapshot no longer queues are done, once the events before its mark have given back any drain.
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
+        // A send whose answer was lost and that the reload shows went through, so its error goes.
+        val through = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
+        failedSends.update { kept -> kept.filterNot { it.key in through } }
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
             val kept = failedSends.value
@@ -948,6 +975,8 @@ class ChatController(
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
         ownSends.keys.removeAll(settled)
+        // The daemon names the new session before its turn ends, so a turn already over lost the handoff with a socket.
+        if (!fresh.working) specHandoffs.ended(machineId, sessionId)
         mcp?.let { status -> session.update { reduce(it, status) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
@@ -959,6 +988,7 @@ class ChatController(
                 is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
                 else -> {
                     giveBack(event)
+                    if (event is SessionEvent.AgentTurnCompleted) specHandoffs.ended(machineId, sessionId)
                     if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
                     if (event is SessionEvent.CreateMessage) event.message.string("id")?.let { id -> ownSends.values.removeIf { it.messageId == id } }
                     session.update { reduce(it, event) }
@@ -1027,7 +1057,7 @@ class ChatController(
     // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
     init {
         scope.launch {
-            combine(connections.map { it[machineId] }.distinctUntilChanged(), retries) { connection, _ -> connection }
+            combine(stretches, retries) { connection, _ -> connection }
                 .collectLatest { connection ->
                     if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
                 }
@@ -1224,6 +1254,9 @@ class SpecHandoffs(private val lock: Any = Any(), private val start: (machineId:
     fun forget(machineId: String, sessionId: String, handoffId: String) =
         _pending.update { if (it[machineId to sessionId] == handoffId) it - (machineId to sessionId) else it }
 
+    /** [sessionId]'s turn ended, and the daemon names the new session before that, so no handoff is coming, as desktop decides. */
+    fun ended(machineId: String, sessionId: String) = _pending.update { it - (machineId to sessionId) }
+
     /**
      * The daemon made the new session. Desktop starts it only when the id is the one it sent, and
      * otherwise just opens it; a handoff this phone did not ask for is left to the client that did.
@@ -1306,7 +1339,10 @@ class ChatSessions(
         for ((connection, machineId) in machineOf) {
             listening.getOrPut(connection) {
                 scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    connection.events.collect { if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it) }
+                    connection.events.collect {
+                        if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it)
+                        if (it is SessionEvent.AgentTurnCompleted) handoffs.ended(machineId, it.sessionId)
+                    }
                 }
             }
         }

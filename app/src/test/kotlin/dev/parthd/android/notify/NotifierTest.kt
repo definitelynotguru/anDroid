@@ -287,6 +287,46 @@ class NotifierTest {
     }
 
     @Test
+    fun aServiceStartedAgainBeforeTheStoppedOneEndedStillStopsLater() {
+        foreground.value = true
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        sessions.value = loaded(SessionStatus.Idle)
+        idleFor(250)
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        assertEquals(listOf("start", "stop", "start"), service.calls)
+
+        // Android destroys the stopped instance after the new start went out.
+        notifier.serviceEnded()
+        sessions.value = loaded(SessionStatus.Idle)
+        idleFor(250)
+        assertEquals(listOf("start", "stop", "start", "stop"), service.calls)
+    }
+
+    @Test
+    fun aStopThatFindsNoServiceWaitsForNoEnd() {
+        foreground.value = true
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        service.found = false
+        sessions.value = loaded(SessionStatus.Idle)
+        idleFor(250)
+        service.found = true
+        sessions.value = loaded(SessionStatus.Working)
+        idle()
+        assertEquals(listOf("start", "stop", "start"), service.calls)
+
+        // The system ends the new service; the stop before it ended nothing, so this end is the new one's.
+        notifier.serviceEnded()
+        foreground.value = false
+        idle()
+        foreground.value = true
+        idle()
+        assertEquals(listOf("start", "stop", "start", "start"), service.calls)
+    }
+
+    @Test
     fun theServiceStartsInFrontWhileWorkRunsAndStopsAfterTheGracePeriod() {
         sessions.value = loaded(SessionStatus.Working)
         idle()
@@ -349,12 +389,16 @@ class NotifierTest {
     private class RecordingService : Notifier.ServiceControl {
         val calls = mutableListOf<String>()
 
+        /** Whether a stop finds a service to stop, as `stopService` answers. */
+        var found = true
+
         override fun start() {
             calls += "start"
         }
 
-        override fun stop() {
+        override fun stop(): Boolean {
             calls += "stop"
+            return found
         }
     }
 

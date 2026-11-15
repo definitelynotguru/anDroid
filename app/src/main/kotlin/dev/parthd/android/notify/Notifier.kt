@@ -70,16 +70,15 @@ class Notifier(
     interface ServiceControl {
         fun start()
 
-        fun stop()
+        /** False when there was no service to stop, so no end will follow. */
+        fun stop(): Boolean
 
         class Android(private val context: Context) : ServiceControl {
             override fun start() {
                 context.startForegroundService(Intent(context, SessionsService::class.java))
             }
 
-            override fun stop() {
-                context.stopService(Intent(context, SessionsService::class.java))
-            }
+            override fun stop(): Boolean = context.stopService(Intent(context, SessionsService::class.java))
         }
     }
 
@@ -97,6 +96,10 @@ class Notifier(
     data class Ongoing(val working: Int, val waiting: Int)
 
     private var running = false
+
+    /** Stops asked for whose service has not ended yet. A start can come before the stopped one ends. */
+    private var stopping = 0
+
     /** Each posted request's tag, with what it showed and whether it went out with sound. */
     private val posted = mutableMapOf<String, Posted>()
 
@@ -163,6 +166,10 @@ class Notifier(
      * again from the background, so the next return to the app starts it if work still needs it.
      */
     fun serviceEnded() = synchronized(this) {
+        if (stopping > 0) {
+            stopping--
+            return
+        }
         if (!running) return
         running = false
         debug.record(Category.Lifecycle, "sessions service ended")
@@ -172,7 +179,7 @@ class Notifier(
         if (!running) return
         running = false
         debug.record(Category.Lifecycle, "sessions service stop")
-        service.stop()
+        if (service.stop()) stopping++
     }
 
     private fun update(now: Snapshot) = synchronized(this) {

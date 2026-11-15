@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -162,8 +163,10 @@ class MachinesRepository(
 
     fun setForeground(value: Boolean) {
         scope.launch {
+            val returning = value && !foreground
             foreground = value
             sync()
+            if (returning) retryBackedOff()
         }
     }
 
@@ -187,8 +190,28 @@ class MachinesRepository(
         }
     }
 
+    /** Loads the list again and reopens every machine whose connection is offline or backing off. */
     fun refresh() {
-        scope.launch { session?.launch { load() } }
+        scope.launch { session?.launch { load(reopen = true) } }
+    }
+
+    /**
+     * The phone's default network changed, so an Auto machine may now reach the endpoint it could not
+     * before. Each one that is not on its first choice and Ready chooses again.
+     */
+    fun networkChanged() {
+        scope.launch {
+            val session = session ?: return@launch
+            for ((id, link) in links.value) {
+                val machine = currentMachine(id) ?: continue
+                val direct = machine.direct ?: continue
+                if (id in waking.value || machine.mode != ConnectionMode.AUTO) continue
+                if (link.endpoint == Endpoint.Direct(direct.url) && link.connection.state.value is ConnectionState.Ready) continue
+                debug.record(Category.Machines, "network changed, choosing again", machine = machine.name)
+                // A Wake or a reopen queued ahead of this one owns the machine by the time it runs.
+                session.launch { if (id !in waking.value && links.value[id] === link) open(machine) }
+            }
+        }
     }
 
     fun savePrefs(machineId: String, value: MachinePrefs) {
@@ -217,12 +240,9 @@ class MachinesRepository(
             debug.record(Category.Machines, "wake started", machine = machine.name)
             dispose(machineId)
             waking.value += machineId
-            jobs[machineId] = session.launch {
-                try {
-                    wakeAndConnect(machine)
-                } finally {
-                    waking.value -= machineId
-                }
+            // A job cancelled before it starts never runs its body, so the flag is cleared on completion.
+            jobs[machineId] = session.launch { wakeAndConnect(machine) }.also { job ->
+                job.invokeOnCompletion { waking.update { it - machineId } }
             }
         }
     }
@@ -285,7 +305,7 @@ class MachinesRepository(
         }
     }
 
-    private suspend fun load() {
+    private suspend fun load(reopen: Boolean = false) {
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
         debug.record(Category.Machines, "load started")
         try {
@@ -302,7 +322,18 @@ class MachinesRepository(
         val current = mergeMachines(computers.value, prefs.value)
         val ids = current.map { it.id }.toSet()
         (jobs.keys + links.value.keys).filter { it !in ids }.forEach(::dispose)
-        current.filter { links.value[it.id] == null && jobs[it.id]?.isActive != true }.forEach { open(it) }
+        current.filter { machine ->
+            val link = links.value[machine.id]
+            if (jobs[machine.id]?.isActive == true) return@filter false
+            link == null || reopen && link.connection.state.value.let { it is ConnectionState.Offline || it is ConnectionState.Backoff }
+        }.forEach { open(it) }
+    }
+
+    /** Coming back to the front, a connection waiting out its backoff tries again at once. */
+    private fun retryBackedOff() {
+        for (link in links.value.values) {
+            if (link.connection.state.value is ConnectionState.Backoff) link.connection.connect()
+        }
     }
 
     private fun currentMachine(id: String): Machine? = mergeMachines(computers.value, prefs.value).firstOrNull { it.id == id }
@@ -353,7 +384,31 @@ class MachinesRepository(
             put("state", stateLabel(connection.state.value))
         })
         if (credential is Credential.WorkOs) retryRejectedToken(machine.id, connection, afterRefresh)
+        if (endpoints.size > 1) chooseAgainWhenItDrops(machine.id, connection)
         return connection
+    }
+
+    /**
+     * Auto picked [connection]'s endpoint on the network the phone was on. Once it has been Ready and
+     * then drops into backoff, the phone may have moved, so Auto chooses again. A connection that was
+     * never Ready keeps backing off, so two dead endpoints cannot make a loop of choices.
+     */
+    private fun chooseAgainWhenItDrops(id: String, connection: DaemonConnection) {
+        val link = links.value[id]?.takeIf { it.connection === connection } ?: return
+        val session = session ?: return
+        link.scope.launch {
+            var wasReady = false
+            connection.state.first { state ->
+                if (state is ConnectionState.Ready) wasReady = true
+                wasReady && state is ConnectionState.Backoff
+            }
+            session.launch {
+                if (links.value[id]?.connection !== connection || id in waking.value) return@launch
+                val machine = currentMachine(id) ?: return@launch
+                debug.record(Category.Machines, "auto choosing again", machine = machine.name)
+                open(machine)
+            }
+        }
     }
 
     private suspend fun attach(id: String, endpoint: Endpoint, credential: Credential): DaemonConnection {
