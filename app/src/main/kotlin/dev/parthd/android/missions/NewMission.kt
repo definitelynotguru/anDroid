@@ -147,7 +147,8 @@ class MissionCreator(
 
     /**
      * Reads the tap's draft and admits its start under one lock, so a sign-out lands wholly before
-     * the read or after the job is registered, and then cancels it before it sends anything.
+     * the read or after the job is registered. One that lands before the job starts cancels it
+     * before it sends anything.
      */
     private inline fun admit(tap: () -> Job?) {
         val job = synchronized(lock) { tap() } ?: return
