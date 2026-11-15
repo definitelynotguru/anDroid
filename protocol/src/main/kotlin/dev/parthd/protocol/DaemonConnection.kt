@@ -413,8 +413,8 @@ class DaemonConnection(
         private val publisher = scope.launch {
             for (item in queued) {
                 if (item.drops == drops || item.event is SessionEvent.ResponseMark) _events.emit(item.event)
-                // Read again, since a drop during the emit already took this event off the count.
-                if (item.drops == drops) characters.addAndGet(-item.size)
+                // Read again under the lock a drop holds, since a drop during the emit already took this event off the count.
+                synchronized(lock) { if (item.drops == drops) characters.addAndGet(-item.size) }
             }
         }
 

@@ -1239,9 +1239,9 @@ class ChatControllerTest {
         }
         daemon.failing = emptySet()
         chat.retry()
+        chat.status.await { it == ChatStatus.Ready }
 
-        val servers = chat.state.await { it.mcpServers != null }.mcpServers
-        assertEquals(listOf(SessionEvent.McpServer("linear", "connected")), servers)
+        assertEquals(listOf(SessionEvent.McpServer("linear", "connected")), chat.state.value.mcpServers)
         chat.close()
     }
 
