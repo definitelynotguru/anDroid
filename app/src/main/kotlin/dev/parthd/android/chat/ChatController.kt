@@ -916,9 +916,8 @@ class ChatController(
         // Sends the snapshot no longer queues are done, once the events before its mark have given back any drain.
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         // A send whose answer was lost and that the reload shows went through, so its error goes.
-        unanswered.get()?.second?.takeIf { id -> fresh.items.any { it.key == id } || fresh.queued.any { it.id == id } }?.let { id ->
-            failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
-        }
+        val through = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
+        failedSends.update { kept -> kept.filterNot { it.key in through } }
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
             val kept = failedSends.value

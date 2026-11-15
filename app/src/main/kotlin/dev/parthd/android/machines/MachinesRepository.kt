@@ -208,7 +208,8 @@ class MachinesRepository(
                 if (id in waking.value || machine.mode != ConnectionMode.AUTO) continue
                 if (link.endpoint == Endpoint.Direct(direct.url) && link.connection.state.value is ConnectionState.Ready) continue
                 debug.record(Category.Machines, "network changed, choosing again", machine = machine.name)
-                session.launch { open(machine) }
+                // A Wake or a reopen queued ahead of this one owns the machine by the time it runs.
+                session.launch { if (id !in waking.value && links.value[id] === link) open(machine) }
             }
         }
     }
