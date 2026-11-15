@@ -142,6 +142,32 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aLostSendThatALaterReloadShowsLosesItsErrorAfterAnotherSendCameBetween() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        // Only the reload after the second send shows the first one went through.
+        daemon.answerFor = { method, _ ->
+            messageIds(daemon).takeIf { method == "daemon.load_session" && it.size >= 2 }?.let { ids ->
+                val messages = ids.zip(listOf("Fix the build", "Run the tests")).joinToString(",") { (id, text) ->
+                    """{"id":"$id","role":"user","content":[{"type":"text","text":"$text"}]}"""
+                }
+                """{"session":{"messages":[$messages],"title":"Fix the build"},"settings":{"modelId":"m1","reasoningEffort":"high"}}"""
+            }
+        }
+        val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 3)), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        sendIntoADrop(daemon, chat, "Fix the build")
+        assertTrue(chat.send("Run the tests"))
+        withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
+
+        checkNotNull(daemon.socket).close(1001, "drop")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 3) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
+
+        val settled = chat.state.await { state -> state.items.count { it is TranscriptItem.UserMessage && !it.pending } == 2 }
+        assertEquals(emptyList<TranscriptItem>(), settled.items.filterIsInstance<TranscriptItem.Error>())
+    }
+
+    @Test
     fun aDifferentSendAfterALostAnswerGetsItsOwnMessageIdAndEndsTheRetry() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)

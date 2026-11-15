@@ -761,6 +761,24 @@ class MachinesRepositoryTest {
     }
 
     @Test
+    fun aNetworkChangeQueuedJustBeforeAWakeLeavesTheWakeRunning() = runBlocking {
+        directDown = true
+        val repository = repository(MemoryPrefs(mutableMapOf(AEVUM to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))))
+        repository.setSignedIn(true)
+        repository.setForeground(true)
+        repository.awaitStatus(AEVUM, MachineStatus.Paused)
+
+        // From one task on the repository's thread, so the network change's reopen runs after the wake took the machine.
+        repoScope.launch {
+            repository.networkChanged()
+            repository.wake(AEVUM)
+        }.join()
+
+        withTimeout(5_000) { while (restarts.get() == 0) delay(10) }
+        Unit
+    }
+
+    @Test
     fun aPullToRefreshReconnectsAMachineThatSettledOffline() = runBlocking {
         cachyosOnly = true
         cachyosOffRelay = true
