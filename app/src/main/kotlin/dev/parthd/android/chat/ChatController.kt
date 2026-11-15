@@ -67,6 +67,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -671,10 +672,12 @@ class ChatController(
     fun stop() {
         if (_status.value != ChatStatus.Ready) return
         val requestId = UUID.randomUUID().toString()
-        interrupts += requestId
         scope.launch {
             failInto("interrupt/$requestId") {
-                connection().callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
+                val connection = connection()
+                // Listed only once the call is sure to publish the mark that takes it off again.
+                interrupts += requestId
+                connection.callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
             }
         }
     }
@@ -893,6 +896,8 @@ class ChatController(
             sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
             _status.value = ChatStatus.Failed(describe(e), gone)
             outcome.complete(null)
+            // Nothing else reads the events until the next load, so what its snapshot cannot show still lands.
+            for (event in events) settle(event)
             return@coroutineScope
         }
         val loaded = marked.result
@@ -944,13 +949,8 @@ class ChatController(
         var missionSettings: MissionSettings? = null
         for (event in events) {
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
-            giveBack(event)
-            // The snapshot may have read the queue before the drain was sent, and removing a row twice changes nothing.
-            if (event is SessionEvent.QueuedMessagesDiscarded || event is SessionEvent.QueuedMessageHandedBack) session.update { reduce(it, event) }
-            if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
+            settle(event)
             if (event is SessionEvent.McpStatusChanged) mcp = event
-            // The notification is not in the snapshot, so one sent while the session loads still counts.
-            if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
         ownSends.keys.removeAll(settled)
@@ -974,6 +974,16 @@ class ChatController(
                 }
             }
         }
+    }
+
+    /** What a later snapshot cannot show: drains given back and off the strip, answered Stops, and named spec handoffs. */
+    private fun settle(event: SessionEvent) {
+        giveBack(event)
+        // The snapshot may have read the queue before the drain was sent, and removing a row twice changes nothing.
+        if (event is SessionEvent.QueuedMessagesDiscarded || event is SessionEvent.QueuedMessageHandedBack) session.update { reduce(it, event) }
+        if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
+        // The notification is not in the snapshot, so one sent while the session loads still counts.
+        if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
     }
 
     /** Reads back from the oldest of [loaded], newest first, for the latest TodoWrite that did not fail. */
@@ -1036,20 +1046,24 @@ class ChatController(
     // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
     init {
         scope.launch {
-            connections.map { it[machineId] }.distinctUntilChanged().collectLatest { connection ->
-                if (connection == null) {
-                    _status.value = ChatStatus.Connecting
-                    return@collectLatest
+            // The map leaves a connection out while its socket is down and shows the same one again after the reconnect.
+            val shown = connections.map { it[machineId] }.distinctUntilChanged()
+            shown.filterNotNull().distinctUntilChanged().collectLatest { connection ->
+                coroutineScope {
+                    // The marks of interrupts sent on another connection come on its events, which no one reads now.
+                    interrupts.clear()
+                    // Kept across drops, so a drain one attachment did not get to reaches the next. Subscribed before any
+                    // load_session goes out, so no event after its answer is lost. Events that reached the socket before
+                    // the answer are already in the snapshot and are dropped up to its mark.
+                    val events = Channel<SessionEvent>(Channel.UNLIMITED)
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
+                    }
+                    // The stretch is read rather than taken from combine, since its count can reach combine after the map shows the connection.
+                    combine(shown, connection.readyStretch, retries) { current, _, retry -> if (current === connection) connection.readyStretch.value to retry else null }
+                        .distinctUntilChanged()
+                        .collectLatest { stretch -> if (stretch == null) _status.value = ChatStatus.Connecting else attach(connection, events) }
                 }
-                // The marks of interrupts sent on another connection come on its events, which no one reads now.
-                interrupts.clear()
-                // Subscribed before any load_session goes out, so no event after its answer is lost. Events that
-                // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
-                val events = Channel<SessionEvent>(Channel.UNLIMITED)
-                launch(start = CoroutineStart.UNDISPATCHED) {
-                    connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
-                }
-                combine(connection.readyStretch, retries) { _, _ -> }.collectLatest { attach(connection, events) }
             }
         }
         // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.

@@ -353,6 +353,10 @@ class DaemonConnection(
     private fun publish(event: SessionEvent, characters: Int): Boolean {
         val queue = eventQueue ?: return false
         if (queue.offer(event, characters)) return true
+        // The reload after the reconnect stands in for the dropped backlog. A fresh queue gives the next socket room
+        // and still carries the marks of the calls this failure cuts off.
+        queue.stop()
+        eventQueue = EventQueue()
         dispatch(ConnectionInput.SocketFailed("session event inbox character limit exceeded"))
         return false
     }

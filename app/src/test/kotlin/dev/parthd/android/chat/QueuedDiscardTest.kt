@@ -374,7 +374,7 @@ class QueuedDiscardTest {
     }
 
     @Test
-    fun aDrainThatReachedTheChatWhileADroppedSocketsReloadWaitedComesBackOnTheNextLoad() = runBlocking {
+    fun aDrainThatReachedTheChatWhileADroppedSocketsReloadWaitedStillComesBackOnce() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
         val connection = daemons.connect(daemon, sockets = 3)
         val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope)
@@ -410,7 +410,6 @@ class QueuedDiscardTest {
         checkNotNull(daemon.socket).close(1000, "drop")
 
         assertEquals("Queued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
-        assertEquals(3, daemon.calls.count { it.first == "daemon.load_session" })
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
         chat.close()
