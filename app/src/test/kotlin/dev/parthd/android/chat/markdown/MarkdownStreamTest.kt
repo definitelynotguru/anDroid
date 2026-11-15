@@ -185,4 +185,16 @@ class MarkdownStreamTest {
         val text = "Sum:\n\n$$\n\\sum_{i=1}^n i\n$$\n\nAfter."
         assertStreams((1..text.length).map { text.take(it) })
     }
+
+    @Test
+    fun bracketDisplayMathStreamsAsAWhole() {
+        val text = "Sum:\n\n\\[\n\\sum_{i=1}^n i\n\\]\n\nAfter.\n\n\\[ x^2 \\]\n\nEnd."
+        assertStreams((1..text.length).map { text.take(it) })
+    }
+
+    @Test
+    fun carriageReturnLineEndsStreamAsAWhole() {
+        val text = "# Title\r\n\r\nFirst para\r\nsecond line\r\n\r\n- a\r\n- b\r\n\r\nLone\r\r# Heading after lone returns\nmore\nAfter.\r\n"
+        assertStreams((1..text.length).map { text.take(it) })
+    }
 }
