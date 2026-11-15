@@ -12,6 +12,7 @@ import org.commonmark.ext.gfm.tables.TableRow
 import org.commonmark.ext.gfm.tables.TablesExtension
 import org.commonmark.ext.task.list.items.TaskListItemMarker
 import org.commonmark.ext.task.list.items.TaskListItemsExtension
+import org.commonmark.node.Block
 import org.commonmark.node.BlockQuote
 import org.commonmark.node.BulletList
 import org.commonmark.node.Code
@@ -25,6 +26,7 @@ import org.commonmark.node.HtmlInline
 import org.commonmark.node.Image
 import org.commonmark.node.IndentedCodeBlock
 import org.commonmark.node.Link
+import org.commonmark.node.LinkReferenceDefinition
 import org.commonmark.node.ListItem
 import org.commonmark.node.Node
 import org.commonmark.node.OrderedList
@@ -33,6 +35,7 @@ import org.commonmark.node.SoftLineBreak
 import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.Text
 import org.commonmark.node.ThematicBreak
+import org.commonmark.parser.IncludeSourceSpans
 import org.commonmark.parser.Parser
 import org.commonmark.parser.beta.InlineContentParser
 import org.commonmark.parser.beta.InlineContentParserFactory
@@ -129,7 +132,7 @@ private object InlineMathFactory : InlineContentParserFactory {
     override fun create(): InlineContentParser = InlineMathParser()
 }
 
-private val parser: Parser = Parser.builder()
+private fun parserBuilder(): Parser.Builder = Parser.builder()
     .extensions(
         listOf(
             TablesExtension.create(),
@@ -139,7 +142,10 @@ private val parser: Parser = Parser.builder()
         ),
     )
     .customInlineContentParserFactory(InlineMathFactory)
-    .build()
+
+private val parser: Parser = parserBuilder().build()
+
+private val spanParser: Parser = parserBuilder().includeSourceSpans(IncludeSourceSpans.BLOCKS).build()
 
 /** Desktop renders ```math fences as display math too, so display math is rewritten into one. */
 private const val MATH_FENCE = "math"
@@ -210,6 +216,65 @@ internal fun fenceDisplayMath(text: String): String {
 }
 
 fun parseMarkdown(text: String): List<MdBlock> = blocksOf(parser.parse(fenceDisplayMath(text)))
+
+/** Text that [MarkdownStream] parses whole: display math is rewritten before parsing, and the cut is found by \n line ends. */
+private val wholeTextMarks = listOf("$$", "\\[", "\r")
+
+/**
+ * Parses a reply as it streams, giving what [parseMarkdown] gives for the same text. Text that only
+ * grows is parsed again from the last top-level block whose start is decided, since that start
+ * closed every block above it, and closed blocks never change. An edit or a retraction starts over.
+ * A link reference definition can change links in any block, so once one appears the reply is
+ * parsed whole.
+ */
+internal class MarkdownStream {
+    private var text = ""
+    private var cut = 0
+    private var settled: List<MdBlock> = emptyList()
+    private var whole = false
+
+    fun parse(next: String): List<MdBlock> {
+        val grown = next.startsWith(text)
+        if (!grown) {
+            cut = 0
+            settled = emptyList()
+            whole = false
+        }
+        val scanFrom = if (grown) (text.length - 1).coerceAtLeast(0) else 0
+        text = next
+        whole = whole || wholeTextMarks.any { next.indexOf(it, scanFrom) >= 0 }
+        if (whole) return parseMarkdown(next)
+        val tail = next.substring(cut)
+        val document = spanParser.parse(tail)
+        if ("]:" in tail && document.definesLinks()) {
+            whole = true
+            return parseMarkdown(next)
+        }
+        val children = document.children().toList()
+        val starts = children.map { cut + it.sourceSpans.first().inputIndex }
+        val open = children.indices.indexOfLast { next.linesEnd(starts[it], children[it].decidingLines()) }.coerceAtLeast(0)
+        settled = settled + children.subList(0, open).mapNotNull(::blockOf)
+        if (open > 0) cut = next.lastIndexOf('\n', starts[open]) + 1
+        return settled + children.subList(open, children.size).mapNotNull(::blockOf)
+    }
+}
+
+/**
+ * Lines a top-level block needs before its start is decided. A table takes its header from the
+ * paragraph above at its delimiter row, and a delimiter row that grows invalid hands it back.
+ */
+private fun Node.decidingLines(): Int = if (this is TableBlock) 2 else 1
+
+private fun Node.definesLinks(): Boolean = this is LinkReferenceDefinition || children().any { it is Block && it.definesLinks() }
+
+private fun String.linesEnd(from: Int, lines: Int): Boolean {
+    var at = from
+    repeat(lines) {
+        at = indexOf('\n', at) + 1
+        if (at == 0) return false
+    }
+    return true
+}
 
 private fun Node.children(): Sequence<Node> = generateSequence(firstChild) { it.next }
 
