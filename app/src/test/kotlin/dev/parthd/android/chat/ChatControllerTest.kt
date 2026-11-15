@@ -73,11 +73,11 @@ class ChatControllerTest {
         daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 
     /** Sends [text], then drops the socket before the daemon's answer, and waits for the reconnect's reload. */
-    private suspend fun sendIntoADrop(daemon: ScriptedDaemon, chat: ChatController, text: String) {
+    private suspend fun sendIntoADrop(daemon: ScriptedDaemon, chat: ChatController, text: String, attachments: List<Attachment> = emptyList()) {
         val held = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
         val dropped = checkNotNull(daemon.socket)
-        assertTrue(chat.send(text))
+        assertTrue(chat.send(text, attachments))
         withTimeout(5_000) { while (messageIds(daemon).isEmpty()) delay(10) }
         dropped.close(1001, "drop")
         assertEquals(text, withTimeout(5_000) { chat.unsentTexts.first() })
@@ -165,6 +165,21 @@ class ChatControllerTest {
 
         val settled = chat.state.await { state -> state.items.count { it is TranscriptItem.UserMessage && !it.pending } == 2 }
         assertEquals(emptyList<TranscriptItem>(), settled.items.filterIsInstance<TranscriptItem.Error>())
+    }
+
+    @Test
+    fun sendingAgainALostMessageWithItsFilePickedAgainReusesItsMessageId() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        fun picked() = listOf(Attachment.Document("notes", "notes.txt", DocumentKind.Text, "Ship it".toByteArray()))
+        sendIntoADrop(daemon, chat, "Fix the build", picked())
+
+        // Picked again, so the resend holds a new attachment with the same bytes.
+        assertTrue(chat.send("Fix the build", picked()))
+
+        withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
+        assertEquals(1, messageIds(daemon).distinct().size)
     }
 
     @Test
