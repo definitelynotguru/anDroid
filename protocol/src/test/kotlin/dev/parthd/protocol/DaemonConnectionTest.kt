@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -1171,6 +1172,49 @@ class DaemonConnectionTest {
             listOf("event plain-before", "event before", "mark s1 $id", "event after"),
             events.map { if (it is SessionEvent.ResponseMark) "mark ${it.sessionId} ${it.requestId}" else "event ${it.sessionId}" },
         )
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
+    @Test
+    fun eventsReadBeforeADropStillArriveAndADroppedMarkedCallMarksItsPlaceBehindThem() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val events = Collections.synchronizedList(mutableListOf<String>())
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val subscribed = CompletableDeferred<Unit>()
+        val collector = launch(Dispatchers.IO) {
+            connection.events.onSubscription { subscribed.complete(Unit) }.collect {
+                events.add(if (it is SessionEvent.ResponseMark) "mark ${it.sessionId} ${it.requestId}" else "event ${it.sessionId}")
+                if (it.sessionId == "held") {
+                    held.complete(Unit)
+                    release.await()
+                }
+            }
+        }
+        subscribed.await()
+        val marked = scope.async {
+            connection.callMarked(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main"), sessionId = "s1")
+        }
+        val id = socket.take()["id"]!!.jsonPrimitive.content
+
+        // The collector holds the first event, so the second waits to be published and the third waits behind it.
+        socket.send(sessionNotification("held"))
+        socket.send(sessionNotification("waiting"))
+        socket.send(sessionNotification("queued"))
+        withTimeout(10_000) { held.await() }
+        socket.close(1000, "drop")
+        try {
+            withTimeout(10_000) { marked.await() }
+            throw AssertionError("expected ConnectionLostException")
+        } catch (_: ConnectionLostException) {
+        }
+        release.complete(Unit)
+
+        withTimeoutOrNull(5_000) { while (events.size < 4) delay(10) }
+        assertEquals(listOf("event held", "event waiting", "event queued", "mark s1 $id"), events.toList())
         collector.cancelAndJoin()
         connection.close()
     }
