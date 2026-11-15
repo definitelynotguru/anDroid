@@ -190,6 +190,7 @@ class AnDroidApp : Application() {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
         }
         appScope.launch { chats.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
+        appScope.launch { newMission.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         @Suppress("DEPRECATION")
         val packageInfo = packageManager.getPackageInfo(packageName, 0)
         facts = HeaderFacts(

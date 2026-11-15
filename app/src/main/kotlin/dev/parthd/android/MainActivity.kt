@@ -128,12 +128,17 @@ class MainActivity : ComponentActivity() {
                     // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
                     var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
                     val missions by app.missions.state.collectAsStateWithLifecycle()
+                    val missionsRefreshing by app.missions.refreshing.collectAsStateWithLifecycle()
                     val missionWaits by app.missions.waits.collectAsStateWithLifecycle()
                     val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
                     val folderChecks by app.folders.known.collectAsStateWithLifecycle()
                     // A sheet a Home tap replaces is dismissed as Back would dismiss it.
                     val showSheet = { sheet: HomeSheet ->
-                        if (sheets.show(sheet) == HomeSheet.NewMission && creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
+                        when (sheets.show(sheet)) {
+                            HomeSheet.NewMission -> if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
+                            HomeSheet.NewSession -> if (creating is NewSessionState.Failed) app.chats.acknowledge()
+                            else -> {}
+                        }
                     }
                     val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                     val suggested = { ui: MachineUi -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() }
@@ -244,6 +249,14 @@ class MainActivity : ComponentActivity() {
                                     onAllSessions = { fromHome(Screen.AllSessions) },
                                     onSettings = { fromHome(Screen.Settings) },
                                     selected = { row -> stack.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
+                                    startNotices = startNotices(creating, creatingMission, sheets.open),
+                                    onOpenStart = { notice ->
+                                        when (notice) {
+                                            is StartNotice.SessionFailed -> startNewSession()
+                                            // The sheet keeps the failure and the draft, so Start again can still resend an unsent goal.
+                                            StartNotice.MissionNotReady, is StartNotice.MissionFailed -> sheets.show(HomeSheet.NewMission)
+                                        }
+                                    },
                                 )
                             }
                         },
@@ -328,6 +341,7 @@ class MainActivity : ComponentActivity() {
                                             showSheet(HomeSheet.NewMission)
                                         },
                                         canStart = online.isNotEmpty(),
+                                        refreshing = missionsRefreshing,
                                         onRefresh = app.missions::refresh,
                                         entry = missionsEntry,
                                     )
@@ -387,7 +401,10 @@ class MainActivity : ComponentActivity() {
                                 onLoadDefaults = app.chats::loadDefaults,
                                 state = creating,
                                 onStart = app.chats::create,
-                                onDismiss = { sheets.close(HomeSheet.NewSession) },
+                                onDismiss = {
+                                    if (creating is NewSessionState.Failed) app.chats.acknowledge()
+                                    sheets.close(HomeSheet.NewSession)
+                                },
                                 onCheckFolders = checkFolders,
                                 legacyOverrides = { machineId -> legacyOverrides[machineId] },
                                 onKeepLegacy = app.chats::keepLegacy,
@@ -540,6 +557,25 @@ internal fun ChatSessions.logOut(stack: NavStack, navigate: (NavStack) -> Unit, 
 internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
     if (sheetOpen) openInPlace(current, created, show) else list()
 }
+
+/** A New session or New Mission start that ended while its sheet was closed, shown on Home until the sheet opens again. */
+sealed interface StartNotice {
+    data class SessionFailed(val message: String) : StartNotice
+
+    data class MissionFailed(val message: String) : StartNotice
+
+    data object MissionNotReady : StartNotice
+}
+
+/** Dismissing a sheet clears its failure, so a failure left with the sheet closed came after the sheet closed. */
+internal fun startNotices(session: NewSessionState, mission: NewMissionState, open: HomeSheet?): List<StartNotice> = listOfNotNull(
+    (session as? NewSessionState.Failed)?.takeIf { open != HomeSheet.NewSession }?.let { StartNotice.SessionFailed(it.message) },
+    when (mission) {
+        is NewMissionState.Failed -> StartNotice.MissionFailed(mission.message)
+        is NewMissionState.NotReady -> StartNotice.MissionNotReady
+        else -> null
+    }?.takeIf { open != HomeSheet.NewMission },
+)
 
 internal enum class MissionLanding { ListOnly, Open, OpenAndCloseOrigin }
 

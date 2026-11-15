@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
 import dev.parthd.android.sessions.relativeAge
+import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.PullToRefresh
 import dev.parthd.android.ui.components.Spinner
@@ -102,6 +103,12 @@ fun MissionsScreen(
                         ) {
                             Spinner()
                             BasicText(stringResource(R.string.missions_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+                        }
+                    }
+                    MissionsState.Failed -> item(key = "failed") {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Empty(stringResource(R.string.missions_failed), null)
+                            FactoryButton(stringResource(R.string.retry), onRefresh, style = ButtonStyle.Text)
                         }
                     }
                     is MissionsState.Loaded -> {

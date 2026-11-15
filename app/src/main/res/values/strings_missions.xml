@@ -5,6 +5,7 @@
     <string name="missions_description">Plan and ship long-horizon projects with a team of Droids working in parallel.</string>
     <string name="missions_no_machine">Connect a machine to see its missions.</string>
     <string name="missions_loading">Loading missions</string>
+    <string name="missions_failed">Failed to load missions</string>
     <string name="missions_empty_body">Create a new mission to start planning and dispatching workers.</string>
     <string name="missions_filters">Filter missions</string>
     <string name="missions_filter_count">%1$s (%2$d)</string>

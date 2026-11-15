@@ -164,6 +164,16 @@ class FilesController(
         searches.update { it.copy(showHidden = show, revision = it.revision + 1) }
     }
 
+    /** Lists the tree again, and runs the current search again when it failed. */
+    fun retry() {
+        if (shown.value == null || _state.value.offline) return
+        if (_state.value.searchFailed) {
+            _state.update { it.copy(results = null, searchFailed = false) }
+            searches.update { it.copy(revision = it.revision + 1) }
+        }
+        if (_state.value.listFailed) loadTree()
+    }
+
     private fun loadTree() {
         listing?.cancel()
         restartFolders()

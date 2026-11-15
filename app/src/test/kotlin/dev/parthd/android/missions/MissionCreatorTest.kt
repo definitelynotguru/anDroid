@@ -13,7 +13,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -105,6 +108,28 @@ class MissionCreatorTest {
         creator.start(draft)
         creator.state.await { it is NewMissionState.Created }
         assertEquals(listOf("daemon.inspect_mission_readiness", "daemon.initialize_session", "daemon.add_user_message"), broken.methods())
+    }
+
+    @Test
+    fun signingOutClearsAFailureAndDropsAStartStillRunning() = runBlocking {
+        val signedIn = MutableStateFlow(true)
+        scope.launch { creator.clearWhenSignedOut(signedIn) }
+        creator.start(draft)
+        creator.state.await { it is NewMissionState.Failed }
+        signedIn.value = false
+        creator.state.await { it == NewMissionState.Idle }
+
+        signedIn.value = true
+        val release = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]").apply { deferUntil = { method, _ -> release.takeIf { method == "daemon.initialize_session" } } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        creator.start(draft)
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.initialize_session" }) delay(10) }
+        signedIn.value = false
+        creator.state.await { it == NewMissionState.Idle }
+        release.countDown()
+        delay(300)
+        assertEquals(NewMissionState.Idle, creator.state.value)
     }
 
     @Test
@@ -239,6 +264,44 @@ class MissionCreatorTest {
         assertEquals(before, holds.last())
         assertEquals(3, holds.size)
         held.state.await { it is NewMissionState.Created }
+    }
+
+    @Test
+    fun aSignOutBetweenATapAndItsStartDropsTheDraftTheTapRead() = runBlocking {
+        val daemon = ScriptedDaemon(
+            "[]",
+            failing = setOf("daemon.add_user_message"),
+            answers = mapOf(
+                "daemon.inspect_mission_readiness" to """{"isGitRepo":true,"hasRemote":true,"isEmpty":false,"warning":{"state":"low_score","level":2}}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        // The hold is taken after a tap is admitted and before its job starts, so a sign-out here lands in between.
+        var signOutAtHold = false
+        lateinit var raced: MissionCreator
+        raced = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" }, onTurnStarted = {
+            if (signOutAtHold) runBlocking { raced.clearWhenSignedOut(flowOf(false)) }
+        })
+
+        raced.start(draft)
+        raced.state.await { it is NewMissionState.NotReady }
+        signOutAtHold = true
+        raced.proceed()
+        delay(300)
+        assertEquals(NewMissionState.Idle, raced.state.value)
+        assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
+
+        signOutAtHold = false
+        raced.start(draft)
+        raced.state.await { it is NewMissionState.NotReady }
+        raced.proceed()
+        raced.state.await { (it as? NewMissionState.Failed)?.unsent != null }
+        val sent = daemon.methods()
+        signOutAtHold = true
+        raced.start(draft)
+        delay(300)
+        assertEquals(NewMissionState.Idle, raced.state.value)
+        assertEquals(sent, daemon.methods())
     }
 
     @Test

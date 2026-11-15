@@ -14,6 +14,7 @@ import dev.parthd.android.screens.saveShot
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
 import dev.parthd.protocol.GitDiffFile
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,10 +46,20 @@ class ChangesPaneTest {
         compose.saveShot("110-uncommitted")
     }
 
-    private fun show(diff: GitDiff) = compose.setContent {
+    @Test
+    fun aRefreshThatFailsOverADiffShowsTheErrorAboveTheDiffWithRetry() {
+        var refreshes = 0
+        show(onMaster, error = "Connection lost", onRefresh = { refreshes++ })
+        compose.onNodeWithText("Connection lost").assertIsDisplayed()
+        compose.onNodeWithText("README.md").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        assertEquals(1, refreshes)
+    }
+
+    private fun show(diff: GitDiff, error: String? = null, onRefresh: () -> Unit = {}) = compose.setContent {
         FactoryTheme {
             Box(Modifier.height(800.dp)) {
-                ChangesPane(ChangesState(diff = diff, scopes = scopesOf(diff)), working = false, onRefresh = {}, onCommit = { _, _ -> }, onAction = {}, onOpenMenu = {})
+                ChangesPane(ChangesState(diff = diff, scopes = scopesOf(diff), error = error), working = false, onRefresh = onRefresh, onCommit = { _, _ -> }, onAction = {}, onOpenMenu = {})
             }
         }
     }

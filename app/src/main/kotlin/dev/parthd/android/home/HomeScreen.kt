@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
+import dev.parthd.android.StartNotice
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.MachineStatus
@@ -91,6 +92,8 @@ fun HomeScreen(
     onSettings: () -> Unit = {},
     /** The session open beside Home, marked with the selected fill. */
     selected: (SessionSummary) -> Boolean = { false },
+    startNotices: List<StartNotice> = emptyList(),
+    onOpenStart: (StartNotice) -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     var confirmLogOut by rememberSaveable { mutableStateOf(false) }
@@ -205,6 +208,20 @@ fun HomeScreen(
                                 BasicText(notice, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
                                 FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
                             }
+                        }
+                    }
+                    items(startNotices, key = { "start ${it::class.simpleName}" }) { start ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            val text = when (start) {
+                                is StartNotice.SessionFailed -> stringResource(R.string.new_session_failed, start.message)
+                                is StartNotice.MissionFailed -> stringResource(R.string.mission_failed, start.message)
+                                StartNotice.MissionNotReady -> stringResource(R.string.mission_not_ready)
+                            }
+                            BasicText(text, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                            FactoryButton(stringResource(R.string.open), { onOpenStart(start) }, style = ButtonStyle.Text)
                         }
                     }
                     when {

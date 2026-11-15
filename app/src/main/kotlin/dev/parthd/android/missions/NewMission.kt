@@ -16,6 +16,9 @@ import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,17 +81,23 @@ class MissionCreator(
     private val _state = MutableStateFlow<NewMissionState>(NewMissionState.Idle)
     val state: StateFlow<NewMissionState> = _state.asStateFlow()
 
-    fun start(draft: MissionDraft) {
-        if (_state.value == NewMissionState.Starting) return
+    private val lock = Any()
+    private var running: Job? = null
+
+    /** Moves on at each sign-out, so a start that finishes after one cannot write its result. */
+    private var generation = 0
+
+    fun start(draft: MissionDraft) = admit {
+        val from = _state.value
+        if (from == NewMissionState.Starting) return@admit null
         val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
-        val unsent = (_state.value as? NewMissionState.Failed)?.unsent
+        val unsent = (from as? NewMissionState.Failed)?.unsent
         if (clean.name.isEmpty() || clean.goal.isEmpty() || clean.cwd.isEmpty()) {
             _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.", unsent)
-            return
+            return@admit null
         }
         if (unsent != null && unsent.draft.copy(goal = clean.goal) == clean) {
-            run(clean, keep = unsent) { connection -> sendGoal(connection, clean, unsent.sessionId) }
-            return
+            return@admit run(clean, keep = unsent) { connection -> sendGoal(connection, clean, unsent.sessionId) }
         }
         run(clean) { connection ->
             // Desktop treats a readiness check that fails as ok, so it never blocks a mission, unless the folder is missing.
@@ -106,8 +115,8 @@ class MissionCreator(
     }
 
     /** "Proceed anyway": acknowledges the warning for the folder and starts the mission. */
-    fun proceed() {
-        val draft = (_state.value as? NewMissionState.NotReady)?.draft ?: return
+    fun proceed() = admit {
+        val draft = (_state.value as? NewMissionState.NotReady)?.draft ?: return@admit null
         run(draft) { connection ->
             try {
                 connection.call(DaemonMethods.AcknowledgeMissionReadinessWarning, CwdParams(draft.cwd))
@@ -124,13 +133,36 @@ class MissionCreator(
         _state.value = NewMissionState.Idle
     }
 
-    /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
-    private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState) {
+    /** A sign-out drops the start in flight and its result, so the next account starts clean. */
+    suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
+        signedIn.collect { now ->
+            if (now) return@collect
+            synchronized(lock) {
+                generation++
+                running?.cancel()
+                _state.value = NewMissionState.Idle
+            }
+        }
+    }
+
+    /**
+     * Reads the tap's draft and admits its start under one lock, so a sign-out lands wholly before
+     * the read or after the job is registered. One that lands before the job starts cancels it
+     * before it sends anything.
+     */
+    private inline fun admit(tap: () -> Job?) {
+        val job = synchronized(lock) { tap() } ?: return
         // Taken before the readiness check, which the user may not wait out in the app.
         onTurnStarted()
+        job.start()
+    }
+
+    /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
+    private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState): Job {
         _state.value = NewMissionState.Starting
-        scope.launch {
-            _state.value = try {
+        val mine = generation
+        return scope.launch(start = CoroutineStart.LAZY) {
+            val next = try {
                 block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
             } catch (e: CancellationException) {
                 throw e
@@ -138,7 +170,8 @@ class MissionCreator(
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                 NewMissionState.Failed(if (isMissingFolder(e)) missingFolderMessage(draft.cwd) else describe(e), keep)
             }
-        }
+            synchronized(lock) { if (generation == mine) _state.value = next }
+        }.also { running = it }
     }
 
     private suspend fun launch(connection: DaemonConnection, draft: MissionDraft): NewMissionState {

@@ -421,6 +421,7 @@
     <string name="files_reload">Reload</string>
     <string name="files_overwrite">Overwrite</string>
     <string name="files_offline">Offline. Reconnect to save.</string>
+    <string name="files_offline_list">Offline. Reconnect to see files.</string>
     <string name="files_visibility">File visibility options</string>
     <string name="files_show_hidden">Show hidden files</string>
     <string name="files_git_added">Added</string>

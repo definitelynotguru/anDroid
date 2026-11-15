@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.jsonPrimitive
@@ -78,6 +79,25 @@ class ChatSessionsTest {
         answer.countDown()
         sessions.creating.await { it is NewSessionState.Created }
         assertEquals(listOf("/a"), daemon.initializeCalls().map { it.getValue("cwd").jsonPrimitive.content })
+    }
+
+    @Test
+    fun aStartThatAnswersAfterASignOutLeavesNothingForTheNextAccount() = runBlocking {
+        val answer = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.initialize_session") answer.await(5, TimeUnit.SECONDS) }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val signedIn = MutableStateFlow(true)
+        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
+
+        sessions.create("box", "/a")
+        delay(200)
+        signedIn.value = false
+        delay(200)
+        answer.countDown()
+        delay(300)
+        assertEquals(NewSessionState.Idle, sessions.creating.value)
+        clearing.cancel()
     }
 
     @Test

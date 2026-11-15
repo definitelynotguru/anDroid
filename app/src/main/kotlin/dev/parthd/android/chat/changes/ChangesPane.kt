@@ -189,6 +189,12 @@ fun ChangesPane(
     val scope = picked ?: if ((state.diff?.unstagedFiles?.size ?: 0) > 0 || state.diff == null) DiffScope.Uncommitted else DiffScope.Branch
     Column(modifier.fillMaxSize()) {
         ScopeBar(state, scope, onSelect = { picked = it }, onRefresh = onRefresh)
+        if (state.diff != null && state.error != null) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(state.error, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                FactoryButton(stringResource(R.string.retry), onRefresh, style = ButtonStyle.Text)
+            }
+        }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             val diff = state.diff
             when {

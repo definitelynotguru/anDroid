@@ -218,6 +218,64 @@ class FilesTabTest {
     }
 
     @Test
+    fun aFailedListingOffersRetryThatListsAgain() {
+        val daemon = openChat(daemon = scripted().apply { failing = setOf("daemon.list_files") })
+        compose.onNodeWithText("Files").performClick()
+        awaitText("Could not load workspace files.")
+        daemon.failing = emptySet()
+        compose.onNodeWithText("Retry").performClick()
+        awaitText("README.md")
+    }
+
+    @Test
+    fun aFailedSearchOffersRetryThatSearchesAgain() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.search_files")
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        awaitText("Could not load workspace files.")
+        daemon.failing = emptySet()
+        compose.onNodeWithText("Retry").performClick()
+        awaitText("src/hello.kt")
+    }
+
+    @Test
+    fun aSearchTypedOfflineSaysSoInPlaceOfTheSpinner() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        disconnect()
+        compose.onNodeWithText("Search files…").performTextInput("hel")
+        awaitText("Offline. Reconnect to see files.")
+        reconnect(daemon)
+        awaitText("src/hello.kt")
+    }
+
+    @Test
+    fun aFailedListingThatGoesOfflineSaysSoInPlaceOfRetry() {
+        val daemon = openFiles()
+        awaitText("README.md")
+        daemon.failing = setOf("daemon.list_files")
+        compose.onNodeWithText("Chat").performClick()
+        compose.onNodeWithText("Files").performClick()
+        awaitText("Could not load workspace files.")
+        disconnect()
+        awaitText("Offline. Reconnect to see files.")
+        daemon.failing = emptySet()
+        reconnect(daemon)
+        awaitText("README.md")
+    }
+
+    @Test
+    fun theTabOpenedOfflineSaysSoInPlaceOfTheSpinnerAndListsOnceConnected() {
+        val daemon = openChat()
+        disconnect()
+        compose.onNodeWithText("Files").performClick()
+        awaitText("Offline. Reconnect to see files.")
+        reconnect(daemon)
+        awaitText("README.md")
+    }
+
+    @Test
     fun leavingTheTabAndComingStraightBackListsAgain() {
         val daemon = openFiles()
         awaitText("README.md")
