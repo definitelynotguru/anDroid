@@ -980,7 +980,12 @@ class ChatController(
      * connection cancels this, so what the next snapshot cannot show still lands.
      */
     private suspend fun settleUntilCancelled(events: SessionEvents): Nothing {
-        while (true) settle(events.next())
+        while (true) {
+            val event = events.next()
+            settle(event)
+            // load_session carries no MCP status, and a reload keeps the servers it knew.
+            if (event is SessionEvent.McpStatusChanged) session.update { reduce(it, event) }
+        }
     }
 
     /** What a later snapshot cannot show: drains given back and off the strip, answered Stops, and named spec handoffs. */

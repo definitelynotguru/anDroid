@@ -353,10 +353,9 @@ class DaemonConnection(
     private fun publish(event: SessionEvent, characters: Int): Boolean {
         val queue = eventQueue ?: return false
         if (queue.offer(event, characters)) return true
-        // The reload after the reconnect stands in for the dropped backlog. A fresh queue gives the next socket room
-        // and still carries the marks of the calls this failure cuts off.
-        queue.stop()
-        eventQueue = EventQueue()
+        // The reload after the reconnect stands in for the dropped backlog, and dropping it gives the next socket room.
+        // Its marks stay, so a Stop the daemon answered still comes off the chat's list.
+        queue.dropBacklog()
         dispatch(ConnectionInput.SocketFailed("session event inbox character limit exceeded"))
         return false
     }
@@ -405,12 +404,17 @@ class DaemonConnection(
      * reader from correlating responses.
      */
     private inner class EventQueue {
-        private val queued = Channel<Pair<SessionEvent, Int>>(Channel.UNLIMITED)
+        private val queued = Channel<QueuedEvent>(Channel.UNLIMITED)
         private val characters = AtomicInteger()
+
+        /** How many times the backlog was dropped. An event queued before the last drop is skipped, unless it is a mark. */
+        @Volatile
+        private var drops = 0
         private val publisher = scope.launch {
-            for ((event, size) in queued) {
-                _events.emit(event)
-                characters.addAndGet(-size)
+            for (item in queued) {
+                if (item.drops == drops || item.event is SessionEvent.ResponseMark) _events.emit(item.event)
+                // Read again, since a drop during the emit already took this event off the count.
+                if (item.drops == drops) characters.addAndGet(-item.size)
             }
         }
 
@@ -419,8 +423,17 @@ class DaemonConnection(
                 characters.addAndGet(-size)
                 return false
             }
-            queued.trySend(event to size)
+            queued.trySend(QueuedEvent(event, size, drops))
             return true
+        }
+
+        /**
+         * Runs under [lock], as every [offer] does. The marks stay where they are, so each still
+         * follows the events read before its response.
+         */
+        fun dropBacklog() {
+            drops++
+            characters.set(0)
         }
 
         fun stop() {
@@ -428,6 +441,8 @@ class DaemonConnection(
             publisher.cancel()
         }
     }
+
+    private class QueuedEvent(val event: SessionEvent, val size: Int, val drops: Int)
 
     /**
      * One per socket. Its reader handles that socket's frames, then its close or failure, in
