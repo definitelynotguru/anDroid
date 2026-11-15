@@ -98,6 +98,7 @@ class DaemonConnection(
     private val lock = Any()
     private var socket: WebSocket? = null
     private var listener: Listener? = null
+    private var eventQueue: EventQueue? = null
 
     @Volatile
     private var generation = 0
@@ -112,7 +113,11 @@ class DaemonConnection(
 
     fun connect() = dispatch(ConnectionInput.Connect)
 
-    fun close() = dispatch(ConnectionInput.Close)
+    fun close() = synchronized(lock) {
+        dispatch(ConnectionInput.Close)
+        eventQueue?.stop()
+        eventQueue = null
+    }
 
     /**
      * Sends [method] once the connection is [ConnectionState.Ready] and returns its result. Waits
@@ -131,6 +136,8 @@ class DaemonConnection(
     /**
      * [call], and when its response arrives a [SessionEvent.ResponseMark] for [sessionId] goes into
      * [events] in wire order: every event before the mark reached the socket before the response.
+     * A call that ends without its response, as when the socket drops, still publishes its mark,
+     * behind every event read before it ended.
      */
     suspend fun <P, R> callMarked(
         method: DaemonMethod<P, R>,
@@ -141,23 +148,28 @@ class DaemonConnection(
     ): Marked<R> = Marked(exchange(method, params, timeout, requestId, markSession = sessionId), requestId)
 
     private suspend fun <P, R> exchange(method: DaemonMethod<P, R>, params: P, timeout: Duration, id: String, markSession: String?): R {
-        val box = withTimeoutOrNull(timeout) {
-            val settled = state.first {
-                it is ConnectionState.Ready || it is ConnectionState.Idle || it is ConnectionState.Offline
+        if (markSession != null) synchronized(lock) { marks[id] = markSession }
+        try {
+            val box = withTimeoutOrNull(timeout) {
+                val settled = state.first {
+                    it is ConnectionState.Ready || it is ConnectionState.Idle || it is ConnectionState.Offline
+                }
+                if (settled !is ConnectionState.Ready) throw NotConnectedException(settled)
+                val gen = synchronized(lock) {
+                    if (_state.value !is ConnectionState.Ready) throw ConnectionLostException("connection changed before sending")
+                    generation
+                }
+                Box(request(method, params, gen, id))
             }
-            if (settled !is ConnectionState.Ready) throw NotConnectedException(settled)
-            val gen = synchronized(lock) {
-                if (_state.value !is ConnectionState.Ready) throw ConnectionLostException("connection changed before sending")
-                generation
-            }
-            Box(request(method, params, gen, id, markSession))
+            return box?.value ?: throw CallTimeoutException(method.name, timeout)
+        } finally {
+            if (markSession != null) synchronized(lock) { marks.remove(id)?.let { publish(SessionEvent.ResponseMark(it, id), characters = 0) } }
         }
-        return box?.value ?: throw CallTimeoutException(method.name, timeout)
     }
 
     private class Box<T>(val value: T)
 
-    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int, id: String, markSession: String?): R {
+    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int, id: String): R {
         val deferred = CompletableDeferred<Frame.Response>()
         val encodedParams = FrameCodec.json.encodeToJsonElement(method.params, params).jsonObject
         val text = FrameCodec.encode(Frame.Request(id, method.name, encodedParams))
@@ -165,17 +177,13 @@ class DaemonConnection(
             synchronized(lock) {
                 if (gen != generation || socket == null) throw ConnectionLostException("connection changed before sending")
                 pending[id] = deferred
-                if (markSession != null) marks[id] = markSession
                 if (!send(text)) throw ConnectionLostException("socket is not open")
             }
             val response = deferred.await()
             response.error?.let { throw DaemonError(it.code, it.message, it.data) }
             return FrameCodec.json.decodeFromJsonElement(method.result, response.result ?: JsonObject(emptyMap()))
         } finally {
-            synchronized(lock) {
-                pending.remove(id)
-                marks.remove(id)
-            }
+            synchronized(lock) { pending.remove(id) }
         }
     }
 
@@ -203,6 +211,7 @@ class DaemonConnection(
     private fun run(effect: ConnectionEffect) {
         when (effect) {
             ConnectionEffect.OpenSocket -> {
+                if (eventQueue == null) eventQueue = EventQueue()
                 val listener = Listener(++generation)
                 this.listener?.stop()
                 this.listener = listener
@@ -341,9 +350,9 @@ class DaemonConnection(
         }
     }
 
-    // A slow collector must not stop the socket reader from correlating responses.
     private fun publish(event: SessionEvent, characters: Int): Boolean {
-        if (listener?.enqueueEvent(event, characters) == true) return true
+        val queue = eventQueue ?: return false
+        if (queue.offer(event, characters)) return true
         dispatch(ConnectionInput.SocketFailed("session event inbox character limit exceeded"))
         return false
     }
@@ -387,6 +396,36 @@ class DaemonConnection(
     }
 
     /**
+     * The session events of every socket from [connect] to [close], in the order they were read, so
+     * an event read before a drop still reaches [events]. A slow collector must not stop the socket
+     * reader from correlating responses.
+     */
+    private inner class EventQueue {
+        private val queued = Channel<Pair<SessionEvent, Int>>(Channel.UNLIMITED)
+        private val characters = AtomicInteger()
+        private val publisher = scope.launch {
+            for ((event, size) in queued) {
+                _events.emit(event)
+                characters.addAndGet(-size)
+            }
+        }
+
+        fun offer(event: SessionEvent, size: Int): Boolean {
+            if (characters.addAndGet(size) > maxQueuedCharacters) {
+                characters.addAndGet(-size)
+                return false
+            }
+            queued.trySend(event to size)
+            return true
+        }
+
+        fun stop() {
+            queued.cancel()
+            publisher.cancel()
+        }
+    }
+
+    /**
      * One per socket. Its reader handles that socket's frames, then its close or failure, in
      * order, and it dies with the socket along with any server requests still waiting on the user.
      */
@@ -396,14 +435,6 @@ class DaemonConnection(
         // Bursts of small frames are normal while a session streams, so only total size is capped.
         private val inbox = Channel<Inbound>(Channel.UNLIMITED)
         private val queuedCharacters = AtomicInteger()
-        private val eventInbox = Channel<Pair<SessionEvent, Int>>(Channel.UNLIMITED)
-        private val eventCharacters = AtomicInteger()
-        private val publisher = scope.launch {
-            for ((event, characters) in eventInbox) {
-                _events.emit(event)
-                eventCharacters.addAndGet(-characters)
-            }
-        }
         private val reader = scope.launch {
             for (item in inbox) {
                 when (item) {
@@ -417,20 +448,9 @@ class DaemonConnection(
             }
         }
 
-        fun enqueueEvent(event: SessionEvent, characters: Int): Boolean {
-            if (eventCharacters.addAndGet(characters) > maxQueuedCharacters) {
-                eventCharacters.addAndGet(-characters)
-                return false
-            }
-            eventInbox.trySend(event to characters)
-            return true
-        }
-
         fun stop() {
             inbox.cancel()
-            eventInbox.cancel()
             reader.cancel()
-            publisher.cancel()
             requests.cancel()
         }
 

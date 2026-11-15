@@ -668,25 +668,13 @@ class ChatController(
      */
     private val interrupts: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** The current attachment's event queue, read in wire order. */
-    @Volatile
-    private var attached: Channel<SessionEvent>? = null
-
     fun stop() {
         if (_status.value != ChatStatus.Ready) return
         val requestId = UUID.randomUUID().toString()
-        val events = attached
         interrupts += requestId
         scope.launch {
             failInto("interrupt/$requestId") {
-                try {
-                    connection().callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
-                } catch (e: Exception) {
-                    // A refusal is an answer too, and its mark still comes. Without an answer none does, so one
-                    // goes behind the drain this attachment may already hold. If the attachment is gone, the next one clears the id.
-                    if (e !is DaemonError) events?.trySend(SessionEvent.ResponseMark(sessionId, requestId))
-                    throw e
-                }
+                connection().callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
             }
         }
     }
@@ -865,9 +853,8 @@ class ChatController(
         }
     }
 
-    private suspend fun attach(connection: DaemonConnection) = coroutineScope {
-        // The marks of interrupts sent before this socket went to no one.
-        interrupts.clear()
+    /** [events] is the connection's events for this session, and outlives the attachment, so a drain it did not get to reaches the next one. */
+    private suspend fun attach(connection: DaemonConnection, events: Channel<SessionEvent>) = coroutineScope {
         _status.value = ChatStatus.Loading
         // The model list does not depend on the session, and a long session can take a minute to
         // load, so it is fetched alongside and the model chip has its name when the settings arrive.
@@ -876,13 +863,6 @@ class ChatController(
         }
         // Desktop may have kept a legacy model while this phone was away.
         launch { legacy.load(machineId, connection) }
-        // Subscribed before load_session goes out, so no event after its answer is lost. Events that
-        // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
-        val events = Channel<SessionEvent>(Channel.UNLIMITED)
-        attached = events
-        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
-        }
         // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
         // that already holds it goes out first, so the echo and the put back carry it.
         val outcome = CompletableDeferred<LoadOutcome?>()
@@ -912,7 +892,6 @@ class ChatController(
             val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
             sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
             _status.value = ChatStatus.Failed(describe(e), gone)
-            collector.cancel()
             outcome.complete(null)
             return@coroutineScope
         }
@@ -1057,10 +1036,21 @@ class ChatController(
     // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
     init {
         scope.launch {
-            combine(stretches, retries) { connection, _ -> connection }
-                .collectLatest { connection ->
-                    if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
+            connections.map { it[machineId] }.distinctUntilChanged().collectLatest { connection ->
+                if (connection == null) {
+                    _status.value = ChatStatus.Connecting
+                    return@collectLatest
                 }
+                // The marks of interrupts sent on another connection come on its events, which no one reads now.
+                interrupts.clear()
+                // Subscribed before any load_session goes out, so no event after its answer is lost. Events that
+                // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
+                val events = Channel<SessionEvent>(Channel.UNLIMITED)
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
+                }
+                combine(connection.readyStretch, retries) { _, _ -> }.collectLatest { attach(connection, events) }
+            }
         }
         // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
         scope.launch {
