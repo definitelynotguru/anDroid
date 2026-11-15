@@ -49,7 +49,8 @@ import dev.parthd.android.ui.theme.GeistMono
  */
 @Composable
 fun Markdown(text: String, style: TextStyle, modifier: Modifier = Modifier) {
-    val blocks = remember(text) { parseMarkdown(text) }
+    val stream = remember { MarkdownStream() }
+    val blocks = remember(text) { stream.parse(text) }
     MarkdownBlocks(blocks, style, modifier)
 }
 
