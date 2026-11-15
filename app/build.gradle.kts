@@ -12,8 +12,8 @@ android {
         applicationId = "dev.parthd.android"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
     }
 
     // Each machine has its own debug key, and Android refuses to update an app signed with another
