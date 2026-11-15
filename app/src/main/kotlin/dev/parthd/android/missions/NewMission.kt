@@ -16,6 +16,7 @@ import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -86,22 +87,19 @@ class MissionCreator(
     /** Moves on at each sign-out, so a start that finishes after one cannot write its result. */
     private var generation = 0
 
-    fun start(draft: MissionDraft) {
+    fun start(draft: MissionDraft) = admit {
         val from = _state.value
-        if (from == NewMissionState.Starting) return
+        if (from == NewMissionState.Starting) return@admit null
         val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
         val unsent = (from as? NewMissionState.Failed)?.unsent
         if (clean.name.isEmpty() || clean.goal.isEmpty() || clean.cwd.isEmpty()) {
-            synchronized(lock) {
-                if (_state.value === from) _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.", unsent)
-            }
-            return
+            _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.", unsent)
+            return@admit null
         }
         if (unsent != null && unsent.draft.copy(goal = clean.goal) == clean) {
-            run(clean, from, keep = unsent) { connection -> sendGoal(connection, clean, unsent.sessionId) }
-            return
+            return@admit run(clean, keep = unsent) { connection -> sendGoal(connection, clean, unsent.sessionId) }
         }
-        run(clean, from) { connection ->
+        run(clean) { connection ->
             // Desktop treats a readiness check that fails as ok, so it never blocks a mission, unless the folder is missing.
             val warning = try {
                 connection.call(DaemonMethods.InspectMissionReadiness, CwdParams(clean.cwd)).warning
@@ -117,10 +115,9 @@ class MissionCreator(
     }
 
     /** "Proceed anyway": acknowledges the warning for the folder and starts the mission. */
-    fun proceed() {
-        val from = _state.value as? NewMissionState.NotReady ?: return
-        val draft = from.draft
-        run(draft, from) { connection ->
+    fun proceed() = admit {
+        val draft = (_state.value as? NewMissionState.NotReady)?.draft ?: return@admit null
+        run(draft) { connection ->
             try {
                 connection.call(DaemonMethods.AcknowledgeMissionReadinessWarning, CwdParams(draft.cwd))
             } catch (e: CancellationException) {
@@ -149,18 +146,21 @@ class MissionCreator(
     }
 
     /**
-     * [from] is the state the tap read its draft from; if a sign-out replaced it since, the tap is dropped.
-     * [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another.
+     * Reads the tap's draft and admits its start under one lock, so a sign-out lands wholly before
+     * the read or after the job is registered, and then cancels it before it sends anything.
      */
-    private fun run(draft: MissionDraft, from: NewMissionState, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState) {
+    private inline fun admit(tap: () -> Job?) {
+        val job = synchronized(lock) { tap() } ?: return
         // Taken before the readiness check, which the user may not wait out in the app.
         onTurnStarted()
-        val mine = synchronized(lock) {
-            if (_state.value !== from) return
-            _state.value = NewMissionState.Starting
-            generation
-        }
-        val job = scope.launch {
+        job.start()
+    }
+
+    /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
+    private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState): Job {
+        _state.value = NewMissionState.Starting
+        val mine = generation
+        return scope.launch(start = CoroutineStart.LAZY) {
             val next = try {
                 block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
             } catch (e: CancellationException) {
@@ -170,8 +170,7 @@ class MissionCreator(
                 NewMissionState.Failed(if (isMissingFolder(e)) missingFolderMessage(draft.cwd) else describe(e), keep)
             }
             synchronized(lock) { if (generation == mine) _state.value = next }
-        }
-        synchronized(lock) { if (generation == mine) running = job else job.cancel() }
+        }.also { running = it }
     }
 
     private suspend fun launch(connection: DaemonConnection, draft: MissionDraft): NewMissionState {

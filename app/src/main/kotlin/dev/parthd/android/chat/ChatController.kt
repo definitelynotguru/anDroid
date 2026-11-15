@@ -1264,6 +1264,11 @@ class ChatSessions(
     private val _creating = MutableStateFlow<NewSessionState>(NewSessionState.Idle)
     val creating: StateFlow<NewSessionState> = _creating.asStateFlow()
 
+    private var creation: Job? = null
+
+    /** Moves on at each sign-out, so a [create] that finishes after one cannot write its result. */
+    private var signOuts = 0
+
     private val _defaults = MutableStateFlow<Map<String, SessionDefaults>>(emptyMap())
 
     /** By machine, from [loadDefaults]. */
@@ -1320,6 +1325,11 @@ class ChatSessions(
                 open.values.toList().also { open.clear() }
             }
             chats.forEach(ChatController::close)
+            synchronized(_creating) {
+                signOuts++
+                creation?.cancel()
+                _creating.value = NewSessionState.Idle
+            }
         }
     }
 
@@ -1401,23 +1411,29 @@ class ChatSessions(
 
     /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
     fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {
-        if (_creating.value == NewSessionState.Creating) return
         val folder = cwd.trim()
-        if (folder.isEmpty()) {
-            _creating.value = NewSessionState.Failed("Choose a folder for the session.")
-            return
-        }
-        _creating.value = NewSessionState.Creating
-        scope.launch {
-            _creating.value = try {
-                NewSessionState.Created(machineId, initialize(machineId, folder, settings))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                NewSessionState.Failed(if (isMissingFolder(e)) missingFolderMessage(folder) else describe(e))
+        // Registered before it runs, so a sign-out between the tap and its first call cancels it.
+        val job = synchronized(_creating) {
+            if (_creating.value == NewSessionState.Creating) return
+            if (folder.isEmpty()) {
+                _creating.value = NewSessionState.Failed("Choose a folder for the session.")
+                return
             }
+            _creating.value = NewSessionState.Creating
+            val mine = signOuts
+            scope.launch(start = CoroutineStart.LAZY) {
+                val next = try {
+                    NewSessionState.Created(machineId, initialize(machineId, folder, settings))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                    NewSessionState.Failed(if (isMissingFolder(e)) missingFolderMessage(folder) else describe(e))
+                }
+                synchronized(_creating) { if (signOuts == mine) _creating.value = next }
+            }.also { creation = it }
         }
+        job.start()
     }
 
     fun acknowledge() {
