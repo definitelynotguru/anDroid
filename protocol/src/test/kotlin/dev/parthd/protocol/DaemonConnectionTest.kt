@@ -1209,6 +1209,59 @@ class DaemonConnectionTest {
     }
 
     @Test
+    fun anEventBacklogOverflowDropsTheBacklogButKeepsEveryMarkInOrder() = runBlocking {
+        val first = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first, backoff = BackoffPolicy(baseMillis = 50, capMillis = 50), maxQueuedCharacters = 4_000)
+        val second = ServerSocket()
+        upgrade(second)
+        authenticate(connection, first)
+        val events = Collections.synchronizedList(mutableListOf<String>())
+        val held = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val subscribed = CompletableDeferred<Unit>()
+        val collector = launch(Dispatchers.IO) {
+            connection.events.onSubscription { subscribed.complete(Unit) }.collect {
+                events.add(if (it is SessionEvent.ResponseMark) "mark ${it.requestId}" else "event ${it.sessionId}")
+                if (it.sessionId == "held") {
+                    held.complete(Unit)
+                    release.await()
+                }
+            }
+        }
+        subscribed.await()
+        val params = GetGitBranchDivergenceParams("/repo", "main")
+        val answered = List(2) { scope.async { connection.callMarked(DaemonMethods.GetGitBranchDivergence, params, sessionId = "s1") } }
+        val answeredIds = List(2) { first.take()["id"]!!.jsonPrimitive.content }
+        val cutOff = scope.async { connection.callMarked(DaemonMethods.GetGitBranchDivergence, params, sessionId = "s1") }
+        val cutOffId = first.take()["id"]!!.jsonPrimitive.content
+
+        first.send(sessionNotification("held"))
+        withTimeout(10_000) { held.await() }
+        // At most one mark is out of the queue on its way to the held collector, so the other still waits in it.
+        answeredIds.forEach { first.send(divergenceResponse(it, 1, 2)) }
+        withTimeout(10_000) { answered.forEach { it.await() } }
+        for (i in 0 until 400) {
+            if (connection.state.value !is ConnectionState.Ready) break
+            first.send(sessionNotification("s-$i"))
+            delay(5)
+        }
+        try {
+            withTimeout(10_000) { cutOff.await() }
+            throw AssertionError("expected ConnectionLostException")
+        } catch (_: ConnectionLostException) {
+        }
+        authenticate(connection, second)
+        second.send(sessionNotification("s-after-the-overflow"))
+        release.complete(Unit)
+
+        withTimeoutOrNull(5_000) { while (events.lastOrNull() != "event s-after-the-overflow") delay(10) }
+        val marks = answeredIds.map { "mark $it" }
+        assertEquals(listOf("event held") + marks + listOf("mark $cutOffId", "event s-after-the-overflow"), events.toList())
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
+    @Test
     fun eventsReadBeforeADropStillArriveAndADroppedMarkedCallMarksItsPlaceBehindThem() = runBlocking {
         val socket = ServerSocket()
         val connection = connect(Endpoint.Direct(""), socket)

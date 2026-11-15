@@ -7,12 +7,14 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -341,6 +343,27 @@ class QueuedDiscardTest {
         chat.close()
     }
 
+    /** The map already lacks the machine when the Stop looks it up, in the moment before the chat hears it left. */
+    @Test
+    fun aStopThatFindsNoConnectionLeavesALaterDrainFromAnotherClientAlone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val connections = Vanishing(MutableStateFlow(mapOf("box" to daemons.connect(daemon))))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val phone = queue(daemon, chat, "Queued from the phone")
+        connections.gone = true
+
+        chat.stop()
+        chat.state.await { state -> state.items.any { it.key.startsWith("error/interrupt/") } }
+        daemon.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
+
+        chat.state.await { it.queued.isEmpty() }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(emptyList<Attachment>(), chat.draft.value.items)
+        assertTrue(daemon.calls.none { it.first == "daemon.interrupt_session" })
+        chat.close()
+    }
+
     /** A slow collector of the connection's events holds the drain unread in the connection when the socket drops, as a busy screen can. */
     @Test
     fun aStopWhoseSocketDropsBeforeThePhoneReadItsDrainGivesItBackAfterTheReconnect() = runBlocking {
@@ -468,6 +491,13 @@ class QueuedDiscardTest {
             while (daemon.requestIds.count { it.first == "daemon.add_user_message" } == before) delay(10)
             daemon.requestIds.last { it.first == "daemon.add_user_message" }.second
         }
+    }
+
+    /** Collectors still see the machine while [value] already lacks it once [gone] is set. */
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    private class Vanishing(private val shown: StateFlow<Map<String, DaemonConnection>>) : StateFlow<Map<String, DaemonConnection>> by shown {
+        @Volatile var gone = false
+        override val value get() = if (gone) emptyMap() else shown.value
     }
 
     /** As in MachinesRepository, the same connection leaves the map while its socket is down and comes back. */
