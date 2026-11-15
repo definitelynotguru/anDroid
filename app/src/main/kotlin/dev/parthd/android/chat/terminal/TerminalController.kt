@@ -408,7 +408,16 @@ class TerminalController(
                         return@launch
                     }
                 }
-                launch { for (text in writes) call("write_terminal_data") { connection().call(DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text)) } }
+                launch {
+                    // Keys typed while a write is out go together in the next one, so typing waits one round trip, not one per key.
+                    for (first in writes) {
+                        val text = buildString {
+                            append(first)
+                            while (length < MAX_WRITE) append(writes.tryReceive().getOrNull() ?: break)
+                        }
+                        call("write_terminal_data") { connection().call(DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text)) }
+                    }
+                }
                 // A resize that failed while offline is not sent again by itself, so each return sends the size.
                 combine(sizes.filterNotNull(), link.filterIsInstance<Link.Online>()) { size, _ -> size }.collect { (cols, rows) ->
                     call("resize_terminal") { connection().call(DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows)) }
@@ -511,6 +520,9 @@ class TerminalController(
         const val TRANSCRIPT_ROWS = 50_000
         const val RESET = "\u001bc\u001b[3J\u001b[H\u001b[2J"
         const val MARK_WAIT_MS = 2_000L
+
+        /** Joining stops past the writer thread's piece size, so a paste still goes out in pieces near the size it always did. */
+        const val MAX_WRITE = 4096
     }
 }
 

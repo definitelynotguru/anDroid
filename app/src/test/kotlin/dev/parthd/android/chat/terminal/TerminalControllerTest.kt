@@ -1,7 +1,9 @@
 package dev.parthd.android.chat.terminal
 
 import android.os.Looper
+import com.termux.terminal.RemoteIO
 import com.termux.terminal.TerminalEmulator
+import com.termux.terminal.TerminalSession
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.DaemonHarness
@@ -68,7 +70,7 @@ class TerminalControllerTest {
 
     @Test
     fun keystrokesGoOutInOrderAndACharacterSplitAcrossWritesArrivesWhole() {
-        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}""", WRITE to """{"success":true}"""))
         val (terminals, _) = open(daemon)
         terminals.create()
         val session = terminals.state.value.tabs.single().session
@@ -90,6 +92,61 @@ class TerminalControllerTest {
             Thread.sleep(10)
         }
         assertFalse(writes(daemon).any { '\uFFFD' in it })
+    }
+
+    @Test
+    fun keysTypedWhileAWriteIsOutReachTheMachineTogetherInTheNextWrite() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}""", WRITE to """{"success":true}"""))
+        val answer = CountDownLatch(1)
+        val first = AtomicBoolean(true)
+        daemon.deferUntil = { method, _ -> answer.takeIf { method == WRITE && first.getAndSet(false) } }
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val session = terminals.state.value.tabs.single().session
+        session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        // Each key goes to the controller on its own, as the writer thread hands over keys typed apart.
+        val remote = session.remote()
+        remote.write("l")
+        awaitCall(daemon, WRITE)
+        "s -la\r".forEach { remote.write(it.toString()) }
+        answer.countDown()
+
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(daemon).joinToString("") != "ls -la\r") {
+            check(System.nanoTime() < deadline) { "writes were ${writes(daemon)}" }
+            Thread.sleep(10)
+        }
+        assertEquals(listOf("l", "s -la\r"), writes(daemon))
+    }
+
+    @Test
+    fun aPasteQueuedWhileAWriteIsOutGoesInBoundedPiecesInOrder() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}""", WRITE to """{"success":true}"""))
+        val answer = CountDownLatch(1)
+        val first = AtomicBoolean(true)
+        daemon.deferUntil = { method, _ -> answer.takeIf { method == WRITE && first.getAndSet(false) } }
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val session = terminals.state.value.tabs.single().session
+        session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        val remote = session.remote()
+        remote.write("l")
+        awaitCall(daemon, WRITE)
+        // In the writer thread's 4 KiB pieces.
+        val paste = (0 until 2_000).joinToString("") { "%05d".format(it) }
+        paste.chunked(4096).forEach { remote.write(it) }
+        answer.countDown()
+
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(daemon).joinToString("") != "l$paste") {
+            check(System.nanoTime() < deadline) { "writes were ${writes(daemon).map { it.length }}" }
+            Thread.sleep(10)
+        }
+        assertEquals(listOf(1, 4096, 4096, 1808), writes(daemon).map { it.length })
     }
 
     @Test
@@ -569,7 +626,7 @@ class TerminalControllerTest {
         ready.value = null
         runBlocking { terminals.state.awaitValue { it.offline } }
         daemon.failing = emptySet()
-        daemon.answers = mapOf(LIST to listed("t-desk", "the daemon's copy$ "))
+        daemon.answers = mapOf(LIST to listed("t-desk", "the daemon's copy$ "), WRITE to """{"success":true}""")
         ready.value = connection
 
         awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
@@ -777,6 +834,11 @@ class TerminalControllerTest {
     }
 
     private fun awaitScreen(emulator: TerminalEmulator?, matches: (String) -> Boolean) = awaitScreen({ emulator }, matches)
+
+    /** The controller's side of the session, past the writer thread, so a test decides how keys are split. */
+    private fun TerminalSession.remote(): RemoteIO = TerminalSession::class.java.getDeclaredField("mRemote").apply { isAccessible = true }.get(this) as RemoteIO
+
+    private fun RemoteIO.write(text: String) = text.toByteArray(Charsets.UTF_8).let { write(it, 0, it.size) }
 
     private fun writes(daemon: ScriptedDaemon) = daemon.calls.filter { it.first == WRITE }.map { it.second.string("data") }
 
