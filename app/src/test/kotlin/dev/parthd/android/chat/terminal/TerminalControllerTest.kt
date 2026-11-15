@@ -93,6 +93,32 @@ class TerminalControllerTest {
     }
 
     @Test
+    fun keysTypedWhileAWriteIsOutReachTheMachineTogetherInTheNextWrite() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val answer = CountDownLatch(1)
+        val first = AtomicBoolean(true)
+        daemon.deferUntil = { method, _ -> answer.takeIf { method == WRITE && first.getAndSet(false) } }
+        val (terminals, _) = open(daemon)
+        terminals.create()
+        val session = terminals.state.value.tabs.single().session
+        session.updateSize(80, 24, 10, 20)
+        awaitCall(daemon, CREATE)
+
+        session.write("l")
+        awaitCall(daemon, WRITE)
+        "s -la\r".forEach { session.write(it.toString()) }
+        Thread.sleep(300)
+        answer.countDown()
+
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(daemon).joinToString("") != "ls -la\r") {
+            check(System.nanoTime() < deadline) { "writes were ${writes(daemon)}" }
+            Thread.sleep(10)
+        }
+        assertEquals(listOf("l", "s -la\r"), writes(daemon))
+    }
+
+    @Test
     fun aTerminalThatExitsShowsAsExited() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         val (terminals, _) = open(daemon)
