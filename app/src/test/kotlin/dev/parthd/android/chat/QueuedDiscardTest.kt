@@ -1,15 +1,23 @@
 package dev.parthd.android.chat
 
+import dev.parthd.protocol.ConnectionState
+import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.SessionEvent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -20,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicInteger
 
 /** What happens to the queued strip and the composer when the daemon drains or hands back queued messages. */
 class QueuedDiscardTest {
@@ -334,6 +343,117 @@ class QueuedDiscardTest {
         chat.close()
     }
 
+    /** The map already lacks the machine when the Stop looks it up, in the moment before the chat hears it left. */
+    @Test
+    fun aStopThatFindsNoConnectionLeavesALaterDrainFromAnotherClientAlone() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val connections = Vanishing(MutableStateFlow(mapOf("box" to daemons.connect(daemon))))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val phone = queue(daemon, chat, "Queued from the phone")
+        connections.gone = true
+
+        chat.stop()
+        chat.state.await { state -> state.items.any { it.key.startsWith("error/interrupt/") } }
+        daemon.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
+
+        chat.state.await { it.queued.isEmpty() }
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(emptyList<Attachment>(), chat.draft.value.items)
+        assertTrue(daemon.calls.none { it.first == "daemon.interrupt_session" })
+        chat.close()
+    }
+
+    /** A slow collector of the connection's events holds the drain unread in the connection when the socket drops, as a busy screen can. */
+    @Test
+    fun aStopWhoseSocketDropsBeforeThePhoneReadItsDrainGivesItBackAfterTheReconnect() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val unanswered = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> unanswered.takeIf { method == "daemon.interrupt_session" } }
+        val connection = daemons.connect(daemon, sockets = 2)
+        val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val phone = queue(daemon, chat, "Queued from the phone")
+        val release = CompletableDeferred<Unit>()
+        val seen = holdEvents(connection, release)
+        chat.stop()
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
+
+        daemon.notify(HOLD)
+        daemon.notify(FILLER)
+        daemon.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
+        withTimeout(5_000) { while ((seen.receive() as? SessionEvent.Unknown)?.type != "hold") Unit }
+        val dropped = checkNotNull(daemon.socket)
+        dropped.close(1000, "drop")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 2) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
+        release.complete(Unit)
+
+        assertEquals("Queued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(2, daemon.calls.count { it.first == "daemon.load_session" })
+        chat.close()
+    }
+
+    @Test
+    fun aDrainThatReachedTheChatWhileADroppedSocketsReloadWaitedStillComesBackOnce() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val connection = daemons.connect(daemon, sockets = 3)
+        val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val phone = queue(daemon, chat, "Queued from the phone")
+        val unanswered = CountDownLatch(1)
+        val loads = AtomicInteger()
+        daemon.deferUntil = { method, _ ->
+            when (method) {
+                "daemon.interrupt_session" -> unanswered
+                "daemon.load_session" -> unanswered.takeIf { loads.incrementAndGet() == 1 }
+                else -> null
+            }
+        }
+        val release = CompletableDeferred<Unit>()
+        val seen = holdEvents(connection, release)
+        chat.stop()
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
+        daemon.notify(HOLD)
+        daemon.notify(FILLER)
+        daemon.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
+        withTimeout(5_000) { while ((seen.receive() as? SessionEvent.Unknown)?.type != "hold") Unit }
+        checkNotNull(daemon.socket).close(1000, "drop")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 2) delay(10) }
+
+        release.complete(Unit)
+        daemon.notify(FILLER)
+        // The events flow has no buffer, so two events after the drain reaching this collector means the chat's collector took the drain.
+        withTimeout(5_000) {
+            while (seen.receive() !is SessionEvent.QueuedMessagesDiscarded) Unit
+            repeat(2) { seen.receive() }
+        }
+        checkNotNull(daemon.socket).close(1000, "drop")
+
+        assertEquals("Queued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        chat.close()
+    }
+
+    @Test
+    fun aHandBackWhileTheChatFailedToReloadStillGivesBackThisPhonesSend() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val chat = ready(daemon)
+        val phone = queue(daemon, chat, "Look at this")
+        daemon.failing = setOf("daemon.load_session")
+        chat.retry()
+        chat.status.await { it is ChatStatus.Failed }
+
+        daemon.notify("""{"type":"queued_message_handed_back","requestId":"$phone","text":"Look at this"}""")
+
+        assertEquals("Look at this", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        chat.close()
+    }
+
     @Test
     fun aStopThatDrainsASendWithOnlyAPhotoBringsThePhotoBackAndNoText() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
@@ -373,6 +493,30 @@ class QueuedDiscardTest {
         }
     }
 
+    /** Collectors still see the machine while [value] already lacks it once [gone] is set. */
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    private class Vanishing(private val shown: StateFlow<Map<String, DaemonConnection>>) : StateFlow<Map<String, DaemonConnection>> by shown {
+        @Volatile var gone = false
+        override val value get() = if (gone) emptyMap() else shown.value
+    }
+
+    /** As in MachinesRepository, the same connection leaves the map while its socket is down and comes back. */
+    private fun followed(connection: DaemonConnection) =
+        connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
+
+    /** Collects [connection]'s events into the returned channel and holds the flow at the [HOLD] event until [release]. */
+    private fun holdEvents(connection: DaemonConnection, release: CompletableDeferred<Unit>): Channel<SessionEvent> {
+        val seen = Channel<SessionEvent>(Channel.UNLIMITED)
+        chatScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.events.collect {
+                seen.send(it)
+                if ((it as? SessionEvent.Unknown)?.type == "hold") release.await()
+            }
+        }
+        return seen
+    }
+
     private fun pendingRow(text: String): (SessionState) -> Boolean =
         { state -> state.items.any { it is TranscriptItem.UserMessage && it.pending && it.text == text } }
 
@@ -385,6 +529,8 @@ class QueuedDiscardTest {
     private companion object {
         const val WORKING = ""","isAgentLoopInProgress":true,"workingState":"executing_tool""""
         const val IDLE = """{"type":"droid_working_state_changed","newState":"idle"}"""
+        const val HOLD = """{"type":"hold"}"""
+        const val FILLER = """{"type":"filler"}"""
 
         /** Desktop's message, and an end-of-loop one a Stop drains without handing back. */
         const val QUEUED_ELSEWHERE = ""","queuedMessages":[{"messageId":"d1","requestId":"r-desk","text":"From desktop"},""" +

@@ -14,9 +14,11 @@ import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -1212,6 +1214,34 @@ class ChatControllerTest {
 
         val servers = chat.state.await { it.mcpServers != null }.mcpServers.orEmpty()
         assertEquals(listOf(SessionEvent.McpServer("linear", "connected")), servers)
+        chat.close()
+    }
+
+    @Test
+    fun mcpStatusThatArrivesWhileAReloadFailedStillShowsAfterTheNextLoad() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connection = connect(daemon)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        daemon.failing = setOf("daemon.load_session")
+        chat.retry()
+        chat.status.await { it is ChatStatus.Failed }
+        val seen = Channel<SessionEvent>(Channel.UNLIMITED)
+        chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.events.collect { seen.send(it) } }
+
+        daemon.notify("""{"type":"mcp_status_changed","servers":[{"name":"linear","status":"connected"}]}""")
+        daemon.notify("""{"type":"filler"}""")
+        daemon.notify("""{"type":"filler"}""")
+        // The events flow has no buffer, so two events after the status reaching this collector means the chat's collector took it.
+        withTimeout(5_000) {
+            while (seen.receive() !is SessionEvent.McpStatusChanged) Unit
+            repeat(2) { seen.receive() }
+        }
+        daemon.failing = emptySet()
+        chat.retry()
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertEquals(listOf(SessionEvent.McpServer("linear", "connected")), chat.state.value.mcpServers)
         chat.close()
     }
 

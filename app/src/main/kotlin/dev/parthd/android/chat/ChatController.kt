@@ -67,6 +67,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -668,25 +669,15 @@ class ChatController(
      */
     private val interrupts: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** The current attachment's event queue, read in wire order. */
-    @Volatile
-    private var attached: Channel<SessionEvent>? = null
-
     fun stop() {
         if (_status.value != ChatStatus.Ready) return
         val requestId = UUID.randomUUID().toString()
-        val events = attached
-        interrupts += requestId
         scope.launch {
             failInto("interrupt/$requestId") {
-                try {
-                    connection().callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
-                } catch (e: Exception) {
-                    // A refusal is an answer too, and its mark still comes. Without an answer none does, so one
-                    // goes behind the drain this attachment may already hold. If the attachment is gone, the next one clears the id.
-                    if (e !is DaemonError) events?.trySend(SessionEvent.ResponseMark(sessionId, requestId))
-                    throw e
-                }
+                val connection = connection()
+                // Listed only once the call is sure to publish the mark that takes it off again.
+                interrupts += requestId
+                connection.callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
             }
         }
     }
@@ -865,9 +856,8 @@ class ChatController(
         }
     }
 
-    private suspend fun attach(connection: DaemonConnection) = coroutineScope {
-        // The marks of interrupts sent before this socket went to no one.
-        interrupts.clear()
+    /** [events] is the connection's events for this session, and outlives the attachment, so a drain it did not get to reaches the next one. */
+    private suspend fun attach(connection: DaemonConnection, events: SessionEvents) = coroutineScope {
         _status.value = ChatStatus.Loading
         // The model list does not depend on the session, and a long session can take a minute to
         // load, so it is fetched alongside and the model chip has its name when the settings arrive.
@@ -876,13 +866,6 @@ class ChatController(
         }
         // Desktop may have kept a legacy model while this phone was away.
         launch { legacy.load(machineId, connection) }
-        // Subscribed before load_session goes out, so no event after its answer is lost. Events that
-        // reached the socket before the answer are already in the snapshot and are dropped up to its mark.
-        val events = Channel<SessionEvent>(Channel.UNLIMITED)
-        attached = events
-        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.events.collect { if (it.sessionId == sessionId) events.send(it) }
-        }
         // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
         // that already holds it goes out first, so the echo and the put back carry it.
         val outcome = CompletableDeferred<LoadOutcome?>()
@@ -912,9 +895,8 @@ class ChatController(
             val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
             sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
             _status.value = ChatStatus.Failed(describe(e), gone)
-            collector.cancel()
             outcome.complete(null)
-            return@coroutineScope
+            settleUntilCancelled(events)
         }
         val loaded = marked.result
         val fresh = initialState(loaded)
@@ -963,15 +945,11 @@ class ChatController(
         // load_session carries no MCP status, so the newest report before its mark still applies.
         var mcp: SessionEvent.McpStatusChanged? = null
         var missionSettings: MissionSettings? = null
-        for (event in events) {
+        while (true) {
+            val event = events.next()
             if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
-            giveBack(event)
-            // The snapshot may have read the queue before the drain was sent, and removing a row twice changes nothing.
-            if (event is SessionEvent.QueuedMessagesDiscarded || event is SessionEvent.QueuedMessageHandedBack) session.update { reduce(it, event) }
-            if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
+            settle(event)
             if (event is SessionEvent.McpStatusChanged) mcp = event
-            // The notification is not in the snapshot, so one sent while the session loads still counts.
-            if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
         ownSends.keys.removeAll(settled)
@@ -982,8 +960,8 @@ class ChatController(
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
         outcome.complete(LoadOutcome(dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null, echoed = missionSettings))
-        for (event in events) {
-            when (event) {
+        while (true) {
+            when (val event = events.next()) {
                 is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
                 is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
                 else -> {
@@ -995,6 +973,29 @@ class ChatController(
                 }
             }
         }
+    }
+
+    /**
+     * A failed load's events. Nothing else reads them until a retry, the next stretch, or another
+     * connection cancels this, so what the next snapshot cannot show still lands.
+     */
+    private suspend fun settleUntilCancelled(events: SessionEvents): Nothing {
+        while (true) {
+            val event = events.next()
+            settle(event)
+            // load_session carries no MCP status, and a reload keeps the servers it knew.
+            if (event is SessionEvent.McpStatusChanged) session.update { reduce(it, event) }
+        }
+    }
+
+    /** What a later snapshot cannot show: drains given back and off the strip, answered Stops, and named spec handoffs. */
+    private fun settle(event: SessionEvent) {
+        giveBack(event)
+        // The snapshot may have read the queue before the drain was sent, and removing a row twice changes nothing.
+        if (event is SessionEvent.QueuedMessagesDiscarded || event is SessionEvent.QueuedMessageHandedBack) session.update { reduce(it, event) }
+        if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
+        // The notification is not in the snapshot, so one sent while the session loads still counts.
+        if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
     }
 
     /** Reads back from the oldest of [loaded], newest first, for the latest TodoWrite that did not fail. */
@@ -1057,10 +1058,25 @@ class ChatController(
     // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
     init {
         scope.launch {
-            combine(stretches, retries) { connection, _ -> connection }
-                .collectLatest { connection ->
-                    if (connection == null) _status.value = ChatStatus.Connecting else attach(connection)
+            // The map leaves a connection out while its socket is down and shows the same one again after the reconnect.
+            val shown = connections.map { it[machineId] }.distinctUntilChanged()
+            shown.filterNotNull().distinctUntilChanged().collectLatest { connection ->
+                coroutineScope {
+                    // The marks of interrupts sent on another connection come on its events, which no one reads now.
+                    interrupts.clear()
+                    // Kept across drops, so a drain one attachment did not get to reaches the next. Subscribed before any
+                    // load_session goes out, so no event after its answer is lost. Events that reached the socket before
+                    // the answer are already in the snapshot and are dropped up to its mark.
+                    val events = SessionEvents()
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        connection.events.collect { if (it.sessionId == sessionId) events.add(it) }
+                    }
+                    // The stretch is read rather than taken from combine, since its count can reach combine after the map shows the connection.
+                    combine(shown, connection.readyStretch, retries) { current, _, retry -> if (current === connection) connection.readyStretch.value to retry else null }
+                        .distinctUntilChanged()
+                        .collectLatest { stretch -> if (stretch == null) _status.value = ChatStatus.Connecting else attach(connection, events) }
                 }
+            }
         }
         // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
         scope.launch {
