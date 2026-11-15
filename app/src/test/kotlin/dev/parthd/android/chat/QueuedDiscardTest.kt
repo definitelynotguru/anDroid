@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CompletableDeferred
@@ -11,7 +12,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -344,7 +348,7 @@ class QueuedDiscardTest {
         val unanswered = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> unanswered.takeIf { method == "daemon.interrupt_session" } }
         val connection = daemons.connect(daemon, sockets = 2)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val phone = queue(daemon, chat, "Queued from the phone")
         val release = CompletableDeferred<Unit>()
@@ -365,6 +369,7 @@ class QueuedDiscardTest {
         assertEquals("Queued from the phone", withTimeout(5_000) { chat.unsentTexts.first() })
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(2, daemon.calls.count { it.first == "daemon.load_session" })
         chat.close()
     }
 
@@ -372,7 +377,7 @@ class QueuedDiscardTest {
     fun aDrainThatReachedTheChatWhileADroppedSocketsReloadWaitedComesBackOnTheNextLoad() = runBlocking {
         val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
         val connection = daemons.connect(daemon, sockets = 3)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val phone = queue(daemon, chat, "Queued from the phone")
         val unanswered = CountDownLatch(1)
@@ -408,6 +413,22 @@ class QueuedDiscardTest {
         assertEquals(3, daemon.calls.count { it.first == "daemon.load_session" })
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         assertNull(withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        chat.close()
+    }
+
+    @Test
+    fun aHandBackWhileTheChatFailedToReloadStillGivesBackThisPhonesSend() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING)
+        val chat = ready(daemon)
+        val phone = queue(daemon, chat, "Look at this")
+        daemon.failing = setOf("daemon.load_session")
+        chat.retry()
+        chat.status.await { it is ChatStatus.Failed }
+
+        daemon.notify("""{"type":"queued_message_handed_back","requestId":"$phone","text":"Look at this"}""")
+
+        assertEquals("Look at this", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.close()
     }
 
@@ -449,6 +470,11 @@ class QueuedDiscardTest {
             daemon.requestIds.last { it.first == "daemon.add_user_message" }.second
         }
     }
+
+    /** As in MachinesRepository, the same connection leaves the map while its socket is down and comes back. */
+    private fun followed(connection: DaemonConnection) =
+        connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
+            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
 
     /** Collects [connection]'s events into the returned channel and holds the flow at the [HOLD] event until [release]. */
     private fun holdEvents(connection: DaemonConnection, release: CompletableDeferred<Unit>): Channel<SessionEvent> {

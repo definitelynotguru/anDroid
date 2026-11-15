@@ -1177,6 +1177,38 @@ class DaemonConnectionTest {
     }
 
     @Test
+    fun theSocketAfterAnEventBacklogOverflowStartsWithAnEmptyBacklog() = runBlocking {
+        val first = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first, backoff = BackoffPolicy(baseMillis = 50, capMillis = 50), maxQueuedCharacters = 4_000)
+        val second = ServerSocket()
+        upgrade(second)
+        authenticate(connection, first)
+        val received = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+            connection.events.collect { received.complete(Unit); release.await() }
+        }
+        first.send(sessionNotification("s-first"))
+        withTimeout(10_000) { received.await() }
+        for (i in 0 until 400) {
+            if (connection.state.value !is ConnectionState.Ready) break
+            first.send(sessionNotification("s-$i"))
+            delay(5)
+        }
+        authenticate(connection, second)
+
+        val result = scope.async { connection.call(DaemonMethods.GetGitBranchDivergence, GetGitBranchDivergenceParams("/repo", "main")) }
+        val id = second.take()["id"]!!.jsonPrimitive.content
+        second.send(sessionNotification("s-after-the-overflow"))
+        second.send(divergenceResponse(id, 1, 2))
+
+        assertEquals(BranchDivergence("tracked", 1, 2), withTimeout(10_000) { result.await() })
+        release.complete(Unit)
+        collector.cancelAndJoin()
+        connection.close()
+    }
+
+    @Test
     fun eventsReadBeforeADropStillArriveAndADroppedMarkedCallMarksItsPlaceBehindThem() = runBlocking {
         val socket = ServerSocket()
         val connection = connect(Endpoint.Direct(""), socket)
