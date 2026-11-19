@@ -182,7 +182,7 @@ internal fun nextPhrase(count: Int, current: Int, random: kotlin.random.Random):
     return next
 }
 
-enum class ComposerPrompt { NewSession, Message, FollowUp, WaitingForSession, SelectOption, Questionnaire }
+enum class ComposerPrompt { Task, NewSession, Message, FollowUp, WaitingForSession, SelectOption, Questionnaire }
 
 internal fun composerPrompt(ready: Boolean, empty: Boolean, working: Boolean, pendingPermission: Boolean, pendingQuestion: Boolean) = when {
     !ready -> ComposerPrompt.WaitingForSession

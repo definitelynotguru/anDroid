@@ -59,7 +59,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.R
+import dev.parthd.android.SidebarToggle
 import dev.parthd.android.chat.changes.ChangesPane
 import dev.parthd.android.chat.changes.ChangesState
 import dev.parthd.android.chat.changes.GitAction
@@ -640,6 +642,7 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onM
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        LocalSidebarToggle.current?.let { SidebarToggle(it) }
         Box(
             modifier = Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = stringResource(R.string.back), onClick = onBack),
             contentAlignment = Alignment.Center,

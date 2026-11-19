@@ -37,7 +37,7 @@ Rules that apply at every size.
 
 - The panel keeps its tab state (open tabs, scroll, terminal session) when the layout class changes, for example on rotation or unfolding.
 - Tabletop posture (a horizontal fold, half open) splits at the hinge. The top half shows chat or one panel, chosen by a Chat / Changes / Terminal switch. The bottom half holds the composer and keyboard (Fold C, Fold D). This needs `WindowInfoTracker` and `FoldingFeature`. The app reads neither today.
-- Today's code has one breakpoint, `TWO_PANES_MIN_WIDTH = 840.dp` with a 320 home pane, in `Navigation.kt`. It is replaced by the table above.
+- `WindowClass` in `Navigation.kt` holds the table above. It replaced the single `TWO_PANES_MIN_WIDTH = 840.dp` breakpoint and its 320 home pane. Panels are not built yet.
 
 ## Tokens
 
@@ -77,8 +77,8 @@ Status legend.
 
 | ID | Artboard | Node | Status | Notes and code |
 |---|---|---|---|---|
-| A | New session (home) | T3-0 | Restyle | Today a sheet (`chat/NewSessionSheet.kt`). It becomes the start screen with the hero, composer and Local / project chips. |
-| B | Sidebar drawer | UV-0 | Restyle | Takes over `home/HomeScreen.kt`. Nav rows New Session, Automations, Search, More. Then Workstreams (Beta), then Projects grouped by project, then the account footer. |
+| A | New session (home) | T3-0 | Built | `chat/NewSessionScreen.kt` is the start screen: mark, "What should we work on?", composer, machine and folder chips. Send starts the session with the message as its first turn. The composer footer and the wallpaper art are still open. |
+| B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Search, More (Mission Control, Inbox). Projects grouped by project, then the account footer. Automations and Workstreams are not built yet. |
 | C | Active session | YA-0 | Restyle | `chat/ChatScreen.kt`. The tab row goes away. A changes chip under the reply opens R. |
 | D | Approval (permission) | 1L1-0 | Restyle | `chat/Approvals.kt`. |
 | E | Question (AskUser) | 1N7-0 | Restyle | `chat/Approvals.kt`. |
@@ -90,7 +90,7 @@ Status legend.
 | K | Automations | 28F-0 | New UI | `daemon.list_automations`, `run_automation`, `pause_automation` and the rest exist on desktop. |
 | L | Mission Control | 2A4-0 | Restyle | `missions/MissionsScreen.kt`. |
 | M | Mission detail | 2D2-0 | Restyle | `missions/MissionScreen.kt`. |
-| N | Account menu sheet | 2GP-0 | Restyle | Log out lives on Home today. It moves here with Settings, Wiki, Support. |
+| N | Account menu sheet | 2GP-0 | Built | `home/AccountSheet.kt`: Settings, the machines with their actions, log export, diagnostics, and Log out with a confirm. Analytics, Wiki, Academy and Support are not built yet. |
 | O | Session filters sheet | 2KJ-0 | Restyle | Filters exist in `home/AllSessionsScreen.kt`. Group by and Sort by are New. |
 | P | Session panel sheet | 2RP-0 | Restyle | Environment (machine, Changes, branch, subagents) and Artifacts. Pulls from data the session already loads. |
 | Q | Session menu sheet | 3CX-0 | Restyle | `chat/SessionMenu.kt` has Rename, Fork, Archive, Copy ID, Copy dir. Share and Pin are New (no method found yet). |
@@ -110,17 +110,17 @@ Status legend.
 
 | ID | Artboard | Node | Status | Notes |
 |---|---|---|---|---|
-| Tablet A | New session | 10N-0 | Restyle | Docked sidebar, hero centered in the content. |
-| Tablet B | Sidebar open | 12F-0 | Restyle | Workstreams (Beta) above Projects. |
-| Tablet C | Active session | 15X-0 | Restyle | Sidebar plus chat. |
+| Tablet A | New session | 10N-0 | Built | Docked sidebar, collapsible from its toggle, hero centered in the content. |
+| Tablet B | Sidebar open | 12F-0 | Built | Docked at 300. Workstreams (Beta) are not built yet. |
+| Tablet C | Active session | 15X-0 | Built | Sidebar plus chat, the open session marked. The chat restyle is tracked under C. |
 | Tablet D | Session plus Changes panel | 3MJ-0 | Restyle | Large class. Sidebar 300, chat 520, panel 460. |
 
 ### Foldable
 
 | ID | Artboard | Node | Status | Notes |
 |---|---|---|---|---|
-| Fold A | Unfolded portrait, sidebar open | 1B8-0 | Restyle | Medium class, 673 x 841. Drawer over the content. |
-| Fold B | Unfolded landscape | 1D2-0 | Restyle | Expanded class, 841 x 673. Docked sidebar. |
+| Fold A | Unfolded portrait, sidebar open | 1B8-0 | Built | Medium class, 673 x 841. A 280 drawer over a scrim. |
+| Fold B | Unfolded landscape | 1D2-0 | Built | Expanded class, 841 x 673. Docked sidebar, 260 wide. |
 | Fold C | Tabletop | 1H3-0 | New | Needs posture detection. Chat on top, composer below the hinge, Chat / Changes / Terminal switch. |
 | Fold D | Tabletop, Terminal on top | 3TH-0 | New | Same switch with Terminal selected. |
 

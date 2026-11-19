@@ -1,0 +1,406 @@
+package dev.parthd.android.home
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import dev.parthd.android.R
+import dev.parthd.android.SidebarToggle
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.sessions.ProjectGroup
+import dev.parthd.android.sessions.SessionStatus
+import dev.parthd.android.sessions.SessionSummary
+import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.sessions.relativeAge
+import dev.parthd.android.ui.components.PullToRefresh
+import dev.parthd.android.ui.components.SectionLabel
+import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.components.StatusDot
+import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.delay
+
+/** Who is signed in, as the account footer and sheet name them. */
+@Immutable
+internal data class Account(val name: String) {
+    val initial: String get() = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
+}
+
+/** The account footer's second line. */
+internal sealed interface Connection {
+    data class One(val machine: String) : Connection
+    data class Many(val count: Int) : Connection
+    data object Connecting : Connection
+    data object Offline : Connection
+    data object NoComputers : Connection
+}
+
+/** One connected machine by name, several by count, else the nearest any machine is to connecting. */
+internal fun connectionOf(machines: List<MachineUi>, loaded: Boolean): Connection {
+    val online = machines.filter { it.status == MachineStatus.Online }
+    return when {
+        online.size == 1 -> Connection.One(online[0].machine.name)
+        online.size > 1 -> Connection.Many(online.size)
+        machines.any { it.status == MachineStatus.Connecting || it.waking } -> Connection.Connecting
+        machines.isNotEmpty() -> Connection.Offline
+        loaded -> Connection.NoComputers
+        else -> Connection.Connecting
+    }
+}
+
+@Composable
+internal fun connectionText(connection: Connection): String = when (connection) {
+    is Connection.One -> stringResource(R.string.account_connected_to, connection.machine)
+    is Connection.Many -> pluralStringResource(R.plurals.account_connected_many, connection.count, connection.count)
+    Connection.Connecting -> stringResource(R.string.machine_status_connecting)
+    Connection.Offline -> stringResource(R.string.session_status_offline)
+    Connection.NoComputers -> stringResource(R.string.account_no_computers)
+}
+
+internal const val ACCOUNT_FOOTER_TAG = "account footer"
+
+internal fun projectTag(group: ProjectGroup) = "project ${group.key}"
+
+/**
+ * Desktop's sidebar: the mark and the toggle, the nav rows, the sessions grouped by project, and the account footer.
+ * [selected] marks the open session.
+ */
+@Composable
+internal fun Sidebar(
+    sessions: SessionsState,
+    account: Account,
+    connection: Connection,
+    inboxCount: Int,
+    onToggle: () -> Unit,
+    onNewSession: () -> Unit,
+    onSearch: () -> Unit,
+    onMissions: () -> Unit,
+    onInbox: () -> Unit,
+    onSession: (SessionSummary) -> Unit,
+    onAccount: () -> Unit,
+    onSettings: () -> Unit,
+    selected: (SessionSummary) -> Boolean = { false },
+    refreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+) {
+    val colors = FactoryTheme.colors
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(colors.surface)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)),
+    ) {
+        Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_factory_mark), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+            Spacer(Modifier.weight(1f))
+            SidebarToggle(onToggle)
+        }
+        Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+            NavRow(R.drawable.ic_plus, stringResource(R.string.sidebar_new_session), onNewSession)
+            NavRow(R.drawable.ic_search, stringResource(R.string.sidebar_search), onSearch)
+            var more by rememberSaveable { mutableStateOf(false) }
+            NavRow(
+                R.drawable.ic_ellipsis,
+                stringResource(R.string.sidebar_more),
+                { more = !more },
+                dim = true,
+                expanded = more,
+                trailing = if (inboxCount > 0 && !more) ({ StatusDot(colors.accentFill) }) else null,
+            )
+            if (more) {
+                NavRow(R.drawable.ic_flag, stringResource(R.string.missions_title), onMissions)
+                NavRow(
+                    R.drawable.ic_inbox,
+                    stringResource(R.string.inbox_title),
+                    onInbox,
+                    trailing = if (inboxCount > 0) {
+                        {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                StatusDot(colors.accentFill)
+                                BasicText(pluralStringResource(R.plurals.home_inbox_waiting, inboxCount, inboxCount), style = FactoryTheme.type.caption.copy(color = colors.accentText))
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(stringResource(R.string.home_projects), Modifier.weight(1f))
+            val filter = stringResource(R.string.sidebar_filter)
+            Box(
+                Modifier.size(40.dp).clickable(role = Role.Button, onClickLabel = filter, onClick = onSearch).semantics { contentDescription = filter },
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(painterResource(R.drawable.ic_list_filter), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
+            }
+        }
+        val collapsed = rememberSaveable { mutableStateOf(emptyList<String>()) }
+        val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
+        val now by produceState(System.currentTimeMillis() / 1000) {
+            while (true) {
+                delay(AGE_TICK_MILLIS)
+                value = System.currentTimeMillis() / 1000
+            }
+        }
+        PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)) {
+                when (sessions) {
+                    SessionsState.NoMachine -> item(key = "sessions empty") { Note(stringResource(R.string.home_sessions_no_machine)) }
+                    SessionsState.Loading -> item(key = "sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) }
+                    is SessionsState.Loaded -> if (sessions.groups.isEmpty()) {
+                        item(key = "sessions empty") { Note(stringResource(R.string.home_empty_body)) }
+                    } else {
+                        for (group in sessions.groups) {
+                            val open = group.key !in collapsed.value
+                            item(key = "project ${group.key}") {
+                                ProjectRow(group, open) { collapsed.value = if (open) collapsed.value + group.key else collapsed.value - group.key }
+                            }
+                            if (!open) continue
+                            val all = group.key in expanded.value
+                            val shown = if (all) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
+                            items(shown, key = { "session ${group.machineId} ${it.id}" }) { session ->
+                                SidebarSessionRow(session, now, selected(session)) { onSession(session) }
+                            }
+                            if (!all && group.sessions.size > SESSIONS_PER_PROJECT) {
+                                item(key = "more ${group.key}") { ShowMoreRow { expanded.value = expanded.value + group.key } }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        AccountFooter(account, connection, onAccount, onSettings)
+    }
+}
+
+@Composable
+private fun NavRow(
+    icon: Int,
+    label: String,
+    onClick: () -> Unit,
+    dim: Boolean = false,
+    expanded: Boolean? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val colors = FactoryTheme.colors
+    val tint = if (dim) colors.textTertiary else colors.textSecondary
+    val state = expanded?.let { stringResource(if (it) R.string.sidebar_expanded else R.string.sidebar_collapsed) }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (state != null) Modifier.semantics { stateDescription = state } else Modifier)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(icon), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(tint))
+        Spacer(Modifier.width(12.dp))
+        BasicText(
+            label,
+            Modifier.weight(1f),
+            style = FactoryTheme.type.ui.copy(color = if (dim) colors.textTertiary else colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        trailing?.invoke()
+    }
+}
+
+@Composable
+private fun ProjectRow(group: ProjectGroup, open: Boolean, onToggle: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val state = stringResource(if (open) R.string.sidebar_expanded else R.string.sidebar_collapsed)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .semantics { stateDescription = state }
+            .testTag(projectTag(group))
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painterResource(if (open) R.drawable.ic_chevron_down else R.drawable.ic_chevron_right),
+            null,
+            Modifier.size(12.dp),
+            colorFilter = ColorFilter.tint(colors.textTertiary),
+        )
+        Spacer(Modifier.width(10.dp))
+        BasicText(
+            group.name ?: stringResource(R.string.home_no_folder),
+            Modifier.weight(1f, fill = false),
+            style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        group.machineName?.let {
+            Spacer(Modifier.width(6.dp))
+            BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (!open) {
+            Spacer(Modifier.width(8.dp))
+            BasicText(group.sessions.size.toString(), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
+        }
+    }
+}
+
+/** 40dp: the title, then a spinner, an orange dot, or "Offline" for the status, then the age. */
+@Composable
+internal fun SidebarSessionRow(session: SessionSummary, nowSeconds: Long, selected: Boolean, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val status = when (session.status) {
+        SessionStatus.Working -> stringResource(R.string.session_status_working)
+        SessionStatus.WaitingForYou -> stringResource(R.string.session_status_waiting)
+        SessionStatus.Unread -> stringResource(R.string.session_status_unread)
+        SessionStatus.Offline -> stringResource(R.string.session_status_offline)
+        SessionStatus.Idle -> null
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .then(if (selected) Modifier.background(colors.selected, FactoryTheme.shapes.surface).semantics { this.selected = true } else Modifier)
+            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (status != null && session.status != SessionStatus.Offline) Modifier.semantics { stateDescription = status } else Modifier)
+            .padding(start = 32.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            session.title,
+            Modifier.weight(1f),
+            style = FactoryTheme.type.ui.copy(color = if (selected) colors.textPrimary else colors.textSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        when (session.status) {
+            SessionStatus.Working -> Spinner(Modifier.padding(start = 8.dp))
+            SessionStatus.WaitingForYou, SessionStatus.Unread -> StatusDot(colors.accentFill, Modifier.padding(start = 8.dp).testTag(statusDotTag(session)))
+            SessionStatus.Offline -> BasicText(status.orEmpty(), Modifier.padding(start = 8.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+            SessionStatus.Idle -> {}
+        }
+        BasicText(
+            relativeAge(nowSeconds, session.updatedAt),
+            Modifier.padding(start = 8.dp).widthIn(min = 20.dp),
+            style = FactoryTheme.type.label.copy(color = colors.textTertiary, textAlign = TextAlign.End),
+        )
+    }
+}
+
+@Composable
+private fun ShowMoreRow(onClick: () -> Unit) {
+    BasicText(
+        stringResource(R.string.home_show_more),
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(start = 32.dp, end = 10.dp, top = 11.dp),
+        style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary),
+    )
+}
+
+@Composable
+private fun Note(text: String) {
+    BasicText(text, Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 12.dp), style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
+}
+
+@Composable
+internal fun LoadingRow(text: String) {
+    Row(
+        Modifier.heightIn(min = 40.dp).padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Spinner()
+        BasicText(text, style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textTertiary))
+    }
+}
+
+@Composable
+internal fun AccountBadge(account: Account, size: Int = 28) {
+    val colors = FactoryTheme.colors
+    Box(Modifier.size(size.dp).background(colors.selected, CircleShape).border(1.dp, colors.borderInner, CircleShape), contentAlignment = Alignment.Center) {
+        BasicText(account.initial, style = FactoryTheme.type.caption.copy(color = colors.textPrimary))
+    }
+}
+
+@Composable
+private fun AccountFooter(account: Account, connection: Connection, onAccount: () -> Unit, onSettings: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(role = Role.Button, onClick = onAccount)
+            .testTag(ACCOUNT_FOOTER_TAG)
+            .padding(start = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AccountBadge(account)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(account.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(connectionText(connection), style = FactoryTheme.type.label.copy(color = colors.textTertiary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val settings = stringResource(R.string.settings_title)
+        Box(
+            Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = settings, onClick = onSettings).semantics { contentDescription = settings },
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(painterResource(R.drawable.ic_settings), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        }
+    }
+}
+
+/** Desktop's sidebar shows five sessions per project before "Show more". */
+private const val SESSIONS_PER_PROJECT = 5
+private const val AGE_TICK_MILLIS = 30_000L

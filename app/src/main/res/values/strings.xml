@@ -2,9 +2,29 @@
 <!-- Strings with CLI flags keep their two dashes, so TypographyDashes is ignored on them. -->
 <resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">anDroid</string>
-    <string name="home_empty_title">No sessions yet</string>
     <string name="home_empty_body">Start a session and it will show up here.</string>
     <string name="home_projects">Projects</string>
+    <string name="sidebar_toggle">Toggle sidebar</string>
+    <string name="sidebar_new_session">New Session</string>
+    <string name="sidebar_search">Search</string>
+    <string name="sidebar_more">More</string>
+    <string name="sidebar_filter">Filter sessions</string>
+    <string name="sidebar_expanded">Expanded</string>
+    <string name="sidebar_collapsed">Collapsed</string>
+    <string name="account_connected_to">Connected · %1$s</string>
+    <plurals name="account_connected_many">
+        <item quantity="one">Connected · %d computer</item>
+        <item quantity="other">Connected · %d computers</item>
+    </plurals>
+    <string name="account_no_computers">No computers</string>
+    <string name="account_computers">Computers</string>
+    <string name="account_api_key">API key</string>
+    <string name="account_factory">Factory account</string>
+    <string name="new_session_title">What should we work on?</string>
+    <string name="new_session_placeholder">Describe a task or ask a question</string>
+    <string name="new_session_machine_chip">Machine: %1$s</string>
+    <string name="new_session_folder_chip">Folder: %1$s</string>
+    <string name="new_session_no_folder">none</string>
     <string name="home_sessions_no_machine">Connect a machine to see its sessions.</string>
     <string name="home_sessions_loading">Loading sessions</string>
     <string name="home_no_folder">No folder</string>
@@ -14,7 +34,6 @@
     <string name="session_status_unread">Unread</string>
     <string name="session_status_idle">Idle</string>
     <string name="session_status_offline">Offline</string>
-    <string name="home_all_sessions">All sessions</string>
     <string name="all_sessions_title">All Sessions</string>
     <string name="all_sessions_search">Search sessions</string>
     <string name="all_sessions_machine">Machine</string>
@@ -302,14 +321,11 @@
     <string name="chat_ask_exit_abort">Abort Message</string>
     <string name="chat_submit">Submit</string>
 
-    <string name="new_session">New session</string>
-    <string name="two_pane_empty">Open a session from the list, or start a new one.</string>
     <string name="new_session_machine">Machine</string>
     <string name="new_session_no_machine">Connect a machine to start a session.</string>
     <string name="new_session_folder">Folder</string>
     <string name="new_session_folder_hint">/home/you/project</string>
     <string name="new_session_recent">Recent folders</string>
-    <string name="new_session_start">Start session</string>
     <string name="new_session_creating">Initializing Session</string>
     <string name="new_session_failed">Could not start the session. %1$s</string>
 
@@ -342,10 +358,8 @@
     <string name="home_log_out">Log out</string>
     <string name="home_log_out_title">Log out?</string>
     <string name="home_log_out_body">You will need to sign in again to reach your machines and sessions.</string>
-    <string name="home_resume">Resume</string>
     <string name="home_updated_now">Updated just now</string>
     <string name="home_updated_ago">Updated %1$s ago</string>
-    <string name="home_machines">Machines</string>
     <string name="home_machines_loading">Loading machines</string>
     <string name="home_machines_empty" tools:ignore="TypographyDashes">No machines yet. Run droid daemon --remote-access on a computer, or turn on Remote Access in the Factory App.</string>
     <string name="retry">Retry</string>

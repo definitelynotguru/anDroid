@@ -1461,8 +1461,11 @@ class ChatSessions(
             )
         }
 
-    /** `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. */
-    fun create(machineId: String, cwd: String, settings: SessionSettings? = null) {
+    /**
+     * `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. [firstMessage] goes as the
+     * session's first turn once it loads, whether or not a screen opens it.
+     */
+    fun create(machineId: String, cwd: String, settings: SessionSettings? = null, firstMessage: String? = null) {
         val folder = cwd.trim()
         // Registered before it runs, so a sign-out between the tap and its first call cancels it.
         val job = synchronized(_creating) {
@@ -1482,7 +1485,11 @@ class ChatSessions(
                     debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                     NewSessionState.Failed(if (isMissingFolder(e)) missingFolderMessage(folder) else describe(e))
                 }
-                synchronized(_creating) { if (signOuts == mine) _creating.value = next }
+                synchronized(_creating) {
+                    if (signOuts != mine) return@launch
+                    if (next is NewSessionState.Created) firstMessage?.takeIf { it.isNotBlank() }?.let { open(machineId, next.sessionId).sendWhenReady(it) }
+                    _creating.value = next
+                }
             }.also { creation = it }
         }
         job.start()
