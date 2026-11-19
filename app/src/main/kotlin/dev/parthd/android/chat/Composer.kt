@@ -449,19 +449,18 @@ internal fun ModelChip(
 
 /**
  * The model, autonomy, and mode chips of the New session screen. The Autonomy label opens its sheet;
- * the bars beside it cycle the value in place.
+ * the bars beside it cycle the value in place. The model chip gives up width first on a narrow row.
  */
 @Composable
-internal fun SettingsChips(
+internal fun RowScope.SettingsChips(
     settings: SessionSettings,
     models: List<ModelInfo>,
     onOpen: (ComposerPicker) -> Unit,
     onCycleEffort: () -> Unit,
     onCycleAutonomy: () -> Unit,
-    modelModifier: Modifier = Modifier,
 ) {
     val colors = FactoryTheme.colors
-    ModelChip(settings, models, { onOpen(ComposerPicker.Model) }, onCycleEffort, modelModifier)
+    ModelChip(settings, models, { onOpen(ComposerPicker.Model) }, onCycleEffort, Modifier.weight(1f, fill = false))
     settings.autonomyLevel?.let { level ->
         val tooltip = stringResource(R.string.autonomy_tooltip, autonomyLabel(level), autonomyDescription(level).orEmpty())
         Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 26.dp), verticalAlignment = Alignment.CenterVertically) {

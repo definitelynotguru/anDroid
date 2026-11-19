@@ -185,7 +185,6 @@ fun NewSessionScreen(
                                         nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { picks = settings.copy(reasoningEffort = it) }
                                     },
                                     onCycleAutonomy = { picks = settings.copy(autonomyLevel = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels)) },
-                                    modelModifier = Modifier.weight(1f, fill = false),
                                 )
                             } else if (machine != null) {
                                 LoadingChips()
