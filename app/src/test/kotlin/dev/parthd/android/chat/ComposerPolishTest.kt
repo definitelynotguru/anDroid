@@ -296,7 +296,7 @@ class ComposerPolishTest {
     }
 
     @Test
-    fun leavingNewSessionAndComingBackDropsTheLastFailure() {
+    fun aFreshNewSessionScreenShowsNoEarlierFailure() {
         failFirstStart(listOf(machine("box", "Box")))
         screenShown = false
         compose.waitForIdle()
