@@ -1,0 +1,161 @@
+# anDroid design spec (desktop port)
+
+This file tracks the redesign that brings anDroid close to 1:1 with Factory Desktop 1.10, adapted for phones, tablets and foldables. It lists every designed screen, the rules that hold across them, and how far each one is built. Update the status column as work lands.
+
+Related docs. `SPEC.md` is the behavior spec. `docs/UI-REFERENCE.md` is the desktop reference (routes, daemon methods, copy). `docs/STATE-MACHINES.md` covers connection and session state. `docs/PLAN.md` is the older roadmap.
+
+## Sources
+
+| Source | Where |
+|---|---|
+| Paper file "anDroid", page "Desktop port" | https://app.paper.design/file/01M7AGQARBJTGW95BEEN4F0ZKZ/p-2-0 |
+| PNG exports of every artboard at 2x | `anDroid-ref/design/paper/` |
+| Desktop captures (152 shots, 17 measure files) | `anDroid-ref/design/desktop-capture/`, index in `INVENTORY.md` |
+| Desktop bundle (method names, copy) | `anDroid-ref/factory-desktop/.vite/` |
+| Decision log | `anDroid-ref/trails/root/decisions.tsv`, topic `design-desktop-port` |
+
+## Decisions
+
+1. **Home is the New session screen.** The app opens on artboard A. The sidebar is a drawer on phones and a docked column on wide screens. The old Home list of machines and sessions moves into the drawer's Projects section.
+2. **Workstreams ship on Android, marked Beta.** The daemon exposes `daemon.sf.*` (list, get, create, update, delete workstreams, plus signals, changes, activities, events) over the same JSON-RPC transport anDroid already uses. Seen in the desktop 1.10 `preload.js` method table. A live probe on 2026-11-20 against the CLI daemon (droid 1.15.0, protocol 1.357.0) got "Method not found" for `daemon.sf.list_workstreams`, while `daemon.list_automations` answered. Where desktop gets workstream data is still being traced. Workstream sessions also carry the session type `software_factory`.
+3. **Settings gets a "This device" group.** It holds what only the phone has: notifications, the foreground service, haptics, and the debug log export. Account and Org groups mirror desktop.
+4. **Panel breakpoints** (below). Chosen by us, since the desktop app has no answer here. Its side panel clips off screen under about 1000px wide (measured in the captures).
+5. **"Sessions" is renamed "Projects"** in every sidebar. Workstreams sit above Projects on every sidebar size.
+
+## Window sizes and panel layout
+
+Width classes follow Material 3 window size classes. Widths are in dp of the app window, not the screen.
+
+| Class | Width | Sidebar | Session panel (Changes, Files, Terminal, ...) |
+|---|---|---|---|
+| Compact | < 600 | Drawer, 332 wide, over a scrim | Full-screen route with a back arrow (R, S, T). Light panels open as bottom sheets (P, Q, U). |
+| Medium | 600 to 839 | Drawer, 280 wide, over a scrim (Fold A) | Full-height overlay from the right, `min(460, 85% of width)`, over a scrim. Chat stays mounted underneath. |
+| Expanded | 840 to 1199 | Docked, 260 to 300 wide (Fold B) | Side by side with chat. The sidebar auto-collapses while a panel is open and comes back when it closes. |
+| Large | >= 1200 | Docked, 300 wide | Sidebar, chat and panel all visible (Tablet D). Chat keeps at least 480. Panel is 460 by default, resizable. |
+
+Rules that apply at every size.
+
+- The panel keeps its tab state (open tabs, scroll, terminal session) when the layout class changes, for example on rotation or unfolding.
+- Tabletop posture (a horizontal fold, half open) splits at the hinge. The top half shows chat or one panel, chosen by a Chat / Changes / Terminal switch. The bottom half holds the composer and keyboard (Fold C, Fold D). This needs `WindowInfoTracker` and `FoldingFeature`. The app reads neither today.
+- Today's code has one breakpoint, `TWO_PANES_MIN_WIDTH = 840.dp` with a 320 home pane, in `Navigation.kt`. It is replaced by the table above.
+
+## Tokens
+
+The Paper tokens match `ui/theme/FactoryColors.kt` (Midnight preset) value for value, for example page `#060505`, surface `#0C0B0A`, accent `#FF5A00` (checked against the source). No palette work is needed. Theme presets from `AppearancePresets.kt` keep working.
+
+| Group | Tokens |
+|---|---|
+| Dark surfaces | page `#060505`, surface `#0C0B0A`, surface-raised `#100E0D`, hover `#151311`, selected `#26211F`, code `#151311` |
+| Dark borders | outer `#1D1A18`, inner `#2E2926`, strong `#564E4A` |
+| Dark text | primary `#FDFCFB`, secondary `#B5ADA7`, tertiary `#80756F` |
+| Accent | accent `#FF5A00`, accent-text `#FFA675`, accent-dim `#210B00`, on-accent `#000000`, link `#50ACF2` |
+| Status | success `#4F8F41` / text `#6FAE5D`, warning `#EE9611` / text `#F7A828`, error `#D72D17` / text `#F0442E` |
+| Light | page `#FFFFFF`, surface `#FCFAFA`, hover `#F4F1EF`, selected `#E9E4E1`, border-inner `#B5ADA7`, text `#1D1A18` / `#564E4A` / `#998F89`, accent-text `#B34000`, success-text `#3B6F32`, warning-text `#93570A` |
+| Type | Geist and Geist Mono. label 11, mono 12, caption 13, ui 14, body 15, title 18 |
+| Spacing | 4, 8, 12, 16 |
+| Radius | xs 2, sm 4. Cards and bubbles 6 to 8, sheets 12 on the top corners |
+
+## Shared components
+
+- **Rows.** Drawer and list rows are 40 tall, padding 10, icon 14 to 16, text 13 or 14. Section headers are 32 tall, Geist Mono 11 uppercase, tertiary, with an action icon on the right.
+- **Beta chip.** Geist 10, 1px border-inner, radius 4, padding 0 5.
+- **Sheets.** surface-raised, top radius 12, a 36x4 handle, content padding 12. They sit over a scrim.
+- **Composer.** A glass card, 388 wide on phones. A 44-tall text area above a footer with plus, autonomy, model and effort, mic, and send. Placeholder "Type your message…" in sessions, "Describe a task or ask a question" on A, "Message the orchestrator…" in a workstream.
+- **Transcript.** User bubble on the right in surface-raised with a border-inner outline and radius 8. Tool rows are 28 tall in mono 12. Assistant text is body 15/23. Code blocks use the code fill and a border-outer outline.
+- **Panel tabs.** Pills 30 tall, the active one on selected. A trailing plus opens U.
+
+## Screens
+
+Status legend.
+
+- **Built.** Behavior and look already match.
+- **Restyle.** Behavior exists in the app. The look or placement changes.
+- **New UI.** The daemon already has the methods. The app has no screen for it.
+- **New.** Needs protocol work and UI, or the protocol support is not confirmed.
+
+### Phone (412 x 915)
+
+| ID | Artboard | Node | Status | Notes and code |
+|---|---|---|---|---|
+| A | New session (home) | T3-0 | Restyle | Today a sheet (`chat/NewSessionSheet.kt`). It becomes the start screen with the hero, composer and Local / project chips. |
+| B | Sidebar drawer | UV-0 | Restyle | Takes over `home/HomeScreen.kt`. Nav rows New Session, Automations, Search, More. Then Workstreams (Beta), then Projects grouped by project, then the account footer. |
+| C | Active session | YA-0 | Restyle | `chat/ChatScreen.kt`. The tab row goes away. A changes chip under the reply opens R. |
+| D | Approval (permission) | 1L1-0 | Restyle | `chat/Approvals.kt`. |
+| E | Question (AskUser) | 1N7-0 | Restyle | `chat/Approvals.kt`. |
+| F | Model picker sheet | 1QZ-0 | Restyle | `chat/ComposerSettings.kt`. Recent and All, multiplier, effort. |
+| G | Autonomy sheet | 1SM-0 | Restyle | `chat/ComposerSettings.kt`. |
+| H | Composer plus menu | 1YP-0 | Restyle | Attachments and Spec mode exist. Connectors and Skills submenus are New (no MCP methods in `DaemonMethod.kt` yet). |
+| I | Machine and project sheet | 21A-0 | Restyle | `machines/MachineSheet.kt`. |
+| J | Search | 25X-0 | Restyle | `sessions/SessionSearch.kt`, `home/AllSessionsScreen.kt`. Desktop tabs are All, Sessions, Pages, Settings, Actions. |
+| K | Automations | 28F-0 | New UI | `daemon.list_automations`, `run_automation`, `pause_automation` and the rest exist on desktop. |
+| L | Mission Control | 2A4-0 | Restyle | `missions/MissionsScreen.kt`. |
+| M | Mission detail | 2D2-0 | Restyle | `missions/MissionScreen.kt`. |
+| N | Account menu sheet | 2GP-0 | Restyle | Log out lives on Home today. It moves here with Settings, Wiki, Support. |
+| O | Session filters sheet | 2KJ-0 | Restyle | Filters exist in `home/AllSessionsScreen.kt`. Group by and Sort by are New. |
+| P | Session panel sheet | 2RP-0 | Restyle | Environment (machine, Changes, branch, subagents) and Artifacts. Pulls from data the session already loads. |
+| Q | Session menu sheet | 3CX-0 | Restyle | `chat/SessionMenu.kt` has Rename, Fork, Archive, Copy ID, Copy dir. Share and Pin are New (no method found yet). |
+| R | Changes panel | 2VB-0 | Restyle | `chat/changes/ChangesPane.kt`. |
+| S | Files panel | 303-0 | Restyle | `chat/files/FilesPane.kt`. |
+| T | Terminal panel | 34Q-0 | Restyle | `chat/terminal/TerminalPane.kt`. |
+| U | New panel menu sheet | 3F3-0 | Restyle | Changes, Files and Terminal exist. Browser, Side chat, Subagents and Artifacts are New. |
+| V | Settings index | 3W6-0 | Restyle | `settings/SettingsScreen.kt` has Appearance and loading status only. Adds Account, This device and Org groups. |
+| W | Settings General | 3Z6-0 | New UI | Session defaults via `daemon.get_default_settings` and `daemon.update_session_defaults`. |
+| X | Settings Appearance | 41J-0 | Restyle | `ui/theme/AppearancePresets.kt`. |
+| Y | Offline (reconnecting) | 45W-0 | Restyle | Offline handling exists in `sessions/` and `machines/`. The banner gets the new look. |
+| Z | Can't reach computer | 48I-0 | Restyle | Error screen. |
+| AA | Workstream (orchestrator) | 4C1-0 | New UI | Session tabs (Orchestrator plus one per agent), orchestrator transcript, agent cards with Open. Uses `daemon.sf.get_workstream`. |
+| AB | This workstream sheet | 4E7-0 | New UI | Environment, Models and PRs, Sharing, usage share per session. Phone version of desktop's "This Workstream" pane. |
+
+### Tablet (1280 x 800, light theme)
+
+| ID | Artboard | Node | Status | Notes |
+|---|---|---|---|---|
+| Tablet A | New session | 10N-0 | Restyle | Docked sidebar, hero centered in the content. |
+| Tablet B | Sidebar open | 12F-0 | Restyle | Workstreams (Beta) above Projects. |
+| Tablet C | Active session | 15X-0 | Restyle | Sidebar plus chat. |
+| Tablet D | Session plus Changes panel | 3MJ-0 | Restyle | Large class. Sidebar 300, chat 520, panel 460. |
+
+### Foldable
+
+| ID | Artboard | Node | Status | Notes |
+|---|---|---|---|---|
+| Fold A | Unfolded portrait, sidebar open | 1B8-0 | Restyle | Medium class, 673 x 841. Drawer over the content. |
+| Fold B | Unfolded landscape | 1D2-0 | Restyle | Expanded class, 841 x 673. Docked sidebar. |
+| Fold C | Tabletop | 1H3-0 | New | Needs posture detection. Chat on top, composer below the hinge, Chat / Changes / Terminal switch. |
+| Fold D | Tabletop, Terminal on top | 3TH-0 | New | Same switch with Terminal selected. |
+
+## Not designed yet
+
+Add an artboard here before building any of these.
+
+- Commit box and Create PR flow (the desktop capture skipped them because they write).
+- Slash command menu.
+- Connectors and Skills submenus of the plus menu.
+- Browser, Side chat, Subagents and Artifacts panels on phones. Desktop shots exist at 1440 wide.
+- The other 17 settings sections: Identity, Connectors, Session Management, Droid Computers, Secrets, Environments, Session Defaults, Missions, Workstream Defaults, BYOK, Worktrees, Usage, Support, Organization, Members, Fleet, Delegations, Billing. Desktop shots for all of them are in the capture folder.
+- Tablet and fold versions of the sheets (F to I, N to Q, U). Plan: anchored popovers at Expanded and Large, sheets below that.
+- Workstream view on tablet and fold. Plan: AB's content becomes the docked panel at Expanded and Large.
+- New workstream flow, and the Software Factory signals, changes and goals views.
+- Automation detail and create forms.
+- Onboarding and sign-in in the new style.
+
+## Build order
+
+Each phase ends in something usable, so daily driving can start after phase 1.
+
+1. **Shell.** Window size classes, New session as home, the drawer, a panel host that switches between route, overlay and side by side, and posture detection.
+2. **Restyle what exists.** C to J, L, M, P to T, X to Z, and the tablet and fold layouts.
+3. **Settings.** Index with the three groups, General, This device. Read-only versions of the desktop sections where the daemon has data.
+4. **Small new pieces.** Account menu, Group by and Sort by, new panel types as their protocol is confirmed.
+5. **Workstreams (Beta) and Automations.** AA, AB, K. Probe `daemon.sf.*` and the automation methods on a live daemon first.
+
+## Answered questions
+
+- **Pin.** Desktop keeps pinned sessions on the client (its sidebar code splits `pinnedSessions` from `unpinnedSessions` locally). anDroid stores pins in its own preferences.
+- **Share.** No daemon method found. Deferred until one turns up.
+- **Relay.** anDroid already sends every `daemon.*` call through `wss://relay.factory.ai/v0/computer/{id}/client`, so any method the daemon serves works remotely too.
+- **Settings scope.** Bring in as many sections as the daemon or the REST API can serve. A section is editable when a write method exists and read-only otherwise. Sections with no data source link out to the web app.
+
+## Open questions
+
+- Where does desktop 1.10 get workstream data, given the CLI daemon has no `daemon.sf.*` handler?
