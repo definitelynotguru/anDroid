@@ -314,8 +314,9 @@ internal fun AdaptiveNav(
     val top = stack.top
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
     val window = WindowClass.of(width)
-    val docked = window.docksSidebar && !sidebarState.collapsed
-    val drawer = !window.docksSidebar && sidebarState.drawerOpen
+    val shown = sidebarState.shown(window)
+    val docked = shown && window.docksSidebar
+    val drawer = shown && !window.docksSidebar
     val toggle = { sidebarState.toggle(window) }
     BackHandler(enabled = top != null, onBack = onBack)
     // One instance for both places, so its scroll and collapsed groups survive crossing 840dp.

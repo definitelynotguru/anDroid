@@ -327,6 +327,7 @@ private val settingsSaver = Saver<SessionSettings?, String>(
     save = { settings -> settings?.let { FrameCodec.json.encodeToString(SessionSettings.serializer(), it) } },
     restore = { FrameCodec.json.decodeFromString(SessionSettings.serializer(), it) },
 )
+
 /**
  * Keeps [folder] on the folder of [machineId], the machine the screen shows, which changes without a tap when the picked one goes
  * offline. Each machine keeps its own text, so one that drops out and comes back gets back what was typed or picked for it, and

@@ -24,7 +24,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -169,20 +168,21 @@ internal fun AccountSheet(
         }
         MenuRow(R.drawable.ic_external_link, stringResource(R.string.share_diagnostics), onShareDiagnostics)
         Divider()
-        MenuRow(R.drawable.ic_log_out, stringResource(R.string.home_log_out), { confirmLogOut = true }, tint = colors.errorText)
+        MenuRow(R.drawable.ic_log_out, stringResource(R.string.home_log_out), { confirmLogOut = true }, danger = true)
         Spacer(Modifier.height(8.dp))
     }
 }
 
 @Composable
-private fun MenuRow(icon: Int, label: String, onClick: () -> Unit, tint: Color = FactoryTheme.colors.textPrimary) {
+private fun MenuRow(icon: Int, label: String, onClick: () -> Unit, danger: Boolean = false) {
+    val colors = FactoryTheme.colors
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(painterResource(icon), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(if (tint == FactoryTheme.colors.textPrimary) FactoryTheme.colors.textSecondary else tint))
+        Image(painterResource(icon), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(if (danger) colors.errorText else colors.textSecondary))
         Spacer(Modifier.width(12.dp))
-        BasicText(label, style = FactoryTheme.type.ui.copy(color = tint))
+        BasicText(label, style = FactoryTheme.type.ui.copy(color = if (danger) colors.errorText else colors.textPrimary))
     }
 }
 
