@@ -10,14 +10,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.performTextReplacement
@@ -212,25 +216,25 @@ class ComposerPolishTest {
     private fun machine(id: String, name: String) =
         MachineUi(Machine(id, name, Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
 
-    private var sheetVisible by mutableStateOf(true)
-    private var sheetState by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+    private var screenShown by mutableStateOf(true)
+    private var startState by mutableStateOf<NewSessionState>(NewSessionState.Idle)
     private val started = mutableListOf<String>()
 
-    /** Opens New session on [machines], starts it in the first one's first folder, and fails that start. */
+    /** Opens New session on [machines], sends from the first one's first folder, and fails that start. */
     private fun failFirstStart(machines: List<MachineUi>, restoration: StateRestorationTester? = null) {
         val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
         val content: @Composable () -> Unit = {
             FactoryTheme {
-                NewSessionSheet(
-                    visible = sheetVisible,
-                    machines = machines,
-                    folders = { it.machine.repoDirs },
-                    defaults = { defaults },
-                    onLoadDefaults = {},
-                    state = sheetState,
-                    onStart = { _, cwd, _ -> started += cwd },
-                    onDismiss = {},
-                )
+                if (screenShown) {
+                    NewSessionScreen(
+                        machines = machines,
+                        folders = { it.machine.repoDirs },
+                        defaults = { defaults },
+                        onLoadDefaults = {},
+                        state = startState,
+                        onStart = { _, cwd, _, _ -> started += cwd },
+                    )
+                }
             }
         }
         if (restoration != null) restoration.setContent(content) else compose.setContent(content)
@@ -238,31 +242,39 @@ class ComposerPolishTest {
     }
 
     private fun startAndFail(folder: String) {
-        sheetState = NewSessionState.Idle
+        startState = NewSessionState.Idle
         compose.waitForIdle()
-        compose.onNodeWithText("Start session").performClick()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Fix the login race")
+        compose.onNode(hasContentDescription("Send")).performClick()
         assertEquals(folder, started.last())
-        sheetState = NewSessionState.Failed(failure)
+        startState = NewSessionState.Failed(failure)
         compose.waitForIdle()
         compose.onNodeWithText(failure, substring = true).assertIsDisplayed()
     }
 
     private fun failureShown() = compose.onAllNodesWithText(failure, substring = true).fetchSemanticsNodes().isNotEmpty()
 
+    private fun pickFolder(path: String) {
+        compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
+        compose.onAllNodesWithText(path).onLast().performClick()
+        compose.waitForIdle()
+    }
+
     @Test
     fun aMissingFolderErrorClearsWhenAnotherFolderIsPicked() {
         failFirstStart(listOf(machine("box", "Box")))
-        compose.onAllNodesWithText("/repo")[0].performClick()
-        compose.waitForIdle()
+        pickFolder("/repo")
         assertEquals(false, failureShown())
     }
 
     @Test
     fun aMissingFolderErrorClearsWhenAnotherMachineIsPicked() {
         failFirstStart(listOf(machine("box", "Box"), machine("box2", "Second box")))
+        compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
         compose.onNodeWithText("Second box").performClick()
         compose.waitForIdle()
-        compose.onAllNodesWithText("/gone")[0].assertIsDisplayed()
+        // The folder chip shows the folder's last segment, so the new machine's own /gone reads "gone".
+        compose.onNodeWithText("gone").assertIsDisplayed()
         assertEquals(false, failureShown())
     }
 
@@ -278,17 +290,17 @@ class ComposerPolishTest {
     @Test
     fun aRetryInTheNewFolderShowsItsOwnFailure() {
         failFirstStart(listOf(machine("box", "Box")))
-        compose.onAllNodesWithText("/repo")[0].performClick()
-        compose.waitForIdle()
+        pickFolder("/repo")
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
         startAndFail("/repo")
     }
 
     @Test
-    fun reopeningTheSheetDropsTheLastFailure() {
+    fun leavingNewSessionAndComingBackDropsTheLastFailure() {
         failFirstStart(listOf(machine("box", "Box")))
-        sheetVisible = false
+        screenShown = false
         compose.waitForIdle()
-        sheetVisible = true
+        screenShown = true
         compose.waitForIdle()
         assertEquals(false, failureShown())
     }

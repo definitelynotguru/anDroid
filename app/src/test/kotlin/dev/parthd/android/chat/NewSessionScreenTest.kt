@@ -6,10 +6,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -32,37 +35,115 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+/** The New session screen, the start screen: its machine and folder chips, its pickers, and Send. */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w411dp-h891dp")
-class NewSessionSheetTest {
+class NewSessionScreenTest {
     @get:Rule val compose = createComposeRule()
 
-    private var visible by mutableStateOf(true)
-    private var dismissed = 0
+    private var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
     private val started = mutableListOf<SessionSettings?>()
+    private val messages = mutableListOf<String>()
 
     private val restoration = StateRestorationTester(compose)
 
-    private fun show() {
-        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        val defaults = SessionDefaults(
-            SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
-            listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
-        )
+    private val box = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val defaults = SessionDefaults(
+        SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
+        listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+    )
+
+    private fun show(machines: List<MachineUi> = listOf(box)) {
         restoration.setContent {
             FactoryTheme {
-                NewSessionSheet(
-                    visible = visible,
-                    machines = listOf(machine),
+                NewSessionScreen(
+                    machines = machines,
                     folders = { it.machine.repoDirs },
                     defaults = { defaults },
                     onLoadDefaults = {},
-                    state = NewSessionState.Idle,
-                    onStart = { _, _, settings -> started += settings },
-                    onDismiss = { dismissed++ },
+                    state = state,
+                    onStart = { _, _, settings, message ->
+                        started += settings
+                        messages += message
+                    },
                 )
             }
         }
+    }
+
+    private fun send(message: String = "Fix the login race") {
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(message)
+        compose.onNode(hasContentDescription(SEND)).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun openFolders() = compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
+
+    private fun openMachines() = compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
+
+    private fun closeSheet() {
+        compose.onRoot().performTouchInput { click(Offset(centerX, 10f)) }
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun itShowsDesktopsHeroThePlaceholderAndTheMachineAndFolderChips() {
+        show()
+        compose.onNodeWithText("What should we work on?").assertIsDisplayed()
+        compose.onNodeWithText("Describe a task or ask a question").assertIsDisplayed()
+        compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).assertIsDisplayed()
+        compose.onNodeWithText("Box").assertIsDisplayed()
+        compose.onNodeWithText("repo").assertIsDisplayed()
+    }
+
+    @Test
+    fun sendStartsOnTheMachineAndFolderWithTheMessageAndEmptiesTheComposer() {
+        val starts = mutableListOf<List<String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    state = state,
+                    onStart = { machineId, cwd, _, message -> starts += listOf(machineId, cwd, message) },
+                )
+            }
+        }
+        compose.onNode(hasContentDescription(SEND)).performClick()
+        assertEquals("Send waits for a message", emptyList<List<String>>(), starts)
+
+        send("Fix the login race")
+        assertEquals(listOf(listOf("box", "/repo", "Fix the login race")), starts)
+        compose.onNodeWithText("Describe a task or ask a question").assertIsDisplayed()
+    }
+
+    @Test
+    fun aFailedStartGivesTheMessageBackAndSaysWhyUntilAnotherFolderIsChosen() {
+        show()
+        send("Fix the login race")
+        state = NewSessionState.Creating
+        compose.onNodeWithText("Initializing Session").assertIsDisplayed()
+        state = NewSessionState.Failed("The machine is not connected.")
+        compose.waitForIdle()
+        compose.onNodeWithText("Could not start the session. The machine is not connected.").assertIsDisplayed()
+        compose.onNodeWithText("Fix the login race").assertIsDisplayed()
+
+        openFolders()
+        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/elsewhere")
+        closeSheet()
+        compose.onNodeWithText("Could not start the session.", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun withNoConnectedMachineItSaysToConnectOne() {
+        show(machines = emptyList())
+        compose.onNodeWithText("Connect a machine to start a session.").assertIsDisplayed()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Hello")
+        compose.onNode(hasContentDescription(SEND)).performClick()
+        assertEquals(emptyList<String>(), messages)
     }
 
     @Test
@@ -73,15 +154,13 @@ class NewSessionSheetTest {
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         compose.setContent {
             FactoryTheme {
-                NewSessionSheet(
-                    visible = true,
+                NewSessionScreen(
                     machines = listOf(machine),
                     folders = { ui -> ui.machine.repoDirs.filter { it !in missing } },
                     defaults = { null },
                     onLoadDefaults = {},
                     state = NewSessionState.Idle,
-                    onStart = { _, cwd, _ -> folders += cwd },
-                    onDismiss = {},
+                    onStart = { _, cwd, _, _ -> folders += cwd },
                     onCheckFolders = { checked += it.machine.id },
                 )
             }
@@ -90,16 +169,18 @@ class NewSessionSheetTest {
 
         missing = setOf("/gone")
         compose.waitForIdle()
-        assertEquals(0, compose.onAllNodesWithText("/gone").fetchSemanticsNodes().size)
-        compose.onNodeWithText(START).performClick()
+        compose.onNodeWithText("repo").assertIsDisplayed()
+        send()
 
-        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
-        compose.onAllNodes(hasSetTextAction())[0].performTextInput("/gone")
+        openFolders()
+        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/gone")
+        closeSheet()
         missing = emptySet()
         compose.waitForIdle()
         missing = setOf("/gone")
         compose.waitForIdle()
-        compose.onNodeWithText(START).performClick()
+        send()
         assertEquals(listOf("/repo", "/gone"), folders)
     }
 
@@ -111,25 +192,27 @@ class NewSessionSheetTest {
         val starts = mutableListOf<Pair<String, String>>()
         compose.setContent {
             FactoryTheme {
-                NewSessionSheet(
-                    visible = true,
+                NewSessionScreen(
                     machines = online,
                     folders = { it.machine.repoDirs },
                     defaults = { null },
                     onLoadDefaults = {},
                     state = NewSessionState.Idle,
-                    onStart = { machineId, cwd, _ -> starts += machineId to cwd },
-                    onDismiss = {},
+                    onStart = { machineId, cwd, _, _ -> starts += machineId to cwd },
                 )
             }
         }
+        openMachines()
         compose.onNodeWithText("aevum").performClick()
+        compose.waitForIdle()
+        openFolders()
         compose.onNodeWithText("/home/factory-user").performClick()
-        compose.onNodeWithText(START).performClick()
+        compose.waitForIdle()
+        send()
 
         online = listOf(home)
         compose.waitForIdle()
-        compose.onNodeWithText(START).performClick()
+        send()
         assertEquals(listOf("dc" to "/home/factory-user", "home" to "/home/parthd"), starts)
     }
 
@@ -141,91 +224,84 @@ class NewSessionSheetTest {
         val starts = mutableListOf<Pair<String, String>>()
         compose.setContent {
             FactoryTheme {
-                NewSessionSheet(
-                    visible = true,
+                NewSessionScreen(
                     machines = online,
                     folders = { it.machine.repoDirs },
                     defaults = { null },
                     onLoadDefaults = {},
                     state = NewSessionState.Idle,
-                    onStart = { machineId, cwd, _ -> starts += machineId to cwd },
-                    onDismiss = {},
+                    onStart = { machineId, cwd, _, _ -> starts += machineId to cwd },
                 )
             }
         }
+        openMachines()
         compose.onNodeWithText("aevum").performClick()
-        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
-        compose.onAllNodes(hasSetTextAction())[0].performTextInput("/srv/typed")
+        compose.waitForIdle()
+        openFolders()
+        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/srv/typed")
+        closeSheet()
 
         online = listOf(home)
         compose.waitForIdle()
         online = listOf(home, computer)
         compose.waitForIdle()
-        compose.onNodeWithText(START).performClick()
+        send()
         assertEquals(listOf("dc" to "/srv/typed"), starts)
     }
 
     @Test
-    fun startStaysOnScreenUnderManyRecentFoldersWhichScrollOnTheirOwn() {
+    fun aLongFolderListScrollsInsideItsSheet() {
         val folders = (1..8).map { "/home/parthd/Projects/repo-$it" }
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", folders, null, ConnectionMode.RELAY), MachineStatus.Online)
-        val defaults = SessionDefaults(
-            SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
-            listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
-        )
         val starts = mutableListOf<String>()
         compose.setContent {
             FactoryTheme {
-                NewSessionSheet(
-                    visible = true,
+                NewSessionScreen(
                     machines = listOf(machine),
                     folders = { it.machine.repoDirs },
                     defaults = { defaults },
                     onLoadDefaults = {},
                     state = NewSessionState.Idle,
-                    onStart = { _, cwd, _ -> starts += cwd },
-                    onDismiss = {},
+                    onStart = { _, cwd, _, _ -> starts += cwd },
                 )
             }
         }
-        compose.onNodeWithText(START).assertIsDisplayed()
-        compose.onNodeWithText("Cancel").assertIsDisplayed()
-
-        // The sheet's catch-all click merges the form into one node, so scroll inside the form's own viewport.
+        openFolders()
+        // The sheet's catch-all click merges its content into one node, so scroll inside the sheet's own viewport.
         compose.onNodeWithText(folders.last(), useUnmergedTree = true).performScrollTo().assertIsDisplayed().performClick()
-        compose.onNodeWithText(START).assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("repo-8").assertIsDisplayed()
+        send()
         assertEquals(listOf(folders.last()), starts)
     }
 
     private fun pickSpecMode() {
         compose.onNodeWithText(NORMAL).performClick()
         compose.onNodeWithText(SPEC).performClick()
+        compose.waitForIdle()
         compose.onNodeWithText(SPEC).assertIsDisplayed()
     }
 
     @Test
-    fun aPickSurvivesThePickerButAReopenedSheetStartsFromTheDefaults() {
+    fun aPickedModeGoesWithTheStart() {
         show()
         pickSpecMode()
-        compose.onNodeWithText(START).performClick()
+        send()
         assertEquals(MODE_SPEC, started.last()?.interactionMode)
-
-        visible = false
-        compose.waitForIdle()
-        visible = true
-        compose.waitForIdle()
-        compose.onNodeWithText(NORMAL).assertIsDisplayed()
-        compose.onNodeWithText(START).performClick()
-        assertEquals(MODE_NORMAL, started.last()?.interactionMode)
+        assertEquals(listOf("Fix the login race"), messages)
     }
 
     @Test
-    fun aPickSurvivesRotation() {
+    fun aPickAndADraftSurviveRotation() {
         show()
         pickSpecMode()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("half a thought")
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText(START).performClick()
+        compose.onNodeWithText("half a thought").assertIsDisplayed()
+        compose.onNode(hasContentDescription(SEND)).performClick()
         assertEquals(MODE_SPEC, started.last()?.interactionMode)
+        assertEquals(listOf("half a thought"), messages)
     }
 
     @Test
@@ -239,21 +315,18 @@ class NewSessionSheetTest {
     fun keepingALegacyModelPicksItForTheMachineAndTheNextPickAsksNoMore() {
         var kept by mutableStateOf(emptyList<String>())
         val keeps = mutableListOf<Pair<String, String>>()
-        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val opus55 = ModelInfo("claude-opus-5-5", "Opus 5.5", "Opus 5.5", "anthropic", tokenMultiplier = 1.6)
         val opus5 = ModelInfo("claude-opus-5", "Opus 5", "Opus 5", "anthropic", tokenMultiplier = 2.0)
-        val defaults = SessionDefaults(SessionSettings(opus55.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(opus55, opus5))
+        val legacy = SessionDefaults(SessionSettings(opus55.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(opus55, opus5))
         compose.setContent {
             FactoryTheme {
-                NewSessionSheet(
-                    visible = true,
-                    machines = listOf(machine),
+                NewSessionScreen(
+                    machines = listOf(box),
                     folders = { it.machine.repoDirs },
-                    defaults = { defaults },
+                    defaults = { legacy },
                     onLoadDefaults = {},
                     state = NewSessionState.Idle,
-                    onStart = { _, _, settings -> started += settings },
-                    onDismiss = {},
+                    onStart = { _, _, settings, _ -> started += settings },
                     legacyOverrides = { if (it == "box") kept else emptyList() },
                     onKeepLegacy = { machineId, model ->
                         keeps += machineId to model.id
@@ -267,35 +340,39 @@ class NewSessionSheetTest {
         compose.onNodeWithText("Show legacy models (1)").performClick()
         compose.onNodeWithText("Opus 5").performClick()
         compose.onNodeWithText("Keep using legacy").performClick()
+        compose.waitForIdle()
         assertEquals(listOf("box" to opus5.id), keeps)
-        compose.onNodeWithText(START).performClick()
+        send()
         assertEquals(opus5.id, started.last()?.modelId)
 
         compose.onNodeWithText("Opus 5").performClick()
         compose.onNodeWithText("Opus 5.5").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Opus 5.5").performClick()
         compose.onNodeWithText("Show legacy models (1)").performClick()
         compose.onNodeWithText("Opus 5").performClick()
+        compose.waitForIdle()
         assertEquals(0, compose.onAllNodesWithText("Keep using legacy").fetchSemanticsNodes().size)
-        compose.onNodeWithText(START).performClick()
+        send()
         assertEquals(opus5.id, started.last()?.modelId)
         assertEquals(1, keeps.size)
     }
 
     @Test
-    fun theBackdropOverAPickerReturnsToTheForm() {
+    fun theBackdropOverAPickerClosesItWithoutStarting() {
         show()
         compose.onNodeWithText(NORMAL).performClick()
-        compose.onNodeWithText(SPEC).assertIsDisplayed()
+        compose.onAllNodesWithText(SPEC).onLast().assertIsDisplayed()
 
-        compose.onRoot().performTouchInput { click(Offset(centerX, 10f)) }
-        compose.onNodeWithText(START).assertIsDisplayed()
-        assertEquals(0, dismissed)
+        closeSheet()
+        compose.onNodeWithText(SPEC).assertDoesNotExist()
+        compose.onNodeWithText("What should we work on?").assertIsDisplayed()
+        assertEquals(emptyList<SessionSettings?>(), started)
     }
 
     private companion object {
         const val NORMAL = "Normal Mode"
         const val SPEC = "Spec Mode"
-        const val START = "Start session"
+        const val SEND = "Send"
     }
 }

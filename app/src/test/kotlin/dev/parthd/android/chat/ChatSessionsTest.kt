@@ -164,6 +164,29 @@ class ChatSessionsTest {
     }
 
     @Test
+    fun theFirstMessageGoesToTheNewSessionOnceItLoads() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", firstMessage = "Fix the login race")
+        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
+        assertEquals(created.sessionId, sent.getValue("sessionId").jsonPrimitive.content)
+        assertEquals("Fix the login race", sent.getValue("text").jsonPrimitive.content)
+    }
+
+    @Test
+    fun aFailedStartSendsNoFirstMessage() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", firstMessage = "Fix the login race")
+        sessions.creating.await { it is NewSessionState.Failed }
+        delay(300)
+        assertEquals(0, daemon.calls.count { it.first == "daemon.add_user_message" })
+    }
+    @Test
     fun aFailedModelListIsNotCachedSoTheNextOpenRetries() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.list_models"))
         connections.value = mapOf("box" to daemons.connect(daemon))

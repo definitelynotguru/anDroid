@@ -61,6 +61,7 @@ import dev.parthd.android.OpenSession
 import dev.parthd.android.AdaptiveNav
 import dev.parthd.android.NavStack
 import dev.parthd.android.Screen
+import dev.parthd.android.SidebarState
 import dev.parthd.android.moveTo
 import dev.parthd.android.openFromHome
 import dev.parthd.android.landNewSession
@@ -1283,10 +1284,10 @@ class FilesTabTest {
     }
 
     @Test
-    fun aNewSessionWhoseSheetWasClosedIsOnlyListed() {
+    fun aNewSessionStartedAfterLeavingNewSessionIsOnlyListed() {
         editInSessionRoute()
         var listed = 0
-        compose.runOnUiThread { chats.landNewSession(sheetOpen = false, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { navigate(stack.showSession(it)) } }
+        compose.runOnUiThread { chats.landNewSession(startShown = false, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { navigate(stack.showSession(it)) } }
         idleFor(QUIET_MS)
         assertEquals(1, listed)
         assertEquals(SESSION, routed?.sessionId)
@@ -1300,7 +1301,7 @@ class FilesTabTest {
         editInSessionRoute()
         compose.onNodeWithText("Chat").performClick()
         var listed = 0
-        compose.runOnUiThread { chats.landNewSession(sheetOpen = true, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { navigate(stack.showSession(it)) } }
+        compose.runOnUiThread { chats.landNewSession(startShown = true, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { navigate(stack.showSession(it)) } }
         awaitText(LEAVE_TITLE)
         assertEquals(SESSION, routed?.sessionId)
         compose.onNodeWithText("Save").performClick()
@@ -1855,10 +1856,12 @@ class FilesTabTest {
 
     /** Whether Home's machine sheet shows over [openSessionRoute]. */
     private var machineSheet by mutableStateOf(false)
+    private val sidebar = SidebarState()
 
     /**
-     * The session in MainActivity's [AdaptiveNav], over a stand-in for Home, so Back and the header's back really close it.
-     * [openedAfterHome] opens it once Home and its sheets are on screen, as a session tapped after launch is.
+     * The session in MainActivity's [AdaptiveNav], beside a stand-in sidebar and over a stand-in New session screen, so Back and
+     * the header's back really close it. [openedAfterHome] opens it once New session and its sheets are on screen, as a session
+     * tapped after launch is.
      */
     private fun openSessionRoute(
         width: Int = 360,
@@ -1879,19 +1882,19 @@ class FilesTabTest {
                     Column(Modifier.width(width.dp)) {
                         AdaptiveNav(
                             stack = stack,
+                            sidebarState = sidebar,
                             onBack = { navigate(stack.pop()) },
                             overlayShown = machineSheet,
-                            home = {
+                            sidebar = {
                                 Column {
-                                    BasicText(HOME)
                                     BasicText(TAP_SETTINGS, Modifier.clickable { tapInHome(Screen.Settings) })
                                     BasicText(TAP_S2, Modifier.clickable { tapInHome(Screen.Session(OpenSession("box", "s2", ""))) })
                                     BasicText(TAP_ROUTED, Modifier.clickable { tapInHome(Screen.Session(OpenSession("box", SESSION, "Title"))) })
                                     BasicText(TAP_LOG_OUT, Modifier.clickable { logOut() })
                                 }
                             },
+                            home = { BasicText(HOME) },
                             screen = { screen -> RoutedScreen(screen) },
-                            empty = {},
                             overlay = {
                                 MachineSheet(
                                     machine = MACHINE.takeIf { machineSheet },
@@ -1917,10 +1920,10 @@ class FilesTabTest {
         return daemon
     }
 
-    /** What a tap in Home asked for while the routed session asks about an unsaved edit. */
+    /** What a tap in the sidebar asked for while the routed session asks about an unsaved edit. */
     private var homeTap: Screen? = null
 
-    private fun tapInHome(screen: Screen) = chats.openFromHome(stack, screen, hold = { homeTap = it }, navigate = ::navigate)
+    private fun tapInHome(screen: Screen?) = chats.openFromHome(stack, screen, hold = { homeTap = it }, navigate = ::navigate)
 
     @Composable
     private fun RoutedScreen(screen: Screen) {

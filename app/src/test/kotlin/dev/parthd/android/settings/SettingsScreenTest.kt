@@ -17,13 +17,15 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
-import dev.parthd.android.debug.export.ExportState
-import dev.parthd.android.home.HomeScreen
+import dev.parthd.android.home.Account
+import dev.parthd.android.home.Connection
+import dev.parthd.android.home.Sidebar
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -160,25 +162,24 @@ class SettingsScreenTest {
 
     @Test
     @Config(qualifiers = "w320dp-h800dp-xxhdpi")
-    fun homeOpensSettingsFromBesideLogOutAt320dpAndTwiceTheText() {
+    fun theSidebarOpensSettingsFromItsFooterAt320dpAndTwiceTheText() {
         var opened = false
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                 FactoryTheme(dark = true) {
-                    HomeScreen(
-                        machines = emptyList(), loaded = true, notice = null, onMachine = {}, onWake = {}, onRetry = {},
-                        exportState = ExportState.Idle, exportOpenUnhandled = false, onExport = {}, onShareExport = {}, onOpenExport = {},
-                        onDismissExport = {}, onShareDiagnostics = {}, onLogOut = {}, sessions = SessionsState.Loaded(emptyList()),
-                        onSession = {}, onNewSession = {}, onSettings = { opened = true },
+                    Sidebar(
+                        sessions = SessionsState.Loaded(emptyList()), account = Account("Parth"), connection = Connection.One("cachyos"),
+                        inboxCount = 0, onToggle = {}, onNewSession = {}, onSearch = {}, onMissions = {}, onInbox = {}, onSession = {},
+                        onAccount = {}, onSettings = { opened = true },
                     )
                 }
             }
         }
         val width = compose.onRoot().getUnclippedBoundsInRoot().right
-        val logOut = compose.onNodeWithText("Log out")
-        logOut.assertIsDisplayed()
-        assertTrue(logOut.getUnclippedBoundsInRoot().right <= width)
-        compose.onNodeWithText("Settings").assertIsDisplayed().performClick()
+        val settings = compose.onNodeWithContentDescription("Settings")
+        settings.assertIsDisplayed()
+        assertTrue(settings.getUnclippedBoundsInRoot().right <= width)
+        settings.performClick()
         assertTrue(opened)
     }
 }

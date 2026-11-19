@@ -38,7 +38,7 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
-import dev.parthd.android.chat.NewSessionSheet
+import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.groupModels
 import dev.parthd.android.chat.matchesModel
@@ -288,15 +288,13 @@ class ModelSheetLiveTest {
         show {
             val defaults by sessions.defaults.collectAsState()
             val kept by sessions.legacy.byMachine.collectAsState()
-            NewSessionSheet(
-                visible = true,
+            NewSessionScreen(
                 machines = listOf(machine),
                 folders = { it.machine.repoDirs },
                 defaults = { defaults[it] },
                 onLoadDefaults = sessions::loadDefaults,
                 state = NewSessionState.Idle,
-                onStart = { _, _, _ -> error("the lane starts no session") },
-                onDismiss = {},
+                onStart = { _, _, _, _ -> error("the lane starts no session") },
                 legacyOverrides = { kept[it] },
                 onKeepLegacy = sessions::keepLegacy,
             )
