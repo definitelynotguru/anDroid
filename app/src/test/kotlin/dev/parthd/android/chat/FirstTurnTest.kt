@@ -1,0 +1,336 @@
+package dev.parthd.android.chat
+
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import ru.noties.jlatexmath.JLatexMathAndroid
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+/** A new session's first message, from Send until the daemon has it, across Back, refusals, failed starts, sign-out, and the process dying. */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w411dp-h891dp")
+class FirstTurnTest {
+    @get:Rule val compose = createComposeRule()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val box = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val defaults = SessionDefaults(
+        SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
+        listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+    )
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        daemons.close()
+    }
+
+    /** One app process: its scope ends when the process dies. */
+    private fun process() = CoroutineScope(SupervisorJob(scope.coroutineContext.job) + Dispatchers.Default)
+
+    private fun sessions(process: CoroutineScope = scope) = ChatSessions(process, connections, syntheticCredentials, broker)
+
+    private fun ScriptedDaemon.count(method: String) = calls.count { it.first == method }
+
+    private fun ScriptedDaemon.loadsOf(sessionId: String) =
+        calls.count { (method, params) -> method == "daemon.load_session" && params["sessionId"]?.jsonPrimitive?.content == sessionId }
+
+    private suspend fun ScriptedDaemon.awaitCalls(method: String, count: Int) = withTimeout(5_000) {
+        while (count(method) < count) delay(10)
+    }
+
+    private fun composer() = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
+    private fun assertComposer(expected: String, message: String) {
+        runCatching { compose.waitUntil(5_000) { composer() == expected } }
+        assertEquals(message, expected, composer())
+    }
+
+    private fun send(message: String) {
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(message)
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun showChat(sessions: ChatSessions, sessionId: String) {
+        // The library's init provider does not run under Robolectric.
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(sessions.open("box", sessionId), null, onBack = {}) } }
+    }
+
+    @Test
+    fun aFirstMessageTheProcessDiedBeforeSendingComesBackInItsSessionsComposerAndIsNotSentAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val loads = AtomicInteger()
+        daemon.deferUntil = { method, _ -> CountDownLatch(1).takeIf { method == "daemon.load_session" && loads.getAndIncrement() == 0 } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val dying = process()
+        val first = sessions(dying)
+        first.create("box", "/a", firstMessage = PROMPT)
+        val created = first.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        daemon.awaitCalls("daemon.load_session", 1)
+        dying.cancel()
+
+        val next = sessions()
+        showChat(next, created.sessionId)
+        assertComposer(PROMPT, "the next launch gives the message back in its session")
+        assertEquals("nothing is sent again by itself", 0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aFirstMessageDeliveredAfterTheLastSnapshotDoesNotComeBackWhenTheProcessDies() = runBlocking {
+        val answer = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> answer.takeIf { method == "daemon.initialize_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        var sessions by mutableStateOf(sessions(process()))
+        var launch = "first launch"
+        var shown by mutableStateOf(true)
+        var snapshot: Map<String, List<Any?>>? = null
+        var registry: SaveableStateRegistry? = null
+        compose.setContent {
+            if (shown) {
+                val restored = remember { SaveableStateRegistry(snapshot) { true } }.also { registry = it }
+                CompositionLocalProvider(LocalSaveableStateRegistry provides restored) {
+                    // As MainActivity holds and settles a start.
+                    val pendingStart = rememberSaveable(saver = PendingStart.Saver) { PendingStart() }
+                    val creating by sessions.creating.collectAsState()
+                    LaunchedEffect(creating) {
+                        if (creating is NewSessionState.Created) {
+                            pendingStart.clear()
+                            sessions.acknowledge()
+                        }
+                    }
+                    FactoryTheme {
+                        NewSessionScreen(
+                            machines = listOf(box),
+                            folders = { it.machine.repoDirs },
+                            defaults = { defaults },
+                            onLoadDefaults = {},
+                            state = creating,
+                            onStart = { machineId, cwd, settings, message -> sessions.create(machineId, cwd, settings, message) },
+                            appLaunch = launch,
+                            pendingStart = pendingStart,
+                        )
+                    }
+                }
+            }
+        }
+        send(PROMPT)
+        // The Activity's snapshot as the app goes to the background, where the screens stop.
+        snapshot = checkNotNull(registry).performSave()
+        shown = false
+        compose.waitForIdle()
+        answer.countDown()
+        daemon.awaitCalls("daemon.add_user_message", 1)
+
+        launch = "second launch"
+        sessions = sessions(process())
+        shown = true
+        compose.waitForIdle()
+        assertEquals("a message the daemon took does not come back", "", composer())
+        assertEquals(1, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aRetryThatFailsTheSameWayBeforeAFrameStillGivesTheMessageBack() {
+        var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _ -> })
+            }
+        }
+        send(PROMPT)
+        state = NewSessionState.Creating
+        compose.waitForIdle()
+        state = NewSessionState.Failed(NOT_CONNECTED)
+        compose.waitForIdle()
+        assertEquals(PROMPT, composer())
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.runOnUiThread {
+            state = NewSessionState.Creating
+            state = NewSessionState.Failed(NOT_CONNECTED)
+        }
+        compose.waitForIdle()
+        assertEquals("the second failure gives the message back too", PROMPT, composer())
+    }
+
+    @Test
+    fun aFirstMessageRefusedAfterBackWhileTheScreenWasStillUpWaitsInTheComposerWhenTheSessionOpensAgain() = runBlocking {
+        val load = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        daemon.deferUntil = { method, _ -> load.takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        var visit by mutableStateOf(0)
+        var open by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent {
+            FactoryTheme {
+                if (open) key(visit) { ChatScreen(sessions.open("box", created.sessionId), null, onBack = {}) }
+            }
+        }
+        compose.waitForIdle()
+
+        // Back moves the stack, which closes the chat, a frame before its screen leaves.
+        sessions.close("box", created.sessionId)
+        load.countDown()
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(300)
+        compose.waitForIdle()
+        open = false
+        compose.waitForIdle()
+
+        visit++
+        open = true
+        assertComposer(PROMPT, "the reopened session holds the refused message")
+    }
+
+    @Test
+    fun aFirstMessageWhoseSessionNeverLoadsComesBackToItsComposerUnsent() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> CountDownLatch(1).takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+
+        showChat(sessions, created.sessionId)
+        assertComposer(PROMPT, "the wait for the session ends and the message waits in its composer")
+        assertEquals(0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aDeliveredFirstMessageClosesTheChatNoScreenOpened() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(300)
+
+        sessions.open("box", created.sessionId)
+        withTimeoutOrNull(2_000) { while (daemon.loadsOf(created.sessionId) < 2) delay(10) }
+        assertEquals("a chat opened after delivery loads the session itself", 2, daemon.loadsOf(created.sessionId))
+    }
+
+    @Test
+    fun aStartThatAnswersWhileSignOutClosesTheChatsLeavesNoChatOpen() = runBlocking {
+        val answer = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> answer.takeIf { method == "daemon.initialize_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        val signedIn = MutableStateFlow(true)
+        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
+        // A chat whose second attachment pick waits behind the first, so sign-out runs its release as it closes that chat.
+        val other = sessions.open("box", "other")
+        val reading = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        other.attachLater {
+            reading.countDown()
+            unblock.await(10, TimeUnit.SECONDS)
+            emptyList()
+        }
+        reading.await(5, TimeUnit.SECONDS)
+        other.attachLater({ emptyList() }) {
+            answer.countDown()
+            Thread.sleep(500)
+        }
+
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        daemon.awaitCalls("daemon.initialize_session", 1)
+        signedIn.value = false
+        delay(1_500)
+        unblock.countDown()
+        clearing.cancel()
+        val started = daemon.calls.first { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+        assertEquals("no chat loads the session after sign-out", 0, daemon.loadsOf(started))
+    }
+
+    @Test
+    fun aMessageThatCameBackGoesNowhereButTheMachineItWasWrittenFor() {
+        val home = MachineUi(Machine("home", "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val computer = MachineUi(Machine("dc", "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var online by mutableStateOf(listOf(home, computer))
+        var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+        val starts = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(online, { it.machine.repoDirs }, { defaults }, {}, state, { machineId, cwd, _, _ -> starts += machineId to cwd })
+            }
+        }
+        compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
+        compose.onNodeWithText("aevum").performClick()
+        compose.waitForIdle()
+        send(PROMPT)
+        state = NewSessionState.Creating
+        online = listOf(home)
+        compose.waitForIdle()
+        state = NewSessionState.Failed(NOT_CONNECTED)
+        compose.waitForIdle()
+        assertEquals(PROMPT, composer())
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        assertEquals("the message goes nowhere but the machine it was written for", listOf("dc" to "/home/factory-user"), starts)
+    }
+
+    private companion object {
+        const val PROMPT = "Fix the login race"
+        const val NOT_CONNECTED = "The machine is not connected."
+    }
+}

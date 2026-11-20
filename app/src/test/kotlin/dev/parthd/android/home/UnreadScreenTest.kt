@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ReportOnScreen
@@ -192,6 +194,25 @@ class UnreadScreenTest {
         moveToTheTop(list, unread, late)
         assertEquals("the row the user scrolled to stays put", before, top())
         compose.onNodeWithText("Late project task").assertDoesNotExist()
+    }
+
+    @Test
+    fun aProjectThatMovesToTheTopLeavesTheRowsUnderADragWhereTheyAre() {
+        val (list, unread, late) = projectsWithALateOne()
+        val top = { compose.onNodeWithText("Project 1 task").fetchSemanticsNode().boundsInRoot.top }
+        val before = top()
+        val rows = compose.onNode(hasScrollToKeyAction())
+        rows.performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -120f))
+        }
+        // Back to the top with the finger still on the list.
+        repeat(200) { if (top() < before) rows.performTouchInput { moveBy(Offset(0f, 1f)) } }
+        assertEquals("the drag is back at the top", before, top())
+
+        moveToTheTop(list, unread, late)
+        assertEquals("the rows under the finger stay put", before, top())
+        rows.performTouchInput { up() }
     }
 
     /** Twelve projects above one whose only session is a day old, too many to fit the sidebar. */
