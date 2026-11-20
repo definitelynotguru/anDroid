@@ -94,6 +94,7 @@ fun NewSessionScreen(
     notices: List<StartNotice> = emptyList(),
     onOpenNotice: (StartNotice) -> Unit = {},
     appLaunch: String = currentAppLaunch,
+    pendingStart: PendingStart = rememberSaveable(saver = PendingStart.Saver) { PendingStart() },
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -117,19 +118,8 @@ fun NewSessionScreen(
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
     var attempted by rememberSaveable { mutableStateOf<String?>(null) }
-    // The message a start took, given back to the composer if the start fails or dies with the process.
-    var sent by rememberSaveable(stateSaver = sentSaver) { mutableStateOf<SentStart?>(null) }
     LaunchedEffect(state) {
-        val start = sent ?: return@LaunchedEffect
-        val giveBack = when (state) {
-            NewSessionState.Creating -> return@LaunchedEffect
-            is NewSessionState.Created -> false
-            // Idle in the same launch means the start ended while the screen was away; in another, the process died first.
-            NewSessionState.Idle -> start.appLaunch != appLaunch
-            is NewSessionState.Failed -> true
-        }
-        if (giveBack) draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), start.message))
-        sent = null
+        pendingStart.settle(state, appLaunch)?.let { draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), it)) }
     }
     val creating = state == NewSessionState.Creating
     var picker by remember { mutableStateOf<StartPicker?>(null) }
@@ -143,7 +133,7 @@ fun NewSessionScreen(
         machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
             attempted = "${it.machine.id}\n${folder.text}"
-            sent = SentStart(text, appLaunch)
+            pendingStart.took(text, appLaunch)
             draft.clearText()
             onStart(it.machine.id, folder.text.toString(), chosen, text)
         }
@@ -334,13 +324,44 @@ private fun PlaceChip(icon: Int, label: String, description: String, modifier: M
     }
 }
 
-/** A message a start took, with the app launch that took it. */
-private data class SentStart(val message: String, val appLaunch: String)
+/**
+ * The message a start took, with the app launch that took it, until the start ends. The app holds it above the New session
+ * screen and clears it on success, so a start that succeeds while another screen covers that one is not given back later.
+ */
+class PendingStart {
+    private var sent: SentStart? = null
 
-private val sentSaver = Saver<SentStart?, ArrayList<String>>(
-    save = { sent -> sent?.let { arrayListOf(it.message, it.appLaunch) } },
-    restore = { (message, appLaunch) -> SentStart(message, appLaunch) },
-)
+    fun took(message: String, appLaunch: String) {
+        sent = SentStart(message, appLaunch)
+    }
+
+    /** Ends the start once [state] has settled it, with the message to give back to the composer, if any. */
+    fun settle(state: NewSessionState, appLaunch: String): String? {
+        val start = sent ?: return null
+        val giveBack = when (state) {
+            NewSessionState.Creating -> return null
+            is NewSessionState.Created -> false
+            // Idle in the same launch means the start ended where this screen did not see it; in another, the process died first.
+            NewSessionState.Idle -> start.appLaunch != appLaunch
+            is NewSessionState.Failed -> true
+        }
+        sent = null
+        return start.message.takeIf { giveBack }
+    }
+
+    fun clear() {
+        sent = null
+    }
+
+    companion object {
+        val Saver = Saver<PendingStart, ArrayList<String>>(
+            save = { pending -> pending.sent?.let { arrayListOf(it.message, it.appLaunch) } ?: arrayListOf() },
+            restore = { saved -> PendingStart().also { if (saved.size == 2) it.took(saved[0], saved[1]) } },
+        )
+    }
+}
+
+private data class SentStart(val message: String, val appLaunch: String)
 
 /** New in each process, so a start saved under another launch is known to have died with its process. */
 private val currentAppLaunch = UUID.randomUUID().toString()

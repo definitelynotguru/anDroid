@@ -40,6 +40,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.NewSessionState
+import dev.parthd.android.chat.PendingStart
 import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.debug.export.ExportIntents
@@ -102,6 +103,7 @@ class MainActivity : ComponentActivity() {
                     val notice by app.machines.notice.collectAsStateWithLifecycle()
                     val sheets = rememberSaveable(saver = HomeSheets.Saver) { HomeSheets() }
                     val sidebar = rememberSaveable(saver = SidebarState.Saver) { SidebarState() }
+                    val pendingStart = rememberSaveable(saver = PendingStart.Saver) { PendingStart() }
                     val openMachine = sheets.machineId
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
@@ -181,6 +183,8 @@ class MainActivity : ComponentActivity() {
                     val sheetOpen = sheets.open != null
                     LaunchedEffect(creating) {
                         (creating as? NewSessionState.Created)?.let {
+                            // Settled here, since the New session screen may be covered and miss the success.
+                            pendingStart.clear()
                             app.chats.acknowledge()
                             val created = OpenSession(it.machineId, it.sessionId, "")
                             app.chats.landNewSession(stack.top == null, (stack.top as? Screen.Session)?.open, created, list = app.sessions::refresh) { navigate(stack.showSession(it)) }
@@ -234,6 +238,7 @@ class MainActivity : ComponentActivity() {
                                     notices = startNotices(creatingMission, sheets.open),
                                     // The sheet keeps the failure and the draft, so Start again can still resend an unsent goal.
                                     onOpenNotice = { sheets.show(HomeSheet.NewMission) },
+                                    pendingStart = pendingStart,
                                 )
                             }
                         },
