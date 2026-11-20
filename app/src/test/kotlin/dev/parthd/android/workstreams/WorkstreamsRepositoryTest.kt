@@ -172,6 +172,36 @@ class WorkstreamsRepositoryTest {
     }
 
     @Test
+    fun aLaterPageThatFailsFailsTheWholeList() = runBlocking {
+        respond = { request -> if (request.target.contains("cursor=")) json("{}", code = 500) else json(page(agent("a1", "o1"), next = "p2")) }
+        val repo = repo()
+        repo.show()
+
+        repo.failed()
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun twoCallersShowingKeepItAskingUntilBothHide() = runBlocking {
+        respond = { json(page(orchestrator("o1", "Alpha"))) }
+        val repo = repo(interval = 100.milliseconds)
+        val hideFirst = repo.show()
+        val hideSecond = repo.show()
+        repo.loaded()
+
+        hideFirst()
+        val afterFirst = server.requestCount
+        delay(500)
+        assertTrue("asked ${server.requestCount - afterFirst} times after one of two hid", server.requestCount > afterFirst + 1)
+
+        hideSecond()
+        delay(200)
+        val afterBoth = server.requestCount
+        delay(500)
+        assertEquals(afterBoth, server.requestCount)
+    }
+
+    @Test
     fun signedOutItAsksNothingAndFails() = runBlocking {
         val repo = repo(credentials = CredentialSource { null })
         repo.show()

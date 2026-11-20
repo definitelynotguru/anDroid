@@ -134,6 +134,14 @@ class WorkstreamsTest {
     }
 
     @Test
+    fun anOrchestratorWithACallerIsNoWorkstream() {
+        val called = MissionSession(SessionRef("o1", title = "Called"), MissionTag.Orchestrator("o1", WorkstreamSettings()), callingSessionId = "p1")
+        val agent = MissionSession(SessionRef("a1"), MissionTag.Agent("o1"), callingSessionId = "o1")
+
+        assertEquals(emptyList<Workstream>(), workstreams(listOf(called, agent)))
+    }
+
+    @Test
     fun workstreamsSpanPagesAndASessionListedTwiceCountsOnce() {
         val first = page("mission-sessions.json").sessions
         val agentFirst = first.filter { it.tag is MissionTag.Agent }
