@@ -226,7 +226,7 @@ data class Workstream(
 
 Desktop's Shared automations are those with `privacyLevel` "organization", with the CI workflows from the scan beside them (measured in the 1.10 bundle). The rest are Private.
 
-The app asks for either list only while a screen shows it. It asks once when the first screen shows it, then every 30 s. Hiding the last screen or signing out cancels the load in flight, so no further page is asked for. Signing in again while a screen shows the list starts a fresh load at once. A sign-out also clears the list, so one account's data never reaches the next.
+The app asks for either list only while a screen shows it. It asks once when the first screen shows it, then every 30 s. Hiding the last screen or signing out ends the load in flight at that moment. From then on it sends no request and publishes no answer, even when its next step is already scheduled. Showing the list again, or signing in again while a screen shows it, starts a fresh load from the first page, and the ended load stays ended. A sign-out also clears the list, so one account's data never reaches the next.
 
 ## Measured latency
 
