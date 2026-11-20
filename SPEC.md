@@ -200,6 +200,32 @@ Base URL `https://api.factory.ai`. This org has access (measured).
 
 The REST API has no streaming endpoint and no way to answer a permission prompt. The app uses it for session search on machines it cannot reach, history, the machine list, and waking computers.
 
+### Workstreams and Automations data
+
+Desktop 1.10 lists Workstreams (Beta) and Automations from REST, not from the daemon. `daemon.sf.*` answers -32601 on the CLI daemon, so the app does not use it (measured). Every call here is a read. The app changes nothing in either list.
+
+| Call | Behavior | Status |
+|---|---|---|
+| `GET /api/sessions/v2?limit=50&lite=true&missionSessions=true&missionVersion=v2&includeChildSessions=true&includeAttention=true[&cursor=]` | desktop's mission list: `{sessions, pagination: {nextBefore, hasMore}}`. `nextBefore` is the next page's `cursor` | measured |
+| `GET /api/v0/computers?includeUnlisted=true` | also lists the mission computers a workstream runs on, with `isListed: false`. Without the flag they are left out. Desktop also sends `includeProvisioningSteps=true`, which the app does not need | measured |
+| `GET /api/v0/automations` | `{automations: [...]}`, the user's automations and the ones shared with the org. Empty for this user | measured |
+| `GET /api/v0/automations/ci/scan` | `{workflows: [{repoFullName, filePath, workflowName, triggerEvents, authoredBy, userPermission, ...}], integration: {connected}}`, the GitHub workflows that run Droid | measured |
+| `GET /api/v0/automations/ci/jobs` | `{jobs: [...]}`, pending workflow edits with their PRs. Empty for this user | measured |
+
+A workstream is a session tagged `{"name": "mission-v2", "metadata": {"kind": "orchestrator", "missionId": <its own id>, ...}}` with no `archivedAt` and no `callingSessionId`. Its metadata holds `symbol`, `spaceId`, `cloudSync`, `agentModel`, `agentReasoningEffort`, `defaultMachineLabel`, and `machines`, a JSON string of `[{label, target: {kind: "local" | "computer" | "template", computerId | templateId}, description}]`. Its agents are the sessions tagged with kind `agent` whose `missionId` and `callingSessionId` are the orchestrator's id. That is desktop's linking rule (measured in the 1.10 bundle).
+
+```kotlin
+data class Workstream(
+	val orchestrator: SessionRef,     // the workstream's own session
+	val agents: List<SessionRef>,     // live agent sessions, in list order
+	val settings: WorkstreamSettings, // the orchestrator's tag metadata, `machines` parsed
+)
+```
+
+`workstreams()` builds them from the sessions of every page. An archived session, a tag that is not `mission-v2`, a kind other than orchestrator or agent, and an agent whose orchestrator is not listed belong to no workstream. A `machines` string that is not valid JSON gives no machines, and the workstream still lists. A transcript is `GET /api/v0/sessions/{id}/messages`, as for any session. A live session opens through the relay of its `computerId`, which is a mission computer for a cloud workstream.
+
+Desktop's Shared automations are those with `privacyLevel` "organization", with the CI workflows from the scan beside them (measured in the 1.10 bundle). The rest are Private.
+
 ## Measured latency
 
 Relay numbers are request-to-response round trips from the captured frames (`frames-relay*.jsonl`). The phone and both machines were on the same home connection, so a mobile network will add to them.
