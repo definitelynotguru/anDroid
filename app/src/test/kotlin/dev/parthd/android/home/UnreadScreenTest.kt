@@ -160,7 +160,6 @@ class UnreadScreenTest {
 
     @Test
     fun aProjectThatMovesToTheTopKeepsItsUnreadRowReachable() {
-        val others = (1..12).map { session("p$it", "Project $it task", SessionStatus.Idle, updatedAt = now - it * 60L).copy(cwd = "/work/p$it") }
         val late = session("s9", "Late project task", SessionStatus.Working, updatedAt = now - 86_400).copy(cwd = "/work/late")
         val list = MutableStateFlow(loaded(*others.toTypedArray(), late))
         val unread = UnreadSessions(scope, list, MutableStateFlow(true))
@@ -172,6 +171,47 @@ class UnreadScreenTest {
         compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey("box", late.id))
         compose.onNode(hasText("Late project task") and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")).assertIsDisplayed()
     }
+
+    @Test
+    fun aProjectThatMovesToTheTopShowsFirstWhileTheSidebarSitsAtItsTop() {
+        val (list, unread, late) = projectsWithALateOne()
+        compose.onNodeWithText("Project 1 task").assertIsDisplayed()
+
+        moveToTheTop(list, unread, late)
+        compose.onNodeWithText("Late project task").assertIsDisplayed()
+    }
+
+    @Test
+    fun aProjectThatMovesToTheTopLeavesAScrolledSidebarWhereItWas() {
+        val (list, unread, late) = projectsWithALateOne()
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey("box", "p6"))
+        compose.waitForIdle()
+        val top = { compose.onNodeWithText("Project 6 task").fetchSemanticsNode().boundsInRoot.top }
+        val before = top()
+
+        moveToTheTop(list, unread, late)
+        assertEquals("the row the user scrolled to stays put", before, top())
+        compose.onNodeWithText("Late project task").assertDoesNotExist()
+    }
+
+    /** Twelve projects above one whose only session is a day old, too many to fit the sidebar. */
+    private fun projectsWithALateOne(): Triple<MutableStateFlow<SessionsState>, UnreadSessions, SessionSummary> {
+        val late = session("s9", "Late project task", SessionStatus.Idle, updatedAt = now - 86_400).copy(cwd = "/work/late")
+        val list = MutableStateFlow(loaded(*others.toTypedArray(), late))
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        sidebar(unread)
+        compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == late.id } }
+        compose.waitForIdle()
+        return Triple(list, unread, late)
+    }
+
+    private fun moveToTheTop(list: MutableStateFlow<SessionsState>, unread: UnreadSessions, late: SessionSummary) {
+        list.value = loaded(*others.toTypedArray(), late.copy(updatedAt = now))
+        compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == late.id && it.updatedAt == now } }
+        compose.waitForIdle()
+    }
+
+    private val others = (1..12).map { session("p$it", "Project $it task", SessionStatus.Idle, updatedAt = now - it * 60L).copy(cwd = "/work/p$it") }
     @Test
     fun allSessionsOffersUnreadBetweenWaitingAndIdleAndItListsOnlyUnreadSessions() {
         val list = MutableStateFlow(loaded(fix, docs, question))
