@@ -1,0 +1,206 @@
+{
+ "sessions": [
+  {
+   "id": "00000000-0000-4000-8000-000000000001",
+   "isLegacy": false,
+   "messagesCount": 30,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000002",
+   "computerId": "00000000-0000-4000-8000-000000000003",
+   "title": "anDroid",
+   "createdAt": 1794569961400,
+   "updatedAt": 1794571846302,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "orchestrator",
+      "symbol": "terminal",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "machines": "[{\"label\":\"droid-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-8000-000000000001",
+      "agentModel": "auto",
+      "defaultMachineLabel": "droid-environment",
+      "agentReasoningEffort": "none"
+     }
+    }
+   ],
+   "originalWorkingDirectory": "/home/factory-user",
+   "artifacts": [],
+   "factoryCredits": 213979,
+   "attention": null
+  },
+  {
+   "id": "00000000-0000-4000-8000-000000000006",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Agent 1",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-8000-000000000001",
+      "agentModel": "auto",
+      "templateId": "00000000-0000-4000-8000-000000000005",
+      "agentReasoningEffort": "none",
+      "orchestratorComputerId": "00000000-0000-4000-8000-000000000003"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-8000-000000000001",
+   "callingToolUseId": "toolu_fake",
+   "originalWorkingDirectory": "/home/factory-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-8000-000000000009",
+   "isLegacy": false,
+   "messagesCount": 102,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000010",
+   "computerId": "00000000-0000-4000-8000-000000000011",
+   "title": "Entre-Nous",
+   "createdAt": 1794039761469,
+   "updatedAt": 1794080781277,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "orchestrator",
+      "symbol": "flask-conical",
+      "spaceId": "00000000-0000-4000-8000-000000000012",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-8000-000000000009",
+      "agentModel": "deepseek-v4.1-flash-1017",
+      "agentReasoningEffort": "max"
+     }
+    }
+   ],
+   "originalWorkingDirectory": "/home/factory-user",
+   "artifacts": [],
+   "factoryCredits": 2011114,
+   "attention": null
+  },
+  {
+   "id": "00000000-0000-4000-8000-000000000013",
+   "isLegacy": false,
+   "messagesCount": 588,
+   "machineConnectionType": "tui",
+   "workspaceSandboxId": "local",
+   "hostId": "00000000-0000-4000-8000-000000000010",
+   "title": "Agent 2",
+   "createdAt": 1794041917692,
+   "updatedAt": 1794072288837,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000012",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-8000-000000000009",
+      "agentModel": "deepseek-v4.1-flash-1017",
+      "agentReasoningEffort": "max"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-8000-000000000009",
+   "originalWorkingDirectory": "/home/factory-user",
+   "factoryCredits": 536388,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-8000-000000000014",
+   "isLegacy": false,
+   "messagesCount": 1129,
+   "machineConnectionType": "tui",
+   "workspaceSandboxId": "local",
+   "hostId": "00000000-0000-4000-8000-000000000010",
+   "title": "Agent 3",
+   "createdAt": 1794043198289,
+   "updatedAt": 1794047778999,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000012",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-8000-000000000009",
+      "agentModel": "deepseek-v4.1-flash-1017",
+      "agentReasoningEffort": "max"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-8000-000000000009",
+   "originalWorkingDirectory": "/home/factory-user",
+   "artifacts": [],
+   "factoryCredits": 861186,
+   "attention": null
+  },
+  {
+   "id": "00000000-0000-4000-8000-000000000015",
+   "isLegacy": false,
+   "messagesCount": 611,
+   "machineConnectionType": "tui",
+   "workspaceSandboxId": "local",
+   "hostId": "00000000-0000-4000-8000-000000000010",
+   "title": "Agent 4",
+   "createdAt": 1794043198289,
+   "updatedAt": 1794046355591,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000012",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-8000-000000000009",
+      "agentModel": "deepseek-v4.1-flash-1017",
+      "agentReasoningEffort": "max"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-8000-000000000009",
+   "originalWorkingDirectory": "/home/factory-user",
+   "factoryCredits": 462038,
+   "attention": null,
+   "artifacts": []
+  }
+ ],
+ "pagination": {
+  "nextBefore": null,
+  "hasMore": false
+ }
+}

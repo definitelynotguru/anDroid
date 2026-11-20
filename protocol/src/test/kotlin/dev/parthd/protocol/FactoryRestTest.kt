@@ -285,6 +285,83 @@ class FactoryRestTest {
     }
 
     @Test
+    fun listComputersWithUnlistedAsksForTheMissionComputers() = runBlocking {
+        enqueue(
+            """{"computers":[{"id":"c4","name":"mission-x","providerType":"e2b","status":"active","isListed":false,"provisioningSteps":[]},
+               |{"id":"c1","name":"aevum","providerType":"e2b","status":"active"}]}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val computers = rest.listComputers(includeUnlisted = true)
+
+        assertEquals(listOf(false, true), computers.map { it.isListed })
+        takeRequest().assertRequest("GET", "/api/v0/computers?includeUnlisted=true")
+    }
+
+    @Test
+    fun listAutomationsParsesDesktopsShapeAndIgnoresUnknownKeys() = runBlocking {
+        // The live list is empty for this account, so the rows follow desktop 1.10's automation schema.
+        enqueue(
+            """{"automations":[{"id":"a1","ownerId":"u1","name":"Nightly triage","description":null,"prompt":"Triage new issues",
+               |"triggerType":"schedule","schedule":"0 9 * * *","triggerConfig":{},"tags":[],"status":"active","privacyLevel":"organization",
+               |"createdAt":1784000000000,"updatedAt":1784000000001,"nextAutomationIds":[],"runCount":3,"lastRunStatus":"completed"},
+               |{"id":"a2","ownerId":"u1","name":"On PR","prompt":"Review","triggerType":"ci","schedule":"","status":"paused",
+               |"createdAt":1,"updatedAt":2,"futureField":{"x":1}}]}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val automations = rest.listAutomations()
+
+        assertEquals(
+            Automation(
+                id = "a1", name = "Nightly triage", prompt = "Triage new issues", triggerType = "schedule", schedule = "0 9 * * *",
+                status = "active", privacyLevel = "organization", lastRunStatus = "completed", runCount = 3,
+                createdAt = 1784000000000, updatedAt = 1784000000001,
+            ),
+            automations[0],
+        )
+        assertEquals(listOf("ci" to null), automations.drop(1).map { it.triggerType to it.privacyLevel })
+        takeRequest().assertRequest("GET", "/api/v0/automations")
+    }
+
+    @Test
+    fun scanCiWorkflowsParsesTheRealScan() = runBlocking {
+        enqueue(checkNotNull(javaClass.getResource("/rest/ci-scan.json")).readText())
+
+        val scan = rest.scanCiWorkflows()
+
+        assertEquals(
+            CiWorkflow(
+                repoFullName = "example-org/example-repo",
+                filePath = ".github/workflows/droid-review.yml",
+                workflowName = "Droid Review",
+                triggerEvents = listOf("pull_request_target"),
+                githubUrl = "https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml",
+                authoredBy = GithubAuthor(login = "example-author", name = "Example Author", avatarUrl = "https://example.com/a.png"),
+                userPermission = "write",
+            ),
+            scan.workflows.single(),
+        )
+        assertTrue(scan.integration.connected)
+        takeRequest().assertRequest("GET", "/api/v0/automations/ci/scan")
+    }
+
+    @Test
+    fun listCiJobsParsesPendingWorkflowEdits() = runBlocking {
+        enqueue(
+            """{"jobs":[{"id":"j1","repoFullName":"example-org/example-repo","filePath":".github/workflows/droid-review.yml","action":"update",
+               |"sessionId":"s1","status":"ready","prUrl":"https://github.com/example-org/example-repo/pull/7","createdAt":1,"updatedAt":2,
+               |"initiatedByUserId":"u1"}]}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val job = rest.listCiJobs().single()
+
+        assertEquals("ready" to "https://github.com/example-org/example-repo/pull/7", job.status to job.prUrl)
+        takeRequest().assertRequest("GET", "/api/v0/automations/ci/jobs")
+    }
+
+    @Test
     fun unknownComputerGivesTypedNulls() = runBlocking {
         enqueue("""{"sessionId":"s1"}""")
         val session = rest.getSession("s1")

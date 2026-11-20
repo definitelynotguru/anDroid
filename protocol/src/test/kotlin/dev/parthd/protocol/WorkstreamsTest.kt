@@ -1,0 +1,146 @@
+package dev.parthd.protocol
+
+import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.TimeUnit
+
+/** Fixtures under `rest/` are real answers with fake ids and no names but the operator's own. */
+class WorkstreamsTest {
+    private val server = MockWebServer()
+    private lateinit var rest: FactoryRest
+
+    @Before
+    fun setUp() {
+        server.start()
+        rest = FactoryRest("test-key", OkHttpClient(), server.url("/").toString().removeSuffix("/"))
+    }
+
+    @After
+    fun tearDown() {
+        server.close()
+    }
+
+    private fun serve(fixture: String) {
+        val body = checkNotNull(javaClass.getResource("/rest/$fixture")) { "no fixture $fixture" }.readText()
+        server.enqueue(MockResponse.Builder().body(body).addHeader("Content-Type", "application/json").build())
+    }
+
+    private fun page(fixture: String): MissionSessionPage = runBlocking {
+        serve(fixture)
+        rest.listMissionSessions()
+    }
+
+    private fun List<Workstream>.named(title: String) = single { it.title == title }
+
+    @Test
+    fun theRealPageGroupsIntoTwoWorkstreamsWithTheirAgents() {
+        val found = workstreams(page("mission-sessions.json").sessions)
+
+        assertEquals(listOf("anDroid", "Entre-Nous"), found.map { it.title })
+        val android = found.named("anDroid")
+        assertEquals(listOf("Agent 1"), android.agents.map { it.title })
+        assertEquals(
+            WorkstreamSettings(
+                symbol = "terminal",
+                spaceId = "00000000-0000-4000-8000-000000000004",
+                cloudSync = "on",
+                agentModel = "auto",
+                agentReasoningEffort = "none",
+                defaultMachineLabel = "droid-environment",
+                machines = listOf(
+                    WorkstreamMachine(
+                        label = "droid-environment",
+                        target = MachineTarget.Template("00000000-0000-4000-8000-000000000005"),
+                        description = "This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.",
+                    ),
+                ),
+            ),
+            android.settings,
+        )
+        assertEquals("00000000-0000-4000-8000-000000000003", android.orchestrator.computerId)
+        assertEquals("00000000-0000-4000-8000-000000000008", android.agents.single().computerId)
+        val entreNous = found.named("Entre-Nous")
+        assertEquals(listOf("Agent 2", "Agent 3", "Agent 4"), entreNous.agents.map { it.title })
+        assertEquals(emptyList<WorkstreamMachine>(), entreNous.settings.machines)
+        assertEquals("deepseek-v4.1-flash-1017", entreNous.settings.agentModel)
+        assertEquals("max", entreNous.settings.agentReasoningEffort)
+        assertTrue(entreNous.agents.all { it.computerId == null && it.machineConnectionType == "tui" })
+    }
+
+    @Test
+    fun anOrchestratorKeepsItsTwoLiveAgentsAndDropsItsArchivedOne() {
+        val found = workstreams(page("mission-sessions-edge.json").sessions)
+
+        assertEquals(listOf("First agent", "Second agent"), found.named("Two agents").agents.map { it.title })
+    }
+
+    @Test
+    fun anArchivedOrchestratorIsNoWorkstreamAndTakesItsAgentsWithIt() {
+        val sessions = page("mission-sessions-edge.json").sessions
+        val archived = sessions.single { it.session.title == "Archived" }
+
+        assertTrue(archived.archived)
+        assertTrue(archived.tag is MissionTag.Orchestrator)
+        val found = workstreams(sessions)
+        assertTrue(found.none { it.title == "Archived" })
+        assertTrue(found.flatMap { it.agents }.none { it.title == "Agent of archived" })
+    }
+
+    @Test
+    fun anAgentWhoseOrchestratorIsNotListedBelongsToNoWorkstream() {
+        val sessions = page("mission-sessions-edge.json").sessions
+
+        assertEquals(MissionTag.Agent("00000000-0000-4000-9000-999999999999"), sessions.single { it.session.title == "Orphan agent" }.tag)
+        assertTrue(workstreams(sessions).flatMap { it.agents }.none { it.title == "Orphan agent" })
+    }
+
+    @Test
+    fun aMachinesStringThatIsNotJsonGivesNoMachinesAndTheWorkstreamStillLists() {
+        val malformed = workstreams(page("mission-sessions-edge.json").sessions).named("Malformed machines")
+
+        assertEquals(emptyList<WorkstreamMachine>(), malformed.settings.machines)
+        assertEquals("droid-environment", malformed.settings.defaultMachineLabel)
+    }
+
+    @Test
+    fun unknownOrMalformedTagsReadAsNoTagAndAreNoWorkstream() {
+        val sessions = page("mission-sessions-edge.json").sessions
+        val odd = listOf("Rewind tag", "Odd tags", "Listener kind", "No tags", "Tags not a list")
+
+        assertEquals(odd.map { null }, odd.map { title -> sessions.single { it.session.title == title }.tag })
+        assertEquals(listOf("Two agents", "Malformed machines"), workstreams(sessions).map { it.title })
+    }
+
+    @Test
+    fun aPageWithMoreBehindItNamesTheCursorAndTheNextAskSendsIt() = runBlocking {
+        serve("mission-sessions-edge.json")
+        val first = rest.listMissionSessions()
+        serve("mission-sessions.json")
+        val last = rest.listMissionSessions(cursor = first.nextCursor)
+
+        assertEquals("cGFnZTI" to true, first.nextCursor to first.hasMore)
+        assertEquals(null to false, last.nextCursor to last.hasMore)
+        val query = "limit=50&lite=true&missionSessions=true&missionVersion=v2&includeChildSessions=true&includeAttention=true"
+        val asked = List(2) { checkNotNull(server.takeRequest(10, TimeUnit.SECONDS)) }
+        assertEquals(listOf("/api/sessions/v2?$query", "/api/sessions/v2?$query&cursor=cGFnZTI"), asked.map { it.target })
+        assertEquals("Bearer test-key", asked.first().headers["Authorization"])
+    }
+
+    @Test
+    fun workstreamsSpanPagesAndASessionListedTwiceCountsOnce() {
+        val first = page("mission-sessions.json").sessions
+        val agentFirst = first.filter { it.tag is MissionTag.Agent }
+        val orchestratorsLater = first.filter { it.tag is MissionTag.Orchestrator }
+
+        val found = workstreams(agentFirst + orchestratorsLater + first)
+
+        assertEquals(listOf(1, 3), found.map { it.agents.size })
+    }
+}

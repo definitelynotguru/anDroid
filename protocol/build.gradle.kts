@@ -24,7 +24,7 @@ tasks.test {
         providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
     }
     // Live runs talk to a real daemon, so a cached or up-to-date result would prove nothing.
-    if (liveProperties.any { providers.gradleProperty(it).isPresent }) {
+    if (liveProperties.any { providers.gradleProperty(it).isPresent } || providers.environmentVariable("FACTORY_API_KEY").isPresent) {
         outputs.upToDateWhen { false }
         outputs.cacheIf { false }
     }

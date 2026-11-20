@@ -32,8 +32,13 @@ class FactoryRest(
     private val root: HttpUrl = baseUrl.toHttpUrl()
     private val api: HttpUrl = root.newBuilder().addPathSegments("api/v0").build()
 
-    suspend fun listComputers(): List<Computer> =
-        get(url("computers"), ComputerList.serializer()).computers
+    /** [includeUnlisted] adds the mission computers workstreams run on, which the account's machine list leaves out. */
+    suspend fun listComputers(includeUnlisted: Boolean = false): List<Computer> {
+        val url = url("computers").newBuilder().apply {
+            Unit
+        }.build()
+        return get(url, ComputerList.serializer()).computers
+    }
 
     suspend fun listSessions(limit: Int? = null, cursor: String? = null): SessionPage {
         val url = url("sessions").newBuilder().apply {
@@ -88,6 +93,19 @@ class FactoryRest(
         return get(url, SessionHost.serializer())
     }
 
+    /** One page of desktop's mission list, newest first, with desktop's query. [cursor] is the last page's [MissionSessionPage.nextCursor]. */
+    suspend fun listMissionSessions(cursor: String? = null): MissionSessionPage = TODO()
+
+    suspend fun listAutomations(): List<Automation> =
+        TODO()
+
+    /** The GitHub workflows that run Droid in the repositories Factory's GitHub app can see. */
+    suspend fun scanCiWorkflows(): CiScan =
+        TODO()
+
+    suspend fun listCiJobs(): List<CiJob> =
+        TODO()
+
     private fun url(vararg segments: String): HttpUrl =
         api.newBuilder().apply { segments.forEach(::addPathSegment) }.build()
 
@@ -126,6 +144,7 @@ class FactoryRest(
 
     private companion object {
         val JSON = "application/json".toMediaType()
+        const val MISSION_PAGE_SIZE = 50
     }
 }
 
@@ -144,6 +163,8 @@ data class Computer(
     val clonedRepoDirectories: List<String> = emptyList(),
     val hostId: String? = null,
     val createdAt: Long? = null,
+    /** False for a mission computer, which only `listComputers(includeUnlisted = true)` lists. */
+    val isListed: Boolean = true,
 ) {
     val relayUrl: String get() = relayClientUrl ?: "wss://relay.factory.ai/v0/computer/$id/client"
 }

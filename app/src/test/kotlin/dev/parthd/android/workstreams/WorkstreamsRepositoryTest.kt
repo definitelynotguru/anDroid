@@ -1,0 +1,161 @@
+package dev.parthd.android.workstreams
+
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.cloud.CloudState
+import dev.parthd.protocol.Workstream
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+internal fun orchestrator(id: String, title: String) =
+    """{"id":"$id","title":"$title","tags":[{"name":"mission-v2","metadata":{"kind":"orchestrator","missionId":"$id"}}]}"""
+
+internal fun agent(id: String, of: String) =
+    """{"id":"$id","title":"$id","callingSessionId":"$of","tags":[{"name":"mission-v2","metadata":{"kind":"agent","missionId":"$of"}}]}"""
+
+internal fun page(vararg sessions: String, next: String? = null) =
+    """{"sessions":[${sessions.joinToString(",")}],"pagination":{"nextBefore":${next?.let { "\"$it\"" } ?: "null"},"hasMore":${next != null}}}"""
+
+internal fun json(body: String, code: Int = 200): MockResponse =
+    MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build()
+
+class WorkstreamsRepositoryTest {
+    private val server = MockWebServer()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    @Volatile
+    private var respond: (RecordedRequest) -> MockResponse = { json(page()) }
+
+    @Before
+    fun setUp() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = respond(request)
+        }
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        server.close()
+    }
+
+    private fun repo(credentials: CredentialSource = CredentialSource { Credential.ApiKey("k") }, interval: Duration = 1.hours) =
+        WorkstreamsRepository(scope, credentials, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = interval)
+
+    private suspend fun WorkstreamsRepository.loaded(): List<Workstream> =
+        (withTimeout(5.seconds) { state.first { it is CloudState.Loaded } } as CloudState.Loaded).value
+
+    private suspend fun WorkstreamsRepository.failed() = withTimeout(5.seconds) { state.first { it == CloudState.Failed } }
+
+    @Test
+    fun itAsksNothingUntilShownThenListsEveryPage() = runBlocking {
+        respond = { request ->
+            if (request.target.endsWith("cursor=p2")) json(page(orchestrator("o1", "Alpha"))) else json(page(agent("a1", "o1"), next = "p2"))
+        }
+        val repo = repo()
+        delay(300)
+        assertEquals(0, server.requestCount)
+        assertEquals(CloudState.Loading, repo.state.value)
+
+        val hide = repo.show()
+        val found = repo.loaded()
+
+        assertEquals(listOf("Alpha" to listOf("a1")), found.map { it.title to it.agents.map { agent -> agent.id } })
+        assertEquals(2, server.requestCount)
+        hide()
+    }
+
+    @Test
+    fun aFailedFirstAskIsFailedAndALaterFailureKeepsTheList() = runBlocking {
+        val failing = AtomicBoolean(true)
+        respond = { if (failing.get()) json("{}", code = 500) else json(page(orchestrator("o1", "Alpha"))) }
+        val repo = repo()
+        repo.show()
+        repo.failed()
+
+        failing.set(false)
+        repo.refresh()
+        assertEquals(listOf("Alpha"), repo.loaded().map { it.title })
+
+        failing.set(true)
+        repo.refresh()
+        withTimeout(5.seconds) { repo.refreshing.first { !it } }
+        assertEquals(3, server.requestCount)
+        assertEquals(listOf("Alpha"), (repo.state.value as CloudState.Loaded).value.map { it.title })
+    }
+
+    @Test
+    fun signingOutClearsTheListAndDropsAnAnswerAskedBeforeIt() = runBlocking {
+        val held = CountDownLatch(1)
+        val asked = CountDownLatch(2)
+        respond = {
+            asked.countDown()
+            if (asked.count == 0L) held.await(10, TimeUnit.SECONDS)
+            json(page(orchestrator("o1", "Alpha")))
+        }
+        val repo = repo()
+        val signedIn = MutableStateFlow(true)
+        scope.launch { repo.clearWhenSignedOut(signedIn) }
+        repo.show()
+        repo.loaded()
+
+        repo.refresh()
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        signedIn.value = false
+        withTimeout(5.seconds) { repo.state.first { it == CloudState.Loading } }
+        held.countDown()
+        delay(500)
+
+        assertEquals(CloudState.Loading, repo.state.value)
+        assertEquals(false, repo.refreshing.value)
+    }
+
+    @Test
+    fun signedOutItAsksNothingAndFails() = runBlocking {
+        val repo = repo(credentials = CredentialSource { null })
+        repo.show()
+        repo.failed()
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun itAsksEveryIntervalWhileShownAndStopsOnceHidden() = runBlocking {
+        respond = { json(page(orchestrator("o1", "Alpha"))) }
+        val repo = repo(interval = 100.milliseconds)
+        val hide = repo.show()
+        withTimeout(5.seconds) { while (server.requestCount < 3) delay(20) }
+
+        hide()
+        delay(200)
+        val afterHide = server.requestCount
+        delay(500)
+
+        assertEquals(afterHide, server.requestCount)
+    }
+}
