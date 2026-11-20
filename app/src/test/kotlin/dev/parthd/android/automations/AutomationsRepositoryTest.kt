@@ -28,24 +28,25 @@ class AutomationsRepositoryTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     @Volatile
-    private var scan = json(
-        """{"workflows":[{"repoFullName":"example-org/example-repo","filePath":".github/workflows/droid-review.yml",
-           |"workflowName":"Droid Review","triggerEvents":["pull_request_target"],"authoredBy":{"login":"example-author","name":"Example Author"},
-           |"userPermission":"write"}],"integration":{"connected":true}}"""
-            .trimMargin().replace("\n", ""),
-    )
+    private var failing: String? = null
 
     @Before
     fun setUp() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.target) {
+                failing -> json("""{"detail":"unavailable"}""", code = 502)
                 "/api/v0/automations" -> json(
                     """{"automations":[{"id":"a1","name":"Mine","triggerType":"schedule","status":"active","privacyLevel":"private"},
                        |{"id":"a2","name":"Team","triggerType":"slack","status":"active","privacyLevel":"organization"},
                        |{"id":"a3","name":"Older","triggerType":"webhook","status":"paused"}]}"""
                         .trimMargin().replace("\n", ""),
                 )
-                "/api/v0/automations/ci/scan" -> scan
+                "/api/v0/automations/ci/scan" -> json(
+                    """{"workflows":[{"repoFullName":"example-org/example-repo","filePath":".github/workflows/droid-review.yml",
+                       |"workflowName":"Droid Review","triggerEvents":["pull_request_target"],"authoredBy":{"login":"example-author","name":"Example Author"},
+                       |"userPermission":"write"}],"integration":{"connected":true}}"""
+                        .trimMargin().replace("\n", ""),
+                )
                 "/api/v0/automations/ci/jobs" -> json("""{"jobs":[]}""")
                 else -> json("{}", code = 404)
             }
@@ -77,12 +78,14 @@ class AutomationsRepositoryTest {
     }
 
     @Test
-    fun aScanThatFailsFailsThePass() = runBlocking {
-        scan = json("""{"detail":"GitHub unavailable"}""", code = 502)
-        val repo = repo()
-        repo.show()
+    fun anyOfTheThreeCallsFailingFailsThePass() = runBlocking {
+        for (path in listOf("/api/v0/automations", "/api/v0/automations/ci/scan", "/api/v0/automations/ci/jobs")) {
+            failing = path
+            val repo = repo()
+            repo.show()
 
-        withTimeout(5.seconds) { repo.state.first { it == CloudState.Failed } }
-        assertEquals(CloudState.Failed, repo.state.value)
+            withTimeout(5.seconds) { repo.state.first { it != CloudState.Loading } }
+            assertEquals(path, CloudState.Failed, repo.state.value)
+        }
     }
 }
