@@ -80,15 +80,20 @@ open class CloudFeed<T>(
         _refreshing.value = true
     }
 
-    /** Clears the answer each time [signedIn] is false, so one account's list never reaches the next. */
+    /** Clears the answer each time [signedIn] is false, so one account's list never reaches the next, and asks again at the next sign-in. */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
-        signedIn.collect {
-            if (it) return@collect
-            synchronized(lock) {
-                signOuts++
-                _state.value = CloudState.Loading
-                _refreshing.value = false
+        var cleared = false
+        signedIn.collect { now ->
+            if (now) {
+                if (cleared) ask()
+            } else {
+                synchronized(lock) {
+                    signOuts++
+                    _state.value = CloudState.Loading
+                    _refreshing.value = false
+                }
             }
+            cleared = !now
         }
     }
 

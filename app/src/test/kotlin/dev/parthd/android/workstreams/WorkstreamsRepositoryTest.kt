@@ -137,6 +137,41 @@ class WorkstreamsRepositoryTest {
     }
 
     @Test
+    fun itFollowsPagesPastTwentyAndStopsAtACursorItHasSeen() = runBlocking {
+        respond = { request ->
+            val n = request.target.substringAfter("cursor=p", "0").toInt()
+            when {
+                n == 0 -> json(page(agent("a1", "o1"), next = "p1"))
+                n < 21 -> json(page(next = "p${n + 1}"))
+                n == 21 -> json(page(orchestrator("o1", "Alpha"), next = "p5"))
+                else -> json("{}", code = 500)
+            }
+        }
+        val repo = repo()
+        repo.show()
+
+        assertEquals(listOf("Alpha" to listOf("a1")), repo.loaded().map { it.title to it.agents.map { agent -> agent.id } })
+        assertEquals(22, server.requestCount)
+    }
+
+    @Test
+    fun aSignInAfterASignOutAsksAgainAtOnceWhileShown() = runBlocking {
+        respond = { json(page(orchestrator("o1", "Alpha"))) }
+        val repo = repo()
+        val signedIn = MutableStateFlow(true)
+        scope.launch { repo.clearWhenSignedOut(signedIn) }
+        repo.show()
+        repo.loaded()
+
+        signedIn.value = false
+        withTimeout(5.seconds) { repo.state.first { it == CloudState.Loading } }
+        signedIn.value = true
+
+        assertEquals(listOf("Alpha"), repo.loaded().map { it.title })
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
     fun signedOutItAsksNothingAndFails() = runBlocking {
         val repo = repo(credentials = CredentialSource { null })
         repo.show()

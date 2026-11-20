@@ -26,18 +26,14 @@ class WorkstreamsRepository(
     }
 }
 
-private const val MAX_PAGES = 20
-
-/** Every page, since an agent can be listed a page away from its orchestrator. A cursor that repeats ends the list. */
+/** Every page, since an agent can be listed pages away from its orchestrator. A cursor already asked for ends the list. */
 private suspend fun FactoryRest.allMissionSessions(): List<MissionSession> {
     val all = mutableListOf<MissionSession>()
+    val asked = mutableSetOf<String>()
     var cursor: String? = null
-    repeat(MAX_PAGES) {
+    while (true) {
         val page = listMissionSessions(cursor)
         all += page.sessions
-        val next = page.nextCursor
-        if (!page.hasMore || next == null || next == cursor) return all
-        cursor = next
+        cursor = page.nextCursor?.takeIf { page.hasMore && asked.add(it) } ?: return all
     }
-    return all
 }
