@@ -30,6 +30,7 @@ import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -40,6 +41,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -58,6 +60,8 @@ internal fun json(body: String, code: Int = 200): MockResponse =
     MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build()
 
 private class MemoryVault(var saved: Credential?) : CredentialVault {
+    var onClear: () -> Unit = {}
+
     override fun save(credential: Credential) {
         saved = credential
     }
@@ -65,6 +69,7 @@ private class MemoryVault(var saved: Credential?) : CredentialVault {
     override fun load() = saved
 
     override fun clear() {
+        onClear()
         saved = null
     }
 }
@@ -537,6 +542,73 @@ class WorkstreamsRepositoryTest {
         } finally {
             collector.cancel()
         }
+    }
+
+    @Test
+    fun anUnconfinedCollectorCallingSignOutDuringRefreshDoesNotDeadlockWithSignOut() {
+        val vault = MemoryVault(Credential.ApiKey("old"))
+        val auth = AuthController(vault = vault, workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = inline)
+        val repo = steppedRepo(auth)
+        repo.show()
+
+        val inCollector = CountDownLatch(1)
+        val holdingSession = CountDownLatch(1)
+        val firstSignOut = AtomicBoolean(true)
+        vault.onClear = {
+            if (firstSignOut.compareAndSet(true, false)) {
+                holdingSession.countDown()
+                check(inCollector.await(5, TimeUnit.SECONDS)) { "collector did not enter refresh" }
+            }
+        }
+
+        val collectorError = AtomicReference<Throwable?>()
+        val collector = inline.launch {
+            repo.refreshing.collect { active ->
+                if (active) {
+                    try {
+                        inCollector.countDown()
+                        check(holdingSession.await(5, TimeUnit.SECONDS)) { "signOut did not enter sessionLock" }
+                        auth.signOut()
+                    } catch (t: Throwable) {
+                        collectorError.set(t)
+                    }
+                }
+            }
+        }
+
+        val refreshError = AtomicReference<Throwable?>()
+        val signOutError = AtomicReference<Throwable?>()
+        val refresher = Thread({
+            try {
+                repo.refresh()
+            } catch (t: Throwable) {
+                refreshError.set(t)
+            }
+        }, "test-refresh").apply { isDaemon = true }
+        val signerOut = Thread({
+            try {
+                auth.signOut()
+            } catch (t: Throwable) {
+                signOutError.set(t)
+            }
+        }, "test-signout").apply { isDaemon = true }
+
+        refresher.start()
+        signerOut.start()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        for (thread in listOf(refresher, signerOut)) {
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()).coerceAtLeast(1)
+            thread.join(remainingMs)
+        }
+        collector.cancel()
+
+        assertFalse("refresh deadlocked with concurrent signOut", refresher.isAlive)
+        assertFalse("signOut deadlocked with concurrent refresh", signerOut.isAlive)
+        assertEquals(null, collectorError.get())
+        assertEquals(null, refreshError.get())
+        assertEquals(null, signOutError.get())
+        assertEquals(CloudState.Loading, repo.state.value)
+        assertEquals(false, repo.refreshing.value)
     }
 
     @Test
