@@ -183,6 +183,6 @@ private fun JsonObject.machine(): WorkstreamMachine? {
     return WorkstreamMachine(label, kind, textAt("description"))
 }
 
-/** A string that is not blank. Desktop trims and needs at least one character. */
+/** A string with more than whitespace in it, as desktop's trimmed `min(1)` asks. */
 private fun JsonObject.textAt(key: String): String? =
     (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
