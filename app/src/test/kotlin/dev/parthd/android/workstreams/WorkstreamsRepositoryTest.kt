@@ -12,12 +12,14 @@ import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.Workstream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -450,6 +452,21 @@ class WorkstreamsRepositoryTest {
         settle()
 
         assertEquals(listOf("first Bearer old"), asks)
+        assertEquals(CloudState.Loading, feed.state.value)
+    }
+
+    @Test
+    fun aLoadThatIgnoresCancellationStillSendsNothingAfterASignOut() {
+        val auth = account()
+        respond = { json(page(orchestrator("o1", "Harbor"))) }
+        val feed = steppedFeed(auth) { rest ->
+            auth.signOut()
+            withContext(NonCancellable) { rest.listMissionSessions() }
+        }
+        feed.show()
+        settle()
+
+        assertEquals(emptyList<String>(), asks)
         assertEquals(CloudState.Loading, feed.state.value)
     }
 
