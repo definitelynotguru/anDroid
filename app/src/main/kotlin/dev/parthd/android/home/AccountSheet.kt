@@ -72,10 +72,10 @@ internal fun AccountSheet(
     val colors = FactoryTheme.colors
     var confirmLogOut by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(visible) { if (!visible) confirmLogOut = false }
-    // The banner is transient, and one that finishes while the sheet is closed or asking about Log out never shows.
+    // The banner's five seconds run only while it is on screen, so a result that lands with the sheet closed waits for it.
     LaunchedEffect(exportState, exportOpenUnhandled, visible, confirmLogOut) {
-        if (exportState is ExportState.Done || exportState is ExportState.Failed) {
-            if (visible && !confirmLogOut) delay(EXPORT_BANNER_MILLIS)
+        if ((exportState is ExportState.Done || exportState is ExportState.Failed) && visible && !confirmLogOut) {
+            delay(EXPORT_BANNER_MILLIS)
             onDismissExport()
         }
     }

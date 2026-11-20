@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
                             homeTapHeld = true
                         }, navigate = navigate)
                     }
-                    val logOut = { app.chats.logOut(stack, navigate, app.auth::signOut) }
+                    val logOut = { app.chats.logOut(stack, sidebar, navigate, app.auth::signOut) }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
@@ -562,9 +562,11 @@ internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen?, hold: (
 
 /**
  * The account sheet's Log out. An open session first asks about an unsaved file edit, and its ChatScreen logs out
- * through `onLogOut` once it may go. The empty stack ends every chat on it, which signing out would otherwise leave open.
+ * through `onLogOut` once it may go. The drawer closes first, since that prompt draws under it. The empty stack ends every
+ * chat on it, which signing out would otherwise leave open.
  */
-internal fun ChatSessions.logOut(stack: NavStack, navigate: (NavStack) -> Unit, signOut: () -> Unit) {
+internal fun ChatSessions.logOut(stack: NavStack, sidebar: SidebarState, navigate: (NavStack) -> Unit, signOut: () -> Unit) {
+    sidebar.closeDrawer()
     val session = (stack.top as? Screen.Session)?.open
     if (session != null && !mayLeave(session, SessionExit.LogOut)) return
     navigate(NavStack())

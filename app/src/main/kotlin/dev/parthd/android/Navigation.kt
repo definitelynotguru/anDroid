@@ -34,6 +34,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -319,9 +320,11 @@ internal fun AdaptiveNav(
     val drawer = shown && !window.docksSidebar
     val toggle = { sidebarState.toggle(window) }
     BackHandler(enabled = top != null, onBack = onBack)
-    // One instance for both places, so its scroll and collapsed groups survive crossing 840dp.
+    // One instance for both places, so its scroll and collapsed groups survive crossing 840dp, and saved state for the
+    // drawer, which leaves the composition each time it closes.
     val currentSidebar by rememberUpdatedState(sidebar)
-    val sidebarContent = remember { movableContentOf { onToggle: () -> Unit -> currentSidebar(onToggle) } }
+    val sidebarSaved = rememberSaveableStateHolder()
+    val sidebarContent = remember { movableContentOf { onToggle: () -> Unit -> sidebarSaved.SaveableStateProvider(SIDEBAR_TAG) { currentSidebar(onToggle) } } }
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
             if (docked) {

@@ -107,11 +107,13 @@ fun NewSessionScreen(
         }
     }
     val loaded = machineId?.let(defaults)
-    // The user's picks over the machine's defaults, kept per machine across rotation.
-    var picks by rememberSaveable(machineId, stateSaver = settingsSaver) { mutableStateOf<SessionSettings?>(null) }
-    val chosen = picks ?: loaded?.settings
+    // The user's picks over each machine's defaults, kept per machine across switches and rotation.
+    var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<String, SessionSettings>()) }
+    val chosen = machineId?.let(picks::get) ?: loaded?.settings
+    val pick = { settings: SessionSettings -> machineId?.let { picks = picks + (it to settings) } }
     val draft = rememberTextFieldState()
-    // A failure names the machine and folder it was for, so it shows only while they are chosen.
+    // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
+    // itself while the start runs keeps the reason beside the message it gave back.
     var attempted by rememberSaveable { mutableStateOf<String?>(null) }
     // The message a start took, given back to the composer if the start fails.
     var sent by rememberSaveable { mutableStateOf<String?>(null) }
@@ -127,6 +129,10 @@ fun NewSessionScreen(
     var picker by remember { mutableStateOf<StartPicker?>(null) }
     var lastPicker by remember { mutableStateOf<StartPicker?>(null) }
     picker?.let { lastPicker = it }
+    LaunchedEffect(picker) {
+        val placeClosed = picker == null && (lastPicker == StartPicker.Machine || lastPicker == StartPicker.Folder)
+        if (placeClosed && attempted != "$machineId\n${folder.text}") attempted = null
+    }
     val start = {
         machine?.let {
             val text = draft.text.toString()
@@ -182,9 +188,9 @@ fun NewSessionScreen(
                                     onOpen = { picker = StartPicker.Setting(it) },
                                     onCycleEffort = {
                                         val model = loaded.models.firstOrNull { it.id == settings.modelId }
-                                        nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { picks = settings.copy(reasoningEffort = it) }
+                                        nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { pick(settings.copy(reasoningEffort = it)) }
                                     },
-                                    onCycleAutonomy = { picks = settings.copy(autonomyLevel = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels)) },
+                                    onCycleAutonomy = { pick(settings.copy(autonomyLevel = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels))) },
                                 )
                             } else if (machine != null) {
                                 LoadingChips()
@@ -197,7 +203,7 @@ fun NewSessionScreen(
                                 R.drawable.ic_monitor,
                                 machine.machine.name,
                                 stringResource(R.string.new_session_machine_chip, machine.machine.name),
-                                Modifier,
+                                Modifier.weight(1f, fill = false),
                                 NEW_SESSION_MACHINE_TAG,
                             ) { picker = StartPicker.Machine }
                             val path = folder.text.toString()
@@ -222,7 +228,7 @@ fun NewSessionScreen(
                             BasicText(stringResource(R.string.new_session_creating), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
                         }
                     }
-                    if (state is NewSessionState.Failed && attempted == "$machineId\n${folder.text}") {
+                    if (state is NewSessionState.Failed && attempted != null) {
                         BasicText(
                             stringResource(R.string.new_session_failed, state.message),
                             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -272,7 +278,7 @@ fun NewSessionScreen(
             }
             is StartPicker.Setting -> if (loaded != null && settings != null) {
                 val pickModel = { model: ModelInfo ->
-                    picks = settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort)
+                    pick(settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort))
                     picker = null
                 }
                 PickerContent(
@@ -283,11 +289,11 @@ fun NewSessionScreen(
                     mcpServers = emptyList(),
                     onModel = pickModel,
                     onAutonomy = {
-                        picks = settings.copy(autonomyLevel = it)
+                        pick(settings.copy(autonomyLevel = it))
                         picker = null
                     },
                     onMode = {
-                        picks = settings.copy(interactionMode = it)
+                        pick(settings.copy(interactionMode = it))
                         picker = null
                     },
                     legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
@@ -322,9 +328,9 @@ private fun PlaceChip(icon: Int, label: String, description: String, modifier: M
     }
 }
 
-private val settingsSaver = Saver<SessionSettings?, String>(
-    save = { settings -> settings?.let { FrameCodec.json.encodeToString(SessionSettings.serializer(), it) } },
-    restore = { FrameCodec.json.decodeFromString(SessionSettings.serializer(), it) },
+private val picksSaver = Saver<Map<String, SessionSettings>, ArrayList<String>>(
+    save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id, FrameCodec.json.encodeToString(SessionSettings.serializer(), settings)) }) },
+    restore = { saved -> saved.chunked(2).associate { (id, json) -> id to FrameCodec.json.decodeFromString(SessionSettings.serializer(), json) } },
 )
 
 /**
