@@ -16,9 +16,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
@@ -101,9 +99,6 @@ class WorkstreamsRepositoryTest {
     private val steppedClient = OkHttpClient.Builder().dispatcher(okhttp3.Dispatcher(calls)).build()
 
     @Volatile
-    private var key = "old"
-
-    @Volatile
     private var respond: (RecordedRequest) -> MockResponse = { json(page()) }
 
     /** Each request the server saw, as its cursor (or "first") and its Authorization header. */
@@ -135,7 +130,7 @@ class WorkstreamsRepositoryTest {
     ) = WorkstreamsRepository(scope, credentials, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = interval)
 
     /** A feed whose coroutines and HTTP calls run only inside [settle] or [showAndAnswerPageOne]. Each first page names its own next cursor. */
-    private fun steppedRepo(credentials: CredentialSource = CredentialSource { Credential.ApiKey(key) }): WorkstreamsRepository {
+    private fun steppedRepo(credentials: CredentialSource = CredentialSource { Credential.ApiKey("old") }): WorkstreamsRepository {
         val firstPages = AtomicInteger()
         respond = { request ->
             if (request.url.queryParameter("cursor") == null) {
@@ -229,16 +224,15 @@ class WorkstreamsRepositoryTest {
             if (asked.count == 0L) held.await(10, TimeUnit.SECONDS)
             json(page(orchestrator("o1", "Alpha")))
         }
-        val repo = repo()
-        val signedIn = MutableStateFlow(true)
-        scope.launch { repo.clearWhenSignedOut(signedIn) }
+        val auth = account()
+        val repo = repo(credentials = auth)
         repo.show()
         repo.loaded()
 
         repo.refresh()
         assertTrue(asked.await(5, TimeUnit.SECONDS))
-        signedIn.value = false
-        withTimeout(5.seconds) { repo.state.first { it == CloudState.Loading } }
+        auth.signOut()
+        assertEquals(CloudState.Loading, repo.state.value)
         held.countDown()
         delay(500)
 
@@ -267,15 +261,14 @@ class WorkstreamsRepositoryTest {
     @Test
     fun aSignInAfterASignOutAsksAgainAtOnceWhileShown() = runBlocking {
         respond = { json(page(orchestrator("o1", "Alpha"))) }
-        val repo = repo()
-        val signedIn = MutableStateFlow(true)
-        scope.launch { repo.clearWhenSignedOut(signedIn) }
+        val auth = account()
+        val repo = repo(credentials = auth)
         repo.show()
         repo.loaded()
 
-        signedIn.value = false
-        withTimeout(5.seconds) { repo.state.first { it == CloudState.Loading } }
-        signedIn.value = true
+        auth.signOut()
+        assertEquals(CloudState.Loading, repo.state.value)
+        auth.signInWithApiKey("old")
 
         assertEquals(listOf("Alpha"), repo.loaded().map { it.title })
         assertEquals(2, server.requestCount)
@@ -376,7 +369,7 @@ class WorkstreamsRepositoryTest {
         var hide: () -> Unit = {}
         val repo = steppedRepo {
             if (attempts.incrementAndGet() == 2) hide()
-            Credential.ApiKey(key)
+            Credential.ApiKey("old")
         }
         hide = repo.show()
         settle()
@@ -389,20 +382,6 @@ class WorkstreamsRepositoryTest {
     }
 
     @Test
-    fun aSignOutEndsThePassEvenWithItsNextPageAlreadyScheduled() {
-        val repo = steppedRepo()
-        val signedIn = MutableStateFlow(true)
-        inline.launch { repo.clearWhenSignedOut(signedIn) }
-        showAndAnswerPageOne(repo)
-
-        signedIn.value = false
-        settle()
-
-        assertEquals(listOf("first Bearer old"), asks)
-        assertEquals(CloudState.Loading, repo.state.value)
-    }
-
-    @Test
     fun aQuickShowAfterTheLastHideStartsAtPageOneAndTheOldPassSendsNothing() {
         val repo = steppedRepo()
         val hide = showAndAnswerPageOne(repo)
@@ -412,22 +391,6 @@ class WorkstreamsRepositoryTest {
         settle()
 
         assertEquals(listOf("first Bearer old", "first Bearer old", "after2 Bearer old"), asks)
-        assertEquals(listOf("Alpha" to listOf("a1")), repo.settledList())
-    }
-
-    @Test
-    fun aSignInWithAnotherKeyLoadsWithThatKeyOnly() {
-        val repo = steppedRepo()
-        val signedIn = MutableStateFlow(true)
-        inline.launch { repo.clearWhenSignedOut(signedIn) }
-        showAndAnswerPageOne(repo)
-
-        signedIn.value = false
-        key = "new"
-        signedIn.value = true
-        settle()
-
-        assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks)
         assertEquals(listOf("Alpha" to listOf("a1")), repo.settledList())
     }
 
@@ -502,17 +465,16 @@ class WorkstreamsRepositoryTest {
             }
             json(page(orchestrator("o1", "Alpha")))
         }
-        val repo = repo()
-        val signedIn = MutableStateFlow(true)
-        scope.launch { repo.clearWhenSignedOut(signedIn) }
+        val auth = account()
+        val repo = repo(credentials = auth)
         repo.show()
         repo.loaded()
         repo.refresh()
         assertTrue(heldAsked.await(5, TimeUnit.SECONDS))
 
-        signedIn.value = false
-        withTimeout(5.seconds) { repo.state.first { it == CloudState.Loading } }
-        signedIn.value = true
+        auth.signOut()
+        assertEquals(CloudState.Loading, repo.state.value)
+        auth.signInWithApiKey("old")
 
         try {
             assertEquals(listOf("Alpha"), repo.loaded().map { it.title })

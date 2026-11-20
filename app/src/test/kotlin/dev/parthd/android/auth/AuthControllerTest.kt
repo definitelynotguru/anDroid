@@ -500,6 +500,30 @@ class AuthControllerTest {
     }
 
     @Test
+    fun everyChangeOfAccountReachesAListenerBeforeTheCallReturnsAndARefreshDoesNot() = runBlocking {
+        val auth = controller(MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 30_000)))
+        val heard = Collections.synchronizedList(mutableListOf<Boolean>())
+        auth.onAccountChanged { heard += it }
+
+        enqueue(200, """{"access_token":"${jwt("""{"exp":1790007200}""")}","refresh_token":"new-refresh"}""")
+        auth.freshCredential(forceRefresh = false)
+        assertEquals("a refresh keeps the account", listOf(true), heard)
+
+        now = 1_790_007_200_000
+        enqueue(401, """{"error":"invalid_grant"}""")
+        auth.freshCredential(forceRefresh = false)
+        assertEquals("an expiry", listOf(true, false), heard)
+
+        enqueue(200, """{"computers":[]}""")
+        auth.signInWithApiKey("next-key")
+        joinAttempts()
+        assertEquals("a sign-in", listOf(true, false, true), heard)
+
+        auth.signOut()
+        assertEquals("a sign-out", listOf(true, false, true, false), heard)
+    }
+
+    @Test
     fun logOutClearsTheVaultBeforeShowingSignedOut() {
         val vault = MemoryVault(Credential.ApiKey("saved-key"))
         val auth = controller(vault)

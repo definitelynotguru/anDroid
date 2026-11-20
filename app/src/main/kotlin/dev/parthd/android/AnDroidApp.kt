@@ -198,9 +198,7 @@ class AnDroidApp : Application() {
         appScope.launch { chats.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         appScope.launch { newMission.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         workstreams = WorkstreamsRepository(appScope, auth, client, debug = debug)
-        appScope.launch { workstreams.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         automations = AutomationsRepository(appScope, auth, client, debug = debug)
-        appScope.launch { automations.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         @Suppress("DEPRECATION")
         val packageInfo = packageManager.getPackageInfo(packageName, 0)
         facts = HeaderFacts(

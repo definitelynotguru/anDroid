@@ -8,7 +8,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 
 sealed interface CloudState<out T> {
-    /** Not asked yet, or signed out since the last answer. */
+    /** Not asked yet, or the account changed since the last answer. */
     data object Loading : CloudState<Nothing>
 
     /** Nothing has loaded, and the last ask failed. */
@@ -39,8 +38,9 @@ sealed interface CloudState<out T> {
 /**
  * One read from Factory's REST API with the signed-in credential, asked every [interval] while
  * any caller is between [show] and its matching hide, and at once on [show] and [refresh].
- * Hiding the last caller or signing out ends the load in flight before it returns. From then on
- * that load sends no request and publishes nothing.
+ * Hiding the last caller or a change of account at [credentials] ends the load in flight before
+ * that call returns. From then on that load starts no request and publishes nothing. A request it
+ * had already started is cancelled, but it may still reach the server.
  */
 open class CloudFeed<T>(
     private val scope: CoroutineScope,
@@ -74,10 +74,13 @@ open class CloudFeed<T>(
 
     /**
      * The one pass that may send a request or publish, or null while nothing should load.
-     * A transition that ends a pass clears this and cancels the pass before it returns, so a step of that
-     * pass already scheduled to run is cancelled before it can send the next request.
+     * A transition that ends a pass clears this and cancels the pass before it returns.
      */
     private var pass: Job? = null
+
+    init {
+        credentials.onAccountChanged(::accountChanged)
+    }
 
     /** Asks at once, then every [interval] until every caller has called the result. Calling a result again does nothing. */
     fun show(): () -> Unit {
@@ -101,19 +104,15 @@ open class CloudFeed<T>(
         if (pass != null) _refreshing.value = true
     }
 
-    /** Clears the answer each time [signedIn] is false, so one account's list never reaches the next, and loads again at the next sign-in. */
-    suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
-        signedIn.collect { now ->
-            val started = synchronized(lock) {
-                this.signedIn = now
-                if (!now) {
-                    endPass()
-                    _state.value = CloudState.Loading
-                }
-                if (now && shown > 0 && pass == null) newPass() else null
-            }
-            started?.start()
+    /** Ends the pass and clears the answer at every change of account, so one account's list never reaches the next. */
+    private fun accountChanged(signedIn: Boolean) {
+        val started = synchronized(lock) {
+            this.signedIn = signedIn
+            endPass()
+            _state.value = CloudState.Loading
+            if (signedIn && shown > 0) newPass() else null
         }
+        started?.start()
     }
 
     /** The caller starts it after releasing [lock], since a dispatcher may run it on the spot. */
@@ -126,10 +125,15 @@ open class CloudFeed<T>(
     }
 
     private suspend fun poll(me: Job) {
+        // Checked on OkHttp's thread just before it connects, so a stop admits no later request by this rule alone, whenever OkHttp notices the cancel.
+        val admitted = client.newBuilder().addInterceptor { chain ->
+            if (synchronized(lock) { pass !== me }) throw IOException("$what load stopped")
+            chain.proceed(chain.request())
+        }.build()
         while (true) {
             // A request from before this pass is answered by it, so it must not wake the wait below.
             val seen = requests.value
-            val answer = attempt()
+            val answer = attempt(admitted)
             synchronized(lock) {
                 if (pass !== me) return
                 answer.onSuccess { _state.value = CloudState.Loaded(it) }
@@ -140,7 +144,7 @@ open class CloudFeed<T>(
         }
     }
 
-    private suspend fun attempt(): Result<T> = try {
+    private suspend fun attempt(client: OkHttpClient): Result<T> = try {
         val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("Not signed in.")
         Result.success(load(FactoryRest(credential.bearer, client, baseUrl)))
     } catch (e: CancellationException) {
