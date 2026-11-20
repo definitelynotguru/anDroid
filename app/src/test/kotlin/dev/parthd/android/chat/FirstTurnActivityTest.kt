@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -247,6 +248,25 @@ class FirstTurnActivityTest {
         assertEquals("after accepted retry and process death, real preferences must reconcile and clear", emptyList<FirstTurn>(), cleared)
         assertEquals(emptyList<FirstTurn>(), FirstTurnStore(appContext).load())
         assertEquals(0, thirdDaemon.calls.count { it.first == "daemon.add_user_message" })
+    }
+
+    @Test
+    fun recreatingActivityWithRefusedPromptInComposerShowsItExactlyOnce() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        FirstTurnStore(appContext).save(listOf(FirstTurn("a1", PROMPT, "box", "/home/dev/app", phase = FirstTurnPhase.Refused("s1", "busy"))))
+
+        val chats = sessions()
+        val openRequest = MutableStateFlow<OpenSession?>(OpenSession("box", "s1", ""))
+        val content: @Composable () -> Unit = { Shell(chats, openRequest) }
+        compose.setContent(content)
+        compose.waitUntil(5_000) { runCatching { composer() == PROMPT }.getOrDefault(false) }
+
+        recreate(content)
+        compose.waitForIdle()
+
+        assertEquals("recreating Activity with refused prompt in composer must keep it once, not duplicate it", PROMPT, composer())
+        assertEquals("prompt must appear once on screen after Activity recreation", 1, compose.onAllNodesWithText(PROMPT).fetchSemanticsNodes().size)
     }
 
     private companion object {

@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -36,6 +37,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -764,7 +766,7 @@ class FirstTurnTest {
     }
 
     @Test
-    fun anUnknownTurnCanBeUsedAsDraftWithoutAutoSending(): Unit = runBlocking {
+    fun anUnknownTurnOffersOnlyDiscardAndNeverUseDraft(): Unit = runBlocking {
         stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
         val next = sessions()
 
@@ -780,15 +782,224 @@ class FirstTurnTest {
                     onStart = next::create,
                     turns = turns,
                     onDiscardTurn = next::discardTurn,
-                    onRecoverUnknown = next::recoverUnknown,
                 )
             }
         }
         compose.waitForIdle()
-        compose.onNodeWithText("Use draft").performClick()
+        compose.onNodeWithText(PROMPT, substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Discard").assertIsDisplayed()
+        compose.onAllNodesWithText("Use draft").assertCountEquals(0)
+    }
+
+    @Test
+    fun abortedLogOutDoesNotDeleteDraftsOnNextSameUserRefresh() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val token1 = Credential.WorkOs(fakeJwt("user-harbor", "jti-1"), "refresh-1", Long.MAX_VALUE)
+        val token2 = Credential.WorkOs(fakeJwt("user-harbor", "jti-2"), "refresh-2", Long.MAX_VALUE)
+        store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(token1))
+        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
+        sessions.turns.await { it.size == 1 }
+
+        allowCommit.set(false)
+        var signedOut = false
+        sessions.logOut(
+            stack = dev.parthd.android.NavStack(),
+            sidebar = dev.parthd.android.SidebarState(),
+            navigate = {},
+            signOut = { signedOut = true },
+        )
+        assertEquals(false, signedOut)
+
+        allowCommit.set(true)
+        auth.value = AuthState.SignedIn(token2)
+        delay(200)
+        observing.cancel()
+
+        assertEquals("same-user refresh after aborted logout must keep drafts in memory", listOf(PROMPT), sessions.turns.value.map { it.text })
+        assertEquals("same-user refresh after aborted logout must keep drafts on disk", listOf(PROMPT), store.load().map { it.text })
+    }
+
+    @Test
+    fun failedCommitAfterInitialSendStillSurfacesSettledFailureAndRetriesDiskCommit() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.initialize_session") allowCommit.set(false)
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+
+        assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
+        val settled = withTimeoutOrNull(2_000) {
+            sessions.turns.first { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed }
+        }
+        assertEquals("settled failure must surface in memory immediately even when disk commit fails", listOf("box"), settled?.map { it.machineId })
+
+        allowCommit.set(true)
+        withTimeout(5_000) {
+            while (store.load().singleOrNull()?.phase !is FirstTurnPhase.Failed) delay(25)
+        }
+        assertEquals("disk commit retry must never repeat initialize_session", 1, daemon.count("daemon.initialize_session"))
+    }
+
+    @Test
+    fun durableRetryDoesNotTreatOptimisticBubbleAsDelivery() = runBlocking {
+        val holdFirst = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.add_user_message" && calls.incrementAndGet() == 1) holdFirst else null
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+
+        // Put a pending optimistic bubble for attempt a1 into session state by cancelling an in-flight post.
+        val pending = chat.postDurable(PROMPT, emptyList(), messageId = "a1", beforeSend = { true })
+        assertTrue(pending != null)
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        pending!!.cancel()
+        assertTrue(
+            "precondition: cancelled post leaves optimistic pending bubble for a1",
+            chat.state.value.items.any { it is TranscriptItem.UserMessage && it.key == "a1" && it.pending },
+        )
+
+        val submitted = chat.submit(PROMPT, firstTurnAttempt = "a1")
+        assertEquals(Submitted.Sent, submitted)
+        val calledDaemon = withTimeoutOrNull(2_000) {
+            while (daemon.count("daemon.add_user_message") < 2) delay(10)
+            true
+        }
+        holdFirst.countDown()
+        assertEquals("durable retry must call daemon.add_user_message instead of trusting optimistic bubble", true, calledDaemon)
+    }
+
+    @Test
+    fun logOutClosesSendGateAtomicallyAndStopsInFlightSender() = runBlocking {
+        val loadHold = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> loadHold.takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        val sessions = sessions()
+        assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
+        daemon.awaitCalls("daemon.load_session", 1)
+
+        assertTrue(sessions.clearTurnsForSignOut())
+        loadHold.countDown()
+        delay(300)
+
+        assertEquals("clearTurnsForSignOut must close the send gate before signOut completes", 0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun recoveredPromptOverNonEmptyNewSessionComposerShowsSeparateRowAndDiscardLeavesTypedDraft(): Unit = runBlocking {
+        stored.save(listOf(FirstTurn("a1", "Earlier failed prompt", "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED))))
+        var turnsFlow = MutableStateFlow<List<FirstTurn>>(emptyList())
+        val sessions = sessions()
+        compose.setContent {
+            val turns by turnsFlow.collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = sessions::create,
+                    turns = turns,
+                    onDiscardTurn = { attempt ->
+                        val ok = sessions.discardTurn(attempt)
+                        if (ok) turnsFlow.value = sessions.turns.value
+                        ok
+                    },
+                )
+            }
+        }
         compose.waitForIdle()
-        assertEquals(PROMPT, composer())
-        assertTrue(next.turns.value.single().phase is FirstTurnPhase.Failed)
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing this")
+        compose.waitForIdle()
+
+        turnsFlow.value = sessions.turns.value
+        compose.waitForIdle()
+
+        assertEquals("composer must not merge recovered text into non-empty draft", "Still typing this", composer())
+        compose.onNodeWithText("Earlier failed prompt").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+
+        assertEquals("Discard must leave the user's typed draft untouched", "Still typing this", composer())
+        assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
+    }
+
+    @Test
+    fun recoveredPromptOverNonEmptyChatComposerShowsSeparateRowAndDiscardLeavesTypedDraft(): Unit = runBlocking {
+        val lateDaemon = ScriptedDaemon("[]")
+        val holdAdd = CountDownLatch(1)
+        lateDaemon.beforeAnswer = { method ->
+            if (method == "daemon.add_user_message") holdAdd.await(5, TimeUnit.SECONDS)
+        }
+        lateDaemon.failing = setOf("daemon.add_user_message")
+        connections.value = mapOf("box" to daemons.connect(lateDaemon))
+        val live = sessions()
+        live.create("box", "/repo", firstMessage = "Earlier refused prompt")
+        val created = live.created.await { it != null }!!
+        val screenChat = live.open(created.machineId, created.sessionId)
+        compose.setContent { FactoryTheme { ChatScreen(screenChat, "Session", onBack = {}) } }
+        screenChat.status.await { it == ChatStatus.Ready }
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing in chat")
+        compose.waitForIdle()
+
+        holdAdd.countDown()
+        live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        compose.waitForIdle()
+
+        assertEquals("chat composer must not merge refused text into non-empty draft", "Still typing in chat", composer())
+        compose.onNodeWithText("Earlier refused prompt").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+
+        assertEquals("Discard must leave chat draft untouched", "Still typing in chat", composer())
+        assertEquals(emptyList<FirstTurn>(), live.turns.value)
+    }
+
+    @Test
+    fun unansweredRetryWithAttachmentRestoresAttachmentWhenReconcileFindsNotFound() = runBlocking {
+        val dropOnAdd = ScriptedDaemon("[]")
+        val holdAdd = CountDownLatch(1)
+        dropOnAdd.deferUntil = { method, _ -> holdAdd.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropOnAdd)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions(reconcileRetry = 100.milliseconds)
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        dropOnAdd.awaitCalls("daemon.add_user_message", 1)
+
+        // Drop the socket so add_user_message returns Unanswered, then reconnect to a daemon that lacks a1.
+        firstConn.close()
+        holdAdd.countDown()
+        val afterDrop = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(afterDrop))
+
+        sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        val restored = withTimeoutOrNull(2_000) { chat.draft.first { it.items.size == 1 } }
+        assertEquals("attachment must return to composer when unanswered retry reconciles as NotFound", listOf("notes.txt"), restored?.items?.map { it.name })
     }
 
     @Test
@@ -811,6 +1022,13 @@ class FirstTurnTest {
         assertTrue("cleanup failure must be reported visibly", cleanupFailed)
         assertEquals("signOut must not run when disk cleanup fails", false, signedOut)
         assertEquals("disk still holds the uncleaned turn", 1, store.load().size)
+    }
+
+    private fun fakeJwt(sub: String, jti: String): String {
+        val enc = Base64.getUrlEncoder().withoutPadding()
+        val header = enc.encodeToString("""{"alg":"none"}""".toByteArray())
+        val payload = enc.encodeToString("""{"sub":"$sub","jti":"$jti"}""".toByteArray())
+        return "$header.$payload."
     }
 
     private fun commitControlledContext(allowCommit: AtomicBoolean): Context {
