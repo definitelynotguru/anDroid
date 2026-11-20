@@ -202,6 +202,45 @@ class WorkstreamsRepositoryTest {
     }
 
     @Test
+    fun aHideHandleCalledTwiceHidesOnlyOnce() = runBlocking {
+        respond = { json(page(orchestrator("o1", "Alpha"))) }
+        val repo = repo()
+        val hide = repo.show()
+        repo.loaded()
+        hide()
+        hide()
+
+        repo.show()
+        withTimeout(5.seconds) { while (server.requestCount < 2) delay(20) }
+    }
+
+    @Test
+    fun nothingSpinsWhileNothingShowsTheList() = runBlocking {
+        val held = CountDownLatch(1)
+        val asked = CountDownLatch(2)
+        respond = {
+            asked.countDown()
+            if (asked.count == 0L) held.await(10, TimeUnit.SECONDS)
+            json(page(orchestrator("o1", "Alpha")))
+        }
+        val repo = repo()
+        repo.refresh()
+        assertEquals(false, repo.refreshing.value)
+
+        val hide = repo.show()
+        repo.loaded()
+        repo.refresh()
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        assertEquals(true, repo.refreshing.value)
+        hide()
+        assertEquals(false, repo.refreshing.value)
+
+        repo.refresh()
+        assertEquals(false, repo.refreshing.value)
+        held.countDown()
+    }
+
+    @Test
     fun signedOutItAsksNothingAndFails() = runBlocking {
         val repo = repo(credentials = CredentialSource { null })
         repo.show()

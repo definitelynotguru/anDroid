@@ -19,6 +19,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
 
 sealed interface CloudState<out T> {
@@ -51,7 +52,7 @@ open class CloudFeed<T>(
 
     private val _refreshing = MutableStateFlow(false)
 
-    /** True from [refresh] until an ask started after it has answered. */
+    /** True from a [refresh] while shown until an ask started after it has answered or nothing shows the feed. */
     val refreshing: StateFlow<Boolean> = _refreshing.asStateFlow()
 
     private val shown = MutableStateFlow(0)
@@ -68,16 +69,22 @@ open class CloudFeed<T>(
         scope.launch { poll() }
     }
 
-    /** Asks at once, then every [interval] until every caller has called the result. */
+    /** Asks at once, then every [interval] until every caller has called the result. Calling a result again does nothing. */
     fun show(): () -> Unit {
         shown.update { it + 1 }
         ask()
-        return { shown.update { it - 1 } }
+        val hidden = AtomicBoolean(false)
+        return { if (hidden.compareAndSet(false, true)) hide() }
+    }
+
+    /** Nothing asks while hidden, so a refresh still waiting would spin forever. */
+    private fun hide() = synchronized(lock) {
+        if (shown.updateAndGet { it - 1 } == 0) _refreshing.value = false
     }
 
     fun refresh() = synchronized(lock) {
         refreshedBy = ask()
-        _refreshing.value = true
+        if (shown.value > 0) _refreshing.value = true
     }
 
     /** Clears the answer each time [signedIn] is false, so one account's list never reaches the next, and asks again at the next sign-in. */
