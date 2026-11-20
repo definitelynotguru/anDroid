@@ -70,14 +70,22 @@ class AuthController(
     /** Also tells [listener] at once whether someone is signed in now. */
     override fun onAccountChanged(listener: (signedIn: Boolean) -> Unit) = synchronized(sessionLock) {
         accountListeners += listener
-        listener(state.value is AuthState.SignedIn)
+        notifyListener(listener, state.value is AuthState.SignedIn)
     }
 
     /** Must run under [sessionLock], so listeners hear changes in order and before the caller returns. */
     private fun sendAccountChange(event: AuthEvent) {
         send(event)
         val signedIn = state.value is AuthState.SignedIn
-        accountListeners.forEach { it(signedIn) }
+        accountListeners.toList().forEach { notifyListener(it, signedIn) }
+    }
+
+    private fun notifyListener(listener: (Boolean) -> Unit, signedIn: Boolean) {
+        try {
+            listener(signedIn)
+        } catch (e: Exception) {
+            debug.record(Category.Auth, "account listener failed", data = buildJsonObject { put("signedIn", signedIn) }, error = e)
+        }
     }
 
     /** Runs [commit] only while [credential] is still the signed-in one, so a refresh cannot outlive Log out. */
