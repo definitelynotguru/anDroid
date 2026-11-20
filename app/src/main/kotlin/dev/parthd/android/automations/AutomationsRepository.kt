@@ -24,10 +24,10 @@ data class AutomationLists(
     val githubConnected: Boolean,
 ) {
     /** Desktop's Shared tab, beside [ciWorkflows]. */
-    val shared: List<Automation> = emptyList()
+    val shared: List<Automation> = automations.filter { it.privacyLevel == SHARED }
 
     /** Desktop's Private tab. */
-    val unshared: List<Automation> = emptyList()
+    val unshared: List<Automation> = automations.filter { it.privacyLevel != SHARED }
 
     private companion object {
         const val SHARED = "organization"

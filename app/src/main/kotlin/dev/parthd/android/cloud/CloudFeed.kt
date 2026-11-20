@@ -94,7 +94,21 @@ open class CloudFeed<T>(
 
     private fun ask(): Int = requests.updateAndGet { it + 1 }
 
-    private suspend fun poll() = Unit
+    private suspend fun poll() {
+        while (true) {
+            shown.first { it > 0 }
+            // A request from before this pass is answered by it, so it must not wake the wait below.
+            val (seen, account) = synchronized(lock) { requests.value to signOuts }
+            val answer = attempt()
+            synchronized(lock) {
+                if (signOuts != account) return@synchronized
+                answer.onSuccess { _state.value = CloudState.Loaded(it) }
+                if (answer.isFailure && _state.value !is CloudState.Loaded) _state.value = CloudState.Failed
+                if (seen >= refreshedBy) _refreshing.value = false
+            }
+            withTimeoutOrNull(interval) { requests.first { it != seen } }
+        }
+    }
 
     private suspend fun attempt(): Result<T> = try {
         val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("Not signed in.")

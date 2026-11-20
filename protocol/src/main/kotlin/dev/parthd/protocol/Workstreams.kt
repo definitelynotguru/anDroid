@@ -92,7 +92,17 @@ data class Workstream(
  * an orchestrator's `missionId` is its own id and it has no caller, and an agent's `missionId` and
  * `callingSessionId` are its orchestrator's id. Archived sessions are left out.
  */
-fun workstreams(sessions: List<MissionSession>): List<Workstream> = emptyList()
+fun workstreams(sessions: List<MissionSession>): List<Workstream> {
+    val live = sessions.filterNot { it.archived }.distinctBy { it.session.id }
+    val agents = live
+        .mapNotNull { row -> (row.tag as? MissionTag.Agent)?.takeIf { row.callingSessionId == it.missionId }?.let { it.missionId to row.session } }
+        .groupBy({ it.first }, { it.second })
+    return live.mapNotNull { row ->
+        val tag = row.tag as? MissionTag.Orchestrator ?: return@mapNotNull null
+        if (tag.missionId != row.session.id || row.callingSessionId != null) return@mapNotNull null
+        Workstream(row.session, agents[row.session.id].orEmpty(), tag.settings)
+    }
+}
 
 @Serializable
 internal data class MissionSessionPageWire(val sessions: List<MissionSessionWire>, val pagination: BeforePagination = BeforePagination()) {
@@ -121,9 +131,11 @@ internal data class MissionSessionWire(
 ) {
     fun parse() = MissionSession(
         session = SessionRef(id, title, droidStatus, computerId, hostId, machineConnectionType, privacyLevel, createdAt, updatedAt, messagesCount),
-        tag = null,
+        tag = (tags as? JsonArray)?.firstNotNullOfOrNull { tag ->
+            (tag as? JsonObject)?.takeIf { it.textAt("name") == MISSION_TAG }?.let { it["metadata"] as? JsonObject }?.missionTag()
+        },
         callingSessionId = callingSessionId,
-        archived = false,
+        archived = archivedAt != null && archivedAt != JsonNull,
     )
 }
 

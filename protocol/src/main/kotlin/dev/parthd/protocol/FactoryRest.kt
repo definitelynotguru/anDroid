@@ -35,7 +35,7 @@ class FactoryRest(
     /** [includeUnlisted] adds the mission computers workstreams run on, which the account's machine list leaves out. */
     suspend fun listComputers(includeUnlisted: Boolean = false): List<Computer> {
         val url = url("computers").newBuilder().apply {
-            Unit
+            if (includeUnlisted) addQueryParameter("includeUnlisted", "true")
         }.build()
         return get(url, ComputerList.serializer()).computers
     }
@@ -94,17 +94,28 @@ class FactoryRest(
     }
 
     /** One page of desktop's mission list, newest first, with desktop's query. [cursor] is the last page's [MissionSessionPage.nextCursor]. */
-    suspend fun listMissionSessions(cursor: String? = null): MissionSessionPage = TODO()
+    suspend fun listMissionSessions(cursor: String? = null): MissionSessionPage {
+        val url = root.newBuilder().addPathSegments("api/sessions/v2")
+            .addQueryParameter("limit", MISSION_PAGE_SIZE.toString())
+            .addQueryParameter("lite", "true")
+            .addQueryParameter("missionSessions", "true")
+            .addQueryParameter("missionVersion", "v2")
+            .addQueryParameter("includeChildSessions", "true")
+            .addQueryParameter("includeAttention", "true")
+            .apply { cursor?.let { addQueryParameter("cursor", it) } }
+            .build()
+        return get(url, MissionSessionPageWire.serializer()).parse()
+    }
 
     suspend fun listAutomations(): List<Automation> =
-        TODO()
+        get(url("automations"), AutomationList.serializer()).automations
 
     /** The GitHub workflows that run Droid in the repositories Factory's GitHub app can see. */
     suspend fun scanCiWorkflows(): CiScan =
-        TODO()
+        get(url("automations", "ci", "scan"), CiScan.serializer())
 
     suspend fun listCiJobs(): List<CiJob> =
-        TODO()
+        get(url("automations", "ci", "jobs"), CiJobList.serializer()).jobs
 
     private fun url(vararg segments: String): HttpUrl =
         api.newBuilder().apply { segments.forEach(::addPathSegment) }.build()
