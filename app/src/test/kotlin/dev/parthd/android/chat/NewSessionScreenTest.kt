@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
@@ -310,6 +311,20 @@ class NewSessionScreenTest {
         assertEquals(MODE_SPEC, started.last()?.interactionMode)
         assertEquals(listOf("half a thought"), messages)
         assertEquals(listOf("/srv/typed"), folders)
+    }
+
+    @Test
+    fun twoSendTapsBeforeTheScreenRedrawsStartOnceAndAFailureGivesTheMessageBack() {
+        show()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Fix the login race")
+        val send = compose.onNode(hasContentDescription(SEND)).fetchSemanticsNode()
+        compose.runOnUiThread { repeat(2) { send.config[SemanticsActions.OnClick].action?.invoke() } }
+        compose.waitForIdle()
+        assertEquals(listOf("Fix the login race"), messages)
+
+        state = NewSessionState.Failed("The machine is not connected.")
+        compose.waitForIdle()
+        compose.onNodeWithText("Fix the login race").assertIsDisplayed()
     }
 
     @Test

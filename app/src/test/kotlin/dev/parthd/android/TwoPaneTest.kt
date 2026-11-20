@@ -370,6 +370,30 @@ class TwoPaneTest {
     }
 
     @Test
+    fun anOpenDrawerThatWidensPast840dpWithoutARecreationDocksTheSidebar() {
+        var widthDp by mutableStateOf(700)
+        val density = compose.density.density
+        val window = object : WindowInfo {
+            override val isWindowFocused = true
+            override val containerSize: IntSize get() = IntSize((widthDp * density).toInt(), (900 * density).toInt())
+        }
+        stack = NavStack(listOf(Screen.Inbox))
+        sidebar.toggle(WindowClass.Medium)
+        compose.setContent {
+            CompositionLocalProvider(LocalWindowInfo provides window) {
+                FactoryTheme { Nav(null, { FakeHome() }, {}, realSidebar = true) }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertWidthIsEqualTo(280.dp)
+
+        widthDp = 1000
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertWidthIsEqualTo(260.dp)
+        compose.onNodeWithText("Add the Changes tab").assertIsDisplayed()
+    }
+
+    @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun theSidebarMarksTheOpenSessionAsSelected() {
         stack = NavStack(listOf(Screen.Session(OpenSession("box", "s2", ""))))
