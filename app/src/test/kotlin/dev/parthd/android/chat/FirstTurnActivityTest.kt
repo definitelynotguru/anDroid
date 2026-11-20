@@ -166,7 +166,10 @@ class FirstTurnActivityTest {
                             defaults = { defaults },
                             onLoadDefaults = {},
                             turn = turns.onNewSession(),
-                            onStart = { machineId, cwd, settings, message -> chats.create(machineId, cwd, settings, message) },
+                            onStart = chats::create,
+                            turns = turns,
+                            onDiscardTurn = chats::discardTurn,
+                            onRecoverUnknown = chats::recoverUnknown,
                         )
                     }
                 },

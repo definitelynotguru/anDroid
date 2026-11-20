@@ -120,7 +120,17 @@ class MainActivity : ComponentActivity() {
                             homeTapHeld = true
                         }, navigate = navigate)
                     }
-                    val logOut = { app.chats.logOut(stack, sidebar, navigate, app.auth::signOut) }
+                    val logOut = {
+                        app.chats.logOut(
+                            stack,
+                            sidebar,
+                            navigate,
+                            onCleanupFailed = {
+                                Toast.makeText(this@MainActivity, R.string.home_log_out_cleanup_failed, Toast.LENGTH_LONG).show()
+                            },
+                            signOut = app.auth::signOut,
+                        )
+                    }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
@@ -228,13 +238,16 @@ class MainActivity : ComponentActivity() {
                                     defaults = { machineId -> newSessionDefaults[machineId] },
                                     onLoadDefaults = app.chats::loadDefaults,
                                     turn = turns.onNewSession(),
-                                    onStart = { machineId, cwd, settings, message -> app.chats.create(machineId, cwd, settings, message) },
+                                    onStart = app.chats::create,
                                     onCheckFolders = checkFolders,
                                     legacyOverrides = { machineId -> legacyOverrides[machineId] },
                                     onKeepLegacy = app.chats::keepLegacy,
                                     notices = startNotices(creatingMission, sheets.open),
                                     // The sheet keeps the failure and the draft, so Start again can still resend an unsent goal.
                                     onOpenNotice = { sheets.show(HomeSheet.NewMission) },
+                                    turns = turns,
+                                    onDiscardTurn = app.chats::discardTurn,
+                                    onRecoverUnknown = app.chats::recoverUnknown,
                                 )
                             }
                         },
@@ -566,10 +579,20 @@ internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen?, hold: (
  * through `onLogOut` once it may go. The drawer closes first, since that prompt draws under it. The empty stack ends every
  * chat on it, which signing out would otherwise leave open.
  */
-internal fun ChatSessions.logOut(stack: NavStack, sidebar: SidebarState, navigate: (NavStack) -> Unit, signOut: () -> Unit) {
+internal fun ChatSessions.logOut(
+    stack: NavStack,
+    sidebar: SidebarState,
+    navigate: (NavStack) -> Unit,
+    onCleanupFailed: () -> Unit = {},
+    signOut: () -> Unit,
+) {
     sidebar.closeDrawer()
     val session = (stack.top as? Screen.Session)?.open
     if (session != null && !mayLeave(session, SessionExit.LogOut)) return
+    if (!clearTurnsForSignOut()) {
+        onCleanupFailed()
+        return
+    }
     navigate(NavStack())
     signOut()
 }

@@ -293,7 +293,7 @@ class ModelSheetLiveTest {
                 defaults = { defaults[it] },
                 onLoadDefaults = sessions::loadDefaults,
                 turn = null,
-                onStart = { _, _, _, _ -> error("the lane starts no session") },
+                onStart = { _, _, _, _, _ -> error("the lane starts no session") },
                 legacyOverrides = { kept[it] },
                 onKeepLegacy = sessions::keepLegacy,
             )

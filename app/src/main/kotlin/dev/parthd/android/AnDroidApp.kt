@@ -12,6 +12,7 @@ import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.CredentialStore
 import dev.parthd.android.auth.KeystoreKeyProvider
 import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.auth.accountId
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.FirstTurnStore
@@ -187,11 +188,13 @@ class AnDroidApp : Application() {
             },
             onForked = { sessions.refresh() },
             firstTurns = FirstTurnStore(this),
+            initialAccount = (auth.state.value as? AuthState.SignedIn)?.credential?.accountId(),
+            accountScoped = true,
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
         }
-        appScope.launch { chats.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
+        appScope.launch { chats.observeAuth(auth.state, auth.signOuts) }
         appScope.launch { newMission.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         @Suppress("DEPRECATION")
         val packageInfo = packageManager.getPackageInfo(packageName, 0)

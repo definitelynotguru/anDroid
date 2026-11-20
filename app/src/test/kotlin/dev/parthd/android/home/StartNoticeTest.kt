@@ -53,7 +53,7 @@ class StartNoticeTest {
                         defaults = { null },
                         onLoadDefaults = {},
                         turn = null,
-                        onStart = { _, _, _, _ -> },
+                        onStart = { _, _, _, _, _ -> true },
                         notices = listOf(StartNotice.MissionFailed("You are signed out."), StartNotice.MissionNotReady),
                         onOpenNotice = { opened += it },
                     )

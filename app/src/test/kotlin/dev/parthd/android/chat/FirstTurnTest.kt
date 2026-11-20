@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
+import dev.parthd.android.logOut
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -40,9 +41,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -64,6 +65,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /** A new session's first message, from Send until the daemon has it, across Back, refusals, failed starts, sign-out, and the process dying. */
@@ -92,8 +94,11 @@ class FirstTurnTest {
 
     private val stored = FirstTurnStorage.Memory()
 
-    private fun sessions(process: CoroutineScope = scope, wait: Duration = ChatSessions.FIRST_TURN_WAIT) =
-        ChatSessions(process, connections, syntheticCredentials, broker, firstTurns = stored, firstTurnWait = wait)
+    private fun sessions(
+        process: CoroutineScope = scope,
+        wait: Duration = ChatSessions.FIRST_TURN_WAIT,
+        reconcileRetry: Duration = ChatSessions.RECONCILE_RETRY,
+    ) = ChatSessions(process, connections, syntheticCredentials, broker, firstTurns = stored, firstTurnWait = wait, reconcileRetry = reconcileRetry)
 
     private fun turn(attempt: String, phase: FirstTurnPhase, machineId: String = "box", cwd: String = "/repo") =
         FirstTurn(attempt, PROMPT, machineId, cwd, phase = phase)
@@ -169,7 +174,7 @@ class FirstTurnTest {
                             defaults = { defaults },
                             onLoadDefaults = {},
                             turn = turns.onNewSession(),
-                            onStart = { machineId, cwd, settings, message -> sessions.create(machineId, cwd, settings, message) },
+                            onStart = sessions::create,
                         )
                     }
                 }
@@ -197,7 +202,7 @@ class FirstTurnTest {
         var state by mutableStateOf<FirstTurn?>(null)
         compose.setContent {
             FactoryTheme {
-                NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _ -> })
+                NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _, _ -> true })
             }
         }
         send(PROMPT)
@@ -321,7 +326,10 @@ class FirstTurnTest {
         val starts = mutableListOf<Pair<String, String>>()
         compose.setContent {
             FactoryTheme {
-                NewSessionScreen(online, { it.machine.repoDirs }, { defaults }, {}, state, { machineId, cwd, _, _ -> starts += machineId to cwd })
+                NewSessionScreen(online, { it.machine.repoDirs }, { defaults }, {}, state, { machineId, cwd, _, _, _ ->
+                    starts += machineId to cwd
+                    true
+                })
             }
         }
         compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
@@ -371,7 +379,7 @@ class FirstTurnTest {
         next.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed }
         compose.setContent {
             val turns by next.turns.collectAsState()
-            FactoryTheme { NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), { _, _, _, _ -> }) }
+            FactoryTheme { NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), { _, _, _, _, _ -> true }) }
         }
         assertComposer(PROMPT, "New session gives the message back")
         compose.onNodeWithText("Could not start the session. ${ChatSessions.NOT_STARTED}").assertExists()
@@ -491,7 +499,7 @@ class FirstTurnTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turns.onNewSession(),
-                    onStart = { machineId, cwd, settings, message -> sessions.create(machineId, cwd, settings, message) },
+                    onStart = sessions::create,
                 )
             }
         }
@@ -604,13 +612,18 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(daemon))
         stored.save(listOf(turn("a1", FirstTurnPhase.Creating("s1"))))
 
-        val next = sessions()
+        val next = sessions(reconcileRetry = 100.milliseconds)
         daemon.awaitCalls("daemon.load_session", 1)
-        delay(200)
         assertTrue(
             "a transient -32603 error must keep the turn Unknown instead of marking it Failed",
             next.turns.value.singleOrNull()?.phase is FirstTurnPhase.Unknown,
         )
+        assertEquals(
+            "after transient -32603 and -32001 errors clear, reconcile retries and confirms delivery",
+            emptyList<FirstTurn>(),
+            withTimeoutOrNull(3_000) { next.turns.first { it.isEmpty() } },
+        )
+        assertTrue("reconcile retried across both transient errors", attempts.get() >= 3)
     }
 
     @Test
@@ -621,7 +634,7 @@ class FirstTurnTest {
         compose.setContent {
             val turns by next.turns.collectAsState()
             FactoryTheme {
-                NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), { _, _, _, _ -> })
+                NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), { _, _, _, _, _ -> true })
             }
         }
         compose.waitForIdle()
@@ -642,10 +655,11 @@ class FirstTurnTest {
     @Test
     fun credentialExpiryAndSameUserReSignInKeepsFirstTurns() = runBlocking {
         val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
+        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         connections.value = mapOf("box" to daemons.connect(daemon))
         val sessions = sessions()
-        val clearing = scope.launch { sessions.clearWhenSignedOut(auth.map { it is AuthState.SignedIn }) }
+        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
 
         sessions.create("box", "/a", firstMessage = PROMPT)
         sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
@@ -654,7 +668,7 @@ class FirstTurnTest {
         delay(200)
         auth.value = AuthState.SignedIn(Credential.ApiKey("key-alpha"))
         delay(200)
-        clearing.cancel()
+        observing.cancel()
 
         assertEquals("credential expiry and same-user re-sign-in must keep first turns", listOf(PROMPT), stored.load().map { it.text })
     }
@@ -663,13 +677,14 @@ class FirstTurnTest {
     fun signingInAsADifferentAccountDropsThePreviousAccountsFirstTurns() = runBlocking {
         stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
         val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
+        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
         val sessions = sessions()
-        val clearing = scope.launch { sessions.clearWhenSignedOut(auth.map { it is AuthState.SignedIn }) }
+        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
         delay(100)
 
         auth.value = AuthState.SignedIn(Credential.ApiKey("key-beta"))
-        delay(200)
-        clearing.cancel()
+        sessions.turns.await { it.isEmpty() }
+        observing.cancel()
 
         assertEquals("switching accounts must drop the previous account's first turns", emptyList<FirstTurn>(), sessions.turns.value)
         assertEquals(emptyList<FirstTurn>(), stored.load())
@@ -682,7 +697,7 @@ class FirstTurnTest {
         var state by mutableStateOf<FirstTurn?>(null)
         compose.setContent {
             FactoryTheme {
-                NewSessionScreen(listOf(harbor, lantern), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _ -> })
+                NewSessionScreen(listOf(harbor, lantern), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _, _ -> true })
             }
         }
         compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
@@ -703,6 +718,99 @@ class FirstTurnTest {
         compose.onNodeWithText("Harbor").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("custom").assertIsDisplayed()
+    }
+
+    @Test
+    fun multipleUnseenFailuresSurfaceOldestFirstWithRemainingCountAndPerAttemptRetire(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(
+            listOf(
+                FirstTurn("a1", "First failed prompt", "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED)),
+                FirstTurn("a2", "Second failed prompt", "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED)),
+            ),
+        )
+        val sessions = sessions()
+        compose.setContent {
+            val turns by sessions.turns.collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = sessions::create,
+                    turns = turns,
+                    onDiscardTurn = sessions::discardTurn,
+                    onRecoverUnknown = sessions::recoverUnknown,
+                )
+            }
+        }
+        compose.waitForIdle()
+        assertEquals("First failed prompt", composer())
+        compose.onNodeWithText("1 more unsent message waiting.").assertIsDisplayed()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        sessions.turns.await { turns -> turns.map { it.attempt } == listOf("a2") }
+        compose.waitUntil(5_000) { composer() == "Second failed prompt" }
+
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
+        assertEquals("", composer())
+    }
+
+    @Test
+    fun anUnknownTurnCanBeUsedAsDraftWithoutAutoSending(): Unit = runBlocking {
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+        val next = sessions()
+
+        compose.setContent {
+            val turns by next.turns.collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = next::create,
+                    turns = turns,
+                    onDiscardTurn = next::discardTurn,
+                    onRecoverUnknown = next::recoverUnknown,
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Use draft").performClick()
+        compose.waitForIdle()
+        assertEquals(PROMPT, composer())
+        assertTrue(next.turns.value.single().phase is FirstTurnPhase.Failed)
+    }
+
+    @Test
+    fun logOutRefusesToSignOutWhenFirstTurnCleanupCommitFails() {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+
+        allowCommit.set(false)
+        var signedOut = false
+        var cleanupFailed = false
+        sessions.logOut(
+            stack = dev.parthd.android.NavStack(),
+            sidebar = dev.parthd.android.SidebarState(),
+            navigate = {},
+            onCleanupFailed = { cleanupFailed = true },
+            signOut = { signedOut = true },
+        )
+        assertTrue("cleanup failure must be reported visibly", cleanupFailed)
+        assertEquals("signOut must not run when disk cleanup fails", false, signedOut)
+        assertEquals("disk still holds the uncleaned turn", 1, store.load().size)
     }
 
     private fun commitControlledContext(allowCommit: AtomicBoolean): Context {

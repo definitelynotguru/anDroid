@@ -1,13 +1,14 @@
 package dev.parthd.android.chat
 
+import android.annotation.SuppressLint
 import android.content.Context
-import androidx.core.content.edit
 import dev.parthd.protocol.LoadSessionResult
 import dev.parthd.protocol.SessionSettings
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -24,6 +25,7 @@ data class FirstTurn(
     val cwd: String,
     val settings: SessionSettings? = null,
     val phase: FirstTurnPhase,
+    val accountId: String? = null,
 )
 
 @Serializable
@@ -59,12 +61,25 @@ sealed interface FirstTurnPhase {
     data class Unknown(val sessionId: String, val created: Boolean) : FirstTurnPhase
 }
 
-/** The try New session shows: the newest one still starting or that could not start. */
-fun List<FirstTurn>.onNewSession(): FirstTurn? = lastOrNull { it.phase is FirstTurnPhase.Creating || it.phase is FirstTurnPhase.Failed }
+/** The start currently creating, else the oldest failed start, else the oldest unverified turn on New session. */
+fun List<FirstTurn>.onNewSession(): FirstTurn? =
+    lastOrNull { it.phase is FirstTurnPhase.Creating }
+        ?: firstOrNull { it.phase is FirstTurnPhase.Failed }
+        ?: firstOrNull { it.phase is FirstTurnPhase.Unknown }
 
-/** The first message that waits in [sessionId]'s composer. */
+/** Every failed start waiting on New session, oldest first. */
+fun List<FirstTurn>.failedOnNewSession(): List<FirstTurn> = filter { it.phase is FirstTurnPhase.Failed }
+
+/** Every unverified first message waiting for reconciliation, oldest first. */
+fun List<FirstTurn>.unknownTurns(): List<FirstTurn> = filter { it.phase is FirstTurnPhase.Unknown }
+
+/** The oldest refused first message waiting in [sessionId]'s composer. */
 internal fun List<FirstTurn>.waitingIn(machineId: String, sessionId: String): FirstTurn? =
-    lastOrNull { it.machineId == machineId && (it.phase as? FirstTurnPhase.Refused)?.sessionId == sessionId }
+    firstOrNull { it.machineId == machineId && (it.phase as? FirstTurnPhase.Refused)?.sessionId == sessionId }
+
+/** The oldest unverified first message for [sessionId]. */
+internal fun List<FirstTurn>.unknownIn(machineId: String, sessionId: String): FirstTurn? =
+    firstOrNull { it.machineId == machineId && (it.phase as? FirstTurnPhase.Unknown)?.sessionId == sessionId }
 
 /** A step that may not have finished when the process died is not known to have happened. */
 internal fun FirstTurn.afterRestart(): FirstTurn = when (val step = phase) {
@@ -74,33 +89,45 @@ internal fun FirstTurn.afterRestart(): FirstTurn = when (val step = phase) {
     else -> this
 }
 
-/** Messages past the loaded page mean the session has had a turn, so the first message went in. */
-internal fun LoadSessionResult.holds(messageId: String): Boolean =
-    hasOlderMessages || session.messages.any { it["id"]?.jsonPrimitive?.contentOrNull == messageId }
+internal fun JsonObject.matchesMessageId(messageId: String): Boolean =
+    this["id"]?.jsonPrimitive?.contentOrNull == messageId ||
+        this["messageId"]?.jsonPrimitive?.contentOrNull == messageId
 
-/** Where the first messages are kept between launches. */
+/** True only when the exact [messageId] is in the loaded transcript or queue. Never infers from pagination. */
+internal fun LoadSessionResult.holdsExact(messageId: String): Boolean =
+    session.messages.any { it.matchesMessageId(messageId) } ||
+        queuedMessages.any { it.matchesMessageId(messageId) }
+
+/** Where the first messages are kept between launches. [save] reports whether the write committed. */
 interface FirstTurnStorage {
     fun load(): List<FirstTurn>
 
-    fun save(turns: List<FirstTurn>)
+    fun save(turns: List<FirstTurn>): Boolean
 
     class Memory(private var saved: List<FirstTurn> = emptyList()) : FirstTurnStorage {
         override fun load(): List<FirstTurn> = saved
 
-        override fun save(turns: List<FirstTurn>) {
+        override fun save(turns: List<FirstTurn>): Boolean {
             saved = turns
+            return true
         }
     }
 }
 
-/** Plain preferences, written at once, so a process killed right after a step finds that step on the next launch. */
+/** Plain preferences, written synchronously with [android.content.SharedPreferences.Editor.commit] so callers can reject failed writes. */
 class FirstTurnStore(context: Context) : FirstTurnStorage {
     private val prefs = context.getSharedPreferences("first_turns", Context.MODE_PRIVATE)
 
     override fun load(): List<FirstTurn> =
         prefs.getString(TURNS, null)?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }.orEmpty()
 
-    override fun save(turns: List<FirstTurn>) = prefs.edit(commit = true) { putString(TURNS, json.encodeToString(serializer, turns)) }
+    // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
+    @SuppressLint("UseKtx")
+    override fun save(turns: List<FirstTurn>): Boolean {
+        val editor = prefs.edit()
+        if (turns.isEmpty()) editor.remove(TURNS) else editor.putString(TURNS, json.encodeToString(serializer, turns))
+        return editor.commit()
+    }
 
     private companion object {
         const val TURNS = "turns"

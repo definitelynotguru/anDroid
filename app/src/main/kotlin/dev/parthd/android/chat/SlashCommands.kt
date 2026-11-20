@@ -89,7 +89,7 @@ internal fun builtInCall(text: String): BuiltInCall? {
     return BuiltInCall(source.action, message.substring(end).trim())
 }
 
-enum class Submitted { Sent, NotSent, NeedsTitle, OpenContext }
+enum class Submitted { Sent, NotSent, NeedsTitle, OpenContext, SaveFailed }
 
 /** `/compress` from its call until the daemon answers, then the count it reported. */
 sealed interface Compaction {

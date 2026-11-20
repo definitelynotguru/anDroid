@@ -105,15 +105,16 @@ class ChatSessionsTest {
     }
 
     @Test
-    fun aDaemonFailureKeepsTheMessageAsFailedUntilTheNextSend() = runBlocking {
+    fun aDaemonFailureKeepsTheMessageAsFailedUntilRetried() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
         connections.value = mapOf("box" to daemons.connect(daemon))
 
         sessions.create("box", "/a", firstMessage = PROMPT)
         assertEquals("daemon.initialize_session refused", failure())
+        val failedAttempt = sessions.turns.value.single().attempt
 
         daemon.failing = emptySet()
-        sessions.create("box", "/a", firstMessage = "$PROMPT\n\nAlso check the logout")
+        sessions.create("box", "/a", firstMessage = "$PROMPT\n\nAlso check the logout", retiringAttempt = failedAttempt)
         created()
         daemon.awaitCalls("daemon.add_user_message", 1)
         sessions.turns.await { it.isEmpty() }

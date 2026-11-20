@@ -166,7 +166,7 @@ class PolishScreenshotTest {
             }
         }) {
             Box(Modifier.size(400.dp, 800.dp)) {
-                NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, turn, { _, _, _, _ -> })
+                NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, turn, { _, _, _, _, _ -> true })
             }
         }
     }

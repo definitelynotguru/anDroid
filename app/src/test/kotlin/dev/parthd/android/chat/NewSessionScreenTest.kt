@@ -66,10 +66,11 @@ class NewSessionScreenTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turn,
-                    onStart = { _, cwd, settings, message ->
+                    onStart = { _, cwd, settings, message, _ ->
                         started += settings
                         messages += message
                         folders += cwd
+                        true
                     },
                 )
             }
@@ -117,7 +118,10 @@ class NewSessionScreenTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turn,
-                    onStart = { machineId, cwd, _, message -> starts += listOf(machineId, cwd, message) },
+                    onStart = { machineId, cwd, _, message, _ ->
+                        starts += listOf(machineId, cwd, message)
+                        true
+                    },
                 )
             }
         }
@@ -170,7 +174,10 @@ class NewSessionScreenTest {
                     defaults = { null },
                     onLoadDefaults = {},
                     turn = null,
-                    onStart = { _, cwd, _, _ -> folders += cwd },
+                    onStart = { _, cwd, _, _, _ ->
+                        folders += cwd
+                        true
+                    },
                     onCheckFolders = { checked += it.machine.id },
                 )
             }
@@ -208,7 +215,10 @@ class NewSessionScreenTest {
                     defaults = { null },
                     onLoadDefaults = {},
                     turn = null,
-                    onStart = { machineId, cwd, _, _ -> starts += machineId to cwd },
+                    onStart = { machineId, cwd, _, _, _ ->
+                        starts += machineId to cwd
+                        true
+                    },
                 )
             }
         }
@@ -240,7 +250,10 @@ class NewSessionScreenTest {
                     defaults = { null },
                     onLoadDefaults = {},
                     turn = null,
-                    onStart = { machineId, cwd, _, _ -> starts += machineId to cwd },
+                    onStart = { machineId, cwd, _, _, _ ->
+                        starts += machineId to cwd
+                        true
+                    },
                 )
             }
         }
@@ -273,7 +286,10 @@ class NewSessionScreenTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = null,
-                    onStart = { _, cwd, _, _ -> starts += cwd },
+                    onStart = { _, cwd, _, _, _ ->
+                        starts += cwd
+                        true
+                    },
                 )
             }
         }
@@ -353,7 +369,10 @@ class NewSessionScreenTest {
         val starts = mutableListOf<List<String>>()
         compose.setContent {
             FactoryTheme {
-                NewSessionScreen(listOf(box, second), { it.machine.repoDirs }, { defaults }, {}, turn, { machineId, cwd, _, message -> starts += listOf(machineId, cwd, message) })
+                NewSessionScreen(listOf(box, second), { it.machine.repoDirs }, { defaults }, {}, turn, { machineId, cwd, _, message, _ ->
+                    starts += listOf(machineId, cwd, message)
+                    true
+                })
             }
         }
         compose.waitForIdle()
@@ -407,7 +426,10 @@ class NewSessionScreenTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     turn = turn,
-                    onStart = { _, cwd, _, _ -> folders += cwd },
+                    onStart = { _, cwd, _, _, _ ->
+                        folders += cwd
+                        true
+                    },
                 )
             }
         }
@@ -457,7 +479,10 @@ class NewSessionScreenTest {
                     defaults = { legacy },
                     onLoadDefaults = {},
                     turn = null,
-                    onStart = { _, _, settings, _ -> started += settings },
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
                     legacyOverrides = { if (it == "box") kept else emptyList() },
                     onKeepLegacy = { machineId, model ->
                         keeps += machineId to model.id

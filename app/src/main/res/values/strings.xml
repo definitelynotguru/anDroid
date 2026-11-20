@@ -330,6 +330,16 @@
     <string name="new_session_recent">Recent folders</string>
     <string name="new_session_creating">Initializing Session</string>
     <string name="new_session_failed">Could not start the session. %1$s</string>
+    <plurals name="new_session_more_failed">
+        <item quantity="one">%1$d more unsent message waiting.</item>
+        <item quantity="other">%1$d more unsent messages waiting.</item>
+    </plurals>
+    <string name="first_turn_save_failed">Could not save the message on this phone. Try again.</string>
+    <string name="first_turn_checking">Checking whether a previous message was sent.</string>
+    <string name="first_turn_checking_session">Checking whether your previous message was sent.</string>
+    <string name="first_turn_use_draft">Use draft</string>
+    <string name="first_turn_discard">Discard</string>
+    <string name="home_log_out_cleanup_failed">Could not clear saved messages on this phone. Try again.</string>
 
     <string name="signin_tagline">Drive Droid on your own machines and Droid Computers.</string>
     <string name="signin_with_factory">Sign in with Factory</string>

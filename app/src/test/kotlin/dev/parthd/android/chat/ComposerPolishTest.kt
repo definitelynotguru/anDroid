@@ -233,7 +233,10 @@ class ComposerPolishTest {
                         defaults = { defaults },
                         onLoadDefaults = {},
                         turn = startTurn,
-                        onStart = { _, cwd, _, _ -> started += cwd },
+                        onStart = { _, cwd, _, _, _ ->
+                            started += cwd
+                            true
+                        },
                     )
                 }
             }

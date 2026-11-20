@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -86,12 +87,15 @@ fun NewSessionScreen(
     defaults: (machineId: String) -> SessionDefaults?,
     onLoadDefaults: (machineId: String) -> Unit,
     turn: FirstTurn?,
-    onStart: (machineId: String, cwd: String, settings: SessionSettings?, message: String) -> Unit,
+    onStart: (machineId: String, cwd: String, settings: SessionSettings?, message: String, retiringAttempt: String?) -> Boolean,
     onCheckFolders: (MachineUi) -> Unit = {},
     legacyOverrides: (machineId: String) -> List<String> = { emptyList() },
     onKeepLegacy: (machineId: String, ModelInfo) -> Unit = { _, _ -> },
     notices: List<StartNotice> = emptyList(),
     onOpenNotice: (StartNotice) -> Unit = {},
+    turns: List<FirstTurn> = listOfNotNull(turn),
+    onDiscardTurn: (attempt: String) -> Boolean = { true },
+    onRecoverUnknown: (attempt: String) -> Boolean = { true },
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -119,14 +123,23 @@ fun NewSessionScreen(
     var attempted by rememberSaveable { mutableStateOf<String?>(null) }
     // The try whose message the composer took back, so each failed try gives its own back once.
     var recovered by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(turn) {
-        val failed = turn?.takeIf { it.phase is FirstTurnPhase.Failed && it.attempt != recovered } ?: return@LaunchedEffect
+    var saveFailed by rememberSaveable { mutableStateOf(false) }
+    val failedTurns = turns.failedOnNewSession()
+    val activeFailed = turn?.takeIf { it.phase is FirstTurnPhase.Failed } ?: failedTurns.firstOrNull()
+    val unknownTurns = turns.unknownTurns()
+    LaunchedEffect(activeFailed) {
+        val failed = activeFailed ?: run {
+            recovered = null
+            return@LaunchedEffect
+        }
+        if (failed.attempt == recovered) return@LaunchedEffect
         recovered = failed.attempt
+        saveFailed = false
         val typed = draft.text.toString()
         if (failed.text !in typed) draft.setTextAndPlaceCursorAtEnd(restoredDraft(typed, failed.text))
         picked = failed.machineId
         intended = failed.machineId
-        placeFolder(failed.machineId, failed.cwd)
+        placeFolder.place(failed.machineId, failed.cwd)
         attempted = "${failed.machineId}\n${failed.cwd}"
     }
     val creating = turn?.phase is FirstTurnPhase.Creating
@@ -140,11 +153,15 @@ fun NewSessionScreen(
     val start = {
         machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
-            attempted = "${it.machine.id}\n${folder.text}"
-            intended = null
-            // The app holds the message once onStart returns, so the field may let it go.
-            onStart(it.machine.id, folder.text.toString(), chosen, text)
-            draft.clearText()
+            val retiring = activeFailed?.attempt?.takeIf { attempt -> attempt == recovered }
+            if (onStart(it.machine.id, folder.text.toString(), chosen, text, retiring)) {
+                saveFailed = false
+                attempted = "${it.machine.id}\n${folder.text}"
+                intended = null
+                draft.clearText()
+            } else {
+                saveFailed = true
+            }
         }
     }
 
@@ -241,13 +258,77 @@ fun NewSessionScreen(
                             BasicText(stringResource(R.string.new_session_creating), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
                         }
                     }
-                    val failure = turn?.phase as? FirstTurnPhase.Failed
-                    if (failure != null && attempted != null) {
+                    if (saveFailed) {
                         BasicText(
-                            stringResource(R.string.new_session_failed, failure.reason),
+                            stringResource(R.string.first_turn_save_failed),
                             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             style = FactoryTheme.type.caption.copy(color = colors.errorText),
                         )
+                    }
+                    val failure = activeFailed?.phase as? FirstTurnPhase.Failed
+                    if (failure != null && attempted != null) {
+                        Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                BasicText(
+                                    stringResource(R.string.new_session_failed, failure.reason),
+                                    style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                                )
+                                if (failedTurns.size > 1) {
+                                    val more = failedTurns.size - 1
+                                    BasicText(
+                                        pluralStringResource(R.plurals.new_session_more_failed, more, more),
+                                        style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                                    )
+                                }
+                            }
+                            FactoryButton(
+                                stringResource(R.string.first_turn_discard),
+                                {
+                                    if (onDiscardTurn(activeFailed.attempt)) {
+                                        saveFailed = false
+                                        if (draft.text.toString() == activeFailed.text) draft.clearText()
+                                        attempted = null
+                                        intended = null
+                                    } else {
+                                        saveFailed = true
+                                    }
+                                },
+                                style = ButtonStyle.Text,
+                            )
+                        }
+                    }
+                    unknownTurns.forEach { pending ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .background(colors.surfaceRaised, FactoryTheme.shapes.control)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            BasicText(
+                                stringResource(R.string.first_turn_checking),
+                                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                            )
+                            BasicText(
+                                pending.text,
+                                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                FactoryButton(
+                                    stringResource(R.string.first_turn_use_draft),
+                                    { if (!onRecoverUnknown(pending.attempt)) saveFailed = true },
+                                    style = ButtonStyle.Text,
+                                )
+                                FactoryButton(
+                                    stringResource(R.string.first_turn_discard),
+                                    { if (!onDiscardTurn(pending.attempt)) saveFailed = true },
+                                    style = ButtonStyle.Text,
+                                )
+                            }
+                        }
                     }
                     notices.forEach { notice ->
                         Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -348,15 +429,20 @@ private val picksSaver = Saver<Map<String, SessionSettings>, ArrayList<String>>(
     restore = { saved -> saved.chunked(2).associate { (id, json) -> id to FrameCodec.json.decodeFromString(SessionSettings.serializer(), json) } },
 )
 
+internal class MachineFolder(
+    val place: (machineId: String, path: String) -> Unit,
+    val reset: (machineId: String?, path: String?) -> Unit,
+)
+
 /**
  * Keeps [folder] on the folder of [machineId], the machine the screen shows, which changes without a tap when the picked one goes
  * offline. Each machine keeps its own text, so one that drops out and comes back gets back what was typed or picked for it, and
  * a machine with none starts at its first suggestion. A fill the user has not edited since moves to the first of [suggestions]
  * once it drops out of them, as a folder its machine reports missing does. A folder the user typed or picked stays.
- * Returns what gives a machine its folder before it shows, and clears the rest.
+ * [MachineFolder.place] updates one machine without discarding other machines' folders; [MachineFolder.reset] clears all others.
  */
 @Composable
-internal fun rememberMachineFolder(folder: TextFieldState, machineId: String?, suggestions: List<String>): (machineId: String?, path: String?) -> Unit {
+internal fun rememberMachineFolder(folder: TextFieldState, machineId: String?, suggestions: List<String>): MachineFolder {
     var filled by rememberSaveable { mutableStateOf<String?>(null) }
     var kept by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
     var fills by rememberSaveable { mutableStateOf(setOf<String>()) }
@@ -389,13 +475,26 @@ internal fun rememberMachineFolder(folder: TextFieldState, machineId: String?, s
         val path = filled ?: return@LaunchedEffect
         if (path !in suggestions && folder.text.toString() == path) fill(suggestions.firstOrNull())
     }
-    return { id, path ->
-        kept = if (id != null && path != null) mapOf(id to path) else emptyMap()
-        fills = emptySet()
-        if (path != null) type(path) else fill(null)
-        shown = null
-        seeds++
-    }
+    return MachineFolder(
+        place = { id, path ->
+            shown?.takeIf { it != id }?.let { prev ->
+                kept = kept + (prev to folder.text.toString())
+                fills = if (filled == folder.text.toString()) fills + prev else fills - prev
+            }
+            kept = kept + (id to path)
+            fills = fills - id
+            type(path)
+            shown = id
+            seeds++
+        },
+        reset = { id, path ->
+            kept = if (id != null && path != null) mapOf(id to path) else emptyMap()
+            fills = emptySet()
+            if (path != null) type(path) else fill(null)
+            shown = null
+            seeds++
+        },
+    )
 }
 
 @Composable

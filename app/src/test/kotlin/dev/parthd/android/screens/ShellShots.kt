@@ -34,5 +34,5 @@ internal fun ShotSidebar(sessions: SessionsState, toggle: () -> Unit, selected: 
 @Composable
 internal fun ShotNewSession(machine: MachineUi) {
     val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
-    NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, null, { _, _, _, _ -> })
+    NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, null, { _, _, _, _, _ -> true })
 }
