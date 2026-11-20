@@ -134,7 +134,7 @@ fun NewSessionScreen(
         if (placeClosed && attempted != "$machineId\n${folder.text}") attempted = null
     }
     val start = {
-        machine?.let {
+        machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
             attempted = "${it.machine.id}\n${folder.text}"
             sent = text

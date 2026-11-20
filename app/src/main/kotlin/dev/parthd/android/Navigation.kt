@@ -359,7 +359,10 @@ internal fun AdaptiveNav(
                     .fillMaxHeight()
                     .background(FactoryTheme.colors.page)
                     .testTag(SIDEBAR_TAG),
-            ) { sidebarContent(toggle) }
+            ) {
+                // A live resize past 840dp docks the sidebar while this drawer still slides out, and one sidebar may compose at a time.
+                if (!docked) sidebarContent(toggle)
+            }
         }
         Box(Modifier.fillMaxSize().padding(start = if (docked) window.sidebarWidth + PaneBorder else 0.dp)) { overlay() }
     }
