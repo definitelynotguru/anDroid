@@ -340,6 +340,43 @@ class NewSessionScreenTest {
         val draft = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         assertEquals("Fix the login race\n\nAlso check the logout", draft)
     }
+    private var restoredState: NewSessionState = NewSessionState.Idle
+    private var launch = "first launch"
+
+    /** As [show], but the state and the app launch are read only as the screen composes, the way a restored process meets them. */
+    private fun showRestorable() {
+        restoration.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    state = restoredState,
+                    onStart = { _, _, _, message -> messages += message },
+                    appLaunch = launch,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun aStartTheAppWasKilledDuringComesBackToTheComposerUnsent() {
+        showRestorable()
+        send("Fix the login race")
+        launch = "second launch"
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Fix the login race").assertIsDisplayed()
+        assertEquals("nothing is sent again by itself", listOf("Fix the login race"), messages)
+    }
+
+    @Test
+    fun aStartThatEndedWhileTheScreenWasAwayDoesNotComeBack() {
+        showRestorable()
+        send("Fix the login race")
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Fix the login race").assertDoesNotExist()
+    }
     @Test
     fun eachMachineKeepsItsOwnPicks() {
         val second = MachineUi(Machine("box2", "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)

@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ReportOnScreen
@@ -156,6 +158,20 @@ class UnreadScreenTest {
         assertEquals("closing a read session leaves it read", 0, read("Unread"))
     }
 
+    @Test
+    fun aProjectThatMovesToTheTopKeepsItsUnreadRowReachable() {
+        val others = (1..12).map { session("p$it", "Project $it task", SessionStatus.Idle, updatedAt = now - it * 60L).copy(cwd = "/work/p$it") }
+        val late = session("s9", "Late project task", SessionStatus.Working, updatedAt = now - 86_400).copy(cwd = "/work/late")
+        val list = MutableStateFlow(loaded(*others.toTypedArray(), late))
+        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
+        sidebar(unread)
+        compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == late.id && it.status == SessionStatus.Working } }
+
+        list.value = loaded(*others.toTypedArray(), late.copy(status = SessionStatus.Idle, updatedAt = now))
+        compose.waitUntil(5_000) { unread.state.value.summaries().any { it.id == late.id && it.status == SessionStatus.Unread } }
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey("box", late.id))
+        compose.onNode(hasText("Late project task") and SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")).assertIsDisplayed()
+    }
     @Test
     fun allSessionsOffersUnreadBetweenWaitingAndIdleAndItListsOnlyUnreadSessions() {
         val list = MutableStateFlow(loaded(fix, docs, question))

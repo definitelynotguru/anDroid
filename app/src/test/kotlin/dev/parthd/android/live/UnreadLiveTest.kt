@@ -8,18 +8,21 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.AllSessionsScreen
 import dev.parthd.android.home.Connection
 import dev.parthd.android.home.Sidebar
+import dev.parthd.android.home.sessionRowKey
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -116,7 +119,7 @@ class UnreadLiveTest {
         val seen = mutableListOf<SessionStatus?>()
         live.screenshot(compose, "home-unread", prepare = {
             runTurn(live, lane, key, seen)
-            waitUntil(TURN_MS) { unreadRows() > 0 }
+            showUnreadRow(lane, key, title, TURN_MS)
         }) { home(lane) }
         println("LIVE lane 1 statuses seen=$seen")
         assertTrue("the list never showed the turn: $seen", SessionStatus.Working in seen)
@@ -211,7 +214,7 @@ class UnreadLiveTest {
         live.screenshot(compose, "home-unread-after-leaving-a-running-chat", prepare = {
             awaitDaemonIdle(live, key)
             lane.sessions.refresh()
-            waitUntil(LOAD_MS) { unreadRows() > 0 }
+            showUnreadRow(lane, key, title, LOAD_MS)
         }) { home(lane) }
         println("LIVE lane 4 status=${statusOf(lane, key)}")
         assertEquals(SessionStatus.Unread, statusOf(lane, key))
@@ -224,6 +227,16 @@ class UnreadLiveTest {
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(key.sessionId, PROMPT)) }
         awaitTurn(lane, key, seen)
+    }
+
+    /**
+     * Waits for the list to hold [key] as Unread, scrolls the sidebar to its row, which a project that moved to the top can leave
+     * above the viewport, and waits for that row to read Unread.
+     */
+    private fun showUnreadRow(lane: Lane, key: SessionKey, title: String, timeout: Long) {
+        compose.waitUntil(timeout) { statusOf(lane, key) == SessionStatus.Unread }
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(key.machineId, key.sessionId))
+        compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText(title) and isUnread).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun awaitTurn(lane: Lane, key: SessionKey, seen: MutableList<SessionStatus?>) {
@@ -295,7 +308,9 @@ class UnreadLiveTest {
     private fun title() = "$TITLE ${UUID.randomUUID().toString().take(8)}"
 
     /** The sidebar marks an unread row with a dot whose row reads "Unread" as its state. */
-    private fun unreadRows() = compose.onAllNodes(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")).fetchSemanticsNodes().size
+    private fun unreadRows() = compose.onAllNodes(isUnread).fetchSemanticsNodes().size
+
+    private val isUnread = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")
 
     private fun count(text: String) = compose.onAllNodes(hasText(text, substring = true), useUnmergedTree = true).fetchSemanticsNodes().size
 
