@@ -7,6 +7,7 @@ import dev.parthd.protocol.Workstream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -45,17 +49,55 @@ internal fun page(vararg sessions: String, next: String? = null) =
 internal fun json(body: String, code: Int = 200): MockResponse =
     MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build()
 
+/** Holds work until the test runs it, so a test picks an interleaving instead of racing for one. */
+private class Steps : AbstractExecutorService() {
+    private val tasks = ConcurrentLinkedQueue<Runnable>()
+
+    fun runNext(): Boolean = tasks.poll()?.let { it.run(); true } ?: false
+
+    fun hasQueued() = tasks.isNotEmpty()
+
+    override fun execute(command: Runnable) {
+        tasks += command
+    }
+
+    override fun shutdown() = Unit
+
+    override fun shutdownNow() = mutableListOf<Runnable>()
+
+    override fun isShutdown() = false
+
+    override fun isTerminated() = false
+
+    override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
+}
+
 class WorkstreamsRepositoryTest {
     private val server = MockWebServer()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    private val inline = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val coroutines = Steps()
+    private val calls = Steps()
+    private val stepped = CoroutineScope(SupervisorJob() + coroutines.asCoroutineDispatcher())
+    private val steppedClient = OkHttpClient.Builder().dispatcher(okhttp3.Dispatcher(calls)).build()
+
+    @Volatile
+    private var key = "old"
+
     @Volatile
     private var respond: (RecordedRequest) -> MockResponse = { json(page()) }
+
+    /** Each request the server saw, as its cursor (or "first") and its Authorization header. */
+    private val asks = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = respond(request)
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                asks += "${request.url.queryParameter("cursor") ?: "first"} ${request.headers["Authorization"]}"
+                return respond(request)
+            }
         }
         server.start()
     }
@@ -63,6 +105,8 @@ class WorkstreamsRepositoryTest {
     @After
     fun tearDown() {
         scope.cancel()
+        inline.cancel()
+        stepped.cancel()
         server.close()
     }
 
@@ -72,20 +116,41 @@ class WorkstreamsRepositoryTest {
         scope: CoroutineScope = this.scope,
     ) = WorkstreamsRepository(scope, credentials, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = interval)
 
-    private fun holdTheFirstPage(): Pair<CountDownLatch, CountDownLatch> {
-        val asked = CountDownLatch(1)
-        val held = CountDownLatch(1)
+    /** A feed whose coroutines and HTTP calls run only inside [settle] or [showAndAnswerPageOne]. Each first page names its own next cursor. */
+    private fun steppedRepo(): WorkstreamsRepository {
+        val firstPages = AtomicInteger()
         respond = { request ->
-            if (request.target.contains("cursor=")) {
-                json(page(orchestrator("o1", "Alpha")))
+            if (request.url.queryParameter("cursor") == null) {
+                json(page(agent("a1", "o1"), next = "after${firstPages.incrementAndGet()}"))
             } else {
-                asked.countDown()
-                held.await(10, TimeUnit.SECONDS)
-                json(page(agent("a1", "o1"), next = "p2"))
+                json(page(orchestrator("o1", "Alpha")))
             }
         }
-        return asked to held
+        return WorkstreamsRepository(stepped, { Credential.ApiKey(key) }, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours)
     }
+
+    /** Shows [repo] and answers its first page, which leaves the pass's next step scheduled but not run. */
+    private fun showAndAnswerPageOne(repo: WorkstreamsRepository): () -> Unit {
+        val hide = repo.show()
+        while (!calls.runNext()) check(coroutines.runNext()) { "the feed asked for nothing" }
+        check(coroutines.hasQueued()) { "the first page's answer scheduled nothing" }
+        assertEquals(listOf("first Bearer old"), asks)
+        return hide
+    }
+
+    /** Runs everything queued, each coroutine step followed by the calls it queued, so a call goes out before a coroutine queued after its sender. */
+    private fun settle() {
+        while (true) {
+            if (coroutines.runNext()) {
+                while (calls.runNext()) Unit
+            } else if (!calls.runNext()) {
+                return
+            }
+        }
+    }
+
+    private fun WorkstreamsRepository.settledList() =
+        (state.value as CloudState.Loaded).value.map { it.title to it.agents.map { agent -> agent.id } }
 
     private suspend fun WorkstreamsRepository.loaded(): List<Workstream> =
         (withTimeout(5.seconds) { state.first { it is CloudState.Loaded } } as CloudState.Loaded).value
@@ -268,37 +333,78 @@ class WorkstreamsRepositoryTest {
     }
 
     @Test
-    fun hidingTheLastScreenWhileAPageIsHeldNeverAsksForTheNextPage() = runBlocking {
-        val (asked, held) = holdTheFirstPage()
-        val repo = repo()
-        val hide = repo.show()
-        assertTrue(asked.await(5, TimeUnit.SECONDS))
+    fun aLastHideEndsThePassEvenWithItsNextPageAlreadyScheduled() {
+        val repo = steppedRepo()
+        val hide = showAndAnswerPageOne(repo)
 
         hide()
-        delay(200)
-        held.countDown()
-        delay(500)
+        settle()
 
-        assertEquals(1, server.requestCount)
+        assertEquals(listOf("first Bearer old"), asks)
         assertEquals(CloudState.Loading, repo.state.value)
     }
 
     @Test
-    fun signingOutWhileAPageIsHeldNeverAsksForTheNextPage() = runBlocking {
-        val (asked, held) = holdTheFirstPage()
-        val repo = repo()
+    fun aLastHideWhileThePassIsRunningStopsItBeforeItsNextRequest() {
+        respond = { json(page(orchestrator("o1", "Alpha"))) }
+        val attempts = AtomicInteger()
+        var hide: () -> Unit = {}
+        val hidesOnTheSecondAttempt = CredentialSource {
+            if (attempts.incrementAndGet() == 2) hide()
+            Credential.ApiKey(key)
+        }
+        val repo = WorkstreamsRepository(stepped, hidesOnTheSecondAttempt, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours)
+        hide = repo.show()
+        settle()
+
+        repo.refresh()
+        settle()
+
+        assertEquals(listOf("first Bearer old"), asks)
+        assertEquals(listOf("Alpha" to emptyList<String>()), repo.settledList())
+    }
+
+    @Test
+    fun aSignOutEndsThePassEvenWithItsNextPageAlreadyScheduled() {
+        val repo = steppedRepo()
         val signedIn = MutableStateFlow(true)
-        scope.launch { repo.clearWhenSignedOut(signedIn) }
-        repo.show()
-        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        inline.launch { repo.clearWhenSignedOut(signedIn) }
+        showAndAnswerPageOne(repo)
 
         signedIn.value = false
-        delay(200)
-        held.countDown()
-        delay(500)
+        settle()
 
-        assertEquals(1, server.requestCount)
+        assertEquals(listOf("first Bearer old"), asks)
         assertEquals(CloudState.Loading, repo.state.value)
+    }
+
+    @Test
+    fun aQuickShowAfterTheLastHideStartsAtPageOneAndTheOldPassSendsNothing() {
+        val repo = steppedRepo()
+        val hide = showAndAnswerPageOne(repo)
+
+        hide()
+        repo.show()
+        settle()
+
+        assertEquals(listOf("first Bearer old", "first Bearer old", "after2 Bearer old"), asks)
+        assertEquals(listOf("Alpha" to listOf("a1")), repo.settledList())
+    }
+
+    @Test
+    fun aSignInWithAnotherKeyLoadsWithThatKeyOnly() {
+        val repo = steppedRepo()
+        val signedIn = MutableStateFlow(true)
+        inline.launch { repo.clearWhenSignedOut(signedIn) }
+        showAndAnswerPageOne(repo)
+
+        signedIn.value = false
+        key = "new"
+        signedIn.value = true
+        settle()
+
+        assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks)
+        assertEquals(listOf("Alpha" to listOf("a1")), repo.settledList())
     }
 
     @Test
@@ -337,17 +443,12 @@ class WorkstreamsRepositoryTest {
     fun oneShowAsksOnce() = runBlocking {
         respond = { json(page(orchestrator("o1", "Alpha"))) }
         // Unconfined runs the poller inside show() itself, the interleaving where a show could be seen before its request.
-        val inline = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
-            val repo = repo(scope = inline)
-            repo.show()
-            repo.loaded()
-            delay(500)
+        val repo = repo(scope = inline)
+        repo.show()
+        repo.loaded()
+        delay(500)
 
-            assertEquals(1, server.requestCount)
-        } finally {
-            inline.cancel()
-        }
+        assertEquals(1, server.requestCount)
     }
 
     @Test
