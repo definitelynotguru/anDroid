@@ -29,6 +29,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,6 +45,7 @@ class NewSessionScreenTest {
     private var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
     private val started = mutableListOf<SessionSettings?>()
     private val messages = mutableListOf<String>()
+    private val folders = mutableListOf<String>()
 
     private val restoration = StateRestorationTester(compose)
 
@@ -62,9 +64,10 @@ class NewSessionScreenTest {
                     defaults = { defaults },
                     onLoadDefaults = {},
                     state = state,
-                    onStart = { _, _, settings, message ->
+                    onStart = { _, cwd, settings, message ->
                         started += settings
                         messages += message
+                        folders += cwd
                     },
                 )
             }
@@ -293,15 +296,78 @@ class NewSessionScreenTest {
     }
 
     @Test
-    fun aPickAndADraftSurviveRotation() {
+    fun aPickATypedFolderAndADraftSurviveRotation() {
         show()
         pickSpecMode()
+        openFolders()
+        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/srv/typed")
+        closeSheet()
         compose.onAllNodes(hasSetTextAction())[0].performTextInput("half a thought")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("half a thought").assertIsDisplayed()
         compose.onNode(hasContentDescription(SEND)).performClick()
         assertEquals(MODE_SPEC, started.last()?.interactionMode)
         assertEquals(listOf("half a thought"), messages)
+        assertEquals(listOf("/srv/typed"), folders)
+    }
+
+    @Test
+    fun eachMachineKeepsItsOwnPicks() {
+        val second = MachineUi(Machine("box2", "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        show(machines = listOf(box, second))
+        pickSpecMode()
+        openMachines()
+        compose.onNodeWithText("Second box").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(NORMAL).assertIsDisplayed()
+
+        openMachines()
+        compose.onNodeWithText("Box").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(SPEC).assertIsDisplayed()
+        send()
+        assertEquals(MODE_SPEC, started.last()?.interactionMode)
+    }
+
+    @Test
+    fun aFailureStillShowsWhenTheFolderMovedOnWhileTheStartRan() {
+        var missing by mutableStateOf(emptySet<String>())
+        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(machine),
+                    folders = { ui -> ui.machine.repoDirs.filter { it !in missing } },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    state = state,
+                    onStart = { _, cwd, _, _ -> folders += cwd },
+                )
+            }
+        }
+        send()
+        state = NewSessionState.Creating
+        missing = setOf("/gone")
+        compose.waitForIdle()
+        compose.onNodeWithText("repo").assertIsDisplayed()
+        state = NewSessionState.Failed("The machine is not connected.")
+        compose.waitForIdle()
+        assertEquals(listOf("/gone"), folders)
+        compose.onNodeWithText("Could not start the session. The machine is not connected.").assertIsDisplayed()
+        compose.onNodeWithText("Fix the login race").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun aLongMachineNameLeavesTheFolderChipRoomToOpen() {
+        // Robolectric measures text at about 1px a character, so the name is long enough to overflow there too.
+        val long = MachineUi(Machine("box", "Development workstation for the Android application ".repeat(8), Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        show(machines = listOf(long))
+        val chip = compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).fetchSemanticsNode().boundsInRoot
+        assertTrue("the folder chip has no width", chip.width > 0f)
+        openFolders()
+        assertTrue("the folder sheet did not open", compose.onAllNodesWithText("/repo").fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test

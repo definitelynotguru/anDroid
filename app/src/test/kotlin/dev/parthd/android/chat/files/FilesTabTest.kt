@@ -61,7 +61,9 @@ import dev.parthd.android.OpenSession
 import dev.parthd.android.AdaptiveNav
 import dev.parthd.android.NavStack
 import dev.parthd.android.Screen
+import dev.parthd.android.SIDEBAR_TAG
 import dev.parthd.android.SidebarState
+import dev.parthd.android.WindowClass
 import dev.parthd.android.moveTo
 import dev.parthd.android.openFromHome
 import dev.parthd.android.landNewSession
@@ -108,6 +110,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -1395,6 +1398,20 @@ class FilesTabTest {
     }
 
     @Test
+    fun onAPhoneLogOutInTheDrawerClosesItSoTheUnsavedEditPromptIsNotCovered() {
+        editInSessionRoute()
+        compose.onNodeWithText("Chat").performClick()
+        compose.runOnUiThread { sidebar.toggle(WindowClass.Compact) }
+        compose.waitForIdle()
+        compose.onNodeWithText(TAP_LOG_OUT).performClick()
+        awaitText(LEAVE_TITLE)
+        compose.waitForIdle()
+        assertFalse("the drawer must not cover the prompt", sidebar.drawerOpen)
+        assertTrue(compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+        assertEquals(emptyList<String>(), events.toList())
+    }
+
+    @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun inTwoPanesLogOutBesideAnUnsavedEditAsksAndCancelKeepsTheSessionSignedIn() {
         val daemon = editInSessionRoute(width = 1280)
@@ -1844,7 +1861,7 @@ class FilesTabTest {
     private val events = CopyOnWriteArrayList<String>()
 
     /** Home's Log out, as MainActivity hands it over. */
-    private fun logOut() = chats.logOut(stack, ::navigate) { events += SIGNED_OUT }
+    private fun logOut() = chats.logOut(stack, sidebar, ::navigate) { events += SIGNED_OUT }
 
     private fun navigate(next: NavStack) {
         stack = stack.moveTo(next, closeChat = { machineId, sessionId ->

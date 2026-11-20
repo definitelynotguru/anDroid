@@ -63,6 +63,7 @@ class HomeScreenTest {
     @get:Rule val compose = createComposeRule()
 
     private var exportState by mutableStateOf<ExportState>(ExportState.Idle)
+    private var accountShown by mutableStateOf(true)
     private var logOuts = 0
     private var refreshes = 0
     private val opened = mutableListOf<String>()
@@ -104,7 +105,7 @@ class HomeScreenTest {
         FactoryTheme {
             Box(Modifier.size(412.dp, 900.dp)) {
                 AccountSheet(
-                    visible = true,
+                    visible = accountShown,
                     onDismiss = {},
                     account = Account("Parth"),
                     connection = Connection.Many(2),
@@ -237,6 +238,22 @@ class HomeScreenTest {
         compose.mainClock.advanceTimeBy(4_000)
         compose.onNodeWithText("Saved to Download/anDroid/anDroid-logs.zip").assertIsDisplayed()
         compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithText("Saved to Download/anDroid/anDroid-logs.zip").assertDoesNotExist()
+    }
+
+    @Test
+    fun anExportThatEndsWhileTheSheetIsClosedShowsItsBannerOnceTheSheetOpens() {
+        accountShown = false
+        compose.mainClock.autoAdvance = false
+        showAccount()
+        exportState = ExportState.Done("anDroid-logs.zip", Uri.parse("content://downloads/1"))
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(10_000)
+        accountShown = true
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Saved to Download/anDroid/anDroid-logs.zip").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(5_000)
         compose.onNodeWithText("Saved to Download/anDroid/anDroid-logs.zip").assertDoesNotExist()
     }
 

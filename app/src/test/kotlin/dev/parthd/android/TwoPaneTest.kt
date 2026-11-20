@@ -68,6 +68,7 @@ import dev.parthd.android.home.Account
 import dev.parthd.android.home.AccountSheet
 import dev.parthd.android.home.Connection
 import dev.parthd.android.home.Sidebar
+import dev.parthd.android.home.projectTag
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -348,6 +349,24 @@ class TwoPaneTest {
             compose.onNodeWithTag(SIDEBAR_TAG).assertWidthIsEqualTo(264.dp)
             compose.onNodeWithText("Add the Changes tab").assertIsDisplayed()
         }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun theDrawerKeepsMoreAndACollapsedProjectWhenItClosesAndOpensAgain() {
+        stack = NavStack(listOf(Screen.Inbox))
+        show(realSidebar = true)
+        openDrawer()
+        compose.onNodeWithText("More").performClick()
+        compose.onNodeWithTag(projectTag(ProjectGroup("box", null, "/work/app", "app", emptyList()))).performClick()
+        compose.onNodeWithText("Fix the login race").assertDoesNotExist()
+
+        compose.runOnUiThread { sidebar.closeDrawer() }
+        compose.waitForIdle()
+        assertDrawerClosed("closeDrawer")
+        openDrawer()
+        compose.onNodeWithText("Mission Control").assertIsDisplayed()
+        compose.onNodeWithText("Fix the login race").assertDoesNotExist()
     }
 
     @Test
