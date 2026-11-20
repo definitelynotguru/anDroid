@@ -56,12 +56,12 @@ class FactoryRestTest {
     @Test
     fun listComputersParsesAndIgnoresUnknownKeys() = runBlocking {
         enqueue(
-            """{"computers":[{"id":"c1","name":"aevum","providerType":"e2b","status":"active",
-               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c1/client","remoteUser":"factory-user",
-               |"clonedRepoDirectories":["/home/factory-user/repos/Recall"],"hostId":"h1","createdAt":1784743767081,
+            """{"computers":[{"id":"c1","name":"cloud-box","providerType":"e2b","status":"active",
+               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c1/client","remoteUser":"example-user",
+               |"clonedRepoDirectories":["/home/example-user/repos/example-repo"],"hostId":"h1","createdAt":1784743767081,
                |"relayAgentUrl":"wss://example","computerIdentity":{"publicKey":"x"}},
-               |{"id":"c2","name":"cachyos","providerType":"byom","status":"active",
-               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c2/client","remoteUser":"parthd"}]}"""
+               |{"id":"c2","name":"desk-box","providerType":"byom","status":"active",
+               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c2/client","remoteUser":"desk-user"}]}"""
                 .trimMargin().replace("\n", ""),
         )
 
@@ -71,12 +71,12 @@ class FactoryRestTest {
         assertEquals(
             Computer(
                 id = "c1",
-                name = "aevum",
+                name = "cloud-box",
                 providerType = "e2b",
                 status = "active",
                 relayClientUrl = "wss://relay.factory.ai/v0/computer/c1/client",
-                remoteUser = "factory-user",
-                clonedRepoDirectories = listOf("/home/factory-user/repos/Recall"),
+                remoteUser = "example-user",
+                clonedRepoDirectories = listOf("/home/example-user/repos/example-repo"),
                 hostId = "h1",
                 createdAt = 1784743767081,
             ),
@@ -217,7 +217,7 @@ class FactoryRestTest {
                 .body("""{"computers":[]}""")
                 .build(),
         )
-        enqueue("""{"computers":[{"id":"c2","name":"cachyos","providerType":"byom","status":"active","relayClientUrl":"wss://r"}]}""")
+        enqueue("""{"computers":[{"id":"c2","name":"desk-box","providerType":"byom","status":"active","relayClientUrl":"wss://r"}]}""")
 
         val uncaught = Collections.synchronizedList(mutableListOf<Throwable>())
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -288,7 +288,7 @@ class FactoryRestTest {
     fun listComputersWithUnlistedAsksForTheMissionComputers() = runBlocking {
         enqueue(
             """{"computers":[{"id":"c4","name":"mission-x","providerType":"e2b","status":"active","isListed":false,"provisioningSteps":[]},
-               |{"id":"c1","name":"aevum","providerType":"e2b","status":"active"}]}"""
+               |{"id":"c1","name":"cloud-box","providerType":"e2b","status":"active"}]}"""
                 .trimMargin().replace("\n", ""),
         )
 

@@ -20,16 +20,16 @@
       "kind": "orchestrator",
       "symbol": "terminal",
       "spaceId": "00000000-0000-4000-8000-000000000004",
-      "machines": "[{\"label\":\"droid-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
+      "machines": "[{\"label\":\"example-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
       "cloudSync": "on",
       "missionId": "00000000-0000-4000-9000-000000000101",
       "agentModel": "auto",
-      "defaultMachineLabel": "droid-environment",
+      "defaultMachineLabel": "example-environment",
       "agentReasoningEffort": "none"
      }
     }
    ],
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "artifacts": [],
    "factoryCredits": 213979,
    "attention": null
@@ -65,7 +65,7 @@
    ],
    "callingSessionId": "00000000-0000-4000-9000-000000000101",
    "callingToolUseId": "toolu_fake",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -101,7 +101,7 @@
    ],
    "callingSessionId": "00000000-0000-4000-9000-000000000101",
    "callingToolUseId": "toolu_fake",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -137,7 +137,7 @@
    ],
    "callingSessionId": "00000000-0000-4000-9000-000000000101",
    "callingToolUseId": "toolu_fake",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": [],
@@ -163,16 +163,16 @@
       "kind": "orchestrator",
       "symbol": "terminal",
       "spaceId": "00000000-0000-4000-8000-000000000004",
-      "machines": "[{\"label\":\"droid-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
+      "machines": "[{\"label\":\"example-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
       "cloudSync": "on",
       "missionId": "00000000-0000-4000-9000-000000000102",
       "agentModel": "auto",
-      "defaultMachineLabel": "droid-environment",
+      "defaultMachineLabel": "example-environment",
       "agentReasoningEffort": "none"
      }
     }
    ],
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "artifacts": [],
    "factoryCredits": 213979,
    "attention": null,
@@ -209,7 +209,7 @@
    ],
    "callingSessionId": "00000000-0000-4000-9000-000000000102",
    "callingToolUseId": "toolu_fake",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -245,7 +245,7 @@
    ],
    "callingSessionId": "00000000-0000-4000-9000-999999999999",
    "callingToolUseId": "toolu_fake",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -274,12 +274,12 @@
       "cloudSync": "on",
       "missionId": "00000000-0000-4000-9000-000000000103",
       "agentModel": "auto",
-      "defaultMachineLabel": "droid-environment",
+      "defaultMachineLabel": "example-environment",
       "agentReasoningEffort": "none"
      }
     }
    ],
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "artifacts": [],
    "factoryCredits": 213979,
    "attention": null
@@ -306,7 +306,7 @@
      }
     }
    ],
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -336,7 +336,7 @@
      "metadata": "x"
     }
    ],
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -364,7 +364,7 @@
      }
     }
    ],
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -383,7 +383,7 @@
    "privacyLevel": "private",
    "droidStatus": "idle",
    "sessionLocation": "Unknown",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -405,7 +405,7 @@
    "tags": {
     "name": "mission-v2"
    },
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []

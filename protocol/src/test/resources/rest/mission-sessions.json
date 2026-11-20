@@ -7,7 +7,7 @@
    "machineConnectionType": "computer",
    "hostId": "00000000-0000-4000-8000-000000000002",
    "computerId": "00000000-0000-4000-8000-000000000003",
-   "title": "anDroid",
+   "title": "Harbor",
    "createdAt": 1794569961400,
    "updatedAt": 1794571846302,
    "ownerPrincipalKind": "human",
@@ -20,16 +20,16 @@
       "kind": "orchestrator",
       "symbol": "terminal",
       "spaceId": "00000000-0000-4000-8000-000000000004",
-      "machines": "[{\"label\":\"droid-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
+      "machines": "[{\"label\":\"example-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
       "cloudSync": "on",
       "missionId": "00000000-0000-4000-8000-000000000001",
       "agentModel": "auto",
-      "defaultMachineLabel": "droid-environment",
+      "defaultMachineLabel": "example-environment",
       "agentReasoningEffort": "none"
      }
     }
    ],
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "artifacts": [],
    "factoryCredits": 213979,
    "attention": null
@@ -65,7 +65,7 @@
    ],
    "callingSessionId": "00000000-0000-4000-8000-000000000001",
    "callingToolUseId": "toolu_fake",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 1033858,
    "attention": null,
    "artifacts": []
@@ -77,7 +77,7 @@
    "machineConnectionType": "computer",
    "hostId": "00000000-0000-4000-8000-000000000010",
    "computerId": "00000000-0000-4000-8000-000000000011",
-   "title": "Entre-Nous",
+   "title": "Lantern",
    "createdAt": 1794039761469,
    "updatedAt": 1794080781277,
    "ownerPrincipalKind": "human",
@@ -97,7 +97,7 @@
      }
     }
    ],
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "artifacts": [],
    "factoryCredits": 2011114,
    "attention": null
@@ -129,7 +129,7 @@
     }
    ],
    "callingSessionId": "00000000-0000-4000-8000-000000000009",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 536388,
    "attention": null,
    "artifacts": []
@@ -161,7 +161,7 @@
     }
    ],
    "callingSessionId": "00000000-0000-4000-8000-000000000009",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "artifacts": [],
    "factoryCredits": 861186,
    "attention": null
@@ -193,7 +193,7 @@
     }
    ],
    "callingSessionId": "00000000-0000-4000-8000-000000000009",
-   "originalWorkingDirectory": "/home/factory-user",
+   "originalWorkingDirectory": "/home/example-user",
    "factoryCredits": 462038,
    "attention": null,
    "artifacts": []

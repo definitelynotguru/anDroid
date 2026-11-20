@@ -11,7 +11,7 @@ import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.TimeUnit
 
-/** Fixtures under `rest/` are real answers with fake ids and no names but the operator's own. */
+/** Fixtures under `rest/` are real answers with fake ids and invented names. */
 class WorkstreamsTest {
     private val server = MockWebServer()
     private lateinit var rest: FactoryRest
@@ -48,9 +48,9 @@ class WorkstreamsTest {
     fun theRealPageGroupsIntoTwoWorkstreamsWithTheirAgents() {
         val found = workstreams(page("mission-sessions.json").sessions)
 
-        assertEquals(listOf("anDroid", "Entre-Nous"), found.map { it.title })
-        val android = found.named("anDroid")
-        assertEquals(listOf("Agent 1"), android.agents.map { it.title })
+        assertEquals(listOf("Harbor", "Lantern"), found.map { it.title })
+        val harbor = found.named("Harbor")
+        assertEquals(listOf("Agent 1"), harbor.agents.map { it.title })
         assertEquals(
             WorkstreamSettings(
                 symbol = "terminal",
@@ -58,25 +58,25 @@ class WorkstreamsTest {
                 cloudSync = "on",
                 agentModel = "auto",
                 agentReasoningEffort = "none",
-                defaultMachineLabel = "droid-environment",
+                defaultMachineLabel = "example-environment",
                 machines = listOf(
                     WorkstreamMachine(
-                        label = "droid-environment",
+                        label = "example-environment",
                         target = MachineTarget.Template("00000000-0000-4000-8000-000000000005"),
                         description = "This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.",
                     ),
                 ),
             ),
-            android.settings,
+            harbor.settings,
         )
-        assertEquals("00000000-0000-4000-8000-000000000003", android.orchestrator.computerId)
-        assertEquals("00000000-0000-4000-8000-000000000008", android.agents.single().computerId)
-        val entreNous = found.named("Entre-Nous")
-        assertEquals(listOf("Agent 2", "Agent 3", "Agent 4"), entreNous.agents.map { it.title })
-        assertEquals(emptyList<WorkstreamMachine>(), entreNous.settings.machines)
-        assertEquals("deepseek-v4.1-flash-1017", entreNous.settings.agentModel)
-        assertEquals("max", entreNous.settings.agentReasoningEffort)
-        assertTrue(entreNous.agents.all { it.computerId == null && it.machineConnectionType == "tui" })
+        assertEquals("00000000-0000-4000-8000-000000000003", harbor.orchestrator.computerId)
+        assertEquals("00000000-0000-4000-8000-000000000008", harbor.agents.single().computerId)
+        val lantern = found.named("Lantern")
+        assertEquals(listOf("Agent 2", "Agent 3", "Agent 4"), lantern.agents.map { it.title })
+        assertEquals(emptyList<WorkstreamMachine>(), lantern.settings.machines)
+        assertEquals("deepseek-v4.1-flash-1017", lantern.settings.agentModel)
+        assertEquals("max", lantern.settings.agentReasoningEffort)
+        assertTrue(lantern.agents.all { it.computerId == null && it.machineConnectionType == "tui" })
     }
 
     @Test
@@ -111,7 +111,7 @@ class WorkstreamsTest {
         val malformed = workstreams(page("mission-sessions-edge.json").sessions).named("Malformed machines")
 
         assertEquals(emptyList<WorkstreamMachine>(), malformed.settings.machines)
-        assertEquals("droid-environment", malformed.settings.defaultMachineLabel)
+        assertEquals("example-environment", malformed.settings.defaultMachineLabel)
     }
 
     @Test
