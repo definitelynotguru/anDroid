@@ -1,11 +1,7 @@
 package dev.parthd.android.chat
 
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -48,7 +44,7 @@ import org.robolectric.annotation.Config
 class NewSessionScreenTest {
     @get:Rule val compose = createComposeRule()
 
-    private var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+    private var turn by mutableStateOf<FirstTurn?>(null)
     private val started = mutableListOf<SessionSettings?>()
     private val messages = mutableListOf<String>()
     private val folders = mutableListOf<String>()
@@ -69,7 +65,7 @@ class NewSessionScreenTest {
                     folders = { it.machine.repoDirs },
                     defaults = { defaults },
                     onLoadDefaults = {},
-                    state = state,
+                    turn = turn,
                     onStart = { _, cwd, settings, message ->
                         started += settings
                         messages += message
@@ -79,6 +75,11 @@ class NewSessionScreenTest {
             }
         }
     }
+
+    private fun creating(cwd: String = "/repo") = FirstTurn("a1", "Fix the login race", "box", cwd, phase = FirstTurnPhase.Creating("s1"))
+
+    private fun failed(machineId: String = "box", cwd: String = "/repo") =
+        FirstTurn("a1", "Fix the login race", machineId, cwd, phase = FirstTurnPhase.Failed("The machine is not connected."))
 
     private fun send(message: String = "Fix the login race") {
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(message)
@@ -115,7 +116,7 @@ class NewSessionScreenTest {
                     folders = { it.machine.repoDirs },
                     defaults = { defaults },
                     onLoadDefaults = {},
-                    state = state,
+                    turn = turn,
                     onStart = { machineId, cwd, _, message -> starts += listOf(machineId, cwd, message) },
                 )
             }
@@ -132,9 +133,9 @@ class NewSessionScreenTest {
     fun aFailedStartGivesTheMessageBackAndSaysWhyUntilAnotherFolderIsChosen() {
         show()
         send("Fix the login race")
-        state = NewSessionState.Creating
+        turn = creating()
         compose.onNodeWithText("Initializing Session").assertIsDisplayed()
-        state = NewSessionState.Failed("The machine is not connected.")
+        turn = failed()
         compose.waitForIdle()
         compose.onNodeWithText("Could not start the session. The machine is not connected.").assertIsDisplayed()
         compose.onNodeWithText("Fix the login race").assertIsDisplayed()
@@ -168,7 +169,7 @@ class NewSessionScreenTest {
                     folders = { ui -> ui.machine.repoDirs.filter { it !in missing } },
                     defaults = { null },
                     onLoadDefaults = {},
-                    state = NewSessionState.Idle,
+                    turn = null,
                     onStart = { _, cwd, _, _ -> folders += cwd },
                     onCheckFolders = { checked += it.machine.id },
                 )
@@ -206,7 +207,7 @@ class NewSessionScreenTest {
                     folders = { it.machine.repoDirs },
                     defaults = { null },
                     onLoadDefaults = {},
-                    state = NewSessionState.Idle,
+                    turn = null,
                     onStart = { machineId, cwd, _, _ -> starts += machineId to cwd },
                 )
             }
@@ -238,7 +239,7 @@ class NewSessionScreenTest {
                     folders = { it.machine.repoDirs },
                     defaults = { null },
                     onLoadDefaults = {},
-                    state = NewSessionState.Idle,
+                    turn = null,
                     onStart = { machineId, cwd, _, _ -> starts += machineId to cwd },
                 )
             }
@@ -271,7 +272,7 @@ class NewSessionScreenTest {
                     folders = { it.machine.repoDirs },
                     defaults = { defaults },
                     onLoadDefaults = {},
-                    state = NewSessionState.Idle,
+                    turn = null,
                     onStart = { _, cwd, _, _ -> starts += cwd },
                 )
             }
@@ -327,7 +328,7 @@ class NewSessionScreenTest {
         compose.waitForIdle()
         assertEquals(listOf("Fix the login race"), messages)
 
-        state = NewSessionState.Failed("The machine is not connected.")
+        turn = failed()
         compose.waitForIdle()
         compose.onNodeWithText("Fix the login race").assertIsDisplayed()
     }
@@ -336,96 +337,46 @@ class NewSessionScreenTest {
     fun aStartThatFailsAfterTheUserTypedAgainPutsTheMessageBackAboveTheNewDraft() {
         show()
         send("Fix the login race")
-        state = NewSessionState.Creating
+        turn = creating()
         compose.waitForIdle()
         compose.onAllNodes(hasSetTextAction())[0].performTextInput("Also check the logout")
-        state = NewSessionState.Failed("The machine is not connected.")
+        turn = failed()
         compose.waitForIdle()
         val draft = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         assertEquals("Fix the login race\n\nAlso check the logout", draft)
     }
-    private var restoredState: NewSessionState = NewSessionState.Idle
-    private var launch = "first launch"
-
-    /** As [show], but the state and the app launch are read only as the screen composes, the way a restored process meets them. */
-    private fun showRestorable() {
-        restoration.setContent {
-            FactoryTheme {
-                NewSessionScreen(
-                    machines = listOf(box),
-                    folders = { it.machine.repoDirs },
-                    defaults = { defaults },
-                    onLoadDefaults = {},
-                    state = restoredState,
-                    onStart = { _, _, _, message -> messages += message },
-                    appLaunch = launch,
-                )
-            }
-        }
-    }
 
     @Test
-    fun aStartTheAppWasKilledDuringComesBackToTheComposerUnsent() {
-        showRestorable()
-        send("Fix the login race")
-        launch = "second launch"
-        restoration.emulateSavedInstanceStateRestore()
+    fun aTryThatFailedBeforeTheScreenCameUpComesBackOnItsMachineAndFolder() {
+        val second = MachineUi(Machine("box2", "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        turn = failed(machineId = "box2", cwd = "/srv/typed")
+        val starts = mutableListOf<List<String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(listOf(box, second), { it.machine.repoDirs }, { defaults }, {}, turn, { machineId, cwd, _, message -> starts += listOf(machineId, cwd, message) })
+            }
+        }
+        compose.waitForIdle()
         compose.onNodeWithText("Fix the login race").assertIsDisplayed()
-        assertEquals("nothing is sent again by itself", listOf("Fix the login race"), messages)
+        compose.onNodeWithText("Second box").assertIsDisplayed()
+        compose.onNodeWithText("typed").assertIsDisplayed()
+        compose.onNode(hasContentDescription(SEND)).performClick()
+        assertEquals(listOf(listOf("box2", "/srv/typed", "Fix the login race")), starts)
     }
 
     @Test
-    fun aStartThatEndedWhileTheScreenWasAwayDoesNotComeBack() {
-        showRestorable()
+    fun aMessageGivenBackOnceStaysGoneWhenTheUserClearsItAndTheScreenRotates() {
+        show()
         send("Fix the login race")
+        turn = failed()
+        compose.waitForIdle()
+        compose.onNodeWithText("Fix the login race").assertIsDisplayed()
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText("Fix the login race").assertDoesNotExist()
-    }
-    @Test
-    fun aStartThatSucceededWhileAnotherScreenCoveredItDoesNotComeBackAfterTheProcessDies() {
-        var covered by mutableStateOf(false)
-        var created by mutableStateOf<NewSessionState>(NewSessionState.Idle)
-        restoration.setContent {
-            val pendingStart = rememberSaveable(saver = PendingStart.Saver) { PendingStart() }
-            // As MainActivity settles a start the New session screen did not see end.
-            LaunchedEffect(created) { if (created is NewSessionState.Created) pendingStart.clear() }
-            val saved = rememberSaveableStateHolder()
-            FactoryTheme {
-                if (covered) {
-                    BasicText("Settings")
-                } else {
-                    saved.SaveableStateProvider("new session") {
-                        NewSessionScreen(
-                            machines = listOf(box),
-                            folders = { it.machine.repoDirs },
-                            defaults = { defaults },
-                            onLoadDefaults = {},
-                            state = created,
-                            onStart = { _, _, _, message -> messages += message },
-                            appLaunch = launch,
-                            pendingStart = pendingStart,
-                        )
-                    }
-                }
-            }
-        }
-        send("Fix the login race")
-        created = NewSessionState.Creating
-        compose.waitForIdle()
-        covered = true
-        compose.waitForIdle()
-        created = NewSessionState.Created("box", "s1")
-        compose.waitForIdle()
-        created = NewSessionState.Idle
-        compose.waitForIdle()
-
-        launch = "second launch"
-        restoration.emulateSavedInstanceStateRestore()
-        covered = false
-        compose.waitForIdle()
         compose.onNodeWithText("Fix the login race").assertDoesNotExist()
         assertEquals(listOf("Fix the login race"), messages)
     }
+
     @Test
     fun eachMachineKeepsItsOwnPicks() {
         val second = MachineUi(Machine("box2", "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)
@@ -455,17 +406,17 @@ class NewSessionScreenTest {
                     folders = { ui -> ui.machine.repoDirs.filter { it !in missing } },
                     defaults = { defaults },
                     onLoadDefaults = {},
-                    state = state,
+                    turn = turn,
                     onStart = { _, cwd, _, _ -> folders += cwd },
                 )
             }
         }
         send()
-        state = NewSessionState.Creating
+        turn = creating(cwd = "/gone")
         missing = setOf("/gone")
         compose.waitForIdle()
         compose.onNodeWithText("repo").assertIsDisplayed()
-        state = NewSessionState.Failed("The machine is not connected.")
+        turn = failed(cwd = "/gone")
         compose.waitForIdle()
         assertEquals(listOf("/gone"), folders)
         compose.onNodeWithText("Could not start the session. The machine is not connected.").assertIsDisplayed()
@@ -505,7 +456,7 @@ class NewSessionScreenTest {
                     folders = { it.machine.repoDirs },
                     defaults = { legacy },
                     onLoadDefaults = {},
-                    state = NewSessionState.Idle,
+                    turn = null,
                     onStart = { _, _, settings, _ -> started += settings },
                     legacyOverrides = { if (it == "box") kept else emptyList() },
                     onKeepLegacy = { machineId, model ->

@@ -1,7 +1,6 @@
 package dev.parthd.android.chat
 
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -9,7 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasContentDescription
@@ -52,6 +50,8 @@ import ru.noties.jlatexmath.JLatexMathAndroid
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /** A new session's first message, from Send until the daemon has it, across Back, refusals, failed starts, sign-out, and the process dying. */
 @RunWith(RobolectricTestRunner::class)
@@ -77,7 +77,13 @@ class FirstTurnTest {
     /** One app process: its scope ends when the process dies. */
     private fun process() = CoroutineScope(SupervisorJob(scope.coroutineContext.job) + Dispatchers.Default)
 
-    private fun sessions(process: CoroutineScope = scope) = ChatSessions(process, connections, syntheticCredentials, broker)
+    private val stored = FirstTurnStorage.Memory()
+
+    private fun sessions(process: CoroutineScope = scope, wait: Duration = ChatSessions.FIRST_TURN_WAIT) =
+        ChatSessions(process, connections, syntheticCredentials, broker, firstTurns = stored, firstTurnWait = wait)
+
+    private fun turn(attempt: String, phase: FirstTurnPhase, machineId: String = "box", cwd: String = "/repo") =
+        FirstTurn(attempt, PROMPT, machineId, cwd, phase = phase)
 
     private fun ScriptedDaemon.count(method: String) = calls.count { it.first == method }
 
@@ -116,7 +122,7 @@ class FirstTurnTest {
         val dying = process()
         val first = sessions(dying)
         first.create("box", "/a", firstMessage = PROMPT)
-        val created = first.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        val created = checkNotNull(first.created.await { it != null })
         daemon.awaitCalls("daemon.load_session", 1)
         dying.cancel()
 
@@ -133,7 +139,6 @@ class FirstTurnTest {
         daemon.deferUntil = { method, _ -> answer.takeIf { method == "daemon.initialize_session" } }
         connections.value = mapOf("box" to daemons.connect(daemon))
         var sessions by mutableStateOf(sessions(process()))
-        var launch = "first launch"
         var shown by mutableStateOf(true)
         var snapshot: Map<String, List<Any?>>? = null
         var registry: SaveableStateRegistry? = null
@@ -141,25 +146,15 @@ class FirstTurnTest {
             if (shown) {
                 val restored = remember { SaveableStateRegistry(snapshot) { true } }.also { registry = it }
                 CompositionLocalProvider(LocalSaveableStateRegistry provides restored) {
-                    // As MainActivity holds and settles a start.
-                    val pendingStart = rememberSaveable(saver = PendingStart.Saver) { PendingStart() }
-                    val creating by sessions.creating.collectAsState()
-                    LaunchedEffect(creating) {
-                        if (creating is NewSessionState.Created) {
-                            pendingStart.clear()
-                            sessions.acknowledge()
-                        }
-                    }
+                    val turns by sessions.turns.collectAsState()
                     FactoryTheme {
                         NewSessionScreen(
                             machines = listOf(box),
                             folders = { it.machine.repoDirs },
                             defaults = { defaults },
                             onLoadDefaults = {},
-                            state = creating,
+                            turn = turns.onNewSession(),
                             onStart = { machineId, cwd, settings, message -> sessions.create(machineId, cwd, settings, message) },
-                            appLaunch = launch,
-                            pendingStart = pendingStart,
                         )
                     }
                 }
@@ -173,7 +168,6 @@ class FirstTurnTest {
         answer.countDown()
         daemon.awaitCalls("daemon.add_user_message", 1)
 
-        launch = "second launch"
         sessions = sessions(process())
         shown = true
         compose.waitForIdle()
@@ -183,23 +177,23 @@ class FirstTurnTest {
 
     @Test
     fun aRetryThatFailsTheSameWayBeforeAFrameStillGivesTheMessageBack() {
-        var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+        var state by mutableStateOf<FirstTurn?>(null)
         compose.setContent {
             FactoryTheme {
                 NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _ -> })
             }
         }
         send(PROMPT)
-        state = NewSessionState.Creating
+        state = turn("a1", FirstTurnPhase.Creating("s1"))
         compose.waitForIdle()
-        state = NewSessionState.Failed(NOT_CONNECTED)
+        state = turn("a1", FirstTurnPhase.Failed(NOT_CONNECTED))
         compose.waitForIdle()
         assertEquals(PROMPT, composer())
 
         compose.onNode(hasContentDescription("Send")).performClick()
         compose.runOnUiThread {
-            state = NewSessionState.Creating
-            state = NewSessionState.Failed(NOT_CONNECTED)
+            state = turn("a2", FirstTurnPhase.Creating("s2"))
+            state = turn("a2", FirstTurnPhase.Failed(NOT_CONNECTED))
         }
         compose.waitForIdle()
         assertEquals("the second failure gives the message back too", PROMPT, composer())
@@ -213,7 +207,7 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(daemon))
         val sessions = sessions()
         sessions.create("box", "/a", firstMessage = PROMPT)
-        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        val created = checkNotNull(sessions.created.await { it != null })
         var visit by mutableStateOf(0)
         var open by mutableStateOf(true)
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
@@ -243,9 +237,9 @@ class FirstTurnTest {
         val daemon = ScriptedDaemon("[]")
         daemon.deferUntil = { method, _ -> CountDownLatch(1).takeIf { method == "daemon.load_session" } }
         connections.value = mapOf("box" to daemons.connect(daemon))
-        val sessions = sessions()
+        val sessions = sessions(wait = 1.seconds)
         sessions.create("box", "/a", firstMessage = PROMPT)
-        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        val created = checkNotNull(sessions.created.await { it != null })
 
         showChat(sessions, created.sessionId)
         assertComposer(PROMPT, "the wait for the session ends and the message waits in its composer")
@@ -258,7 +252,7 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(daemon))
         val sessions = sessions()
         sessions.create("box", "/a", firstMessage = PROMPT)
-        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        val created = checkNotNull(sessions.created.await { it != null })
         daemon.awaitCalls("daemon.add_user_message", 1)
         delay(300)
 
@@ -306,7 +300,7 @@ class FirstTurnTest {
         val home = MachineUi(Machine("home", "cachyos", Kind.BYOM, "", "", listOf("/home/parthd"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val computer = MachineUi(Machine("dc", "aevum", Kind.MANAGED, "", "", listOf("/home/factory-user"), null, ConnectionMode.RELAY), MachineStatus.Online)
         var online by mutableStateOf(listOf(home, computer))
-        var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+        var state by mutableStateOf<FirstTurn?>(null)
         val starts = mutableListOf<Pair<String, String>>()
         compose.setContent {
             FactoryTheme {
@@ -317,16 +311,70 @@ class FirstTurnTest {
         compose.onNodeWithText("aevum").performClick()
         compose.waitForIdle()
         send(PROMPT)
-        state = NewSessionState.Creating
+        state = turn("a1", FirstTurnPhase.Creating("s1"), "dc", "/home/factory-user")
         online = listOf(home)
         compose.waitForIdle()
-        state = NewSessionState.Failed(NOT_CONNECTED)
+        state = turn("a1", FirstTurnPhase.Failed(NOT_CONNECTED), "dc", "/home/factory-user")
         compose.waitForIdle()
         assertEquals(PROMPT, composer())
 
         compose.onNode(hasContentDescription("Send")).performClick()
         compose.waitForIdle()
         assertEquals("the message goes nowhere but the machine it was written for", listOf("dc" to "/home/factory-user"), starts)
+        compose.onNodeWithText("Computer offline").assertExists()
+
+        online = listOf(home, computer)
+        compose.waitForIdle()
+        compose.onNodeWithText("aevum").assertExists()
+        compose.onNodeWithText("factory-user").assertExists()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        assertEquals("once its machine is back it goes there, in its folder", listOf("dc" to "/home/factory-user", "dc" to "/home/factory-user"), starts)
+    }
+
+    @Test
+    fun aFirstMessageTheDaemonTookBeforeTheProcessDiedIsNotOfferedAgain() = runBlocking {
+        val daemon = ScriptedDaemon("""[{"id":"a1","role":"user","content":[{"type":"text","text":"${PROMPT}"}]}]""")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+
+        val next = sessions()
+        assertEquals(emptyList<FirstTurn>(), next.turns.await { it.isEmpty() })
+        assertEquals(emptyList<FirstTurn>(), stored.load())
+        assertEquals("nothing is sent again by itself", 0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aStartTheProcessDiedDuringWhoseSessionWasNeverMadeComesBackToNewSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Creating("s1"))))
+
+        val next = sessions()
+        next.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed }
+        compose.setContent {
+            val turns by next.turns.collectAsState()
+            FactoryTheme { NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), { _, _, _, _ -> }) }
+        }
+        assertComposer(PROMPT, "New session gives the message back")
+        compose.onNodeWithText("Could not start the session. ${ChatSessions.NOT_STARTED}").assertExists()
+        assertEquals(0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun signingOutForgetsTheFirstMessagesItKept() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        val signedIn = MutableStateFlow(true)
+        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+
+        signedIn.value = false
+        sessions.turns.await { it.isEmpty() }
+        assertEquals(emptyList<FirstTurn>(), stored.load())
+        clearing.cancel()
     }
 
     private companion object {

@@ -195,8 +195,9 @@ internal fun Sidebar(
         val list = rememberLazyListState()
         val topProject = (sessions as? SessionsState.Loaded)?.groups?.firstOrNull()?.key
         // Keyed rows anchor on the old first row, so a project that moves to the top would land offscreen above a list at its top.
+        // A drag at the top is left alone, since the request stops it.
         DisposableEffect(topProject) {
-            if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+            if (!list.isScrollInProgress && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
             onDispose {}
         }
         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {

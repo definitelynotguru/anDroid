@@ -39,7 +39,6 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.NewSessionScreen
-import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.groupModels
 import dev.parthd.android.chat.matchesModel
 import dev.parthd.android.chat.modelLabel
@@ -293,7 +292,7 @@ class ModelSheetLiveTest {
                 folders = { it.machine.repoDirs },
                 defaults = { defaults[it] },
                 onLoadDefaults = sessions::loadDefaults,
-                state = NewSessionState.Idle,
+                turn = null,
                 onStart = { _, _, _, _ -> error("the lane starts no session") },
                 legacyOverrides = { kept[it] },
                 onKeepLegacy = sessions::keepLegacy,

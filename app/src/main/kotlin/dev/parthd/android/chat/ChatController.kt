@@ -13,6 +13,7 @@ import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.folderExists
 import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
+import dev.parthd.android.sessions.SessionKey
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.AskUserAnswer
@@ -87,6 +88,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import java.util.UUID
@@ -129,6 +131,9 @@ class ChatController(
     private val onRenamed: (title: String) -> Unit = {},
     private val onArchived: (archivedAt: String) -> Unit = {},
     private val onForked: () -> Unit = {},
+    /** The first message that waits in this session's composer after the daemon did not take it. */
+    val firstTurn: Flow<FirstTurn?> = flowOf(null),
+    private val onDelivered: () -> Unit = {},
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
     private val session = MutableStateFlow(SessionState())
@@ -597,10 +602,15 @@ class ChatController(
 
     /** As [send], but a refusal goes to [onRefused] with the daemon's reason instead of back to the composer. */
     fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean =
-        post(text, attachments, onRefused) != null
+        post(text, attachments, onRefused = onRefused) != null
 
-    /** As [send], but null when nothing went out, else whether the daemon took the message once it has answered. */
-    private fun post(text: String, attachments: List<Attachment>, onRefused: (text: String, reason: String) -> Unit): Deferred<Boolean>? {
+    /** As [send], but null when nothing went out, else how the daemon answered. [messageId] names a new message. */
+    private fun post(
+        text: String,
+        attachments: List<Attachment>,
+        messageId: String? = null,
+        onRefused: (text: String, reason: String) -> Unit,
+    ): Deferred<SendOutcome>? {
         val message = text.trim()
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return null
         val images = imageSources(attachments)
@@ -608,12 +618,12 @@ class ChatController(
         val content = SendContent(message, images, files)
         // Only the next send can be the retry, so a later send of the same text is a new message.
         val earlier = unanswered.getAndSet(null)?.takeIf { it.first == content }?.second
-        val id = earlier ?: UUID.randomUUID().toString()
+        val id = earlier ?: messageId ?: UUID.randomUUID().toString()
         if (earlier != null) {
             failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
             session.update { state -> state.copy(items = state.items.filterNot { it.key == "error/$id" }) }
             // The reload already shows it, so the daemon took the first try.
-            if (session.value.let { state -> state.items.any { it.key == id } || state.queued.any { it.id == id } }) return CompletableDeferred(true)
+            if (session.value.let { state -> state.items.any { it.key == id } || state.queued.any { it.id == id } }) return CompletableDeferred(SendOutcome.Delivered)
         }
         val requestId = UUID.randomUUID().toString()
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
@@ -622,7 +632,8 @@ class ChatController(
         onTurnStarted()
         val params = AddUserMessageParams(sessionId, message, messageId = id, images = images.ifEmpty { null }, files = files.ifEmpty { null })
         return scope.async {
-            var reason: String? = null
+            var reason = ""
+            var answered = true
             val delivered = failInto(id, keep = true) {
                 try {
                     connection().call(DaemonMethods.AddUserMessage, params, requestId = requestId)
@@ -631,15 +642,20 @@ class ChatController(
                 } catch (e: Exception) {
                     reason = describe(e)
                     // Without an answer the daemon may have taken it, and it admits a messageId only once.
-                    if (e !is DaemonError) unanswered.set(content to id)
+                    if (e !is DaemonError) {
+                        answered = false
+                        unanswered.set(content to id)
+                    }
                     throw e
                 }
             }
-            if (!delivered) {
-                ownSends.remove(requestId)
-                onRefused(message, reason.orEmpty())
+            if (delivered) {
+                onDelivered()
+                return@async SendOutcome.Delivered
             }
-            delivered
+            ownSends.remove(requestId)
+            onRefused(message, reason)
+            if (answered) SendOutcome.Refused(reason) else SendOutcome.Unanswered(reason)
         }
     }
 
@@ -775,8 +791,20 @@ class ChatController(
             // A reconnect can leave Ready between that check and send's own, and send then refuses silently.
             val sending = if (ready) post(text, emptyList()) { message, _ -> _unsentTexts.trySend(message) } else null
             if (sending == null) _unsentTexts.trySend(text)
-            onSettled(sending?.await() == true)
+            onSettled(sending?.await() == SendOutcome.Delivered)
         }
+    }
+
+    /**
+     * Sends New session's first message as [messageId] once the session has loaded, waiting at most [wait] for that. Nothing goes
+     * to the composer, since the caller keeps the message. [onSending] runs just before it goes out.
+     */
+    internal suspend fun deliverFirst(text: String, messageId: String, wait: Duration, onSending: () -> Unit): SendOutcome {
+        val loaded = withTimeoutOrNull(wait) { _status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } }
+            ?: return SendOutcome.Refused("The session did not load.")
+        if (loaded is ChatStatus.Failed) return SendOutcome.Refused(loaded.message)
+        onSending()
+        return post(text, emptyList(), messageId) { _, _ -> }?.await() ?: SendOutcome.Refused("The machine is not connected.")
     }
 
     fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(machineId, requestId, answer)
@@ -1172,14 +1200,14 @@ internal fun rewindPreview(text: String): String {
     return collapsed.take(end) + "\u2026"
 }
 
-sealed interface NewSessionState {
-    data object Idle : NewSessionState
+/** How the daemon answered a send. */
+internal sealed interface SendOutcome {
+    data object Delivered : SendOutcome
 
-    data object Creating : NewSessionState
+    data class Refused(val reason: String) : SendOutcome
 
-    data class Created(val machineId: String, val sessionId: String) : NewSessionState
-
-    data class Failed(val message: String) : NewSessionState
+    /** No answer came, so the daemon may have the message. */
+    data class Unanswered(val reason: String) : SendOutcome
 }
 
 /**
@@ -1302,8 +1330,8 @@ class SpecHandoffs(private val lock: Any = Any(), private val start: (machineId:
 data class SessionDefaults(val settings: SessionSettings, val models: List<ModelInfo>)
 
 /**
- * Every open [ChatController], by machine and session, plus New session. Owned by the app so an
- * Activity recreated by rotation finds its controller again.
+ * Every open [ChatController], by machine and session, plus New session's first messages. Owned by the app so an Activity
+ * recreated by rotation finds its controller again, and so a first message outlives the screen that sent it.
  */
 class ChatSessions(
     private val scope: CoroutineScope,
@@ -1316,16 +1344,33 @@ class ChatSessions(
     private val onRenamed: (machineId: String, sessionId: String, title: String) -> Unit = { _, _, _ -> },
     private val onArchived: (machineId: String, sessionId: String, archivedAt: String) -> Unit = { _, _, _ -> },
     private val onForked: () -> Unit = {},
+    private val firstTurns: FirstTurnStorage = FirstTurnStorage.Memory(),
+    /** How long a first message waits for its new session to load before it goes to that session's composer instead. */
+    private val firstTurnWait: Duration = FIRST_TURN_WAIT,
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
-    private val _creating = MutableStateFlow<NewSessionState>(NewSessionState.Idle)
-    val creating: StateFlow<NewSessionState> = _creating.asStateFlow()
+    /** Chats a screen opened and has not closed since. */
+    private val shown = mutableSetOf<Pair<String, String>>()
 
-    private var creation: Job? = null
+    /** How many app sends hold each chat open, so a screen that closes it meanwhile cannot cancel them. */
+    private val holds = mutableMapOf<Pair<String, String>, Int>()
 
-    /** Moves on at each sign-out, so a [create] that finishes after one cannot write its result. */
-    private var signOuts = 0
+    /** Moves on at each sign-out, under the same lock that drops the chats, so work begun before it changes nothing after. */
+    private var epoch = 0
+
+    /** The parent of every first message's work, which sign-out cancels. */
+    private var work = SupervisorJob(scope.coroutineContext[Job])
+
+    private val _turns = MutableStateFlow(firstTurns.load().map { it.afterRestart() })
+
+    /** Every first message New session sent that the daemon has not been seen to take, oldest first. */
+    val turns: StateFlow<List<FirstTurn>> = _turns.asStateFlow()
+
+    private val _created = MutableStateFlow<SessionKey?>(null)
+
+    /** The session a start just made, until [acknowledge], for the app to open. */
+    val created: StateFlow<SessionKey?> = _created.asStateFlow()
 
     private val _defaults = MutableStateFlow<Map<String, SessionDefaults>>(emptyMap())
 
@@ -1337,15 +1382,9 @@ class ChatSessions(
     /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
     private val background = mutableSetOf<Pair<String, String>>()
 
-    /** Chats whose first message the daemon has not answered yet, which [close] leaves open until it has. */
-    private val delivering = mutableSetOf<Pair<String, String>>()
-
-    /** Chats of [delivering] the screen closed meanwhile, closed once the daemon takes their first message. */
-    private val closeAfterDelivery = mutableSetOf<Pair<String, String>>()
-
     // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
     private val handoffs = SpecHandoffs(lock = open) { machineId, handoff ->
-        handoff.firstMessage?.let { sendFirstMessage(machineId, handoff.sessionId, it) }
+        handoff.firstMessage?.let { sendHandoffMessage(machineId, handoff.sessionId, it) }
     }
 
     private val listening = mutableMapOf<DaemonConnection, Job>()
@@ -1360,6 +1399,10 @@ class ChatSessions(
                 }
                 listenForHandoffs(it)
             }
+        }
+        synchronized(open) {
+            firstTurns.save(_turns.value)
+            _turns.value.forEach { turn -> (turn.phase as? FirstTurnPhase.Unknown)?.let { reconcile(turn, it, epoch) } }
         }
     }
 
@@ -1380,25 +1423,26 @@ class ChatSessions(
     }
 
     /**
-     * Closes every chat each time [signedIn] is false, handed-off ones no screen shows included, and drops the handoffs still on
-     * their way, so none loads again with the next account's credential.
+     * Closes every chat each time [signedIn] is false, held and handed-off ones no screen shows included, and drops the
+     * handoffs and first messages still on their way, so none loads again with the next account's credential.
      */
     suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
         signedIn.collect { now ->
             if (now) return@collect
+            // One block with the epoch, so a start that answers meanwhile cannot hold a chat this has already dropped.
             val chats = synchronized(open) {
+                epoch++
+                work.cancel()
+                work = SupervisorJob(scope.coroutineContext[Job])
                 handoffs.clear()
                 background.clear()
-                delivering.clear()
-                closeAfterDelivery.clear()
+                shown.clear()
+                holds.clear()
+                _created.value = null
+                changeTurns { emptyList() }
                 open.values.toList().also { open.clear() }
             }
             chats.forEach(ChatController::close)
-            synchronized(_creating) {
-                signOuts++
-                creation?.cancel()
-                _creating.value = NewSessionState.Idle
-            }
         }
     }
 
@@ -1431,19 +1475,15 @@ class ChatSessions(
 
     fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
         background -= machineId to sessionId
-        closeAfterDelivery -= machineId to sessionId
+        shown += machineId to sessionId
         controller(machineId, sessionId)
     }
 
     fun close(machineId: String, sessionId: String) = synchronized(open) {
         val key = machineId to sessionId
         background -= key
-        if (key in delivering) {
-            closeAfterDelivery += key
-            null
-        } else {
-            open.remove(key)
-        }
+        shown -= key
+        if (key in holds) null else open.remove(key)
     }?.let { closed(machineId, sessionId, it) }
 
     private fun closed(machineId: String, sessionId: String, chat: ChatController) {
@@ -1451,20 +1491,33 @@ class ChatSessions(
         chat.close()
     }
 
-    /** Holds the chat open until the daemon has answered [text], so leaving its screen before the session loads cannot cancel it. */
-    private fun sendFirstMessage(machineId: String, sessionId: String, text: String) {
-        val key = machineId to sessionId
+    /** Called under the lock. Keeps the chat open until [unhold], whatever its screen does meanwhile. */
+    private fun hold(key: Pair<String, String>): ChatController {
+        holds[key] = (holds[key] ?: 0) + 1
+        return controller(key.first, key.second)
+    }
+
+    /** Ends a [hold] taken in [mine], closing the chat when [close] and nothing else keeps it. */
+    private fun unhold(key: Pair<String, String>, mine: Int, close: Boolean = true) {
         val chat = synchronized(open) {
-            delivering += key
-            open(machineId, sessionId)
+            if (epoch != mine) return
+            val left = (holds[key] ?: return) - 1
+            if (left > 0) {
+                holds[key] = left
+                null
+            } else {
+                holds -= key
+                if (close && key !in shown && key !in background) open.remove(key) else null
+            }
         }
-        chat.sendWhenReady(text) { delivered ->
-            synchronized(open) {
-                delivering -= key
-                // A refused message waits in the chat's composer, so the chat stays for the user to open again.
-                if (closeAfterDelivery.remove(key) && delivered) open.remove(key) else null
-            }?.let { closed(machineId, sessionId, it) }
-        }
+        chat?.let { closed(key.first, key.second, it) }
+    }
+
+    // A refused handoff message waits in the chat's channel for its screen, so that chat stays open.
+    private fun sendHandoffMessage(machineId: String, sessionId: String, text: String) {
+        val key = machineId to sessionId
+        val (chat, mine) = synchronized(open) { hold(key) to epoch }
+        chat.sendWhenReady(text) { delivered -> unhold(key, mine, close = delivered) }
     }
 
     /** Closes the chat a rewind came [from] and opens the session it made with the message in its composer. */
@@ -1479,9 +1532,10 @@ class ChatSessions(
         controller(machineId, sessionId)
     }
 
-    /** Closes a chat [openInBackground] opened, unless the screen opened it since. */
+    /** Closes a chat [openInBackground] opened, unless the screen opened it since or an app send holds it. */
     fun release(machineId: String, sessionId: String) = synchronized(open) {
-        if (background.remove(machineId to sessionId)) open.remove(machineId to sessionId) else null
+        val key = machineId to sessionId
+        if (background.remove(key) && key !in holds) open.remove(key) else null
     }?.close()
 
     private fun controller(machineId: String, sessionId: String) =
@@ -1500,48 +1554,112 @@ class ChatSessions(
                 onRenamed = { onRenamed(machineId, sessionId, it) },
                 onArchived = { onArchived(machineId, sessionId, it) },
                 onForked = onForked,
+                firstTurn = _turns.map { it.waitingIn(machineId, sessionId) }.distinctUntilChanged(),
+                onDelivered = { sentFrom(machineId, sessionId) },
             )
         }
 
     /**
-     * `daemon.initialize_session` in [cwd] with [settings], if picked; the result lands in [creating]. [firstMessage] goes as the
-     * session's first turn once it loads, whether or not a screen opens it.
+     * Starts a session on [machineId] in [cwd] with [settings], if picked, whose first turn is [firstMessage]. The message is
+     * kept in [turns] from here until the daemon takes it, and the session lands in [created] once it exists.
      */
-    fun create(machineId: String, cwd: String, settings: SessionSettings? = null, firstMessage: String? = null) {
-        val folder = cwd.trim()
-        // Registered before it runs, so a sign-out between the tap and its first call cancels it.
-        val job = synchronized(_creating) {
-            if (_creating.value == NewSessionState.Creating) return
-            if (folder.isEmpty()) {
-                _creating.value = NewSessionState.Failed("Choose a folder for the session.")
-                return
-            }
-            _creating.value = NewSessionState.Creating
-            val mine = signOuts
-            scope.launch(start = CoroutineStart.LAZY) {
-                val next = try {
-                    NewSessionState.Created(machineId, initialize(machineId, folder, settings))
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                    NewSessionState.Failed(if (isMissingFolder(e)) missingFolderMessage(folder) else describe(e))
-                }
-                synchronized(_creating) {
-                    if (signOuts != mine) return@launch
-                    if (next is NewSessionState.Created) firstMessage?.takeIf { it.isNotBlank() }?.let { sendFirstMessage(machineId, next.sessionId, it) }
-                    _creating.value = next
-                }
-            }.also { creation = it }
+    fun create(machineId: String, cwd: String, settings: SessionSettings? = null, firstMessage: String) {
+        synchronized(open) {
+            val folder = cwd.trim()
+            val sessionId = UUID.randomUUID().toString()
+            val phase = if (folder.isEmpty()) FirstTurnPhase.Failed("Choose a folder for the session.") else FirstTurnPhase.Creating(sessionId)
+            val turn = FirstTurn(UUID.randomUUID().toString(), firstMessage, machineId, folder, settings, phase)
+            // New session gave a failed try's message back to its composer, so a Send from there sends or discards it.
+            changeTurns { turns -> turns.filterNot { it.phase is FirstTurnPhase.Failed } + turn }
+            val mine = epoch
+            if (phase is FirstTurnPhase.Creating) launchWork(mine) { start(turn, sessionId, mine) }
         }
-        job.start()
     }
 
-    fun acknowledge() {
-        _creating.value = NewSessionState.Idle
+    fun acknowledge(session: SessionKey) {
+        _created.compareAndSet(session, null)
     }
 
-    private suspend fun initialize(machineId: String, cwd: String, settings: SessionSettings?): String {
+    /** Runs [block] as first-message work of [mine], unless a sign-out has come since. */
+    private fun launchWork(mine: Int, block: suspend CoroutineScope.() -> Unit) {
+        synchronized(open) { if (epoch == mine) scope.launch(work, block = block) }
+    }
+
+    private suspend fun start(turn: FirstTurn, asked: String, mine: Int) {
+        val made = try {
+            initialize(turn.machineId, turn.cwd, turn.settings, asked)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debug.record(Category.Sessions, "initialize_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+            updateTurn(turn.attempt) { FirstTurnPhase.Failed(if (isMissingFolder(e)) missingFolderMessage(turn.cwd) else describe(e)) }
+            return
+        }
+        val key = turn.machineId to made
+        val chat = synchronized(open) {
+            if (epoch != mine) return
+            updateTurn(turn.attempt) { FirstTurnPhase.Created(made) }
+            _created.value = SessionKey(turn.machineId, made)
+            hold(key)
+        }
+        try {
+            when (val outcome = chat.deliverFirst(turn.text, turn.attempt, firstTurnWait) { updateTurn(turn.attempt) { FirstTurnPhase.Delivering(made) } }) {
+                SendOutcome.Delivered -> updateTurn(turn.attempt) { null }
+                is SendOutcome.Refused -> updateTurn(turn.attempt) { FirstTurnPhase.Refused(made, outcome.reason) }
+                is SendOutcome.Unanswered -> {
+                    val unknown = FirstTurnPhase.Unknown(made, created = true)
+                    updateTurn(turn.attempt) { unknown }
+                    reconcile(turn, unknown, mine)
+                }
+            }
+        } finally {
+            unhold(key, mine)
+        }
+    }
+
+    /**
+     * Asks [unknown]'s session whether the daemon has [turn]'s message, once its machine connects, and never sends it. One the
+     * daemon has is done. One it lacks waits in the session's composer, or in New session's when the session was never made.
+     */
+    private fun reconcile(turn: FirstTurn, unknown: FirstTurnPhase.Unknown, mine: Int) = launchWork(mine) {
+        while (true) {
+            val connection = connections.first { turn.machineId in it }.getValue(turn.machineId)
+            val credential = credentials.freshCredential(forceRefresh = false) ?: return@launchWork
+            val next = try {
+                val loaded = connection.call(DaemonMethods.LoadSession, LoadSessionParams(unknown.sessionId, credential.bearer, messageLimit = ChatController.MESSAGE_LIMIT), ChatController.LOAD_TIMEOUT)
+                if (loaded.holds(turn.attempt)) null else FirstTurnPhase.Refused(unknown.sessionId, NOT_SENT)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DaemonError) {
+                if (unknown.created) FirstTurnPhase.Refused(unknown.sessionId, describe(e)) else FirstTurnPhase.Failed(NOT_STARTED)
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "first message check failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                delay(RECONCILE_RETRY)
+                continue
+            }
+            updateTurn(turn.attempt) { next }
+            return@launchWork
+        }
+    }
+
+    /** A send from [sessionId]'s composer went in, so a first message that waited there is done. */
+    private fun sentFrom(machineId: String, sessionId: String) =
+        changeTurns { turns -> turns.filterNot { it.machineId == machineId && (it.phase as? FirstTurnPhase.Refused)?.sessionId == sessionId } }
+
+    /** Moves the try [attempt] to the phase [next] gives, or drops it on null. A try sign-out dropped stays dropped. */
+    private fun updateTurn(attempt: String, next: (FirstTurn) -> FirstTurnPhase?) = changeTurns { turns ->
+        turns.mapNotNull { turn -> if (turn.attempt == attempt) next(turn)?.let { turn.copy(phase = it) } else turn }
+    }
+
+    private fun changeTurns(change: (List<FirstTurn>) -> List<FirstTurn>) = synchronized(open) {
+        val next = change(_turns.value)
+        if (next != _turns.value) {
+            _turns.value = next
+            firstTurns.save(next)
+        }
+    }
+
+    private suspend fun initialize(machineId: String, cwd: String, settings: SessionSettings?, sessionId: String): String {
         val connection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
         val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
         val started = System.nanoTime()
@@ -1550,7 +1668,7 @@ class ChatSessions(
             InitializeSessionParams(
                 cwd = cwd,
                 token = credential.bearer,
-                sessionId = UUID.randomUUID().toString(),
+                sessionId = sessionId,
                 autonomyLevel = settings?.autonomyLevel,
                 interactionMode = settings?.interactionMode,
                 modelId = settings?.modelId,
@@ -1559,5 +1677,12 @@ class ChatSessions(
         )
         debug.record(Category.Sessions, "initialize_session ok", data = buildJsonObject { put("ms", (System.nanoTime() - started) / 1_000_000) })
         return result.sessionId
+    }
+
+    companion object {
+        val FIRST_TURN_WAIT = 3.minutes
+        val RECONCILE_RETRY = 10.seconds
+        const val NOT_SENT = "The app closed before the message went out."
+        const val NOT_STARTED = "The app closed before the session started."
     }
 }

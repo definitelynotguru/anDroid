@@ -3,7 +3,6 @@ package dev.parthd.android.screens
 import androidx.compose.runtime.Composable
 import dev.parthd.android.chat.MODE_NORMAL
 import dev.parthd.android.chat.NewSessionScreen
-import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.SessionDefaults
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.Connection
@@ -35,5 +34,5 @@ internal fun ShotSidebar(sessions: SessionsState, toggle: () -> Unit, selected: 
 @Composable
 internal fun ShotNewSession(machine: MachineUi) {
     val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
-    NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, NewSessionState.Idle, { _, _, _, _ -> })
+    NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, null, { _, _, _, _ -> })
 }

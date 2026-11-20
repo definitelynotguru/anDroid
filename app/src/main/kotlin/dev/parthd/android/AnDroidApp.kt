@@ -14,6 +14,7 @@ import dev.parthd.android.auth.KeystoreKeyProvider
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.FirstTurnStore
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.CrashReporter
 import dev.parthd.android.debug.DebugJournal
@@ -185,6 +186,7 @@ class AnDroidApp : Application() {
                 search.archived(machineId, sessionId, archivedAt)
             },
             onForked = { sessions.refresh() },
+            firstTurns = FirstTurnStore(this),
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)

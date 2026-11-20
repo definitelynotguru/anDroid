@@ -140,6 +140,14 @@ fun ChatScreen(
     LaunchedEffect(controller) {
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
+    val firstTurn by controller.firstTurn.collectAsStateWithLifecycle(null)
+    // The app keeps a first message that did not go in, so each opening of the session puts it in the composer once.
+    var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(firstTurn) {
+        val waiting = firstTurn?.takeIf { it.attempt != shownFirstTurn } ?: return@LaunchedEffect
+        shownFirstTurn = waiting.attempt
+        draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), waiting.text))
+    }
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
     val rewind by controller.rewind.collectAsStateWithLifecycle()
     // The key of the message the rewind sheet is open for.

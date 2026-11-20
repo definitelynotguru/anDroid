@@ -217,7 +217,8 @@ class ComposerPolishTest {
         MachineUi(Machine(id, name, Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private var screenShown by mutableStateOf(true)
-    private var startState by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+    private var startTurn by mutableStateOf<FirstTurn?>(null)
+    private var tries = 0
     private val started = mutableListOf<String>()
 
     /** Opens New session on [machines], sends from the first one's first folder, and fails that start. */
@@ -231,7 +232,7 @@ class ComposerPolishTest {
                         folders = { it.machine.repoDirs },
                         defaults = { defaults },
                         onLoadDefaults = {},
-                        state = startState,
+                        turn = startTurn,
                         onStart = { _, cwd, _, _ -> started += cwd },
                     )
                 }
@@ -242,12 +243,12 @@ class ComposerPolishTest {
     }
 
     private fun startAndFail(folder: String) {
-        startState = NewSessionState.Idle
+        startTurn = null
         compose.waitForIdle()
         compose.onAllNodes(hasSetTextAction())[0].performTextInput("Fix the login race")
         compose.onNode(hasContentDescription("Send")).performClick()
         assertEquals(folder, started.last())
-        startState = NewSessionState.Failed(failure)
+        startTurn = FirstTurn("a${++tries}", "Fix the login race", "box", folder, phase = FirstTurnPhase.Failed(failure))
         compose.waitForIdle()
         compose.onNodeWithText(failure, substring = true).assertIsDisplayed()
     }
@@ -296,12 +297,13 @@ class ComposerPolishTest {
     }
 
     @Test
-    fun aFreshNewSessionScreenShowsNoEarlierFailure() {
+    fun aFreshNewSessionScreenGivesBackAMessageThatNeverStartedWithItsReason() {
         failFirstStart(listOf(machine("box", "Box")))
         screenShown = false
         compose.waitForIdle()
         screenShown = true
         compose.waitForIdle()
-        assertEquals(false, failureShown())
+        assertEquals(true, failureShown())
+        compose.onNodeWithText("Fix the login race").assertIsDisplayed()
     }
 }

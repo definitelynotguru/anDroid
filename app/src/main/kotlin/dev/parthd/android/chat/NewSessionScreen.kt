@@ -64,7 +64,6 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
-import java.util.UUID
 
 internal const val NEW_SESSION_MACHINE_TAG = "new session machine"
 internal const val NEW_SESSION_FOLDER_TAG = "new session folder"
@@ -86,23 +85,23 @@ fun NewSessionScreen(
     folders: (MachineUi) -> List<String>,
     defaults: (machineId: String) -> SessionDefaults?,
     onLoadDefaults: (machineId: String) -> Unit,
-    state: NewSessionState,
+    turn: FirstTurn?,
     onStart: (machineId: String, cwd: String, settings: SessionSettings?, message: String) -> Unit,
     onCheckFolders: (MachineUi) -> Unit = {},
     legacyOverrides: (machineId: String) -> List<String> = { emptyList() },
     onKeepLegacy: (machineId: String, ModelInfo) -> Unit = { _, _ -> },
     notices: List<StartNotice> = emptyList(),
     onOpenNotice: (StartNotice) -> Unit = {},
-    appLaunch: String = currentAppLaunch,
-    pendingStart: PendingStart = rememberSaveable(saver = PendingStart.Saver) { PendingStart() },
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
-    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()
+    // The machine a message that came back was written for, so it goes nowhere else until the user picks another.
+    var intended by rememberSaveable { mutableStateOf<String?>(null) }
+    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()?.takeIf { intended == null }
     val machineId = machine?.machine?.id
     val suggestions = machine?.let(folders).orEmpty()
     val folder = rememberTextFieldState()
-    rememberMachineFolder(folder, machineId, suggestions)
+    val placeFolder = rememberMachineFolder(folder, machineId, suggestions)
     LaunchedEffect(machineId) {
         if (machine != null) {
             onLoadDefaults(machine.machine.id)
@@ -118,10 +117,19 @@ fun NewSessionScreen(
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
     var attempted by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(state) {
-        pendingStart.settle(state, appLaunch)?.let { draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), it)) }
+    // The try whose message the composer took back, so each failed try gives its own back once.
+    var recovered by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(turn) {
+        val failed = turn?.takeIf { it.phase is FirstTurnPhase.Failed && it.attempt != recovered } ?: return@LaunchedEffect
+        recovered = failed.attempt
+        val typed = draft.text.toString()
+        if (failed.text !in typed) draft.setTextAndPlaceCursorAtEnd(restoredDraft(typed, failed.text))
+        picked = failed.machineId
+        intended = failed.machineId
+        placeFolder(failed.machineId, failed.cwd)
+        attempted = "${failed.machineId}\n${failed.cwd}"
     }
-    val creating = state == NewSessionState.Creating
+    val creating = turn?.phase is FirstTurnPhase.Creating
     var picker by remember { mutableStateOf<StartPicker?>(null) }
     var lastPicker by remember { mutableStateOf<StartPicker?>(null) }
     picker?.let { lastPicker = it }
@@ -133,9 +141,10 @@ fun NewSessionScreen(
         machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
             attempted = "${it.machine.id}\n${folder.text}"
-            pendingStart.took(text, appLaunch)
-            draft.clearText()
+            intended = null
+            // The app holds the message once onStart returns, so the field may let it go.
             onStart(it.machine.id, folder.text.toString(), chosen, text)
+            draft.clearText()
         }
     }
 
@@ -210,6 +219,14 @@ fun NewSessionScreen(
                                 Modifier.weight(1f, fill = false),
                                 NEW_SESSION_FOLDER_TAG,
                             ) { picker = StartPicker.Folder }
+                        } else if (intended != null && machines.isNotEmpty()) {
+                            PlaceChip(
+                                R.drawable.ic_monitor,
+                                stringResource(R.string.new_session_machine_offline),
+                                stringResource(R.string.new_session_machine_offline_chip),
+                                Modifier.weight(1f, fill = false),
+                                NEW_SESSION_MACHINE_TAG,
+                            ) { picker = StartPicker.Machine }
                         } else {
                             BasicText(
                                 stringResource(R.string.new_session_no_machine),
@@ -224,9 +241,10 @@ fun NewSessionScreen(
                             BasicText(stringResource(R.string.new_session_creating), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
                         }
                     }
-                    if (state is NewSessionState.Failed && attempted != null) {
+                    val failure = turn?.phase as? FirstTurnPhase.Failed
+                    if (failure != null && attempted != null) {
                         BasicText(
-                            stringResource(R.string.new_session_failed, state.message),
+                            stringResource(R.string.new_session_failed, failure.reason),
                             Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             style = FactoryTheme.type.caption.copy(color = colors.errorText),
                         )
@@ -255,6 +273,7 @@ fun NewSessionScreen(
                 machines.forEach { ui ->
                     PickRow(ui.machine.name, selected = ui == machine) {
                         picked = ui.machine.id
+                        intended = null
                         picker = null
                     }
                 }
@@ -323,48 +342,6 @@ private fun PlaceChip(icon: Int, label: String, description: String, modifier: M
         Image(painterResource(R.drawable.ic_chevron_down), null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
     }
 }
-
-/**
- * The message a start took, with the app launch that took it, until the start ends. The app holds it above the New session
- * screen and clears it on success, so a start that succeeds while another screen covers that one is not given back later.
- */
-class PendingStart {
-    private var sent: SentStart? = null
-
-    fun took(message: String, appLaunch: String) {
-        sent = SentStart(message, appLaunch)
-    }
-
-    /** Ends the start once [state] has settled it, with the message to give back to the composer, if any. */
-    fun settle(state: NewSessionState, appLaunch: String): String? {
-        val start = sent ?: return null
-        val giveBack = when (state) {
-            NewSessionState.Creating -> return null
-            is NewSessionState.Created -> false
-            // Idle in the same launch means the start ended where this screen did not see it; in another, the process died first.
-            NewSessionState.Idle -> start.appLaunch != appLaunch
-            is NewSessionState.Failed -> true
-        }
-        sent = null
-        return start.message.takeIf { giveBack }
-    }
-
-    fun clear() {
-        sent = null
-    }
-
-    companion object {
-        val Saver = Saver<PendingStart, ArrayList<String>>(
-            save = { pending -> pending.sent?.let { arrayListOf(it.message, it.appLaunch) } ?: arrayListOf() },
-            restore = { saved -> PendingStart().also { if (saved.size == 2) it.took(saved[0], saved[1]) } },
-        )
-    }
-}
-
-private data class SentStart(val message: String, val appLaunch: String)
-
-/** New in each process, so a start saved under another launch is known to have died with its process. */
-private val currentAppLaunch = UUID.randomUUID().toString()
 
 private val picksSaver = Saver<Map<String, SessionSettings>, ArrayList<String>>(
     save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id, FrameCodec.json.encodeToString(SessionSettings.serializer(), settings)) }) },

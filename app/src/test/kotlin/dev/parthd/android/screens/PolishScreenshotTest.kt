@@ -26,11 +26,12 @@ import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ComposerPicker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.FileMatches
+import dev.parthd.android.chat.FirstTurn
+import dev.parthd.android.chat.FirstTurnPhase
 import dev.parthd.android.chat.MODE_NORMAL
 import dev.parthd.android.chat.MentionMenu
 import dev.parthd.android.chat.NEW_SESSION_FOLDER_TAG
 import dev.parthd.android.chat.NewSessionScreen
-import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.PickerContent
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
@@ -148,7 +149,7 @@ class PolishScreenshotTest {
         }
     }
 
-    private var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+    private var turn by mutableStateOf<FirstTurn?>(null)
 
     private fun newSession(name: String, pickOther: Boolean) {
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
@@ -156,7 +157,7 @@ class PolishScreenshotTest {
         compose.screenshot(name, prepare = {
             onAllNodes(hasSetTextAction())[0].performTextInput("Fix the login race")
             onNode(hasContentDescription("Send")).performClick()
-            state = NewSessionState.Failed("/gone is not on this machine. Choose another folder.")
+            turn = FirstTurn("a1", "Fix the login race", "box", "/gone", phase = FirstTurnPhase.Failed("/gone is not on this machine. Choose another folder."))
             waitForIdle()
             if (pickOther) {
                 onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
@@ -165,7 +166,7 @@ class PolishScreenshotTest {
             }
         }) {
             Box(Modifier.size(400.dp, 800.dp)) {
-                NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _ -> })
+                NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, turn, { _, _, _, _ -> })
             }
         }
     }

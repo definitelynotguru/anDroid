@@ -18,7 +18,6 @@ import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.MODE_NORMAL
 import dev.parthd.android.chat.NewSessionScreen
-import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionDefaults
@@ -95,7 +94,7 @@ class SettingsScreenshotTest {
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
         Box(Modifier.size(400.dp, 800.dp)) {
-            NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, NewSessionState.Idle, { _, _, _, _ -> })
+            NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, null, { _, _, _, _ -> })
         }
     }
 

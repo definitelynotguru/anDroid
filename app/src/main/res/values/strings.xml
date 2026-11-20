@@ -323,6 +323,8 @@
 
     <string name="new_session_machine">Machine</string>
     <string name="new_session_no_machine">Connect a machine to start a session.</string>
+    <string name="new_session_machine_offline">Computer offline</string>
+    <string name="new_session_machine_offline_chip">Computer offline. Pick another computer</string>
     <string name="new_session_folder">Folder</string>
     <string name="new_session_folder_hint">/home/you/project</string>
     <string name="new_session_recent">Recent folders</string>

@@ -12,7 +12,6 @@ import androidx.compose.ui.unit.dp
 import dev.parthd.android.HomeSheet
 import dev.parthd.android.StartNotice
 import dev.parthd.android.chat.NewSessionScreen
-import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.missions.MissionDraft
 import dev.parthd.android.missions.NewMissionState
 import dev.parthd.android.startNotices
@@ -53,7 +52,7 @@ class StartNoticeTest {
                         folders = { emptyList() },
                         defaults = { null },
                         onLoadDefaults = {},
-                        state = NewSessionState.Idle,
+                        turn = null,
                         onStart = { _, _, _, _ -> },
                         notices = listOf(StartNotice.MissionFailed("You are signed out."), StartNotice.MissionNotReady),
                         onOpenNotice = { opened += it },
