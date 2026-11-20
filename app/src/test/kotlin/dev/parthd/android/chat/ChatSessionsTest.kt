@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -176,6 +177,48 @@ class ChatSessionsTest {
         assertEquals("Fix the login race", sent.getValue("text").jsonPrimitive.content)
     }
 
+    @Test
+    fun backBeforeTheNewSessionLoadsStillSendsItsFirstMessageOnce() = runBlocking {
+        val load = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.load_session") load.await(5, TimeUnit.SECONDS) }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", firstMessage = "Fix the login race")
+        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        val chat = sessions.open("box", created.sessionId)
+        daemon.awaitCalls("daemon.load_session", 1)
+        sessions.close("box", created.sessionId)
+        load.countDown()
+
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(300)
+        val sent = daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second }
+        assertEquals(listOf("Fix the login race"), sent.map { it.getValue("text").jsonPrimitive.content })
+        assertEquals(listOf(created.sessionId), sent.map { it.getValue("sessionId").jsonPrimitive.content })
+        assertNotSame("the chat closes once its first message is in", chat, sessions.open("box", created.sessionId))
+    }
+
+    @Test
+    fun aFirstMessageRefusedAfterBackWaitsInTheComposerWhenTheSessionOpensAgain() = runBlocking {
+        val load = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        daemon.beforeAnswer = { method -> if (method == "daemon.load_session") load.await(5, TimeUnit.SECONDS) }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", firstMessage = "Fix the login race")
+        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        val chat = sessions.open("box", created.sessionId)
+        daemon.awaitCalls("daemon.load_session", 1)
+        sessions.close("box", created.sessionId)
+        load.countDown()
+
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(300)
+        val again = sessions.open("box", created.sessionId)
+        assertSame(chat, again)
+        assertEquals("Fix the login race", withTimeout(5_000) { again.unsentTexts.first() })
+    }
     @Test
     fun aFailedStartSendsNoFirstMessage() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
@@ -327,6 +328,18 @@ class NewSessionScreenTest {
         compose.onNodeWithText("Fix the login race").assertIsDisplayed()
     }
 
+    @Test
+    fun aStartThatFailsAfterTheUserTypedAgainPutsTheMessageBackAboveTheNewDraft() {
+        show()
+        send("Fix the login race")
+        state = NewSessionState.Creating
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Also check the logout")
+        state = NewSessionState.Failed("The machine is not connected.")
+        compose.waitForIdle()
+        val draft = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        assertEquals("Fix the login race\n\nAlso check the logout", draft)
+    }
     @Test
     fun eachMachineKeepsItsOwnPicks() {
         val second = MachineUi(Machine("box2", "Second box", Kind.BYOM, "", "", listOf("/repo2"), null, ConnectionMode.RELAY), MachineStatus.Online)

@@ -394,6 +394,46 @@ class TwoPaneTest {
     }
 
     @Test
+    fun anAccountSheetOpenedFromTheDrawerKeepsBackAfterTheWindowWidensAndNarrowsAgain() {
+        var widthDp by mutableStateOf(700)
+        val density = compose.density.density
+        val window = object : WindowInfo {
+            override val isWindowFocused = true
+            override val containerSize: IntSize get() = IntSize((widthDp * density).toInt(), (900 * density).toInt())
+        }
+        val sheets = HomeSheets()
+        stack = NavStack(listOf(Screen.Inbox))
+        sidebar.toggle(WindowClass.Medium)
+        compose.setContent {
+            CompositionLocalProvider(LocalWindowInfo provides window) {
+                FactoryTheme {
+                    Nav(
+                        null,
+                        { FakeHome() },
+                        { Sheets(sheets, listOf(MACHINE)) },
+                        realSidebar = true,
+                        onAccount = { sheets.show(HomeSheet.Account) },
+                        overlayShown = sheets.open != null,
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).performClick()
+        compose.onNodeWithText("COMPUTERS").assertIsDisplayed()
+
+        widthDp = 1000
+        compose.waitForIdle()
+        widthDp = 700
+        compose.waitForIdle()
+        compose.onNodeWithText("COMPUTERS").assertIsDisplayed()
+
+        back()
+        assertEquals("Back closes the sheet over the drawer", null, sheets.open)
+        assertTrue("the drawer stays open under the sheet", sidebar.drawerOpen)
+        back()
+        assertDrawerClosed("Back after the sheet")
+    }
+    @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun theSidebarMarksTheOpenSessionAsSelected() {
         stack = NavStack(listOf(Screen.Session(OpenSession("box", "s2", ""))))
@@ -680,7 +720,14 @@ class TwoPaneTest {
 
     /** MainActivity's wiring in small, with a session keyed on its id. */
     @Composable
-    private fun Nav(chat: ChatController?, home: @Composable () -> Unit, overlay: @Composable () -> Unit, realSidebar: Boolean, onAccount: () -> Unit = {}) {
+    private fun Nav(
+        chat: ChatController?,
+        home: @Composable () -> Unit,
+        overlay: @Composable () -> Unit,
+        realSidebar: Boolean,
+        onAccount: () -> Unit = {},
+        overlayShown: Boolean = false,
+    ) {
         AdaptiveNav(
             stack = stack,
             sidebarState = sidebar,
@@ -709,6 +756,7 @@ class TwoPaneTest {
                 }
             },
             overlay = overlay,
+            overlayShown = overlayShown,
         )
     }
 
