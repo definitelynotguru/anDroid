@@ -1,8 +1,14 @@
 package dev.parthd.android.workstreams
 
+import dev.parthd.android.auth.AuthController
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.auth.CredentialVault
+import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.cloud.CloudFeed
 import dev.parthd.android.cloud.CloudState
+import dev.parthd.android.debug.DebugLog
+import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.Workstream
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +54,18 @@ internal fun page(vararg sessions: String, next: String? = null) =
 
 internal fun json(body: String, code: Int = 200): MockResponse =
     MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build()
+
+private class MemoryVault(var saved: Credential?) : CredentialVault {
+    override fun save(credential: Credential) {
+        saved = credential
+    }
+
+    override fun load() = saved
+
+    override fun clear() {
+        saved = null
+    }
+}
 
 /** Holds work until the test runs it, so a test picks an interleaving instead of racing for one. */
 private class Steps : AbstractExecutorService() {
@@ -148,6 +166,14 @@ class WorkstreamsRepositoryTest {
             }
         }
     }
+
+    /** The real sign-in boundary, signed in with [key]. A sign-in finishes inside the call that starts it. */
+    private fun account(key: String = "old") =
+        AuthController(vault = MemoryVault(Credential.ApiKey(key)), workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = inline)
+
+    /** A feed on the stepped queues whose whole load is [load], so a test can change the account partway through a load. */
+    private fun <T> steppedFeed(credentials: CredentialSource, load: suspend (FactoryRest) -> T) =
+        CloudFeed(stepped, credentials, steppedClient, server.url("/").toString().removeSuffix("/"), DebugLog.None, 1.hours, "workstreams", load)
 
     private fun WorkstreamsRepository.settledList() =
         (state.value as CloudState.Loaded).value.map { it.title to it.agents.map { agent -> agent.id } }
@@ -403,6 +429,65 @@ class WorkstreamsRepositoryTest {
 
         assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks)
         assertEquals(listOf("Alpha" to listOf("a1")), repo.settledList())
+    }
+
+    @Test
+    fun aSignOutEndsThePassBeforeItReturns() {
+        val auth = account()
+        val repo = steppedRepo(auth)
+        showAndAnswerPageOne(repo)
+
+        auth.signOut()
+        settle()
+
+        assertEquals(listOf("first Bearer old"), asks)
+        assertEquals(CloudState.Loading, repo.state.value)
+    }
+
+    @Test
+    fun aSignInWithAnotherKeyRightAfterASignOutLeavesTheOldPassNothingToSend() {
+        val auth = account()
+        val repo = steppedRepo(auth)
+        showAndAnswerPageOne(repo)
+
+        auth.signOut()
+        auth.signInWithApiKey("new")
+        settle()
+
+        assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks)
+        assertEquals(listOf("Alpha" to listOf("a1")), repo.settledList())
+    }
+
+    @Test
+    fun aSignOutAfterTheAnswerIsComputedKeepsItFromBeingPublished() {
+        val auth = account()
+        respond = { json(page(orchestrator("o1", "Harbor"))) }
+        val feed = steppedFeed(auth) { rest ->
+            val titles = rest.listMissionSessions().sessions.map { it.session.title }
+            auth.signOut()
+            titles
+        }
+        feed.show()
+        settle()
+
+        assertEquals(listOf("first Bearer old"), asks)
+        assertEquals(CloudState.Loading, feed.state.value)
+    }
+
+    @Test
+    fun aSignOutPartwayThroughALoadLetsNoLaterRequestOfThatLoadOut() {
+        val auth = account()
+        respond = { json(page(orchestrator("o1", "Lantern"), next = "two")) }
+        val feed = steppedFeed(auth) { rest ->
+            val first = rest.listMissionSessions()
+            auth.signOut()
+            rest.listMissionSessions(first.nextCursor)
+        }
+        feed.show()
+        settle()
+
+        assertEquals(listOf("first Bearer old"), asks)
+        assertEquals(CloudState.Loading, feed.state.value)
     }
 
     @Test
