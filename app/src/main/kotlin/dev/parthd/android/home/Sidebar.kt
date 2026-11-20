@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -190,8 +192,15 @@ internal fun Sidebar(
                 value = System.currentTimeMillis() / 1000
             }
         }
+        val list = rememberLazyListState()
+        val topProject = (sessions as? SessionsState.Loaded)?.groups?.firstOrNull()?.key
+        // Keyed rows anchor on the old first row, so a project that moves to the top would land offscreen above a list at its top.
+        DisposableEffect(topProject) {
+            if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+            onDispose {}
+        }
         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp)) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp), state = list) {
                 when (sessions) {
                     SessionsState.NoMachine -> item(key = "sessions empty") { Note(stringResource(R.string.home_sessions_no_machine)) }
                     SessionsState.Loading -> item(key = "sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) }
