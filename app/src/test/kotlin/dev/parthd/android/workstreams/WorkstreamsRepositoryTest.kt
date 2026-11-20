@@ -10,6 +10,7 @@ import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.Workstream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -18,6 +19,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -468,6 +470,73 @@ class WorkstreamsRepositoryTest {
 
         assertEquals(emptyList<String>(), asks)
         assertEquals(CloudState.Loading, feed.state.value)
+    }
+
+    @Test
+    fun aThrowingListenerBeforeTheFeedStillStopsTheOldPassFromSending() {
+        val auth = account("old")
+        var armed = false
+        auth.onAccountChanged { if (armed) throw IllegalStateException("listener failed") }
+        val repo = steppedRepo(auth)
+        val firstPages = AtomicInteger()
+        respond = { request ->
+            val title = if (request.headers["Authorization"] == "Bearer old") "Harbor" else "Lantern"
+            if (request.url.queryParameter("cursor") == null) {
+                json(page(agent("a1", "o1"), next = "after${firstPages.incrementAndGet()}"))
+            } else {
+                json(page(orchestrator("o1", title)))
+            }
+        }
+        showAndAnswerPageOne(repo)
+
+        armed = true
+        auth.signOut()
+        auth.signInWithApiKey("new")
+        settle()
+
+        assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks)
+        assertEquals(listOf("Lantern" to listOf("a1")), repo.settledList())
+    }
+
+    @Test
+    fun aThrowingListenerBeforeTheFeedStillStopsTheOldPassFromPublishing() {
+        val auth = account("old")
+        var armed = false
+        auth.onAccountChanged { if (armed) throw IllegalStateException("listener failed") }
+        respond = { request ->
+            val title = if (request.headers["Authorization"] == "Bearer old") "Harbor" else "Lantern"
+            json(page(orchestrator("o1", title)))
+        }
+        val computed = AtomicBoolean(false)
+        val release = CompletableDeferred<Unit>()
+        val feed = steppedFeed(auth) { rest ->
+            val titles = rest.listMissionSessions().sessions.map { it.session.title }
+            if (titles == listOf("Harbor")) {
+                computed.set(true)
+                release.await()
+            }
+            titles
+        }
+        val seen = CopyOnWriteArrayList<CloudState<List<String?>>>()
+        val collector = inline.launch { feed.state.collect { seen.add(it) } }
+        try {
+            feed.show()
+            while (!computed.get()) {
+                if (!calls.runNext()) check(coroutines.runNext()) { "the feed never computed the old answer" }
+            }
+
+            armed = true
+            auth.signOut()
+            auth.signInWithApiKey("new")
+            release.complete(Unit)
+            settle()
+
+            assertTrue("old account answer must never publish", seen.none { it == CloudState.Loaded(listOf("Harbor")) })
+            assertEquals(CloudState.Loaded(listOf("Lantern")), feed.state.value)
+            assertEquals(listOf("first Bearer old", "first Bearer new"), asks)
+        } finally {
+            collector.cancel()
+        }
     }
 
     @Test
