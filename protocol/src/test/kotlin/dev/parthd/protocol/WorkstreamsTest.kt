@@ -37,6 +37,11 @@ class WorkstreamsTest {
         rest.listMissionSessions()
     }
 
+    private fun pageOf(vararg sessions: String): MissionSessionPage = runBlocking {
+        server.enqueue(MockResponse.Builder().body("""{"sessions":[${sessions.joinToString(",")}]}""").addHeader("Content-Type", "application/json").build())
+        rest.listMissionSessions()
+    }
+
     private fun List<Workstream>.named(title: String) = single { it.title == title }
 
     @Test
@@ -139,6 +144,33 @@ class WorkstreamsTest {
         val agent = MissionSession(SessionRef("a1"), MissionTag.Agent("o1"), callingSessionId = "o1")
 
         assertEquals(emptyList<Workstream>(), workstreams(listOf(called, agent)))
+    }
+
+    @Test
+    fun anOrchestratorWhoseMissionIsAnotherSessionIsNoWorkstream() {
+        val stray = MissionSession(SessionRef("o1", title = "Stray"), MissionTag.Orchestrator("o2", WorkstreamSettings()))
+        val agent = MissionSession(SessionRef("a1"), MissionTag.Agent("o1"), callingSessionId = "o1")
+
+        assertEquals(emptyList<Workstream>(), workstreams(listOf(stray, agent)))
+    }
+
+    @Test
+    fun aMachineThatDoesNotReadIsSkippedAndTheRestAreKept() {
+        val machines = """[{\"label\":\"good\",\"target\":{\"kind\":\"template\",\"templateId\":\"t1\"}},{\"label\":\"no target\"}]"""
+        val sessions = pageOf("""{"id":"o1","title":"Mixed","tags":[{"name":"mission-v2","metadata":{"kind":"orchestrator","missionId":"o1","machines":"$machines"}}]}""").sessions
+
+        assertEquals(listOf(WorkstreamMachine("good", MachineTarget.Template("t1"))), workstreams(sessions).named("Mixed").settings.machines)
+    }
+
+    @Test
+    fun aBlankMissionIdOrKindReadsAsNoTag() {
+        val sessions = pageOf(
+            """{"id":"o1","title":"Blank mission","tags":[{"name":"mission-v2","metadata":{"kind":"orchestrator","missionId":"  "}}]}""",
+            """{"id":"o2","title":"Blank kind","tags":[{"name":"mission-v2","metadata":{"kind":" ","missionId":"o2"}}]}""",
+        ).sessions
+
+        assertEquals(listOf(null, null), sessions.map { it.tag })
+        assertEquals(emptyList<Workstream>(), workstreams(sessions))
     }
 
     @Test
