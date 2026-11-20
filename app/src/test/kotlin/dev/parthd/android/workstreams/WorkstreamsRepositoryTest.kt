@@ -72,7 +72,6 @@ class WorkstreamsRepositoryTest {
         scope: CoroutineScope = this.scope,
     ) = WorkstreamsRepository(scope, credentials, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = interval)
 
-    /** Serves a first page naming a second one. The first opens `asked` when it arrives and answers only once `held` opens. */
     private fun holdTheFirstPage(): Pair<CountDownLatch, CountDownLatch> {
         val asked = CountDownLatch(1)
         val held = CountDownLatch(1)
