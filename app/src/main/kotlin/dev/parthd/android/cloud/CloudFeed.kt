@@ -125,7 +125,7 @@ open class CloudFeed<T>(
     }
 
     private suspend fun poll(me: Job) {
-        // Checked on OkHttp's thread just before it connects, so a stop admits no later request by this rule alone, whenever OkHttp notices the cancel.
+        // Checked just before OkHttp connects, so a stop admits no later request even from a load that ignores cancellation.
         val admitted = client.newBuilder().addInterceptor { chain ->
             if (synchronized(lock) { pass !== me }) throw IOException("$what load stopped")
             chain.proceed(chain.request())
