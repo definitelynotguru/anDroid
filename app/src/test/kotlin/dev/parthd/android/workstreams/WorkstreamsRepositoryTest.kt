@@ -27,6 +27,7 @@ import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
@@ -65,8 +66,27 @@ class WorkstreamsRepositoryTest {
         server.close()
     }
 
-    private fun repo(credentials: CredentialSource = CredentialSource { Credential.ApiKey("k") }, interval: Duration = 1.hours) =
-        WorkstreamsRepository(scope, credentials, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = interval)
+    private fun repo(
+        credentials: CredentialSource = CredentialSource { Credential.ApiKey("k") },
+        interval: Duration = 1.hours,
+        scope: CoroutineScope = this.scope,
+    ) = WorkstreamsRepository(scope, credentials, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = interval)
+
+    /** Serves a first page naming a second one. The first opens `asked` when it arrives and answers only once `held` opens. */
+    private fun holdTheFirstPage(): Pair<CountDownLatch, CountDownLatch> {
+        val asked = CountDownLatch(1)
+        val held = CountDownLatch(1)
+        respond = { request ->
+            if (request.target.contains("cursor=")) {
+                json(page(orchestrator("o1", "Alpha")))
+            } else {
+                asked.countDown()
+                held.await(10, TimeUnit.SECONDS)
+                json(page(agent("a1", "o1"), next = "p2"))
+            }
+        }
+        return asked to held
+    }
 
     private suspend fun WorkstreamsRepository.loaded(): List<Workstream> =
         (withTimeout(5.seconds) { state.first { it is CloudState.Loaded } } as CloudState.Loaded).value
@@ -246,6 +266,89 @@ class WorkstreamsRepositoryTest {
         repo.show()
         repo.failed()
         assertEquals(0, server.requestCount)
+    }
+
+    @Test
+    fun hidingTheLastScreenWhileAPageIsHeldNeverAsksForTheNextPage() = runBlocking {
+        val (asked, held) = holdTheFirstPage()
+        val repo = repo()
+        val hide = repo.show()
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+
+        hide()
+        delay(200)
+        held.countDown()
+        delay(500)
+
+        assertEquals(1, server.requestCount)
+        assertEquals(CloudState.Loading, repo.state.value)
+    }
+
+    @Test
+    fun signingOutWhileAPageIsHeldNeverAsksForTheNextPage() = runBlocking {
+        val (asked, held) = holdTheFirstPage()
+        val repo = repo()
+        val signedIn = MutableStateFlow(true)
+        scope.launch { repo.clearWhenSignedOut(signedIn) }
+        repo.show()
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+
+        signedIn.value = false
+        delay(200)
+        held.countDown()
+        delay(500)
+
+        assertEquals(1, server.requestCount)
+        assertEquals(CloudState.Loading, repo.state.value)
+    }
+
+    @Test
+    fun aSignInWhileShownLoadsAtOnceWithoutWaitingForTheLoadSignedOutOf() = runBlocking {
+        val held = CountDownLatch(1)
+        val heldAsked = CountDownLatch(1)
+        val asks = AtomicInteger()
+        respond = {
+            if (asks.incrementAndGet() == 2) {
+                heldAsked.countDown()
+                held.await(10, TimeUnit.SECONDS)
+            }
+            json(page(orchestrator("o1", "Alpha")))
+        }
+        val repo = repo()
+        val signedIn = MutableStateFlow(true)
+        scope.launch { repo.clearWhenSignedOut(signedIn) }
+        repo.show()
+        repo.loaded()
+        repo.refresh()
+        assertTrue(heldAsked.await(5, TimeUnit.SECONDS))
+
+        signedIn.value = false
+        withTimeout(5.seconds) { repo.state.first { it == CloudState.Loading } }
+        signedIn.value = true
+
+        try {
+            assertEquals(listOf("Alpha"), repo.loaded().map { it.title })
+        } finally {
+            held.countDown()
+        }
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun oneShowAsksOnce() = runBlocking {
+        respond = { json(page(orchestrator("o1", "Alpha"))) }
+        // Unconfined runs the poller inside show() itself, the interleaving where a show could be seen before its request.
+        val inline = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val repo = repo(scope = inline)
+            repo.show()
+            repo.loaded()
+            delay(500)
+
+            assertEquals(1, server.requestCount)
+        } finally {
+            inline.cancel()
+        }
     }
 
     @Test
