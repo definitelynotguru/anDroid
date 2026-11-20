@@ -1,7 +1,11 @@
 package dev.parthd.android.chat
 
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
@@ -376,6 +380,51 @@ class NewSessionScreenTest {
         send("Fix the login race")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("Fix the login race").assertDoesNotExist()
+    }
+    @Test
+    fun aStartThatSucceededWhileAnotherScreenCoveredItDoesNotComeBackAfterTheProcessDies() {
+        var covered by mutableStateOf(false)
+        var created by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+        restoration.setContent {
+            val pendingStart = rememberSaveable(saver = PendingStart.Saver) { PendingStart() }
+            // As MainActivity settles a start the New session screen did not see end.
+            LaunchedEffect(created) { if (created is NewSessionState.Created) pendingStart.clear() }
+            val saved = rememberSaveableStateHolder()
+            FactoryTheme {
+                if (covered) {
+                    BasicText("Settings")
+                } else {
+                    saved.SaveableStateProvider("new session") {
+                        NewSessionScreen(
+                            machines = listOf(box),
+                            folders = { it.machine.repoDirs },
+                            defaults = { defaults },
+                            onLoadDefaults = {},
+                            state = created,
+                            onStart = { _, _, _, message -> messages += message },
+                            appLaunch = launch,
+                            pendingStart = pendingStart,
+                        )
+                    }
+                }
+            }
+        }
+        send("Fix the login race")
+        created = NewSessionState.Creating
+        compose.waitForIdle()
+        covered = true
+        compose.waitForIdle()
+        created = NewSessionState.Created("box", "s1")
+        compose.waitForIdle()
+        created = NewSessionState.Idle
+        compose.waitForIdle()
+
+        launch = "second launch"
+        restoration.emulateSavedInstanceStateRestore()
+        covered = false
+        compose.waitForIdle()
+        compose.onNodeWithText("Fix the login race").assertDoesNotExist()
+        assertEquals(listOf("Fix the login race"), messages)
     }
     @Test
     fun eachMachineKeepsItsOwnPicks() {
