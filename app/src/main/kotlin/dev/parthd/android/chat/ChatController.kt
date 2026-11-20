@@ -48,10 +48,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -594,9 +596,13 @@ class ChatController(
     }
 
     /** As [send], but a refusal goes to [onRefused] with the daemon's reason instead of back to the composer. */
-    fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean {
+    fun send(text: String, attachments: List<Attachment> = emptyList(), onRefused: (text: String, reason: String) -> Unit): Boolean =
+        post(text, attachments, onRefused) != null
+
+    /** As [send], but null when nothing went out, else whether the daemon took the message once it has answered. */
+    private fun post(text: String, attachments: List<Attachment>, onRefused: (text: String, reason: String) -> Unit): Deferred<Boolean>? {
         val message = text.trim()
-        if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return false
+        if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return null
         val images = imageSources(attachments)
         val files = fileSources(attachments)
         val content = SendContent(message, images, files)
@@ -607,7 +613,7 @@ class ChatController(
             failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
             session.update { state -> state.copy(items = state.items.filterNot { it.key == "error/$id" }) }
             // The reload already shows it, so the daemon took the first try.
-            if (session.value.let { state -> state.items.any { it.key == id } || state.queued.any { it.id == id } }) return true
+            if (session.value.let { state -> state.items.any { it.key == id } || state.queued.any { it.id == id } }) return CompletableDeferred(true)
         }
         val requestId = UUID.randomUUID().toString()
         val shownFiles = attachments.filterIsInstance<Attachment.Document>().map { MessageFile(it.name, it.kind.mediaType) }
@@ -615,7 +621,7 @@ class ChatController(
         session.update { sent(it, id, message, images.map { MessageImage(it.data, it.mediaType) }, shownFiles, requestId) }
         onTurnStarted()
         val params = AddUserMessageParams(sessionId, message, messageId = id, images = images.ifEmpty { null }, files = files.ifEmpty { null })
-        scope.launch {
+        return scope.async {
             var reason: String? = null
             val delivered = failInto(id, keep = true) {
                 try {
@@ -633,8 +639,8 @@ class ChatController(
                 ownSends.remove(requestId)
                 onRefused(message, reason.orEmpty())
             }
+            delivered
         }
-        return true
     }
 
     /**
@@ -759,14 +765,17 @@ class ChatController(
     }
 
     /**
-     * Sends [text] once the session has loaded, for the first message of a session a spec handoff
-     * made. A failed load or a refusal puts it in the composer instead, as any refused send does.
+     * Sends [text] once the session has loaded, for the first message of a session New session or a
+     * spec handoff made. A failed load or a refusal puts it in the composer instead, as any refused
+     * send does. [onSettled] hears whether the daemon took it once it has answered.
      */
-    fun sendWhenReady(text: String) {
+    fun sendWhenReady(text: String, onSettled: (delivered: Boolean) -> Unit = {}) {
         scope.launch {
             val ready = _status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } == ChatStatus.Ready
             // A reconnect can leave Ready between that check and send's own, and send then refuses silently.
-            if (!ready || !send(text)) _unsentTexts.trySend(text)
+            val sending = if (ready) post(text, emptyList()) { message, _ -> _unsentTexts.trySend(message) } else null
+            if (sending == null) _unsentTexts.trySend(text)
+            onSettled(sending?.await() == true)
         }
     }
 
@@ -1328,9 +1337,15 @@ class ChatSessions(
     /** Opened by [openInBackground] and not by the screen since, so [release] may close them. */
     private val background = mutableSetOf<Pair<String, String>>()
 
+    /** Chats whose first message the daemon has not answered yet, which [close] leaves open until it has. */
+    private val delivering = mutableSetOf<Pair<String, String>>()
+
+    /** Chats of [delivering] the screen closed meanwhile, closed once the daemon takes their first message. */
+    private val closeAfterDelivery = mutableSetOf<Pair<String, String>>()
+
     // The app sends the first message, so it still goes when the old chat was left before the daemon answered.
     private val handoffs = SpecHandoffs(lock = open) { machineId, handoff ->
-        handoff.firstMessage?.let { open(machineId, handoff.sessionId).sendWhenReady(it) }
+        handoff.firstMessage?.let { sendFirstMessage(machineId, handoff.sessionId, it) }
     }
 
     private val listening = mutableMapOf<DaemonConnection, Job>()
@@ -1374,6 +1389,8 @@ class ChatSessions(
             val chats = synchronized(open) {
                 handoffs.clear()
                 background.clear()
+                delivering.clear()
+                closeAfterDelivery.clear()
                 open.values.toList().also { open.clear() }
             }
             chats.forEach(ChatController::close)
@@ -1414,15 +1431,40 @@ class ChatSessions(
 
     fun open(machineId: String, sessionId: String): ChatController = synchronized(open) {
         background -= machineId to sessionId
+        closeAfterDelivery -= machineId to sessionId
         controller(machineId, sessionId)
     }
 
     fun close(machineId: String, sessionId: String) = synchronized(open) {
-        background -= machineId to sessionId
-        open.remove(machineId to sessionId)
-    }?.let { chat ->
+        val key = machineId to sessionId
+        background -= key
+        if (key in delivering) {
+            closeAfterDelivery += key
+            null
+        } else {
+            open.remove(key)
+        }
+    }?.let { closed(machineId, sessionId, it) }
+
+    private fun closed(machineId: String, sessionId: String, chat: ChatController) {
         if (chat.state.value.working) onLeftWorking(machineId, sessionId)
         chat.close()
+    }
+
+    /** Holds the chat open until the daemon has answered [text], so leaving its screen before the session loads cannot cancel it. */
+    private fun sendFirstMessage(machineId: String, sessionId: String, text: String) {
+        val key = machineId to sessionId
+        val chat = synchronized(open) {
+            delivering += key
+            open(machineId, sessionId)
+        }
+        chat.sendWhenReady(text) { delivered ->
+            synchronized(open) {
+                delivering -= key
+                // A refused message waits in the chat's composer, so the chat stays for the user to open again.
+                if (closeAfterDelivery.remove(key) && delivered) open.remove(key) else null
+            }?.let { closed(machineId, sessionId, it) }
+        }
     }
 
     /** Closes the chat a rewind came [from] and opens the session it made with the message in its composer. */
@@ -1487,7 +1529,7 @@ class ChatSessions(
                 }
                 synchronized(_creating) {
                     if (signOuts != mine) return@launch
-                    if (next is NewSessionState.Created) firstMessage?.takeIf { it.isNotBlank() }?.let { open(machineId, next.sessionId).sendWhenReady(it) }
+                    if (next is NewSessionState.Created) firstMessage?.takeIf { it.isNotBlank() }?.let { sendFirstMessage(machineId, next.sessionId, it) }
                     _creating.value = next
                 }
             }.also { creation = it }

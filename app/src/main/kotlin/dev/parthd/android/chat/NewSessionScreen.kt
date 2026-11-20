@@ -64,6 +64,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import java.util.UUID
 
 internal const val NEW_SESSION_MACHINE_TAG = "new session machine"
 internal const val NEW_SESSION_FOLDER_TAG = "new session folder"
@@ -92,6 +93,7 @@ fun NewSessionScreen(
     onKeepLegacy: (machineId: String, ModelInfo) -> Unit = { _, _ -> },
     notices: List<StartNotice> = emptyList(),
     onOpenNotice: (StartNotice) -> Unit = {},
+    appLaunch: String = currentAppLaunch,
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -115,14 +117,18 @@ fun NewSessionScreen(
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
     var attempted by rememberSaveable { mutableStateOf<String?>(null) }
-    // The message a start took, given back to the composer if the start fails.
-    var sent by rememberSaveable { mutableStateOf<String?>(null) }
+    // The message a start took, given back to the composer if the start fails or dies with the process.
+    var sent by rememberSaveable(stateSaver = sentSaver) { mutableStateOf<SentStart?>(null) }
     LaunchedEffect(state) {
-        when (state) {
-            is NewSessionState.Failed -> sent?.let { if (draft.text.isEmpty()) draft.setTextAndPlaceCursorAtEnd(it) }
-            is NewSessionState.Created -> {}
-            else -> return@LaunchedEffect
+        val start = sent ?: return@LaunchedEffect
+        val giveBack = when (state) {
+            NewSessionState.Creating -> return@LaunchedEffect
+            is NewSessionState.Created -> false
+            // Idle in the same launch means the start ended while the screen was away; in another, the process died first.
+            NewSessionState.Idle -> start.appLaunch != appLaunch
+            is NewSessionState.Failed -> true
         }
+        if (giveBack) draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), start.message))
         sent = null
     }
     val creating = state == NewSessionState.Creating
@@ -137,7 +143,7 @@ fun NewSessionScreen(
         machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
             attempted = "${it.machine.id}\n${folder.text}"
-            sent = text
+            sent = SentStart(text, appLaunch)
             draft.clearText()
             onStart(it.machine.id, folder.text.toString(), chosen, text)
         }
@@ -327,6 +333,17 @@ private fun PlaceChip(icon: Int, label: String, description: String, modifier: M
         Image(painterResource(R.drawable.ic_chevron_down), null, Modifier.size(12.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
     }
 }
+
+/** A message a start took, with the app launch that took it. */
+private data class SentStart(val message: String, val appLaunch: String)
+
+private val sentSaver = Saver<SentStart?, ArrayList<String>>(
+    save = { sent -> sent?.let { arrayListOf(it.message, it.appLaunch) } },
+    restore = { (message, appLaunch) -> SentStart(message, appLaunch) },
+)
+
+/** New in each process, so a start saved under another launch is known to have died with its process. */
+private val currentAppLaunch = UUID.randomUUID().toString()
 
 private val picksSaver = Saver<Map<String, SessionSettings>, ArrayList<String>>(
     save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id, FrameCodec.json.encodeToString(SessionSettings.serializer(), settings)) }) },

@@ -105,6 +105,8 @@ internal const val ACCOUNT_FOOTER_TAG = "account footer"
 
 internal fun projectTag(group: ProjectGroup) = "project ${group.key}"
 
+internal fun sessionRowKey(machineId: String, sessionId: String) = "session $machineId $sessionId"
+
 /**
  * Desktop's sidebar: the mark and the toggle, the nav rows, the sessions grouped by project, and the account footer.
  * [selected] marks the open session.
@@ -204,7 +206,7 @@ internal fun Sidebar(
                             if (!open) continue
                             val all = group.key in expanded.value
                             val shown = if (all) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
-                            items(shown, key = { "session ${group.machineId} ${it.id}" }) { session ->
+                            items(shown, key = { sessionRowKey(it.machineId, it.id) }) { session ->
                                 SidebarSessionRow(session, now, selected(session)) { onSession(session) }
                             }
                             if (!all && group.sessions.size > SESSIONS_PER_PROJECT) {

@@ -351,8 +351,9 @@ internal fun AdaptiveNav(
             enter = slideInHorizontally(tween(DRAWER_MILLIS)) { -it },
             exit = slideOutHorizontally(tween(DRAWER_MILLIS)) { -it },
         ) {
-            // Registered as the drawer shows, so Back reaches it before any handler the content under it composed earlier.
-            BackHandler(onBack = sidebarState::closeDrawer)
+            // Registered as the drawer shows, so Back reaches it before any handler the content under it composed earlier. A sheet
+            // opened from the drawer stays first even when a resize hid the drawer and showed it again after the sheet.
+            BackHandler(enabled = drawer && !overlayShown, onBack = sidebarState::closeDrawer)
             Box(
                 Modifier
                     .width(minOf(window.sidebarWidth, width - DRAWER_GAP))
