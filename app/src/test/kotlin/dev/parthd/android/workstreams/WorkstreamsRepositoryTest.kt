@@ -117,7 +117,7 @@ class WorkstreamsRepositoryTest {
     ) = WorkstreamsRepository(scope, credentials, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = interval)
 
     /** A feed whose coroutines and HTTP calls run only inside [settle] or [showAndAnswerPageOne]. Each first page names its own next cursor. */
-    private fun steppedRepo(): WorkstreamsRepository {
+    private fun steppedRepo(credentials: CredentialSource = CredentialSource { Credential.ApiKey(key) }): WorkstreamsRepository {
         val firstPages = AtomicInteger()
         respond = { request ->
             if (request.url.queryParameter("cursor") == null) {
@@ -126,7 +126,7 @@ class WorkstreamsRepositoryTest {
                 json(page(orchestrator("o1", "Alpha")))
             }
         }
-        return WorkstreamsRepository(stepped, { Credential.ApiKey(key) }, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours)
+        return WorkstreamsRepository(stepped, credentials, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours)
     }
 
     /** Shows [repo] and answers its first page, which leaves the pass's next step scheduled but not run. */
@@ -346,22 +346,20 @@ class WorkstreamsRepositoryTest {
 
     @Test
     fun aLastHideWhileThePassIsRunningStopsItBeforeItsNextRequest() {
-        respond = { json(page(orchestrator("o1", "Alpha"))) }
         val attempts = AtomicInteger()
         var hide: () -> Unit = {}
-        val hidesOnTheSecondAttempt = CredentialSource {
+        val repo = steppedRepo {
             if (attempts.incrementAndGet() == 2) hide()
             Credential.ApiKey(key)
         }
-        val repo = WorkstreamsRepository(stepped, hidesOnTheSecondAttempt, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours)
         hide = repo.show()
         settle()
 
         repo.refresh()
         settle()
 
-        assertEquals(listOf("first Bearer old"), asks)
-        assertEquals(listOf("Alpha" to emptyList<String>()), repo.settledList())
+        assertEquals(listOf("first Bearer old", "after1 Bearer old"), asks)
+        assertEquals(listOf("Alpha" to listOf("a1")), repo.settledList())
     }
 
     @Test
