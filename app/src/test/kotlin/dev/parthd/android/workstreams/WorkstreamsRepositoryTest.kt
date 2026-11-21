@@ -1,6 +1,7 @@
 package dev.parthd.android.workstreams
 
 import dev.parthd.android.auth.AuthController
+import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.auth.CredentialVault
@@ -19,8 +20,10 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
@@ -609,6 +612,160 @@ class WorkstreamsRepositoryTest {
         assertEquals(null, signOutError.get())
         assertEquals(CloudState.Loading, repo.state.value)
         assertEquals(false, repo.refreshing.value)
+    }
+
+    @Test
+    fun noObserverSeesOldAccountDataOnceAuthStateIsSignedOut() = runBlocking {
+        val auth = account("old")
+        val reachedListener = CountDownLatch(1)
+        val allowFeed = CountDownLatch(1)
+        val armed = AtomicBoolean(false)
+        auth.onAccountChanged { signedIn ->
+            if (armed.get() && !signedIn) {
+                reachedListener.countDown()
+                check(allowFeed.await(5, TimeUnit.SECONDS)) { "signOut listener never released" }
+            }
+        }
+
+        val loadEntered = CountDownLatch(1)
+        val releaseLoad = CompletableDeferred<Unit>()
+        val feed = CloudFeed(scope, auth, OkHttpClient(), server.url("/").toString().removeSuffix("/"), DebugLog.None, 1.hours, "workstreams") {
+            loadEntered.countDown()
+            releaseLoad.await()
+            "Harbor"
+        }
+
+        val leaked = CopyOnWriteArrayList<String>()
+        val observedLoaded = CountDownLatch(1)
+        val feedCollector = inline.launch {
+            feed.state.collect { state ->
+                if (state is CloudState.Loaded) {
+                    if (auth.state.value !is AuthState.SignedIn) {
+                        leaked += "feed=$state auth=${auth.state.value}"
+                    }
+                    observedLoaded.countDown()
+                }
+            }
+        }
+        val authCollector = inline.launch {
+            auth.state.collect { authState ->
+                if (authState !is AuthState.SignedIn && feed.state.value is CloudState.Loaded) {
+                    leaked += "auth=$authState feed=${feed.state.value}"
+                }
+            }
+        }
+
+        val signOutError = AtomicReference<Throwable?>()
+        val signerOut = Thread({
+            try {
+                auth.signOut()
+            } catch (t: Throwable) {
+                signOutError.set(t)
+            }
+        }, "test-signout-race").apply { isDaemon = true }
+
+        try {
+            feed.show()
+            assertTrue(loadEntered.await(5, TimeUnit.SECONDS))
+
+            armed.set(true)
+            signerOut.start()
+            assertTrue(reachedListener.await(5, TimeUnit.SECONDS))
+
+            releaseLoad.complete(Unit)
+            assertTrue(observedLoaded.await(5, TimeUnit.SECONDS))
+        } finally {
+            allowFeed.countDown()
+            signerOut.join(5_000)
+            feedCollector.cancel()
+            authCollector.cancel()
+        }
+
+        assertFalse("signOut thread did not finish", signerOut.isAlive)
+        assertEquals(null, signOutError.get())
+        assertEquals(emptyList<String>(), leaked)
+        assertEquals(CloudState.Loading, feed.state.value)
+        assertEquals(AuthState.SignedOut, auth.state.value)
+    }
+
+    @Test
+    fun aLastHideCommitsStoppedRefreshingBeforeCancellingThePass() = runBlocking {
+        val auth = account("old")
+        val secondLoadStarted = CountDownLatch(1)
+        val stateAtHideCancel = AtomicReference<CloudState<String>?>()
+        val refreshingAtHideCancel = AtomicReference<Boolean?>()
+        val hideCalls = AtomicInteger()
+        lateinit var hideFeed: CloudFeed<String>
+        hideFeed = CloudFeed(scope, auth, OkHttpClient(), server.url("/").toString().removeSuffix("/"), DebugLog.None, 1.hours, "workstreams") {
+            if (hideCalls.incrementAndGet() == 1) {
+                "Harbor"
+            } else {
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation {
+                        stateAtHideCancel.set(hideFeed.state.value)
+                        refreshingAtHideCancel.set(hideFeed.refreshing.value)
+                    }
+                    secondLoadStarted.countDown()
+                }
+            }
+        }
+        val hide = hideFeed.show()
+        withTimeout(5.seconds) { hideFeed.state.first { it == CloudState.Loaded("Harbor") } }
+        hideFeed.refresh()
+        assertTrue(secondLoadStarted.await(5, TimeUnit.SECONDS))
+        assertEquals(true, hideFeed.refreshing.value)
+
+        hide()
+        assertEquals(CloudState.Loaded("Harbor"), stateAtHideCancel.get())
+        assertEquals(false, refreshingAtHideCancel.get())
+    }
+
+    @Test
+    fun aSignOutCommitsLoadingBeforeCancellingThePass() = runBlocking {
+        val auth = account("old")
+        val signOutLoadStarted = CountDownLatch(1)
+        val stateAtSignOutCancel = AtomicReference<CloudState<String>?>()
+        val signOutCalls = AtomicInteger()
+        lateinit var signOutFeed: CloudFeed<String>
+        signOutFeed = CloudFeed(scope, auth, OkHttpClient(), server.url("/").toString().removeSuffix("/"), DebugLog.None, 1.hours, "workstreams") {
+            if (signOutCalls.incrementAndGet() == 1) {
+                "Harbor"
+            } else {
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation {
+                        stateAtSignOutCancel.set(signOutFeed.state.value)
+                    }
+                    signOutLoadStarted.countDown()
+                }
+            }
+        }
+        signOutFeed.show()
+        withTimeout(5.seconds) { signOutFeed.state.first { it == CloudState.Loaded("Harbor") } }
+        signOutFeed.refresh()
+        assertTrue(signOutLoadStarted.await(5, TimeUnit.SECONDS))
+
+        auth.signOut()
+        assertEquals(CloudState.Loading, stateAtSignOutCancel.get())
+        assertEquals(CloudState.Loading, signOutFeed.state.value)
+    }
+
+    @Test
+    fun stateAndRefreshingForwardOnSubscription() = runBlocking {
+        val repo = steppedRepo()
+        val stateSubscribed = AtomicBoolean(false)
+        val refreshingSubscribed = AtomicBoolean(false)
+
+        val firstState = withTimeout(5.seconds) {
+            repo.state.onSubscription { stateSubscribed.set(true) }.first()
+        }
+        val firstRefreshing = withTimeout(5.seconds) {
+            repo.refreshing.onSubscription { refreshingSubscribed.set(true) }.first()
+        }
+
+        assertTrue("state must run onSubscription", stateSubscribed.get())
+        assertTrue("refreshing must run onSubscription", refreshingSubscribed.get())
+        assertEquals(CloudState.Loading, firstState)
+        assertEquals(false, firstRefreshing)
     }
 
     @Test
