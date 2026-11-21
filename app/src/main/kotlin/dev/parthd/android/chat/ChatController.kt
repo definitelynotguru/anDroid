@@ -669,8 +669,9 @@ class ChatController(
         val files = fileSources(attachments)
         val content = SendContent(message, images, files)
         val durable = messageId != null
-        // Only the next ordinary send can reuse the unanswered cache; durable attempts never touch it.
-        val earlier = if (durable) null else unanswered.getAndSet(null)?.takeIf { it.first == content }?.second
+        // Every send ends the unanswered retry. Only an ordinary send with the same content reuses its id; a durable attempt never does.
+        val cached = unanswered.getAndSet(null)
+        val earlier = if (durable) null else cached?.takeIf { it.first == content }?.second
         val id = messageId ?: earlier ?: UUID.randomUUID().toString()
         if (durable || earlier != null) {
             failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
