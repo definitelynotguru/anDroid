@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="missions">Missions</string>
     <string name="missions_title">Mission Control</string>
     <string name="missions_description">Plan and ship long-horizon projects with a team of Droids working in parallel.</string>
     <string name="missions_no_machine">Connect a machine to see its missions.</string>

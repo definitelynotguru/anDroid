@@ -77,7 +77,7 @@ fun NewMissionSheet(
             if (name.text.isBlank() && goal.text.isBlank()) clear()
         } else if (!seeded) {
             picked = initialMachineId
-            seedFolder(initialMachineId, initialFolder)
+            seedFolder.reset(initialMachineId, initialFolder)
             seeded = true
         }
     }

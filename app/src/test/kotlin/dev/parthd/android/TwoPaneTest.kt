@@ -5,11 +5,11 @@ import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -18,10 +18,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertAll
@@ -29,7 +30,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -40,9 +43,11 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -51,8 +56,6 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
-import dev.parthd.android.chat.NewSessionSheet
-import dev.parthd.android.chat.NewSessionState
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
@@ -60,7 +63,12 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.debug.export.ExportState
-import dev.parthd.android.home.HomeScreen
+import dev.parthd.android.home.ACCOUNT_FOOTER_TAG
+import dev.parthd.android.home.Account
+import dev.parthd.android.home.AccountSheet
+import dev.parthd.android.home.Connection
+import dev.parthd.android.home.Sidebar
+import dev.parthd.android.home.projectTag
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -94,6 +102,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
+/** The shell at each window class: a docked sidebar from 840dp, a drawer below, and one stack of screens at every size. */
 @RunWith(RobolectricTestRunner::class)
 class TwoPaneTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -103,6 +112,7 @@ class TwoPaneTest {
     private val daemons = DaemonHarness(broker)
     private val cleanups = mutableListOf<() -> Unit>()
     private var stack by mutableStateOf(NavStack())
+    private val sidebar = SidebarState()
     private var fontScale by mutableStateOf(1f)
     private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
     private val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
@@ -113,6 +123,12 @@ class TwoPaneTest {
         stack = stack.moveTo(next, chats::close, search::clear)
     }
 
+    /** As MainActivity takes a sidebar tap: the drawer closes and the tap replaces what is open. */
+    private fun tap(screen: Screen?) {
+        sidebar.closeDrawer()
+        move(stack.fromHome(screen))
+    }
+
     @After
     fun tearDown() {
         cleanups.asReversed().forEach { it() }
@@ -121,91 +137,170 @@ class TwoPaneTest {
     }
 
     @Test
+    fun theWindowClassesSplitAt600And840And1200() {
+        assertEquals(WindowClass.Compact, WindowClass.of(599.dp))
+        assertEquals(WindowClass.Medium, WindowClass.of(600.dp))
+        assertEquals(WindowClass.Medium, WindowClass.of(839.dp))
+        assertEquals(WindowClass.Expanded, WindowClass.of(840.dp))
+        assertEquals(WindowClass.Expanded, WindowClass.of(1199.dp))
+        assertEquals(WindowClass.Large, WindowClass.of(1200.dp))
+        assertEquals(listOf(332.dp, 280.dp, 260.dp, 300.dp), WindowClass.entries.map { it.sidebarWidth })
+        assertEquals(listOf(false, false, true, true), WindowClass.entries.map { it.docksSidebar })
+    }
+
+    @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun at1280dpHomeIsA320dpPaneBesideTheOpenScreen() = assertTwoPanes(1280)
+    fun at1280dpTheSidebarDocks300dpBesideTheOpenScreen() = assertDocked(1280, 300)
+
+    @Test
+    @Config(qualifiers = "w1200dp-h800dp")
+    fun at1200dpTheSidebarDocks300dpBesideTheOpenScreen() = assertDocked(1200, 300)
+
+    @Test
+    @Config(qualifiers = "w1199dp-h800dp")
+    fun at1199dpTheSidebarDocks260dpBesideTheOpenScreen() = assertDocked(1199, 260)
 
     @Test
     @Config(qualifiers = "w900dp-h600dp")
-    fun at900dpHomeIsA320dpPaneBesideTheOpenScreen() = assertTwoPanes(900)
+    fun at900dpTheSidebarDocks260dpBesideTheOpenScreen() = assertDocked(900, 260)
 
     @Test
     @Config(qualifiers = "w840dp-h900dp")
-    fun at840dpHomeIsA320dpPaneBesideTheOpenScreen() = assertTwoPanes(840)
+    fun at840dpTheSidebarDocks260dpBesideTheOpenScreen() = assertDocked(840, 260)
 
     @Test
     @Config(qualifiers = "w839dp-h600dp")
-    fun at839dpTheOpenScreenFillsTheWindow() = assertOnePane(839)
+    fun at839dpTheOpenScreenFillsTheWindowAndTheDrawerIs280dp() = assertDrawer(839, 280)
+
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun at673dpTheOpenScreenFillsTheWindowAndTheDrawerIs280dp() = assertDrawer(673, 280)
+
+    @Test
+    @Config(qualifiers = "w600dp-h900dp")
+    fun at600dpTheOpenScreenFillsTheWindowAndTheDrawerIs280dp() = assertDrawer(600, 280)
+
+    @Test
+    @Config(qualifiers = "w599dp-h900dp")
+    fun at599dpTheOpenScreenFillsTheWindowAndTheDrawerIs332dp() = assertDrawer(599, 332)
 
     @Test
     @Config(qualifiers = "w411dp-h900dp")
-    fun at411dpTheOpenScreenFillsTheWindow() = assertOnePane(411)
+    fun at411dpTheOpenScreenFillsTheWindowAndTheDrawerIs332dp() = assertDrawer(411, 332)
 
     @Test
     @Config(qualifiers = "w360dp-h740dp")
-    fun at360dpTheOpenScreenFillsTheWindow() = assertOnePane(360)
+    fun at360dpTheDrawerLeaves56dpOfTheScreenShowing() = assertDrawer(360, 304)
 
     @Test
     @Config(qualifiers = "w320dp-h640dp")
-    fun at320dpTheOpenScreenFillsTheWindow() = assertOnePane(320)
+    fun at320dpTheDrawerLeaves56dpOfTheScreenShowing() = assertDrawer(320, 264)
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun twoPanesWithNothingOpenShowTheEmptyPaneBesideHome() {
+    fun withNothingOpenTheNewSessionScreenShowsBesideTheDockedSidebar() {
         show()
-        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed().assertWidthIsEqualTo(320.dp)
-        compose.onNodeWithText(EMPTY).assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText("New session").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertWidthIsEqualTo(300.dp)
+        compose.onNode(hasText(HOME) and hasAnyAncestor(hasTestTag(CONTENT_TAG))).assertIsDisplayed()
+        assertTrue("the docked sidebar's toggle is in its own header", compose.onAllNodesWithTag(CONTENT_TOGGLE).fetchSemanticsNodes().isEmpty())
     }
 
     @Test
-    @Config(qualifiers = "w839dp-h600dp")
-    fun onePaneWithNothingOpenShowsHomeAlone() {
+    @Config(qualifiers = "w411dp-h900dp")
+    fun withNothingOpenTheNewSessionScreenFillsAPhoneWithTheToggleInItsBar() {
         show()
-        compose.onNodeWithTag(HOME_PANE_TAG).assertWidthIsEqualTo(839.dp)
-        assertTrue(compose.onAllNodesWithText(EMPTY).fetchSemanticsNodes().isEmpty())
+        assertTrue(compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText(HOME).assertIsDisplayed()
+        compose.onNodeWithTag(CONTENT_TOGGLE).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun theDrawerClosesOnTheScrimOnBackOnItsToggleAndOnATapThatOpensSomething() {
+        show()
+        openDrawer()
+        compose.onRoot().performTouchInput { click(Offset(right - 10f, centerY)) }
+        compose.waitForIdle()
+        assertDrawerClosed("the scrim")
+
+        openDrawer()
+        back()
+        assertDrawerClosed("Back")
+        assertFalse("Back with the drawer closed and nothing open must leave the app", backIsHandled())
+
+        openDrawer()
+        compose.onNode(hasContentDescription("Toggle sidebar") and hasAnyAncestor(hasTestTag(SIDEBAR_TAG))).performClick()
+        compose.waitForIdle()
+        assertDrawerClosed("its toggle")
+
+        openDrawer()
+        compose.onNodeWithText("Open s2").performClick()
+        compose.waitForIdle()
+        assertDrawerClosed("a tap")
+        compose.onNodeWithText("Session s2").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun backInTwoPanesClosesTheTopScreenThenLeavesTheApp() {
+    fun theDockedSidebarCollapsesAndTheContentsToggleBringsItBack() {
+        stack = NavStack(listOf(Screen.Inbox))
+        show()
+        compose.onNode(hasContentDescription("Toggle sidebar") and hasAnyAncestor(hasTestTag(SIDEBAR_TAG))).performClick()
+        compose.waitForIdle()
+        assertTrue("collapsed", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithTag(CONTENT_TAG).assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(1280.dp)
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        compose.onNodeWithTag(CONTENT_TOGGLE).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertWidthIsEqualTo(300.dp)
+        assertTrue(compose.onAllNodesWithTag(CONTENT_TOGGLE).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun backBesideTheDockedSidebarClosesTheTopScreenThenLeavesTheApp() {
         stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
         show()
         compose.onNodeWithText("Session s1").assertIsDisplayed()
         back()
         compose.onNodeWithText("Inbox screen").assertIsDisplayed()
-        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         back()
-        compose.onNodeWithText(EMPTY).assertIsDisplayed()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
         assertFalse("Back with nothing open must leave the app", backIsHandled())
     }
 
     @Test
     @Config(qualifiers = "w411dp-h900dp")
-    fun backInOnePaneClosesTheTopScreenThenLeavesTheApp() {
+    fun backOnAPhoneClosesTheDrawerThenTheTopScreenThenLeavesTheApp() {
         stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
         show()
+        openDrawer()
+        back()
+        assertDrawerClosed("Back")
         compose.onNodeWithText("Session s1").assertIsDisplayed()
         back()
         compose.onNodeWithText("Inbox screen").assertIsDisplayed()
         back()
-        compose.onNodeWithText("Home list").assertIsDisplayed()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
         assertFalse("Back with nothing open must leave the app", backIsHandled())
     }
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun aHomeTapInTwoPanesReplacesTheRightPaneSoBackDoesNotReturnToIt() {
+    fun aSidebarTapReplacesTheOpenScreenSoBackDoesNotReturnToIt() {
         stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
         show()
         compose.onNodeWithText("Open s2").performClick()
         compose.onNodeWithText("Session s2").assertIsDisplayed()
         back()
-        compose.onNodeWithText(EMPTY).assertIsDisplayed()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun aSheetOverTheRightPaneKeepsItsFormWhenAHomeTapReplacesTheScreenUnderIt() {
+    fun aSheetOverTheContentKeepsItsFormWhenASidebarTapReplacesTheScreenUnderIt() {
         stack = NavStack(listOf(Screen.Missions))
         show(overlay = { BasicTextField(rememberTextFieldState(), Modifier.testTag("sheet field")) })
         compose.onNodeWithTag("sheet field").performTextInput("Checkout redesign")
@@ -216,14 +311,14 @@ class TwoPaneTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun inTwoPanesHomesSheetsCoverOnlyTheRightPane() {
+    fun besideTheDockedSidebarItsSheetsCoverOnlyTheContent() {
         show(overlay = { BasicText("Sheet", Modifier.testTag("sheet")) })
-        compose.onNodeWithTag("sheet").assertLeftPositionInRootIsEqualTo(321.dp)
+        compose.onNodeWithTag("sheet").assertLeftPositionInRootIsEqualTo(301.dp)
     }
 
     @Test
     @Config(qualifiers = "w411dp-h900dp")
-    fun inOnePaneHomesSheetsCoverTheWholeWindow() {
+    fun onAPhoneTheSidebarsSheetsCoverTheWholeWindow() {
         stack = NavStack(listOf(Screen.Inbox))
         show(overlay = { BasicText("Sheet", Modifier.testTag("sheet")) })
         compose.onNodeWithTag("sheet").assertLeftPositionInRootIsEqualTo(0.dp)
@@ -231,38 +326,145 @@ class TwoPaneTest {
 
     @Test
     @Config(qualifiers = "w900dp-h600dp")
-    fun largeTextStillFitsBothPanes() {
-        show(home = { RealHome() })
+    fun largeTextStillFitsTheDockedSidebar() {
+        show(realSidebar = true)
         for (scale in listOf(1.3f, 2.0f)) {
             fontScale = scale
             compose.waitForIdle()
-            compose.onNodeWithTag(HOME_PANE_TAG).assertWidthIsEqualTo(320.dp)
-            compose.onAllNodesWithText("New session").assertAll(SemanticsMatcher("on screen") { it.boundsInRoot.width > 0 })
-            compose.onNodeWithText(EMPTY).assertIsDisplayed()
+            compose.onNodeWithTag(SIDEBAR_TAG).assertWidthIsEqualTo(260.dp)
+            compose.onAllNodesWithText("New Session").assertAll(SemanticsMatcher("on screen") { it.boundsInRoot.width > 0 })
+            compose.onNodeWithText(HOME).assertIsDisplayed()
             compose.onNodeWithText("Add the Changes tab").assertIsDisplayed()
         }
     }
 
     @Test
     @Config(qualifiers = "w320dp-h640dp")
-    fun largeTextStillFitsOnePaneAt320dp() {
-        show(home = { RealHome() })
+    fun largeTextStillFitsTheDrawerAt320dp() {
+        show(realSidebar = true)
+        openDrawer()
         for (scale in listOf(1.3f, 2.0f)) {
             fontScale = scale
             compose.waitForIdle()
-            compose.onNodeWithTag(HOME_PANE_TAG).assertWidthIsEqualTo(320.dp)
+            compose.onNodeWithTag(SIDEBAR_TAG).assertWidthIsEqualTo(264.dp)
             compose.onNodeWithText("Add the Changes tab").assertIsDisplayed()
         }
     }
 
     @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun theDrawerKeepsMoreAndACollapsedProjectWhenItClosesAndOpensAgain() {
+        stack = NavStack(listOf(Screen.Inbox))
+        show(realSidebar = true)
+        openDrawer()
+        compose.onNodeWithText("More").performClick()
+        compose.onNodeWithTag(projectTag(ProjectGroup("box", null, "/work/app", "app", emptyList()))).performClick()
+        compose.onNodeWithText("Fix the login race").assertDoesNotExist()
+
+        compose.runOnUiThread { sidebar.closeDrawer() }
+        compose.waitForIdle()
+        assertDrawerClosed("closeDrawer")
+        openDrawer()
+        compose.onNodeWithText("Mission Control").assertIsDisplayed()
+        compose.onNodeWithText("Fix the login race").assertDoesNotExist()
+    }
+
+    @Test
+    fun anOpenDrawerThatWidensPast840dpWithoutARecreationDocksTheSidebar() {
+        var widthDp by mutableStateOf(700)
+        val density = compose.density.density
+        val window = object : WindowInfo {
+            override val isWindowFocused = true
+            override val containerSize: IntSize get() = IntSize((widthDp * density).toInt(), (900 * density).toInt())
+        }
+        stack = NavStack(listOf(Screen.Inbox))
+        sidebar.toggle(WindowClass.Medium)
+        compose.setContent {
+            CompositionLocalProvider(LocalWindowInfo provides window) {
+                FactoryTheme { Nav(null, { FakeHome() }, {}, realSidebar = true) }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertWidthIsEqualTo(280.dp)
+
+        widthDp = 1000
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertWidthIsEqualTo(260.dp)
+        compose.onNodeWithText("Add the Changes tab").assertIsDisplayed()
+    }
+
+    @Test
+    fun anAccountSheetOpenedFromTheDrawerKeepsBackAfterTheWindowWidensAndNarrowsAgain() {
+        var widthDp by mutableStateOf(700)
+        val density = compose.density.density
+        val window = object : WindowInfo {
+            override val isWindowFocused = true
+            override val containerSize: IntSize get() = IntSize((widthDp * density).toInt(), (900 * density).toInt())
+        }
+        val sheets = HomeSheets()
+        stack = NavStack(listOf(Screen.Inbox))
+        sidebar.toggle(WindowClass.Medium)
+        compose.setContent {
+            CompositionLocalProvider(LocalWindowInfo provides window) {
+                FactoryTheme {
+                    Nav(
+                        null,
+                        { FakeHome() },
+                        { Sheets(sheets, listOf(MACHINE)) },
+                        realSidebar = true,
+                        onAccount = { sheets.show(HomeSheet.Account) },
+                        overlayShown = sheets.open != null,
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).performClick()
+        compose.onNodeWithText("COMPUTERS").assertIsDisplayed()
+
+        widthDp = 1000
+        compose.waitForIdle()
+        widthDp = 700
+        compose.waitForIdle()
+        compose.onNodeWithText("COMPUTERS").assertIsDisplayed()
+
+        back()
+        assertEquals("Back closes the sheet over the drawer", null, sheets.open)
+        assertTrue("the drawer stays open under the sheet", sidebar.drawerOpen)
+        back()
+        assertDrawerClosed("Back after the sheet")
+    }
+    @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun homeMarksTheSessionInTheRightPaneAsSelected() {
-        show(home = { RealHome(selected = { it.id == "s2" }) })
-        // s2 is the newest, so it shows under Resume and under its project.
-        compose.onAllNodesWithText("Fix the login race").assertAll(isSelected())
-        assertEquals(2, compose.onAllNodesWithText("Fix the login race").fetchSemanticsNodes().size)
+    fun theSidebarMarksTheOpenSessionAsSelected() {
+        stack = NavStack(listOf(Screen.Session(OpenSession("box", "s2", ""))))
+        show(realSidebar = true)
+        compose.onNodeWithText("Fix the login race").assert(isSelected())
         compose.onNodeWithText("Add the Changes tab").assert(!isSelected())
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun theSidebarReachesNewSessionMissionControlInboxAllSessionsAndSettings() {
+        stack = NavStack(listOf(Screen.Session(OPEN)))
+        show(realSidebar = true)
+        compose.onNodeWithText("New Session").performClick()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
+
+        compose.onNodeWithText("Search").performClick()
+        compose.onNodeWithText("All sessions screen").assertIsDisplayed()
+
+        compose.onNodeWithText("More").performClick()
+        compose.onNodeWithText("Mission Control").performClick()
+        assertEquals(NavStack(listOf(Screen.Missions)), stack)
+        compose.onNodeWithText("Inbox").performClick()
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        compose.onNodeWithContentDescriptionInSidebar("Filter sessions").performClick()
+        compose.onNodeWithText("All sessions screen").assertIsDisplayed()
+        compose.onNodeWithContentDescriptionInSidebar("Settings").performClick()
+        assertEquals(NavStack(listOf(Screen.Settings)), stack)
+        back()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
     }
 
     @Test
@@ -271,14 +473,14 @@ class TwoPaneTest {
         val chat = openChat()
         stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Thread"))))
         val content = show(chat = chat)
-        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Message 0"))
         compose.onNodeWithText("Message 0").assertIsDisplayed()
 
         cross("w600dp-h900dp", content)
 
-        assertTrue("one pane at 600dp", compose.onAllNodesWithTag(HOME_PANE_TAG).fetchSemanticsNodes().isEmpty())
+        assertTrue("the drawer starts closed at 600dp", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
         compose.onNodeWithText("half a thought").assertIsDisplayed()
         compose.onNodeWithText("Message 0").assertIsDisplayed()
     }
@@ -295,7 +497,7 @@ class TwoPaneTest {
 
         cross("w1280dp-h800dp", content)
 
-        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Chat").performClick()
         compose.onNodeWithText("half a thought").assertIsDisplayed()
@@ -307,12 +509,14 @@ class TwoPaneTest {
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 var saved by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))) }
+                val state = rememberSaveable(saver = SidebarState.Saver) { SidebarState() }
                 AdaptiveNav(
                     stack = saved,
+                    sidebarState = state,
                     onBack = { saved = saved.pop() },
-                    home = { BasicText("Home list") },
+                    sidebar = { BasicText("Sidebar list") },
+                    home = { BasicText(HOME) },
                     screen = { screen -> BasicText(if (screen is Screen.Session) "Session ${screen.open.sessionId}" else "Inbox screen") },
-                    empty = { EmptyPane() },
                 )
             }
         }
@@ -323,11 +527,11 @@ class TwoPaneTest {
 
         cross("w1280dp-h800dp", content)
 
-        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         compose.onNodeWithText("Inbox screen").assertIsDisplayed()
         compose.onNodeWithText("Session s1").assertDoesNotExist()
         back()
-        compose.onNodeWithText(EMPTY).assertIsDisplayed()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
     }
 
     @Test
@@ -343,28 +547,28 @@ class TwoPaneTest {
                 override val containerSize get() = with(density) { IntSize(width.dp.roundToPx(), 800.dp.roundToPx()) }
             }
             CompositionLocalProvider(LocalWindowInfo provides window) {
-                FactoryTheme { Nav(chat, { FakeHome() }, {}) }
+                FactoryTheme { Nav(chat, { FakeHome() }, {}, realSidebar = false) }
             }
         }
         compose.waitForIdle()
-        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
 
         width = 600
         compose.waitForIdle()
-        assertTrue("one pane at 600dp", compose.onAllNodesWithTag(HOME_PANE_TAG).fetchSemanticsNodes().isEmpty())
+        assertTrue("no docked sidebar at 600dp", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
         compose.onNodeWithText("half a thought").assertIsDisplayed()
 
         width = 1280
         compose.waitForIdle()
-        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         compose.onNodeWithText("half a thought").assertIsDisplayed()
-        compose.onNodeWithText("Home list").assertIsDisplayed()
+        compose.onNodeWithText("Sidebar list").assertIsDisplayed()
     }
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun backClosesTheSessionsChatAndAHomeTapClearsTheSearchItReplaced() {
+    fun backClosesTheSessionsChatAndASidebarTapClearsTheSearchItReplaced() {
         stack = NavStack(listOf(Screen.AllSessions, Screen.Session(OPEN)))
         show()
         val chat = chats.open("box", "s1")
@@ -382,19 +586,16 @@ class TwoPaneTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun aMachineTapBesideAnOpenNewSessionSheetShowsOnlyTheMachineSheet() {
+    fun aMachineTapInTheAccountSheetShowsOnlyTheMachineSheet() {
         val sheets = HomeSheets()
-        show(
-            home = { RealHome(machines = listOf(MACHINE), onMachine = { sheets.show(HomeSheet.Machine(it)) }, onNewSession = { sheets.show(HomeSheet.NewSession) }) },
-            overlay = { Sheets(sheets) },
-        )
-        compose.onNode(hasText("New session") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
-        compose.onNodeWithText("Start session").assertIsDisplayed()
+        show(realSidebar = true, onAccount = { sheets.show(HomeSheet.Account) }, overlay = { Sheets(sheets, listOf(MACHINE)) })
+        compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).performClick()
+        compose.onNodeWithText("COMPUTERS").assertIsDisplayed()
 
-        compose.onNode(hasText("Workstation") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
+        compose.onNodeWithText("Workstation").performClick()
 
         compose.onNodeWithText("CONNECTION").assertIsDisplayed()
-        compose.onNodeWithText("Start session").assertDoesNotExist()
+        compose.onNodeWithText("COMPUTERS").assertDoesNotExist()
         back()
         compose.onNodeWithText("CONNECTION").assertDoesNotExist()
         assertFalse("Back with no sheet and nothing open must leave the app", backIsHandled())
@@ -402,28 +603,19 @@ class TwoPaneTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
-    fun aMachineTapBesideAnotherMachinesSheetSavesTheTappedMachinesOwnAddress() {
+    fun aMachineOpenedAfterAnotherMachinesSheetSavesItsOwnAddress() {
         val sheets = HomeSheets()
         val machines = listOf(MACHINE, LAPTOP)
         val prefs = mapOf("box" to MachinePrefs(ConnectionMode.DIRECT, "ws://10.0.0.1:47125"), "lap" to MachinePrefs(ConnectionMode.DIRECT, "ws://10.0.0.2:47125"))
         val saved = mutableListOf<Pair<String, MachinePrefs>>()
-        show(
-            home = { RealHome(machines = machines, onMachine = { sheets.show(HomeSheet.Machine(it)) }) },
-            overlay = {
-                val id = sheets.machineId
-                MachineSheet(
-                    machine = machines.firstOrNull { it.machine.id == id },
-                    prefs = id?.let(prefs::getValue) ?: MachinePrefs(),
-                    endpoint = null,
-                    onSave = { next -> id?.let { saved += it to next } },
-                    onDismiss = { id?.let { sheets.close(HomeSheet.Machine(it)) } },
-                )
-            },
-        )
-        compose.onNode(hasText("Workstation") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
+        show(realSidebar = true, onAccount = { sheets.show(HomeSheet.Account) }, overlay = { Sheets(sheets, machines, prefs, onSave = { id, next -> saved += id to next }) })
+        compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).performClick()
+        compose.onNodeWithText("Workstation").performClick()
         compose.onNodeWithText("ws://10.0.0.1:47125").assertIsDisplayed()
 
-        compose.onNode(hasText("Laptop") and hasAnyAncestor(hasTestTag(HOME_PANE_TAG))).performClick()
+        // The docked footer stays tappable under the machine sheet, and the account sheet replaces it.
+        compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).performClick()
+        compose.onNodeWithText("Laptop").performClick()
         compose.waitForIdle()
         val shownOwnAddress = compose.onAllNodesWithText("ws://10.0.0.2:47125").fetchSemanticsNodes().size
         compose.onNodeWithText("Auto").performClick()
@@ -433,115 +625,23 @@ class TwoPaneTest {
         assertEquals(1, shownOwnAddress)
     }
 
-    /** Home's machine and New session sheets, as MainActivity draws them. */
+    /** The account and machine sheets, as MainActivity draws them. */
     @Composable
-    private fun Sheets(sheets: HomeSheets) {
-        val machineId = sheets.machineId
-        MachineSheet(
-            machine = listOf(MACHINE).firstOrNull { it.machine.id == machineId },
-            prefs = MachinePrefs(),
-            endpoint = null,
-            onSave = {},
-            onDismiss = { machineId?.let { sheets.close(HomeSheet.Machine(it)) } },
-        )
-        NewSessionSheet(
-            visible = sheets.open == HomeSheet.NewSession,
-            machines = listOf(MACHINE),
-            folders = { emptyList() },
-            defaults = { null },
-            onLoadDefaults = {},
-            state = NewSessionState.Idle,
-            onStart = { _, _, _ -> },
-            onDismiss = { sheets.close(HomeSheet.NewSession) },
-        )
-    }
-
-    private fun assertTwoPanes(width: Int) {
-        stack = NavStack(listOf(Screen.Inbox))
-        show()
-        compose.onNodeWithTag(HOME_PANE_TAG).assertIsDisplayed().assertWidthIsEqualTo(320.dp)
-        compose.onNodeWithText("Home list").assertIsDisplayed()
-        compose.onNodeWithTag(DETAIL_PANE_TAG).assertIsDisplayed()
-            .assertLeftPositionInRootIsEqualTo(321.dp)
-            .assertWidthIsEqualTo((width - 321).dp)
-        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
-    }
-
-    private fun assertOnePane(width: Int) {
-        stack = NavStack(listOf(Screen.Inbox))
-        show()
-        assertTrue("Home must not show beside a screen", compose.onAllNodesWithTag(HOME_PANE_TAG).fetchSemanticsNodes().isEmpty())
-        compose.onNodeWithTag(DETAIL_PANE_TAG).assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(width.dp)
-        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
-    }
-
-    private fun show(
-        chat: ChatController? = null,
-        home: @Composable () -> Unit = { FakeHome() },
-        overlay: @Composable () -> Unit = {},
-    ): @Composable () -> Unit {
-        val content: @Composable () -> Unit = {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-                FactoryTheme { Nav(chat, home, overlay) }
-            }
-        }
-        compose.setContent(content)
-        compose.waitForIdle()
-        return content
-    }
-
-    /** MainActivity's wiring in small, with a session keyed on its id. */
-    @Composable
-    private fun Nav(chat: ChatController?, home: @Composable () -> Unit, overlay: @Composable () -> Unit) {
-        AdaptiveNav(
-            stack = stack,
-            onBack = { move(stack.pop()) },
-            home = home,
-            screen = { screen ->
-                when (screen) {
-                    is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
-                        if (chat != null) {
-                            ChatScreen(chat, screen.open.title, onBack = { move(stack.pop()) })
-                        } else {
-                            chats.open(screen.open.machineId, screen.open.sessionId)
-                            BasicText("Session ${screen.open.sessionId}")
-                        }
-                    }
-                    Screen.Inbox -> BasicText("Inbox screen")
-                    Screen.AllSessions -> BasicText("All sessions screen")
-                    else -> BasicText("Other screen")
-                }
-            },
-            empty = { EmptyPane() },
-            overlay = overlay,
-        )
-    }
-
-    @Composable
-    private fun FakeHome() {
-        Column {
-            BasicText("Home list")
-            BasicText("Open s2", Modifier.clickable { move(stack.fromHome(Screen.Session(OpenSession("box", "s2", "")))) })
-        }
-    }
-
-    @Composable
-    private fun RealHome(
-        selected: (SessionSummary) -> Boolean = { false },
-        machines: List<MachineUi> = emptyList(),
-        onMachine: (String) -> Unit = {},
-        onNewSession: () -> Unit = {},
+    private fun Sheets(
+        sheets: HomeSheets,
+        machines: List<MachineUi>,
+        prefs: Map<String, MachinePrefs> = emptyMap(),
+        onSave: (String, MachinePrefs) -> Unit = { _, _ -> },
     ) {
-        val now = System.currentTimeMillis() / 1000
-        val sessions = listOf(
-            SessionSummary("s2", "box", "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
-            SessionSummary("s1", "box", "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
-        )
-        HomeScreen(
+        AccountSheet(
+            visible = sheets.open == HomeSheet.Account,
+            onDismiss = { sheets.close(HomeSheet.Account) },
+            account = Account("parth@example.com"),
+            connection = Connection.One("Workstation"),
             machines = machines,
             loaded = true,
             notice = null,
-            onMachine = onMachine,
+            onMachine = { sheets.show(HomeSheet.Machine(it)) },
             onWake = {},
             onRetry = {},
             exportState = ExportState.Idle,
@@ -551,11 +651,158 @@ class TwoPaneTest {
             onOpenExport = {},
             onDismissExport = {},
             onShareDiagnostics = {},
+            onSettings = {},
             onLogOut = {},
+        )
+        val id = sheets.machineId
+        MachineSheet(
+            machine = machines.firstOrNull { it.machine.id == id },
+            prefs = id?.let { prefs[it] } ?: MachinePrefs(),
+            endpoint = null,
+            onSave = { next -> id?.let { onSave(it, next) } },
+            onDismiss = { id?.let { sheets.close(HomeSheet.Machine(it)) } },
+        )
+    }
+
+    private fun assertDocked(width: Int, sidebarWidth: Int) {
+        stack = NavStack(listOf(Screen.Inbox))
+        show()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(sidebarWidth.dp)
+        compose.onNodeWithText("Sidebar list").assertIsDisplayed()
+        compose.onNodeWithTag(CONTENT_TAG).assertIsDisplayed()
+            .assertLeftPositionInRootIsEqualTo((sidebarWidth + 1).dp)
+            .assertWidthIsEqualTo((width - sidebarWidth - 1).dp)
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+    }
+
+    private fun assertDrawer(width: Int, drawerWidth: Int) {
+        stack = NavStack(listOf(Screen.Inbox))
+        show()
+        assertTrue("the sidebar must not dock beside a screen", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithTag(CONTENT_TAG).assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(width.dp)
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        openDrawer()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(drawerWidth.dp)
+        compose.onNodeWithTag(CONTENT_TAG).assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(width.dp)
+    }
+
+    private fun openDrawer() {
+        compose.onNodeWithTag(CONTENT_TOGGLE).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
+    }
+
+    private fun assertDrawerClosed(by: String) {
+        assertTrue("$by must close the drawer", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+        assertFalse(sidebar.drawerOpen)
+    }
+
+    private fun androidx.compose.ui.test.junit4.ComposeTestRule.onNodeWithContentDescriptionInSidebar(label: String) =
+        onNode(hasContentDescription(label) and hasAnyAncestor(hasTestTag(SIDEBAR_TAG)))
+
+    private fun show(
+        chat: ChatController? = null,
+        home: @Composable () -> Unit = { FakeHome() },
+        overlay: @Composable () -> Unit = {},
+        realSidebar: Boolean = false,
+        onAccount: () -> Unit = {},
+    ): @Composable () -> Unit {
+        val content: @Composable () -> Unit = {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FactoryTheme { Nav(chat, home, overlay, realSidebar, onAccount) }
+            }
+        }
+        compose.setContent(content)
+        compose.waitForIdle()
+        return content
+    }
+
+    /** MainActivity's wiring in small, with a session keyed on its id. */
+    @Composable
+    private fun Nav(
+        chat: ChatController?,
+        home: @Composable () -> Unit,
+        overlay: @Composable () -> Unit,
+        realSidebar: Boolean,
+        onAccount: () -> Unit = {},
+        overlayShown: Boolean = false,
+    ) {
+        AdaptiveNav(
+            stack = stack,
+            sidebarState = sidebar,
+            onBack = { move(stack.pop()) },
+            sidebar = { toggle -> if (realSidebar) RealSidebar(toggle, onAccount) else FakeSidebar(toggle) },
+            home = home,
+            screen = { screen ->
+                when (screen) {
+                    is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
+                        if (chat != null) {
+                            ChatScreen(chat, screen.open.title, onBack = { move(stack.pop()) })
+                        } else {
+                            chats.open(screen.open.machineId, screen.open.sessionId)
+                            Column {
+                                ContentToggle()
+                                BasicText("Session ${screen.open.sessionId}")
+                            }
+                        }
+                    }
+                    Screen.Inbox -> Column {
+                        ContentToggle()
+                        BasicText("Inbox screen")
+                    }
+                    Screen.AllSessions -> BasicText("All sessions screen")
+                    else -> BasicText("Other screen")
+                }
+            },
+            overlay = overlay,
+            overlayShown = overlayShown,
+        )
+    }
+
+    @Composable
+    private fun ContentToggle() {
+        LocalSidebarToggle.current?.let { SidebarToggle(it, Modifier.testTag(CONTENT_TOGGLE)) }
+    }
+
+    @Composable
+    private fun FakeHome() {
+        Column {
+            ContentToggle()
+            BasicText(HOME)
+        }
+    }
+
+    @Composable
+    private fun FakeSidebar(toggle: () -> Unit) {
+        Column {
+            SidebarToggle(toggle)
+            BasicText("Sidebar list")
+            BasicText("Open s2", Modifier.clickable { tap(Screen.Session(OpenSession("box", "s2", ""))) })
+        }
+    }
+
+    @Composable
+    private fun RealSidebar(toggle: () -> Unit, onAccount: () -> Unit) {
+        val now = System.currentTimeMillis() / 1000
+        val sessions = listOf(
+            SessionSummary("s2", "box", "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
+            SessionSummary("s1", "box", "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
+        )
+        Sidebar(
             sessions = SessionsState.Loaded(listOf(ProjectGroup("box", null, "/work/app", "app", sessions))),
-            onSession = {},
-            onNewSession = onNewSession,
-            selected = selected,
+            account = Account("parth@example.com"),
+            connection = Connection.One("Workstation"),
+            inboxCount = 0,
+            onToggle = toggle,
+            onNewSession = { tap(null) },
+            onSearch = { tap(Screen.AllSessions) },
+            onMissions = { tap(Screen.Missions) },
+            onInbox = { tap(Screen.Inbox) },
+            onSession = { tap(Screen.Session(OpenSession(it.machineId, it.id, it.title))) },
+            onAccount = onAccount,
+            onSettings = { tap(Screen.Settings) },
+            selected = { row -> stack.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
         )
     }
 
@@ -606,6 +853,7 @@ class TwoPaneTest {
         val OPEN = OpenSession("box", "s1", "")
         val MACHINE = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val LAPTOP = MachineUi(Machine("lap", "Laptop", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.DIRECT), MachineStatus.Online)
-        const val EMPTY = "Open a session from the list, or start a new one."
+        const val HOME = "New session screen"
+        const val CONTENT_TOGGLE = "content toggle"
     }
 }

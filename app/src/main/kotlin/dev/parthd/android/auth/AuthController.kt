@@ -10,8 +10,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -57,6 +60,11 @@ class AuthController(
         MutableStateFlow(reduceAuth(AuthState.SignedOut, AuthEvent.Restored(restored)))
     }
     val state: StateFlow<AuthState> = _state.asStateFlow()
+
+    private val _signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
+
+    /** Fires only on explicit [signOut], not on token expiry or cold start. */
+    val signOuts: SharedFlow<Unit> = _signOuts.asSharedFlow()
 
     private var attempt: Job? = null
     private val refreshLock = Mutex()
@@ -145,6 +153,7 @@ class AuthController(
         // Cleared first and synchronously, so a process death after Log out cannot restore the session.
         vault.clear()
         sendAccountChange(AuthEvent.SignedOut)
+        _signOuts.tryEmit(Unit)
     }
 
     override suspend fun freshCredential(forceRefresh: Boolean): Credential? = refreshLock.withLock {

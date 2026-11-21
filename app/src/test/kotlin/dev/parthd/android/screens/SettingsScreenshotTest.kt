@@ -16,19 +16,23 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.MODE_NORMAL
+import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.SessionDefaults
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
-import dev.parthd.android.debug.export.ExportState
-import dev.parthd.android.home.HomeScreen
-import dev.parthd.android.sessions.ProjectGroup
-import dev.parthd.android.sessions.SessionStatus
-import dev.parthd.android.sessions.SessionSummary
-import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.settings.AppSettings
 import dev.parthd.android.settings.SettingsScreen
 import dev.parthd.android.ui.theme.Appearance
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,7 +48,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Settings, Home, and Chat in Midnight and Dracula, written to build/screenshots for review. */
+/** Settings, New session, and Chat in Midnight and Dracula, written to build/screenshots for review. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w400dp-h800dp-xxhdpi")
@@ -87,19 +91,10 @@ class SettingsScreenshotTest {
     @Test fun settingsDraculaDarkPreferences() = settings("settings-dracula-dark-preferences", dracula, dark = true, bottom = true)
 
     private fun home(name: String, appearance: Appearance, dark: Boolean) = compose.screenshot(name, dark = dark, appearance = appearance) {
-        val now = System.currentTimeMillis() / 1000
-        val sessions = listOf(
-            SessionSummary("s2", "box", "Fix the login race", SessionStatus.Working, "/work/app", now - 30),
-            SessionSummary("s1", "box", "Add the Changes tab", SessionStatus.Idle, "/work/app", now - 3_600),
-        )
+        val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
         Box(Modifier.size(400.dp, 800.dp)) {
-            HomeScreen(
-                machines = emptyList(), loaded = true, notice = null, onMachine = {}, onWake = {}, onRetry = {},
-                exportState = ExportState.Idle, exportOpenUnhandled = false, onExport = {}, onShareExport = {}, onOpenExport = {},
-                onDismissExport = {}, onShareDiagnostics = {}, onLogOut = {},
-                sessions = SessionsState.Loaded(listOf(ProjectGroup("box", null, "/work/app", "app", sessions))),
-                onSession = {}, onNewSession = {}, sessionsUpdatedAt = System.currentTimeMillis() - 120_000, inboxCount = 1,
-            )
+            NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, null, { _, _, _, _, _ -> true })
         }
     }
 

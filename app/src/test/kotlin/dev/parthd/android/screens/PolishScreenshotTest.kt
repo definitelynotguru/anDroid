@@ -9,9 +9,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -23,10 +26,12 @@ import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ComposerPicker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.FileMatches
+import dev.parthd.android.chat.FirstTurn
+import dev.parthd.android.chat.FirstTurnPhase
 import dev.parthd.android.chat.MODE_NORMAL
 import dev.parthd.android.chat.MentionMenu
-import dev.parthd.android.chat.NewSessionSheet
-import dev.parthd.android.chat.NewSessionState
+import dev.parthd.android.chat.NEW_SESSION_FOLDER_TAG
+import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PickerContent
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
@@ -144,19 +149,24 @@ class PolishScreenshotTest {
         }
     }
 
-    private var state by mutableStateOf<NewSessionState>(NewSessionState.Idle)
+    private var turn by mutableStateOf<FirstTurn?>(null)
 
     private fun newSession(name: String, pickOther: Boolean) {
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/gone", "/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = SessionDefaults(SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"), listOf(ModelInfo("m1", "Model One")))
         compose.screenshot(name, prepare = {
-            onNodeWithText("Start session").performClick()
-            state = NewSessionState.Failed("/gone is not on this machine. Choose another folder.")
+            onAllNodes(hasSetTextAction())[0].performTextInput("Fix the login race")
+            onNode(hasContentDescription("Send")).performClick()
+            turn = FirstTurn("a1", "Fix the login race", "box", "/gone", phase = FirstTurnPhase.Failed("/gone is not on this machine. Choose another folder."))
             waitForIdle()
-            if (pickOther) onAllNodesWithText("/repo")[0].performClick()
+            if (pickOther) {
+                onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
+                onAllNodesWithText("/repo").onLast().performClick()
+                waitForIdle()
+            }
         }) {
             Box(Modifier.size(400.dp, 800.dp)) {
-                NewSessionSheet(true, listOf(machine), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _ -> }, {})
+                NewSessionScreen(listOf(machine), { it.machine.repoDirs }, { defaults }, {}, turn, { _, _, _, _, _ -> true })
             }
         }
     }

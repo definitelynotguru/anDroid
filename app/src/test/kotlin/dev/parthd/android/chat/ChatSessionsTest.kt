@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.DaemonConnection
@@ -10,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -43,16 +45,20 @@ class ChatSessionsTest {
 
     private fun ScriptedDaemon.initializeCalls() = calls.filter { it.first == "daemon.initialize_session" }.map { it.second }
 
+    private suspend fun created() = checkNotNull(sessions.created.await { it != null })
+
+    private suspend fun failure() = (sessions.turns.await { turns -> turns.lastOrNull()?.phase is FirstTurnPhase.Failed }.last().phase as FirstTurnPhase.Failed).reason
+
     @Test
     fun theFolderIsTrimmedAndTheNewSessionIsCreated() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        sessions.create("box", "  /home/me/project \n")
-        val created = sessions.creating.await { it is NewSessionState.Created } as NewSessionState.Created
+        sessions.create("box", "  /home/me/project \n", firstMessage = PROMPT)
+        val created = created()
         val params = daemon.initializeCalls().single()
         assertEquals("/home/me/project", params.getValue("cwd").jsonPrimitive.content)
-        assertEquals(NewSessionState.Created("box", params.getValue("sessionId").jsonPrimitive.content), created)
+        assertEquals(SessionKey("box", params.getValue("sessionId").jsonPrimitive.content), created)
     }
 
     @Test
@@ -60,25 +66,22 @@ class ChatSessionsTest {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        sessions.create("box", "   ")
-        assertTrue(sessions.creating.value is NewSessionState.Failed)
+        sessions.create("box", "   ", firstMessage = PROMPT)
+        assertEquals(FirstTurnPhase.Failed("Choose a folder for the session."), sessions.turns.value.single().phase)
         delay(200)
         assertEquals(emptyList<Any>(), daemon.initializeCalls())
     }
 
     @Test
-    fun aSecondCreateWhileCreatingIsIgnored() = runBlocking {
-        val answer = CountDownLatch(1)
+    fun eachCreateIsItsOwnTryUnderItsOwnSessionId() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        daemon.beforeAnswer = { method -> if (method == "daemon.initialize_session") answer.await(5, TimeUnit.SECONDS) }
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        sessions.create("box", "/a")
-        sessions.create("box", "/b")
-        assertEquals(NewSessionState.Creating, sessions.creating.value)
-        answer.countDown()
-        sessions.creating.await { it is NewSessionState.Created }
-        assertEquals(listOf("/a"), daemon.initializeCalls().map { it.getValue("cwd").jsonPrimitive.content })
+        sessions.create("box", "/a", firstMessage = "First")
+        sessions.create("box", "/b", firstMessage = "Second")
+        daemon.awaitCalls("daemon.add_user_message", 2)
+        assertEquals(listOf("/a", "/b"), daemon.initializeCalls().map { it.getValue("cwd").jsonPrimitive.content }.sorted())
+        assertEquals(2, daemon.initializeCalls().map { it.getValue("sessionId").jsonPrimitive.content }.toSet().size)
     }
 
     @Test
@@ -90,29 +93,31 @@ class ChatSessionsTest {
         val signedIn = MutableStateFlow(true)
         val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
 
-        sessions.create("box", "/a")
+        sessions.create("box", "/a", firstMessage = PROMPT)
         delay(200)
         signedIn.value = false
         delay(200)
         answer.countDown()
         delay(300)
-        assertEquals(NewSessionState.Idle, sessions.creating.value)
+        assertEquals(null, sessions.created.value)
+        assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
         clearing.cancel()
     }
 
     @Test
-    fun aDaemonFailureShowsFailedAndAcknowledgingLetsTheNextCreateSucceed() = runBlocking {
+    fun aDaemonFailureKeepsTheMessageAsFailedUntilRetried() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        sessions.create("box", "/a")
-        assertEquals(NewSessionState.Failed("daemon.initialize_session refused"), sessions.creating.await { it is NewSessionState.Failed })
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        assertEquals("daemon.initialize_session refused", failure())
+        val failedAttempt = sessions.turns.value.single().attempt
 
-        sessions.acknowledge()
-        assertEquals(NewSessionState.Idle, sessions.creating.value)
         daemon.failing = emptySet()
-        sessions.create("box", "/a")
-        sessions.creating.await { it is NewSessionState.Created }
+        sessions.create("box", "/a", firstMessage = "$PROMPT\n\nAlso check the logout", retiringAttempt = failedAttempt)
+        created()
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        sessions.turns.await { it.isEmpty() }
         assertEquals(2, daemon.initializeCalls().size)
     }
 
@@ -121,11 +126,8 @@ class ChatSessionsTest {
         val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.initialize_session" to """{"code":-32602,"message":"Directory not found"}"""))
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        sessions.create("box", " /home/me/gone ")
-        assertEquals(
-            NewSessionState.Failed("/home/me/gone is not on this machine. Choose another folder."),
-            sessions.creating.await { it is NewSessionState.Failed },
-        )
+        sessions.create("box", " /home/me/gone ", firstMessage = PROMPT)
+        assertEquals("/home/me/gone is not on this machine. Choose another folder.", failure())
     }
 
     @Test
@@ -138,8 +140,8 @@ class ChatSessionsTest {
         assertEquals("m1", defaults.settings.modelId)
         assertEquals(listOf("m1", "m3"), defaults.models.map { it.id })
 
-        sessions.create("box", "/a", defaults.settings.copy(modelId = "m3", reasoningEffort = "low", interactionMode = MODE_SPEC, autonomyLevel = "off"))
-        sessions.creating.await { it is NewSessionState.Created }
+        sessions.create("box", "/a", defaults.settings.copy(modelId = "m3", reasoningEffort = "low", interactionMode = MODE_SPEC, autonomyLevel = "off"), PROMPT)
+        created()
         val params = daemon.initializeCalls().single()
         assertEquals(
             mapOf("modelId" to "m3", "reasoningEffort" to "low", "interactionMode" to "spec", "autonomyLevel" to "off"),
@@ -152,8 +154,8 @@ class ChatSessionsTest {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(daemon))
 
-        sessions.create("box", "/a", SessionSettings("m1", "", interactionMode = MODE_NORMAL, autonomyLevel = "high"))
-        sessions.creating.await { it is NewSessionState.Created }
+        sessions.create("box", "/a", SessionSettings("m1", "", interactionMode = MODE_NORMAL, autonomyLevel = "high"), PROMPT)
+        created()
         val params = daemon.initializeCalls().single()
         assertEquals("m1", params.getValue("modelId").jsonPrimitive.content)
         assertFalse(params.containsKey("reasoningEffort"))
@@ -161,6 +163,55 @@ class ChatSessionsTest {
 
     private suspend fun ScriptedDaemon.awaitCalls(method: String, count: Int) = withTimeout(5_000) {
         while (calls.count { it.first == method } < count) delay(10)
+    }
+
+    @Test
+    fun theFirstMessageGoesToTheNewSessionOnceItLoadsUnderItsTrysId() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        val attempt = sessions.turns.value.single().attempt
+        val created = created()
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        val sent = daemon.calls.single { it.first == "daemon.add_user_message" }.second
+        assertEquals(created.sessionId, sent.getValue("sessionId").jsonPrimitive.content)
+        assertEquals(PROMPT, sent.getValue("text").jsonPrimitive.content)
+        assertEquals(attempt, sent.getValue("messageId").jsonPrimitive.content)
+        assertEquals("a message the daemon took leaves no record", emptyList<FirstTurn>(), sessions.turns.await { it.isEmpty() })
+    }
+
+    @Test
+    fun backBeforeTheNewSessionLoadsStillSendsItsFirstMessageOnce() = runBlocking {
+        val load = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.load_session") load.await(5, TimeUnit.SECONDS) }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        val created = created()
+        val chat = sessions.open("box", created.sessionId)
+        daemon.awaitCalls("daemon.load_session", 1)
+        sessions.close("box", created.sessionId)
+        load.countDown()
+
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(300)
+        val sent = daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second }
+        assertEquals(listOf(PROMPT), sent.map { it.getValue("text").jsonPrimitive.content })
+        assertEquals(listOf(created.sessionId), sent.map { it.getValue("sessionId").jsonPrimitive.content })
+        assertNotSame("the chat closes once its first message is in", chat, sessions.open("box", created.sessionId))
+    }
+
+    @Test
+    fun aFailedStartSendsNoFirstMessage() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        failure()
+        delay(300)
+        assertEquals(0, daemon.calls.count { it.first == "daemon.add_user_message" })
     }
 
     @Test
@@ -354,5 +405,9 @@ class ChatSessionsTest {
         } finally {
             listScope.cancel()
         }
+    }
+
+    private companion object {
+        const val PROMPT = "Fix the login race"
     }
 }

@@ -3,6 +3,7 @@ package dev.parthd.android.auth
 import dev.parthd.protocol.DaemonCredential
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.security.MessageDigest
 
 @Serializable
 sealed interface Credential {
@@ -35,3 +36,14 @@ fun Credential.toDaemonCredential(): DaemonCredential = when (this) {
     is Credential.ApiKey -> DaemonCredential.ApiKey(key)
     is Credential.WorkOs -> DaemonCredential.AccessToken(accessToken)
 }
+
+/** Stable, non-secret identifier for scoping persisted drafts to the signed-in account. */
+fun Credential.accountId(): String = when (this) {
+    is Credential.ApiKey -> "key:${sha256Hex(key)}"
+    is Credential.WorkOs -> WorkOsAuth.jwtClaim(accessToken, "sub")?.let { "workos:$it" }
+        ?: WorkOsAuth.jwtClaim(accessToken, "email")?.let { "workos-email:$it" }
+        ?: "workos-hash:${sha256Hex(accessToken)}"
+}
+
+private fun sha256Hex(value: String): String =
+    MessageDigest.getInstance("SHA-256").digest(value.encodeToByteArray()).joinToString("") { "%02x".format(it) }

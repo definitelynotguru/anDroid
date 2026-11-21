@@ -226,7 +226,7 @@ fun AllSessionsScreen(
                             }
                         }
                         items(shown, key = { "${it.machineId} ${it.id}" }) { session ->
-                            SessionRow(session, now, onClick = { onOpen(session.machineId, session.id, session.title) }, indent = false, machine = names[session.machineId] ?: session.machineId, at = session.activityAt)
+                            SessionRow(session, now, onClick = { onOpen(session.machineId, session.id, session.title) }, machine = names[session.machineId] ?: session.machineId, at = session.activityAt)
                         }
                     }
                 }

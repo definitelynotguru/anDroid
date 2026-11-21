@@ -12,9 +12,11 @@ import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.CredentialStore
 import dev.parthd.android.auth.KeystoreKeyProvider
 import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.auth.accountId
 import dev.parthd.android.automations.AutomationsRepository
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.FirstTurnStore
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.CrashReporter
 import dev.parthd.android.debug.DebugJournal
@@ -191,11 +193,14 @@ class AnDroidApp : Application() {
                 search.archived(machineId, sessionId, archivedAt)
             },
             onForked = { sessions.refresh() },
+            firstTurns = FirstTurnStore(this),
+            initialAccount = (auth.state.value as? AuthState.SignedIn)?.credential?.accountId(),
+            accountScoped = true,
         )
         appScope.launch {
             auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged().collect(machines::setSignedIn)
         }
-        appScope.launch { chats.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
+        appScope.launch { chats.observeAuth(auth.state, auth.signOuts) }
         appScope.launch { newMission.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         workstreams = WorkstreamsRepository(appScope, auth, client, debug = debug)
         automations = AutomationsRepository(appScope, auth, client, debug = debug)

@@ -5,7 +5,7 @@ import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
-import dev.parthd.android.chat.NewSessionState
+import dev.parthd.android.chat.FirstTurnPhase
 import dev.parthd.android.chat.ToolStatus
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.debug.Category
@@ -218,10 +218,10 @@ class LiveMachinesTest {
             val connection = machines.readyConnections.value.getValue(LIVE_CACHYOS)
 
             var started = System.nanoTime()
-            chats.create(LIVE_CACHYOS, folder.absolutePath)
-            val created = withTimeout(60.seconds) { chats.creating.first { it is NewSessionState.Created || it is NewSessionState.Failed } }
-            assertTrue("initialize_session failed: $created", created is NewSessionState.Created)
-            sessionId = (created as NewSessionState.Created).sessionId
+            chats.create(LIVE_CACHYOS, folder.absolutePath, firstMessage = "Reply with the single word pong and nothing else. Do not use any tools.")
+            val created = withTimeout(60.seconds) { chats.created.first { it != null } }
+            assertEquals("initialize_session failed", emptyList<FirstTurnPhase.Failed>(), chats.turns.value.mapNotNull { it.phase as? FirstTurnPhase.Failed })
+            sessionId = checkNotNull(created).sessionId
             lines += "initialize_session ${ms(started)} ms"
 
             val events = ConcurrentLinkedQueue<String>()
@@ -233,7 +233,6 @@ class LiveMachinesTest {
             lines += "load_session ${ms(started)} ms, settings ${withTimeout(30.seconds) { chat.state.first { it.settings != null } }.settings}, models ${withTimeout(30.seconds) { chat.models.first { it.isNotEmpty() } }.size}"
 
             started = System.nanoTime()
-            assertTrue("send refused", chat.send("Reply with the single word pong and nothing else. Do not use any tools."))
             withTimeout(30.seconds) { chat.state.first { it.working } }
             val firstText = withTimeout(120.seconds) { chat.state.first { s -> s.items.any { it is TranscriptItem.AssistantText } } }
             lines += "first assistant text after ${ms(started)} ms"

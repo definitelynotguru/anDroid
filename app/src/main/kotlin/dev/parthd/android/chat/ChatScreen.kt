@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.input.setTextAndSelectAll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,7 +60,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.R
+import dev.parthd.android.SidebarToggle
 import dev.parthd.android.chat.changes.ChangesPane
 import dev.parthd.android.chat.changes.ChangesState
 import dev.parthd.android.chat.changes.GitAction
@@ -137,6 +140,32 @@ fun ChatScreen(
     val draft = rememberTextFieldState()
     LaunchedEffect(controller) {
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
+    }
+    val firstTurn by controller.firstTurn.collectAsStateWithLifecycle()
+    val unknownFirstTurn by controller.unknownFirstTurn.collectAsStateWithLifecycle()
+    var saveFailed by rememberSaveable { mutableStateOf(false) }
+    // The app keeps a first message that did not go in, handling each refusal once and keeping it separate if the composer is non-empty.
+    var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
+    var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
+    // Emptying the composer lets go of the refused message at once, so it shows as its own row while the user types something else.
+    LaunchedEffect(draft) {
+        snapshotFlow { draft.text.isBlank() }.collect { blank -> if (blank) firstTurnInComposer = null }
+    }
+    LaunchedEffect(firstTurn) {
+        val waiting = firstTurn ?: run {
+            shownFirstTurn = null
+            firstTurnInComposer = null
+            return@LaunchedEffect
+        }
+        if (waiting.attempt == shownFirstTurn) return@LaunchedEffect
+        shownFirstTurn = waiting.attempt
+        saveFailed = false
+        if (draft.text.isBlank()) {
+            draft.setTextAndPlaceCursorAtEnd(waiting.text)
+            firstTurnInComposer = waiting.attempt
+        } else {
+            firstTurnInComposer = null
+        }
     }
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
     val rewind by controller.rewind.collectAsStateWithLifecycle()
@@ -289,6 +318,108 @@ fun ChatScreen(
                         style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
                     )
                 }
+                unknownFirstTurn?.let { pending ->
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(colors.surfaceRaised, FactoryTheme.shapes.control)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        BasicText(
+                            stringResource(R.string.first_turn_checking_session),
+                            style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                        )
+                        SelectionContainer {
+                            BasicText(
+                                pending.text,
+                                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            FactoryButton(
+                                stringResource(R.string.first_turn_discard),
+                                { if (!controller.discardFirstTurn(pending.attempt)) saveFailed = true },
+                                style = ButtonStyle.Text,
+                            )
+                        }
+                    }
+                }
+                firstTurn?.let { waiting ->
+                    val reason = (waiting.phase as? FirstTurnPhase.Refused)?.reason
+                    if (reason != null) {
+                        val separate = shownFirstTurn == waiting.attempt && firstTurnInComposer != waiting.attempt
+                        if (separate) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surfaceRaised, FactoryTheme.shapes.control)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                BasicText(reason, style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                                BasicText(
+                                    waiting.text,
+                                    style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    FactoryButton(
+                                        stringResource(R.string.retry),
+                                        {
+                                            when (controller.retryFirstTurn(waiting.attempt, waiting.text)) {
+                                                Submitted.Sent -> saveFailed = false
+                                                Submitted.SaveFailed -> saveFailed = true
+                                                else -> {}
+                                            }
+                                        },
+                                        style = ButtonStyle.Text,
+                                    )
+                                    FactoryButton(
+                                        stringResource(R.string.first_turn_discard),
+                                        {
+                                            if (controller.discardFirstTurn(waiting.attempt)) {
+                                                saveFailed = false
+                                            } else {
+                                                saveFailed = true
+                                            }
+                                        },
+                                        style = ButtonStyle.Text,
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                BasicText(reason, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                                FactoryButton(
+                                    stringResource(R.string.first_turn_discard),
+                                    {
+                                        if (controller.discardFirstTurn(waiting.attempt)) {
+                                            saveFailed = false
+                                            if (firstTurnInComposer == waiting.attempt && draft.text.toString() == waiting.text) {
+                                                draft.clearText()
+                                            }
+                                            firstTurnInComposer = null
+                                        } else {
+                                            saveFailed = true
+                                        }
+                                    },
+                                    style = ButtonStyle.Text,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (saveFailed) {
+                    BasicText(
+                        stringResource(R.string.first_turn_save_failed),
+                        Modifier.padding(horizontal = 4.dp),
+                        style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                    )
+                }
                 if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
                 val ready = status == ChatStatus.Ready
                 val permission = state.pendingPermissions.firstOrNull()
@@ -323,13 +454,20 @@ fun ChatScreen(
                     ),
                     onSend = {
                         val text = draft.text.toString()
-                        when (controller.submit(text)) {
-                            Submitted.Sent -> draft.clearText()
+                        // Only the refused message's own text retries it. An edit can replace the whole text without the composer ever being seen empty.
+                        val retrying = firstTurn?.takeIf { it.attempt == firstTurnInComposer && it.text == text }?.attempt
+                        when (controller.submit(text, retrying)) {
+                            Submitted.Sent -> {
+                                saveFailed = false
+                                draft.clearText()
+                            }
                             Submitted.OpenContext -> {
+                                saveFailed = false
                                 draft.clearText()
                                 contextOpen = true
                             }
                             Submitted.NeedsTitle -> notice = SlashNotice.NeedsTitle to text
+                            Submitted.SaveFailed -> saveFailed = true
                             Submitted.NotSent -> {}
                         }
                     },
@@ -640,6 +778,7 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onM
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        LocalSidebarToggle.current?.let { SidebarToggle(it) }
         Box(
             modifier = Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = stringResource(R.string.back), onClick = onBack),
             contentAlignment = Alignment.Center,

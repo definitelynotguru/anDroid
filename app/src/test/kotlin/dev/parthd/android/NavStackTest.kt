@@ -2,8 +2,10 @@ package dev.parthd.android
 
 import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavStackTest {
@@ -121,7 +123,7 @@ class NavStackTest {
     @Test
     fun aSheetOpenedBesideAnotherReplacesIt() {
         val sheets = HomeSheets()
-        sheets.show(HomeSheet.NewSession)
+        sheets.show(HomeSheet.Account)
         sheets.show(HomeSheet.Machine("box"))
         assertEquals(HomeSheet.Machine("box"), sheets.open)
         assertEquals("box", sheets.machineId)
@@ -138,8 +140,8 @@ class NavStackTest {
     @Test
     fun aReplacedSheetCannotCloseItsReplacement() {
         val sheets = HomeSheets(HomeSheet.Machine("box"))
-        // New session's started session lands after a machine tap replaced its sheet.
-        sheets.close(HomeSheet.NewSession)
+        // The account sheet's dismissal lands after a machine tap in it replaced it.
+        sheets.close(HomeSheet.Account)
         assertEquals(HomeSheet.Machine("box"), sheets.open)
         sheets.close(HomeSheet.Machine("box"))
         assertNull(sheets.open)
@@ -147,10 +149,31 @@ class NavStackTest {
 
     @Test
     fun theOpenSheetSurvivesSavingAsStrings() {
-        for (sheet in listOf(null, HomeSheet.Machine("box"), HomeSheet.NewSession, HomeSheet.NewMission)) {
+        for (sheet in listOf(null, HomeSheet.Account, HomeSheet.Machine("box"), HomeSheet.NewMission)) {
             val saved = with(HomeSheets.Saver) { SaverScope { true }.save(HomeSheets(sheet)) }!!
             assertEquals(sheet, HomeSheets.Saver.restore(saved)?.open)
         }
+    }
+
+    @Test
+    fun aSidebarTapOnNewSessionEmptiesTheStack() {
+        assertEquals(NavStack(), NavStack(listOf(Screen.Inbox, s1)).fromHome(null))
+    }
+
+    @Test
+    fun theSidebarsStateSurvivesSavingAndEachSizeKeepsItsOwn() {
+        val state = SidebarState()
+        state.toggle(WindowClass.Compact)
+        assertTrue(state.shown(WindowClass.Compact))
+        assertTrue("a docked sidebar starts shown", state.shown(WindowClass.Large))
+        state.toggle(WindowClass.Expanded)
+        assertFalse(state.shown(WindowClass.Large))
+        assertTrue("collapsing the docked column leaves the drawer as it was", state.shown(WindowClass.Medium))
+        val saved = with(SidebarState.Saver) { SaverScope { true }.save(state) }!!
+        val restored = SidebarState.Saver.restore(saved)!!
+        assertEquals(true to true, restored.drawerOpen to restored.collapsed)
+        restored.closeDrawer()
+        assertFalse(restored.shown(WindowClass.Compact))
     }
 
     @Test

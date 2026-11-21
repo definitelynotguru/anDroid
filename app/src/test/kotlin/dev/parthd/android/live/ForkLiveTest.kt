@@ -10,13 +10,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
-import dev.parthd.android.debug.export.ExportState
-import dev.parthd.android.home.HomeScreen
-import dev.parthd.android.machines.ConnectionMode
-import dev.parthd.android.machines.Kind
-import dev.parthd.android.machines.Machine
-import dev.parthd.android.machines.MachineStatus
-import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.home.Account
+import dev.parthd.android.home.Connection
+import dev.parthd.android.home.Sidebar
 import dev.parthd.android.screens.saveShot
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
@@ -44,7 +40,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.ConcurrentLinkedQueue
 
-/** What Home shows right after a fork, against a real daemon: `scripts/live-lanes.sh run <port> '*ForkLiveTest*'`. */
+/** What the sidebar shows right after a fork, against a real daemon: `scripts/live-lanes.sh run <port> '*ForkLiveTest*'`. */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -79,13 +75,11 @@ class ForkLiveTest {
             compose.setContent {
                 val state by sessions.state.collectAsState()
                 FactoryTheme {
-                    Box(Modifier.width(411.dp).background(FactoryTheme.colors.page)) {
-                        HomeScreen(
-                            machines = listOf(MachineUi(Machine(LIVE_MACHINE, "Live daemon", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)),
-                            loaded = true, notice = null, onMachine = {}, onWake = {}, onRetry = {},
-                            exportState = ExportState.Idle, exportOpenUnhandled = false, onExport = {}, onShareExport = {},
-                            onOpenExport = {}, onDismissExport = {}, onShareDiagnostics = {}, onLogOut = {},
-                            sessions = state, onSession = {}, onNewSession = {},
+                    Box(Modifier.width(332.dp).background(FactoryTheme.colors.page)) {
+                        Sidebar(
+                            sessions = state, account = Account("Live"), connection = Connection.One("Live daemon"), inboxCount = 0,
+                            onToggle = {}, onNewSession = {}, onSearch = {}, onMissions = {}, onInbox = {}, onSession = {},
+                            onAccount = {}, onSettings = {},
                         )
                     }
                 }

@@ -29,11 +29,11 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.AdaptiveNav
-import dev.parthd.android.EmptyPane
-import dev.parthd.android.HOME_PANE_TAG
 import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
+import dev.parthd.android.SIDEBAR_TAG
 import dev.parthd.android.Screen
+import dev.parthd.android.SidebarState
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
@@ -63,7 +63,7 @@ import ru.noties.jlatexmath.JLatexMathAndroid
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
-/** Real sessions in the two-pane layout, run with `scripts/live-lanes.sh run <port> '*TwoPaneLiveTest*'`. */
+/** Real sessions beside the docked sidebar and under the drawer, run with `scripts/live-lanes.sh run <port> '*TwoPaneLiveTest*'`. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(qualifiers = "w1280dp-h800dp")
@@ -73,6 +73,7 @@ class TwoPaneLiveTest {
     private var opened: LiveDaemon? = null
     private val cleanups = mutableListOf<() -> Unit>()
     private var stack by mutableStateOf(NavStack())
+    private val sidebar = SidebarState()
 
     @After
     fun tearDown() {
@@ -86,44 +87,44 @@ class TwoPaneLiveTest {
         val id = recorded(live, FIRST)
         val chats = mapOf(id to live.chat(id))
         stack = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live two panes"))))
-        val content = show(chats, homeTaps = emptyMap())
+        val content = show(chats, sidebarTaps = emptyMap())
         waitForText(FIRST)
-        compose.onNodeWithTag(HOME_PANE_TAG).assertExists()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertExists()
         compose.onNode(hasSetTextAction()).performTextInput(DRAFT)
         shot(live, "two-pane-session-1280")
 
         cross("w600dp-h900dp", content)
         waitForText(FIRST)
-        assertTrue("one pane at 600dp", compose.onAllNodesWithTag(HOME_PANE_TAG).fetchSemanticsNodes().isEmpty())
+        assertTrue("the sidebar is a closed drawer at 600dp", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
         compose.onNodeWithText(DRAFT).assertExists()
         shot(live, "two-pane-session-600")
 
         cross("w1280dp-h800dp", content)
         waitForText(FIRST)
-        compose.onNodeWithTag(HOME_PANE_TAG).assertExists()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertExists()
         compose.onNodeWithText(DRAFT).assertExists()
         shot(live, "two-pane-session-back-to-1280")
     }
 
     @Test
-    fun aHomeTapSwapsTheRealSessionInTheRightPaneAndBackLeavesTheEmptyPane() {
+    fun aSidebarTapSwapsTheRealSessionAndBackLeavesNewSession() {
         val live = LiveDaemon().also { opened = it }
         val first = recorded(live, FIRST)
         val second = recorded(live, SECOND)
         val chats = mapOf(first to live.chat(first), second to live.chat(second))
         stack = NavStack(listOf(Screen.Inbox, Screen.Session(OpenSession(LIVE_MACHINE, first, "First"))))
-        show(chats, homeTaps = mapOf("Open second" to second))
+        show(chats, sidebarTaps = mapOf("Open second" to second))
         waitForText(FIRST)
-        shot(live, "two-pane-home-tap-before")
+        shot(live, "two-pane-sidebar-tap-before")
 
         compose.onNodeWithText("Open second").performClick()
         waitForText(SECOND)
         assertTrue(stack.screens.size == 1)
-        shot(live, "two-pane-home-tap-after")
+        shot(live, "two-pane-sidebar-tap-after")
 
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         waitForText(EMPTY)
-        shot(live, "two-pane-home-tap-back")
+        shot(live, "two-pane-sidebar-tap-back")
     }
 
     @Test
@@ -142,7 +143,7 @@ class TwoPaneLiveTest {
                 chats.close(machineId, sessionId)
             }, clearSearch = {})
         }
-        val logOut = { chats.logOut(stack, navigate) { events += SIGNED_OUT } }
+        val logOut = { chats.logOut(stack, sidebar, navigate) { events += SIGNED_OUT } }
         stack = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live log out"))))
         // The library's init provider does not run under Robolectric.
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
@@ -150,19 +151,20 @@ class TwoPaneLiveTest {
             FactoryTheme {
                 AdaptiveNav(
                     stack = stack,
+                    sidebarState = sidebar,
                     onBack = { navigate(stack.pop()) },
-                    home = {
+                    sidebar = {
                         Column {
-                            BasicText("Home")
+                            BasicText("Sidebar")
                             BasicText(LOG_OUT, Modifier.clickable { logOut() })
                         }
                     },
+                    home = { BasicText(EMPTY) },
                     screen = { screen ->
                         if (screen is Screen.Session) key(screen.open.sessionId) {
                             ChatScreen(chats.open(LIVE_MACHINE, screen.open.sessionId), screen.open.title, onBack = { navigate(stack.close(screen)) }, onLogOut = logOut)
                         }
                     },
-                    empty = { EmptyPane() },
                 )
             }
         }
@@ -195,27 +197,28 @@ class TwoPaneLiveTest {
         return id
     }
 
-    private fun show(chats: Map<String, ChatController>, homeTaps: Map<String, String>): @Composable () -> Unit {
+    private fun show(chats: Map<String, ChatController>, sidebarTaps: Map<String, String>): @Composable () -> Unit {
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 AdaptiveNav(
                     stack = stack,
+                    sidebarState = sidebar,
                     onBack = { stack = stack.pop() },
-                    home = {
+                    sidebar = {
                         Column {
-                            BasicText("Home")
-                            homeTaps.forEach { (label, id) ->
+                            BasicText("Sidebar")
+                            sidebarTaps.forEach { (label, id) ->
                                 BasicText(label, Modifier.clickable { stack = stack.fromHome(Screen.Session(OpenSession(LIVE_MACHINE, id, ""))) })
                             }
                         }
                     },
+                    home = { BasicText(EMPTY) },
                     screen = { screen ->
                         when (screen) {
                             is Screen.Session -> key(screen.open.sessionId) { ChatScreen(chats.getValue(screen.open.sessionId), screen.open.title, onBack = {}) }
                             else -> BasicText("Inbox")
                         }
                     },
-                    empty = { EmptyPane() },
                 )
             }
         }
@@ -262,7 +265,7 @@ class TwoPaneLiveTest {
         const val FIRST = "Recorded for the two-pane lane, first session"
         const val SECOND = "Recorded for the two-pane lane, second session"
         const val DRAFT = "half a thought across widths"
-        const val EMPTY = "Open a session from the list, or start a new one."
+        const val EMPTY = "New session screen"
         const val LOAD_MS = 20_000L
         const val NOTES = "notes.kt"
         const val LOG_OUT = "Log out"

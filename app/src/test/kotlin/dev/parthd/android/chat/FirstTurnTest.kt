@@ -1,0 +1,1428 @@
+package dev.parthd.android.chat
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.withKeyDown
+import androidx.compose.ui.test.pressKey
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.auth.AuthState
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.logOut
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionSettings
+import java.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import ru.noties.jlatexmath.JLatexMathAndroid
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/** A new session's first message, from Send until the daemon has it, across Back, refusals, failed starts, sign-out, and the process dying. */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w411dp-h891dp")
+class FirstTurnTest {
+    @get:Rule val compose = createComposeRule()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val box = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+    private val defaults = SessionDefaults(
+        SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
+        listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+    )
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        daemons.close()
+    }
+
+    /** One app process: its scope ends when the process dies. */
+    private fun process() = CoroutineScope(SupervisorJob(scope.coroutineContext.job) + Dispatchers.Default)
+
+    private val stored = FirstTurnStorage.Memory()
+
+    private fun sessions(
+        process: CoroutineScope = scope,
+        wait: Duration = ChatSessions.FIRST_TURN_WAIT,
+        reconcileRetry: Duration = ChatSessions.RECONCILE_RETRY,
+    ) = ChatSessions(process, connections, syntheticCredentials, broker, firstTurns = stored, firstTurnWait = wait, reconcileRetry = reconcileRetry)
+
+    private fun turn(attempt: String, phase: FirstTurnPhase, machineId: String = "box", cwd: String = "/repo") =
+        FirstTurn(attempt, PROMPT, machineId, cwd, phase = phase)
+
+    private fun ScriptedDaemon.count(method: String) = calls.count { it.first == method }
+
+    private fun ScriptedDaemon.loadsOf(sessionId: String) =
+        calls.count { (method, params) -> method == "daemon.load_session" && params["sessionId"]?.jsonPrimitive?.content == sessionId }
+
+    private suspend fun ScriptedDaemon.awaitCalls(method: String, count: Int) = withTimeout(5_000) {
+        while (count(method) < count) delay(10)
+    }
+
+    private fun composer() = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+
+    private fun assertComposer(expected: String, message: String) {
+        runCatching { compose.waitUntil(5_000) { composer() == expected } }
+        assertEquals(message, expected, composer())
+    }
+
+    private fun send(message: String) {
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(message)
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+    }
+
+    private fun showChat(sessions: ChatSessions, sessionId: String) {
+        // The library's init provider does not run under Robolectric.
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(sessions.open("box", sessionId), null, onBack = {}) } }
+    }
+
+    @Test
+    fun aFirstMessageTheProcessDiedBeforeSendingComesBackInItsSessionsComposerAndIsNotSentAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val loads = AtomicInteger()
+        daemon.deferUntil = { method, _ -> CountDownLatch(1).takeIf { method == "daemon.load_session" && loads.getAndIncrement() == 0 } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val dying = process()
+        val first = sessions(dying)
+        first.create("box", "/a", firstMessage = PROMPT)
+        val created = checkNotNull(first.created.await { it != null })
+        daemon.awaitCalls("daemon.load_session", 1)
+        dying.cancel()
+
+        val next = sessions()
+        showChat(next, created.sessionId)
+        assertComposer(PROMPT, "the next launch gives the message back in its session")
+        assertEquals("nothing is sent again by itself", 0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aFirstMessageDeliveredAfterTheLastSnapshotDoesNotComeBackWhenTheProcessDies() = runBlocking {
+        val answer = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> answer.takeIf { method == "daemon.initialize_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val firstProcess = process()
+        val first = sessions(firstProcess)
+        var sessions by mutableStateOf(first)
+        var shown by mutableStateOf(true)
+        var snapshot: Map<String, List<Any?>>? = null
+        var registry: SaveableStateRegistry? = null
+        compose.setContent {
+            if (shown) {
+                val restored = remember { SaveableStateRegistry(snapshot) { true } }.also { registry = it }
+                CompositionLocalProvider(LocalSaveableStateRegistry provides restored) {
+                    val turns by sessions.turns.collectAsState()
+                    FactoryTheme {
+                        NewSessionScreen(
+                            machines = listOf(box),
+                            folders = { it.machine.repoDirs },
+                            defaults = { defaults },
+                            onLoadDefaults = {},
+                            turn = turns.onNewSession(),
+                            onStart = sessions::create,
+                        )
+                    }
+                }
+            }
+        }
+        send(PROMPT)
+        // The Activity's snapshot as the app goes to the background, where the screens stop.
+        snapshot = checkNotNull(registry).performSave()
+        shown = false
+        compose.waitForIdle()
+        answer.countDown()
+        first.turns.await { it.isEmpty() }
+        assertEquals(emptyList<FirstTurn>(), stored.load())
+        firstProcess.cancel()
+
+        sessions = sessions(process())
+        shown = true
+        compose.waitForIdle()
+        assertEquals("a message the daemon took does not come back", "", composer())
+        assertEquals(1, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aRetryThatFailsTheSameWayBeforeAFrameStillGivesTheMessageBack() {
+        var state by mutableStateOf<FirstTurn?>(null)
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _, _ -> true })
+            }
+        }
+        send(PROMPT)
+        state = turn("a1", FirstTurnPhase.Creating("s1"))
+        compose.waitForIdle()
+        state = turn("a1", FirstTurnPhase.Failed(NOT_CONNECTED))
+        compose.waitForIdle()
+        assertEquals(PROMPT, composer())
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.runOnUiThread {
+            state = turn("a2", FirstTurnPhase.Creating("s2"))
+            state = turn("a2", FirstTurnPhase.Failed(NOT_CONNECTED))
+        }
+        compose.waitForIdle()
+        assertEquals("the second failure gives the message back too", PROMPT, composer())
+    }
+
+    @Test
+    fun aFirstMessageRefusedAfterBackWhileTheScreenWasStillUpWaitsInTheComposerWhenTheSessionOpensAgain() = runBlocking {
+        val load = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        daemon.deferUntil = { method, _ -> load.takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        val created = checkNotNull(sessions.created.await { it != null })
+        var visit by mutableStateOf(0)
+        var open by mutableStateOf(true)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent {
+            FactoryTheme {
+                if (open) key(visit) { ChatScreen(sessions.open("box", created.sessionId), null, onBack = {}) }
+            }
+        }
+        compose.waitForIdle()
+
+        // Back moves the stack, which closes the chat, a frame before its screen leaves.
+        sessions.close("box", created.sessionId)
+        load.countDown()
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(300)
+        compose.waitForIdle()
+        open = false
+        compose.waitForIdle()
+
+        visit++
+        open = true
+        assertComposer(PROMPT, "the reopened session holds the refused message")
+    }
+
+    @Test
+    fun aFirstMessageWhoseSessionNeverLoadsComesBackToItsComposerUnsent() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> CountDownLatch(1).takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions(wait = 1.seconds)
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        val created = checkNotNull(sessions.created.await { it != null })
+
+        showChat(sessions, created.sessionId)
+        assertComposer(PROMPT, "the wait for the session ends and the message waits in its composer")
+        assertEquals(0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aDeliveredFirstMessageClosesTheChatNoScreenOpened() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        val created = checkNotNull(sessions.created.await { it != null })
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(300)
+
+        sessions.open("box", created.sessionId)
+        withTimeoutOrNull(2_000) { while (daemon.loadsOf(created.sessionId) < 2) delay(10) }
+        assertEquals("a chat opened after delivery loads the session itself", 2, daemon.loadsOf(created.sessionId))
+    }
+
+    @Test
+    fun aStartThatAnswersWhileSignOutClosesTheChatsLeavesNoChatOpen() = runBlocking {
+        val answer = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> answer.takeIf { method == "daemon.initialize_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        val signedIn = MutableStateFlow(true)
+        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
+        // A chat whose second attachment pick waits behind the first, so sign-out runs its release as it closes that chat.
+        val other = sessions.open("box", "other")
+        val reading = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        other.attachLater {
+            reading.countDown()
+            unblock.await(10, TimeUnit.SECONDS)
+            emptyList()
+        }
+        reading.await(5, TimeUnit.SECONDS)
+        other.attachLater({ emptyList() }) {
+            answer.countDown()
+            Thread.sleep(500)
+        }
+
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        daemon.awaitCalls("daemon.initialize_session", 1)
+        signedIn.value = false
+        delay(1_500)
+        unblock.countDown()
+        clearing.cancel()
+        val started = daemon.calls.first { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+        assertEquals("no chat loads the session after sign-out", 0, daemon.loadsOf(started))
+    }
+
+    @Test
+    fun aMessageThatCameBackGoesNowhereButTheMachineItWasWrittenFor() {
+        val harbor = MachineUi(Machine("home", "Harbor", Kind.BYOM, "", "", listOf("/home/dev"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val lantern = MachineUi(Machine("dc", "Lantern", Kind.MANAGED, "", "", listOf("/home/builder"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var online by mutableStateOf(listOf(harbor, lantern))
+        var state by mutableStateOf<FirstTurn?>(null)
+        val starts = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(online, { it.machine.repoDirs }, { defaults }, {}, state, { machineId, cwd, _, _, _ ->
+                    starts += machineId to cwd
+                    true
+                })
+            }
+        }
+        compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
+        compose.onNodeWithText("Lantern").performClick()
+        compose.waitForIdle()
+        send(PROMPT)
+        state = turn("a1", FirstTurnPhase.Creating("s1"), "dc", "/home/builder")
+        online = listOf(harbor)
+        compose.waitForIdle()
+        state = turn("a1", FirstTurnPhase.Failed(NOT_CONNECTED), "dc", "/home/builder")
+        compose.waitForIdle()
+        assertEquals(PROMPT, composer())
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        assertEquals("the message goes nowhere but the machine it was written for", listOf("dc" to "/home/builder"), starts)
+        compose.onNodeWithText("Computer offline").assertExists()
+
+        online = listOf(harbor, lantern)
+        compose.waitForIdle()
+        compose.onNodeWithText("Lantern").assertExists()
+        compose.onNodeWithText("builder").assertExists()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        assertEquals("once its machine is back it goes there, in its folder", listOf("dc" to "/home/builder", "dc" to "/home/builder"), starts)
+    }
+
+    @Test
+    fun aFirstMessageTheDaemonTookBeforeTheProcessDiedIsNotOfferedAgain() = runBlocking {
+        val daemon = ScriptedDaemon("""[{"id":"a1","role":"user","content":[{"type":"text","text":"${PROMPT}"}]}]""")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+
+        val next = sessions()
+        assertEquals(emptyList<FirstTurn>(), next.turns.await { it.isEmpty() })
+        assertEquals(emptyList<FirstTurn>(), stored.load())
+        assertEquals("nothing is sent again by itself", 0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun aStartTheProcessDiedDuringWhoseSessionWasNeverMadeComesBackToNewSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Creating("s1"))))
+
+        val next = sessions()
+        next.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed }
+        compose.setContent {
+            val turns by next.turns.collectAsState()
+            FactoryTheme { NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), { _, _, _, _, _ -> true }) }
+        }
+        assertComposer(PROMPT, "New session gives the message back")
+        compose.onNodeWithText("Could not start the session. ${ChatSessions.NOT_STARTED}").assertExists()
+        assertEquals(0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun signingOutForgetsTheFirstMessagesItKept() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        val signedIn = MutableStateFlow(true)
+        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+
+        signedIn.value = false
+        sessions.turns.await { it.isEmpty() }
+        assertEquals(emptyList<FirstTurn>(), stored.load())
+        clearing.cancel()
+    }
+
+    @Test
+    fun aNewSendDoesNotDeleteUnseenFailedStarts() = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+
+        sessions.create("box", "/a", firstMessage = "First unseen prompt")
+        sessions.turns.await { turns -> turns.any { it.text == "First unseen prompt" && it.phase is FirstTurnPhase.Failed } }
+
+        daemon.failing = emptySet()
+        sessions.create("box", "/b", firstMessage = "Second prompt")
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        sessions.turns.await { turns -> turns.none { it.text == "Second prompt" } }
+
+        assertEquals(
+            "an unseen failed start must stay until shown and retried or discarded",
+            listOf("First unseen prompt"),
+            sessions.turns.value.filter { it.phase is FirstTurnPhase.Failed }.map { it.text },
+        )
+    }
+
+    @Test
+    fun aRetriedRecoveredPromptWhoseReplyIsLostBeforeKillIsNotOfferedAgain() = runBlocking {
+        val accepted = CopyOnWriteArrayList<Pair<String, String>>()
+        val holdReply = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, params ->
+            if (method == "daemon.add_user_message") {
+                val id = params["messageId"]?.jsonPrimitive?.content ?: "generated"
+                val text = params.getValue("text").jsonPrimitive.content
+                accepted += id to text
+                holdReply
+            } else {
+                null
+            }
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val dying = process()
+        val first = sessions(dying)
+        showChat(first, "s1")
+        assertComposer(PROMPT, "the refused first message seeds the composer")
+        compose.waitUntil(5_000) { first.open("box", "s1").status.value == ChatStatus.Ready }
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        dying.cancel()
+
+        val transcript = accepted.joinToString(",", "[", "]") { (id, text) ->
+            """{"id":"$id","role":"user","content":[{"type":"text","text":"$text"}]}"""
+        }
+        val afterKillDaemon = ScriptedDaemon(transcript)
+        connections.value = mapOf("box" to daemons.connect(afterKillDaemon))
+
+        val next = sessions()
+        val remaining = withTimeoutOrNull(2_000) { next.turns.first { it.isEmpty() } }
+        assertEquals("reconcile must recognize the accepted retry and clear the record", emptyList<FirstTurn>(), remaining)
+        assertEquals("nothing is sent again by itself", 0, afterKillDaemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun anUnrelatedSendInTheSameSessionDoesNotEraseAnUnseenRefusal() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        assertTrue(chat.send("Unrelated message"))
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(200)
+
+        assertEquals(
+            "an unrelated send must not clear an unseen refusal in the same session",
+            listOf("a1"),
+            sessions.turns.value.map { it.attempt },
+        )
+    }
+
+    @Test
+    fun aFailedDiskCommitOnSendKeepsTheDraftAndStartsNoRpc() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val failingStore = FirstTurnStore(commitControlledContext(AtomicBoolean(false)))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = failingStore)
+
+        compose.setContent {
+            val turns by sessions.turns.collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = sessions::create,
+                )
+            }
+        }
+        send(PROMPT)
+        delay(200)
+        assertEquals("a failed disk commit must keep the draft in the composer", PROMPT, composer())
+        assertEquals("a failed disk commit must not start initialize_session", 0, daemon.count("daemon.initialize_session"))
+    }
+
+    @Test
+    fun aFailedDiskCommitOnSignOutDoesNotSilentlyClaimCleanupSucceeded() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+        val signedIn = MutableStateFlow(true)
+        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
+
+        allowCommit.set(false)
+        signedIn.value = false
+        delay(300)
+        clearing.cancel()
+
+        assertEquals(
+            "when sign-out disk commit fails, memory must not silently claim the turn was deleted while disk still holds it",
+            store.load().size,
+            sessions.turns.value.size,
+        )
+    }
+
+    @Test
+    fun olderHistoryWithoutOurMessageIdDoesNotDeleteAnUnsentFirstTurn() = runBlocking {
+        val daemon = ScriptedDaemon(
+            transcript = """[{"id":"other-2","role":"user","content":[{"type":"text","text":"Desktop turn"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            answers = mapOf(
+                "daemon.get_session_messages" to """{"messages":[{"id":"other-1","role":"user","content":[{"type":"text","text":"Older desktop turn"}]}],"hasMore":false}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+
+        val next = sessions()
+        val settled = withTimeoutOrNull(2_000) { next.turns.first { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused } }
+        assertEquals("older history without our messageId must recover as Refused", listOf("a1"), settled?.map { it.attempt })
+        assertTrue("reconcile must page older history before deciding", daemon.count("daemon.get_session_messages") >= 1)
+    }
+
+    @Test
+    fun aFirstMessageWaitingInQueuedMessagesCountsAsDelivered() = runBlocking {
+        val daemon = ScriptedDaemon(
+            transcript = "[]",
+            loadExtra = ""","queuedMessages":[{"id":"a1","text":"$PROMPT"}]""",
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+
+        val next = sessions()
+        val cleared = withTimeoutOrNull(2_000) { next.turns.first { it.isEmpty() } }
+        assertEquals("a message in queuedMessages must count as delivered", emptyList<FirstTurn>(), cleared)
+    }
+
+    @Test
+    fun aFirstMessageFoundOnAnOlderHistoryPageCountsAsDelivered() = runBlocking {
+        val daemon = ScriptedDaemon(
+            transcript = """[{"id":"other-2","role":"user","content":[{"type":"text","text":"Later turn"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            answers = mapOf(
+                "daemon.get_session_messages" to """{"messages":[{"id":"a1","role":"user","content":[{"type":"text","text":"$PROMPT"}]}],"hasMore":false}""",
+            ),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+
+        val next = sessions()
+        assertEquals(emptyList<FirstTurn>(), next.turns.await { it.isEmpty() })
+        assertEquals("reconcile must inspect older pages rather than trusting hasOlderMessages", 1, daemon.count("daemon.get_session_messages"))
+    }
+
+    @Test
+    fun uncheckableOlderHistoryBecomesAVisibleDraftInsteadOfBeingDeleted() = runBlocking {
+        val daemon = ScriptedDaemon(
+            transcript = """[{"id":"other-2","role":"user","content":[{"type":"text","text":"Later turn"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+
+        val next = sessions()
+        val settled = withTimeoutOrNull(2_000) { next.turns.first { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused } }
+        assertEquals("uncheckable older history must leave a visible draft", listOf("a1"), settled?.map { it.attempt })
+        assertEquals("nothing is sent again by itself", 0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun transientLookupErrorsKeepUnknownAndRetryUntilConfirmed() = runBlocking {
+        val attempts = AtomicInteger()
+        val daemon = ScriptedDaemon("""[{"id":"a1","role":"user","content":[{"type":"text","text":"$PROMPT"}]}]""")
+        daemon.errors = mapOf("daemon.load_session" to """{"code":-32603,"message":"Internal error"}""")
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.load_session") {
+                when (attempts.incrementAndGet()) {
+                    1 -> daemon.errors = mapOf("daemon.load_session" to """{"code":-32603,"message":"Internal error"}""")
+                    2 -> daemon.errors = mapOf("daemon.load_session" to """{"code":-32001,"message":"Auth error"}""")
+                    else -> daemon.errors = emptyMap()
+                }
+            }
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Creating("s1"))))
+
+        val next = sessions(reconcileRetry = 100.milliseconds)
+        daemon.awaitCalls("daemon.load_session", 1)
+        assertTrue(
+            "a transient -32603 error must keep the turn Unknown instead of marking it Failed",
+            next.turns.value.singleOrNull()?.phase is FirstTurnPhase.Unknown,
+        )
+        assertEquals(
+            "after transient -32603 and -32001 errors clear, reconcile retries and confirms delivery",
+            emptyList<FirstTurn>(),
+            withTimeoutOrNull(3_000) { next.turns.first { it.isEmpty() } },
+        )
+        assertTrue("reconcile retried across both transient errors", attempts.get() >= 3)
+    }
+
+    @Test
+    fun anUnknownFirstTurnIsVisibleOnNewSessionWhileOffline(): Unit = runBlocking {
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+        val next = sessions()
+
+        compose.setContent {
+            val turns by next.turns.collectAsState()
+            FactoryTheme {
+                NewSessionScreen(listOf(box), { it.machine.repoDirs }, { defaults }, {}, turns.onNewSession(), { _, _, _, _, _ -> true })
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(PROMPT, substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun aDeletedCreatedSessionReturnsItsFirstMessageToNewSession() = runBlocking {
+        val daemon = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+
+        val next = sessions()
+        val failed = withTimeoutOrNull(2_000) { next.turns.first { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed } }
+        assertEquals("a missing created session must return the prompt to New session as Failed", listOf("a1"), failed?.map { it.attempt })
+    }
+
+    @Test
+    fun credentialExpiryAndSameUserReSignInKeepsFirstTurns() = runBlocking {
+        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
+        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = sessions()
+        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
+
+        sessions.create("box", "/a", firstMessage = PROMPT)
+        sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+
+        auth.value = AuthState.Error("Your session expired. Sign in again.")
+        delay(200)
+        auth.value = AuthState.SignedIn(Credential.ApiKey("key-alpha"))
+        delay(200)
+        observing.cancel()
+
+        assertEquals("credential expiry and same-user re-sign-in must keep first turns", listOf(PROMPT), stored.load().map { it.text })
+    }
+
+    @Test
+    fun signingInAsADifferentAccountDropsThePreviousAccountsFirstTurns() = runBlocking {
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
+        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val sessions = sessions()
+        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
+        delay(100)
+
+        auth.value = AuthState.SignedIn(Credential.ApiKey("key-beta"))
+        sessions.turns.await { it.isEmpty() }
+        observing.cancel()
+
+        assertEquals("switching accounts must drop the previous account's first turns", emptyList<FirstTurn>(), sessions.turns.value)
+        assertEquals(emptyList<FirstTurn>(), stored.load())
+    }
+
+    @Test
+    fun aFailedStartOnOneMachineKeepsAnotherMachinesSavedFolder() {
+        val harbor = MachineUi(Machine("home", "Harbor", Kind.BYOM, "", "", listOf("/home/dev", "/home/dev/custom"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val lantern = MachineUi(Machine("dc", "Lantern", Kind.MANAGED, "", "", listOf("/home/builder/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var state by mutableStateOf<FirstTurn?>(null)
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(listOf(harbor, lantern), { it.machine.repoDirs }, { defaults }, {}, state, { _, _, _, _, _ -> true })
+            }
+        }
+        compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
+        compose.onAllNodesWithText("/home/dev/custom").onLast().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("custom").assertIsDisplayed()
+
+        compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
+        compose.onNodeWithText("Lantern").performClick()
+        compose.waitForIdle()
+        send(PROMPT)
+        state = turn("a1", FirstTurnPhase.Creating("s1"), "dc", "/home/builder/app")
+        compose.waitForIdle()
+        state = turn("a1", FirstTurnPhase.Failed(NOT_CONNECTED), "dc", "/home/builder/app")
+        compose.waitForIdle()
+
+        compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
+        compose.onNodeWithText("Harbor").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("custom").assertIsDisplayed()
+    }
+
+    @Test
+    fun multipleUnseenFailuresSurfaceOldestFirstWithRemainingCountAndPerAttemptRetire(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(
+            listOf(
+                FirstTurn("a1", "First failed prompt", "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED)),
+                FirstTurn("a2", "Second failed prompt", "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED)),
+            ),
+        )
+        val sessions = sessions()
+        compose.setContent {
+            val turns by sessions.turns.collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = sessions::create,
+                    turns = turns,
+                    onDiscardTurn = sessions::discardTurn,
+                )
+            }
+        }
+        compose.waitForIdle()
+        assertEquals("First failed prompt", composer())
+        compose.onNodeWithText("1 more unsent message waiting.").assertIsDisplayed()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        sessions.turns.await { turns -> turns.map { it.attempt } == listOf("a2") }
+        compose.waitUntil(5_000) { composer() == "Second failed prompt" }
+
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
+        assertEquals("", composer())
+    }
+
+    @Test
+    fun anUnknownTurnOffersOnlyDiscardAndNeverUseDraft(): Unit = runBlocking {
+        stored.save(listOf(turn("a1", FirstTurnPhase.Delivering("s1"))))
+        val next = sessions()
+
+        compose.setContent {
+            val turns by next.turns.collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = next::create,
+                    turns = turns,
+                    onDiscardTurn = next::discardTurn,
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(PROMPT, substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Discard").assertIsDisplayed()
+        compose.onAllNodesWithText("Use draft").assertCountEquals(0)
+    }
+
+    @Test
+    fun abortedLogOutDoesNotDeleteDraftsOnNextSameUserRefresh() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val token1 = Credential.WorkOs(fakeJwt("user-harbor", "jti-1"), "refresh-1", Long.MAX_VALUE)
+        val token2 = Credential.WorkOs(fakeJwt("user-harbor", "jti-2"), "refresh-2", Long.MAX_VALUE)
+        store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(token1))
+        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
+        sessions.turns.await { it.size == 1 }
+
+        allowCommit.set(false)
+        var signedOut = false
+        sessions.logOut(
+            stack = dev.parthd.android.NavStack(),
+            sidebar = dev.parthd.android.SidebarState(),
+            navigate = {},
+            signOut = { signedOut = true },
+        )
+        assertEquals(false, signedOut)
+
+        allowCommit.set(true)
+        auth.value = AuthState.SignedIn(token2)
+        delay(200)
+        observing.cancel()
+
+        assertEquals("same-user refresh after aborted logout must keep drafts in memory", listOf(PROMPT), sessions.turns.value.map { it.text })
+        assertEquals("same-user refresh after aborted logout must keep drafts on disk", listOf(PROMPT), store.load().map { it.text })
+    }
+
+    @Test
+    fun failedCommitAfterInitialSendStillSurfacesSettledFailureAndRetriesDiskCommit() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.initialize_session") allowCommit.set(false)
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+
+        assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
+        val settled = withTimeoutOrNull(2_000) {
+            sessions.turns.first { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Failed }
+        }
+        assertEquals("settled failure must surface in memory immediately even when disk commit fails", listOf("box"), settled?.map { it.machineId })
+
+        allowCommit.set(true)
+        withTimeout(5_000) {
+            while (store.load().singleOrNull()?.phase !is FirstTurnPhase.Failed) delay(25)
+        }
+        assertEquals("disk commit retry must never repeat initialize_session", 1, daemon.count("daemon.initialize_session"))
+    }
+
+    @Test
+    fun durableRetryDoesNotTreatOptimisticBubbleAsDelivery() = runBlocking {
+        val holdFirst = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.add_user_message" && calls.incrementAndGet() == 1) holdFirst else null
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+
+        // Put a pending optimistic bubble for attempt a1 into session state by cancelling an in-flight post.
+        val pending = chat.postDurable(PROMPT, emptyList(), messageId = "a1", beforeSend = { true })
+        assertTrue(pending != null)
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        pending!!.cancel()
+        assertTrue(
+            "precondition: cancelled post leaves optimistic pending bubble for a1",
+            chat.state.value.items.any { it is TranscriptItem.UserMessage && it.key == "a1" && it.pending },
+        )
+
+        val submitted = chat.submit(PROMPT, firstTurnAttempt = "a1")
+        assertEquals(Submitted.Sent, submitted)
+        val calledDaemon = withTimeoutOrNull(2_000) {
+            while (daemon.count("daemon.add_user_message") < 2) delay(10)
+            true
+        }
+        holdFirst.countDown()
+        assertEquals("durable retry must call daemon.add_user_message instead of trusting optimistic bubble", true, calledDaemon)
+    }
+
+    @Test
+    fun logOutClosesSendGateAtomicallyAndStopsInFlightSender() = runBlocking {
+        val loadHold = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> loadHold.takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        val sessions = sessions()
+        assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
+        daemon.awaitCalls("daemon.load_session", 1)
+
+        assertTrue(sessions.clearTurnsForSignOut())
+        loadHold.countDown()
+        delay(300)
+
+        assertEquals("clearTurnsForSignOut must close the send gate before signOut completes", 0, daemon.count("daemon.add_user_message"))
+    }
+
+    @Test
+    fun recoveredPromptOverNonEmptyNewSessionComposerShowsSeparateRowAndDiscardLeavesTypedDraft(): Unit = runBlocking {
+        stored.save(listOf(FirstTurn("a1", "Earlier failed prompt", "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED))))
+        var turnsFlow = MutableStateFlow<List<FirstTurn>>(emptyList())
+        val sessions = sessions()
+        compose.setContent {
+            val turns by turnsFlow.collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = sessions::create,
+                    turns = turns,
+                    onDiscardTurn = { attempt ->
+                        val ok = sessions.discardTurn(attempt)
+                        if (ok) turnsFlow.value = sessions.turns.value
+                        ok
+                    },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing this")
+        compose.waitForIdle()
+
+        turnsFlow.value = sessions.turns.value
+        compose.waitForIdle()
+
+        assertEquals("composer must not merge recovered text into non-empty draft", "Still typing this", composer())
+        compose.onNodeWithText("Earlier failed prompt").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+
+        assertEquals("Discard must leave the user's typed draft untouched", "Still typing this", composer())
+        assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
+    }
+
+    @Test
+    fun recoveredPromptOverNonEmptyChatComposerShowsSeparateRowAndDiscardLeavesTypedDraft(): Unit = runBlocking {
+        val lateDaemon = ScriptedDaemon("[]")
+        val holdAdd = CountDownLatch(1)
+        lateDaemon.beforeAnswer = { method ->
+            if (method == "daemon.add_user_message") holdAdd.await(5, TimeUnit.SECONDS)
+        }
+        lateDaemon.failing = setOf("daemon.add_user_message")
+        connections.value = mapOf("box" to daemons.connect(lateDaemon))
+        val live = sessions()
+        live.create("box", "/repo", firstMessage = "Earlier refused prompt")
+        val created = live.created.await { it != null }!!
+        val screenChat = live.open(created.machineId, created.sessionId)
+        compose.setContent { FactoryTheme { ChatScreen(screenChat, "Session", onBack = {}) } }
+        screenChat.status.await { it == ChatStatus.Ready }
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing in chat")
+        compose.waitForIdle()
+
+        holdAdd.countDown()
+        live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        // The chat hears of the refusal on its own scope after ChatSessions does, so idle alone can come first.
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty() }
+
+        assertEquals("chat composer must not merge refused text into non-empty draft", "Still typing in chat", composer())
+        compose.onNodeWithText("Earlier refused prompt").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+
+        assertEquals("Discard must leave chat draft untouched", "Still typing in chat", composer())
+        assertEquals(emptyList<FirstTurn>(), live.turns.value)
+    }
+
+    @Test
+    fun unansweredRetryWithAttachmentRestoresAttachmentWhenReconcileFindsNotFound() = runBlocking {
+        val dropOnAdd = ScriptedDaemon("[]")
+        val holdAdd = CountDownLatch(1)
+        dropOnAdd.deferUntil = { method, _ -> holdAdd.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropOnAdd)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions(reconcileRetry = 100.milliseconds)
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        dropOnAdd.awaitCalls("daemon.add_user_message", 1)
+
+        // Drop the socket so add_user_message returns Unanswered, then reconnect to a daemon that lacks a1.
+        firstConn.close()
+        holdAdd.countDown()
+        val afterDrop = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(afterDrop))
+
+        sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        val restored = withTimeoutOrNull(2_000) { chat.draft.first { it.items.size == 1 } }
+        assertEquals("attachment must return to composer when unanswered retry reconciles as NotFound", listOf("notes.txt"), restored?.items?.map { it.name })
+    }
+
+    @Test
+    fun logOutRefusesToSignOutWhenFirstTurnCleanupCommitFails() {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+
+        allowCommit.set(false)
+        var signedOut = false
+        var cleanupFailed = false
+        sessions.logOut(
+            stack = dev.parthd.android.NavStack(),
+            sidebar = dev.parthd.android.SidebarState(),
+            navigate = {},
+            onCleanupFailed = { cleanupFailed = true },
+            signOut = { signedOut = true },
+        )
+        assertTrue("cleanup failure must be reported visibly", cleanupFailed)
+        assertEquals("signOut must not run when disk cleanup fails", false, signedOut)
+        assertEquals("disk still holds the uncleaned turn", 1, store.load().size)
+    }
+
+    @Test
+    fun aFailedPromptInTheComposerIsNeverAlsoARetryRowAfterAnOlderRecoveryIsDiscarded(): Unit = runBlocking {
+        val boxDaemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        connections.value = mapOf("box" to daemons.connect(boxDaemon))
+        stored.save(listOf(FirstTurn("a-old", OLDER, "far", "/far", phase = FirstTurnPhase.Delivering("s-old"))))
+        val sessions = sessions()
+        showNewSession(sessions)
+        compose.onNodeWithText(OLDER).assertIsDisplayed()
+
+        send(NEWER)
+        assertComposer(NEWER, "a failed start fills the empty composer")
+        val farDaemon = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
+        connections.value = connections.value + ("far" to daemons.connect(farDaemon))
+        sessions.turns.await { turns -> turns.count { it.phase is FirstTurnPhase.Failed } == 2 }
+        compose.waitForIdle()
+
+        compose.onAllNodesWithText("Discard")[0].performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(NEWER), sessions.turns.value.map { it.text })
+        assertEquals("the newer prompt stays in the composer", NEWER, composer())
+
+        boxDaemon.failing = emptySet()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        val retries = compose.onAllNodesWithText("Retry").fetchSemanticsNodes().size
+        if (retries > 0) compose.onAllNodesWithText("Retry")[0].performClick()
+        boxDaemon.awaitCalls("daemon.add_user_message", 1)
+        delay(500)
+        assertEquals("the newer prompt goes out once", 1, boxDaemon.sentTexts().count { it == NEWER })
+        assertEquals("no Retry row repeats the prompt the composer held", 0, retries)
+        assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
+    }
+
+    @Test
+    fun aRetryActivatedTwiceBeforeTheScreenRedrawsStartsTheSavedPromptOnce(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(FirstTurn("a1", "Earlier failed prompt", "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED))))
+        val sessions = sessions()
+        val turnsFlow = MutableStateFlow<List<FirstTurn>>(emptyList())
+        showNewSession(sessions, turnsFlow)
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing this")
+        compose.waitForIdle()
+        turnsFlow.value = sessions.turns.value
+        compose.waitForIdle()
+
+        val retry = checkNotNull(compose.onNodeWithText("Retry").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnUiThread {
+            retry()
+            retry()
+        }
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(500)
+        assertEquals("one Retry tap pair starts one session", 1, daemon.count("daemon.initialize_session"))
+        assertEquals(1, daemon.sentTexts().count { it == "Earlier failed prompt" })
+    }
+
+    @Test
+    fun aFileOnlyRetryLeftBeforeTheReplyKeepsItsFileWhenTheDaemonRefuses() = runBlocking {
+        val holdAdd = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        daemon.deferUntil = { method, _ -> holdAdd.takeIf { method == "daemon.add_user_message" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        assertEquals(Submitted.Sent, chat.submit("", firstTurnAttempt = "a1"))
+        daemon.awaitCalls("daemon.add_user_message", 1)
+
+        sessions.close("box", "s1")
+        holdAdd.countDown()
+        sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        delay(300)
+
+        val reopened = sessions.open("box", "s1")
+        val restored = withTimeoutOrNull(2_000) { reopened.draft.first { it.items.isNotEmpty() } }
+        assertEquals("the refused retry's file waits for its chat", listOf("notes.txt"), restored?.items?.map { it.name })
+    }
+
+    @Test
+    fun durableRetryDoesNotTreatALocalQueueEntryAsDelivery() = runBlocking {
+        val holdFirst = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val daemon = ScriptedDaemon("[]", loadExtra = ""","isAgentLoopInProgress":true""")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.add_user_message" && calls.incrementAndGet() == 1) holdFirst else null
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.working }
+
+        val pending = checkNotNull(chat.postDurable(PROMPT, emptyList(), messageId = "a1", beforeSend = { true }))
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        pending.cancel()
+        assertTrue("precondition: the cancelled post leaves a local queue entry for a1", chat.state.value.queued.any { it.id == "a1" })
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        val calledDaemon = withTimeoutOrNull(2_000) {
+            while (daemon.count("daemon.add_user_message") < 2) delay(10)
+            true
+        }
+        holdFirst.countDown()
+        assertEquals("a durable retry calls the daemon instead of trusting a local queue entry", true, calledDaemon)
+    }
+
+    @Test
+    fun credentialExpiryHidesFirstTurnsUntilTheSameUserSignsInAgain() = runBlocking {
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
+        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val sessions = sessions()
+        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
+        sessions.turns.await { it.size == 1 }
+
+        auth.value = AuthState.Error("Your session expired. Sign in again.")
+        val hidden = withTimeoutOrNull(2_000) { sessions.turns.first { it.isEmpty() } }
+        assertEquals("an expired credential publishes no first turns", emptyList<FirstTurn>(), hidden)
+        assertEquals("the drafts stay on disk", listOf(PROMPT), stored.load().map { it.text })
+
+        auth.value = AuthState.SignedIn(Credential.ApiKey("key-alpha"))
+        assertEquals(listOf(PROMPT), sessions.turns.await { it.size == 1 }.map { it.text })
+        observing.cancel()
+    }
+
+    @Test
+    fun anUnverifiedAndAFailedPromptCanBeCopiedInFull(): Unit = runBlocking {
+        stored.save(
+            listOf(
+                FirstTurn("a1", LONG_UNKNOWN, "far", "/far", phase = FirstTurnPhase.Delivering("s1")),
+                FirstTurn("a2", LONG_FAILED, "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED)),
+            ),
+        )
+        val sessions = sessions()
+        val turnsFlow = MutableStateFlow<List<FirstTurn>>(emptyList())
+        showNewSession(sessions, turnsFlow)
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing this")
+        compose.waitForIdle()
+        turnsFlow.value = sessions.turns.value
+        compose.waitForIdle()
+
+        assertEquals(LONG_UNKNOWN, copyAll(LONG_UNKNOWN))
+        assertEquals(LONG_FAILED, copyAll(LONG_FAILED))
+    }
+
+    @Test
+    fun aRetryRowStartsItsPromptWithItsOwnSettingsAndNotThePickedMachines() {
+        val harbor = MachineUi(Machine("home", "Harbor", Kind.BYOM, "", "", listOf("/home/dev"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var turns by mutableStateOf(emptyList<FirstTurn>())
+        val started = mutableListOf<SessionSettings?>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(harbor, box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                    turns = turns,
+                )
+            }
+        }
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing this")
+        compose.waitForIdle()
+        turns = listOf(FirstTurn("a1", "Earlier failed prompt", "box", "/repo", settings = null, phase = FirstTurnPhase.Failed(NOT_CONNECTED)))
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Retry").performClick()
+        compose.waitForIdle()
+        assertEquals("a retry keeps the failed start's own settings", listOf<SessionSettings?>(null), started)
+    }
+
+    @Test
+    fun signOutErasesADeliveredFirstTurnWhoseRemovalHasNotReachedDiskYet() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.add_user_message") allowCommit.set(false) }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+
+        assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        sessions.turns.await { it.isEmpty() }
+        assertEquals("precondition: the delivered turn is still on disk", 1, store.load().size)
+
+        allowCommit.set(true)
+        assertTrue(sessions.clearTurnsForSignOut())
+        assertEquals("sign-out leaves no first turn on disk", emptyList<FirstTurn>(), store.load())
+    }
+
+    @Test
+    fun aRecoveredPromptClearedFromTheComposerIsNotRetiredByTheNextSend() = aRecoveredPromptOverwrittenInTheComposerIsNotRetiredByTheNextSend(::clearAndType)
+
+    @Test
+    fun aRecoveredPromptReplacedInOneEditIsNotRetiredByTheNextSend() = aRecoveredPromptOverwrittenInTheComposerIsNotRetiredByTheNextSend(::replaceInOneEdit)
+
+    private fun aRecoveredPromptOverwrittenInTheComposerIsNotRetiredByTheNextSend(overwrite: (String) -> Unit): Unit = runBlocking {
+        val boxDaemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        connections.value = mapOf("box" to daemons.connect(boxDaemon))
+        stored.save(listOf(FirstTurn("a-old", OLDER, "far", "/far", phase = FirstTurnPhase.Delivering("s-old"))))
+        val sessions = sessions()
+        showNewSession(sessions)
+
+        send(NEWER)
+        assertComposer(NEWER, "a failed start fills the empty composer")
+        overwrite(FRESH)
+        compose.waitForIdle()
+        val farDaemon = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
+        connections.value = connections.value + ("far" to daemons.connect(farDaemon))
+        sessions.turns.await { turns -> turns.count { it.phase is FirstTurnPhase.Failed } == 2 }
+        compose.waitForIdle()
+
+        boxDaemon.failing = emptySet()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        boxDaemon.awaitCalls("daemon.add_user_message", 1)
+        sessions.turns.await { turns -> turns.none { it.text == FRESH } }
+        assertEquals(listOf(FRESH), boxDaemon.sentTexts())
+        assertEquals("both failed prompts wait for their own Retry or Discard", setOf(OLDER, NEWER), sessions.turns.value.map { it.text }.toSet())
+    }
+
+    @Test
+    fun aRefusedPromptClearedFromTheChatComposerIsNotRetiredByTheNextSend() = aRefusedPromptOverwrittenInTheChatComposerIsNotRetiredByTheNextSend(::clearAndType)
+
+    @Test
+    fun aRefusedPromptReplacedInOneEditInTheChatComposerIsNotRetiredByTheNextSend() = aRefusedPromptOverwrittenInTheChatComposerIsNotRetiredByTheNextSend(::replaceInOneEdit)
+
+    private fun aRefusedPromptOverwrittenInTheChatComposerIsNotRetiredByTheNextSend(overwrite: (String) -> Unit): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val live = sessions()
+        live.create("box", "/repo", firstMessage = REFUSED)
+        val created = checkNotNull(live.created.await { it != null })
+        live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        val screenChat = live.open(created.machineId, created.sessionId)
+        compose.setContent { FactoryTheme { ChatScreen(screenChat, "Session", onBack = {}) } }
+        screenChat.status.await { it == ChatStatus.Ready }
+        assertComposer(REFUSED, "a refusal fills the empty chat composer")
+
+        overwrite(FRESH)
+        compose.waitForIdle()
+        daemon.failing = emptySet()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        daemon.awaitCalls("daemon.add_user_message", 2)
+        delay(300)
+        compose.waitForIdle()
+
+        assertEquals(listOf(FRESH), daemon.sentTexts().drop(1))
+        assertEquals("the refused prompt waits for its own Retry or Discard", listOf(REFUSED), live.turns.value.map { it.text })
+        compose.onNodeWithText(REFUSED).assertIsDisplayed()
+    }
+
+    @Test
+    fun aRecoveredFirstPromptSentAfterALostOrdinarySendEndsThatSendsRetry(): Unit = runBlocking {
+        val dropping = ScriptedDaemon("[]")
+        val held = CountDownLatch(1)
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertTrue(chat.send(ORDINARY))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        firstConn.close()
+        held.countDown()
+        assertEquals(ORDINARY, withTimeout(5_000) { chat.unsentTexts.first() })
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        after.awaitCalls("daemon.load_session", 1)
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        sessions.turns.await { it.isEmpty() }
+        assertTrue(chat.send(ORDINARY))
+        after.awaitCalls("daemon.add_user_message", 2)
+
+        val lost = dropping.messageIds().single()
+        val (durable, again) = after.messageIds()
+        assertEquals("a1", durable)
+        assertTrue("the same text after another send is a new message, not the lost one's retry", again != lost)
+    }
+
+    private fun ScriptedDaemon.messageIds() =
+        calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
+
+    private fun clearAndType(text: String) {
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(text)
+    }
+
+    /** As a keyboard that publishes only the final text, so the composer is never seen empty. */
+    private fun replaceInOneEdit(text: String) {
+        compose.onAllNodes(hasSetTextAction())[0].performTextReplacement(text)
+    }
+
+    /** New session over [sessions]. A [held] list stands in for the app's, so a test decides when the screen sees each change; Discard still refreshes it. */
+    private fun showNewSession(
+        sessions: ChatSessions,
+        held: MutableStateFlow<List<FirstTurn>>? = null,
+    ) {
+        compose.setContent {
+            val turns by (held ?: sessions.turns).collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = sessions::create,
+                    turns = turns,
+                    onDiscardTurn = { attempt -> sessions.discardTurn(attempt).also { held?.value = sessions.turns.value } },
+                )
+            }
+        }
+    }
+
+    /** Drags a mouse over the whole of [text], past its end, then presses Ctrl+C, and reads the clipboard. */
+    private fun copyAll(text: String): String? {
+        val node = compose.onNodeWithText(text)
+        node.performMouseInput {
+            moveTo(topLeft + Offset(1f, 1f))
+            press()
+            moveTo(bottomRight + Offset(40f, 40f))
+            release()
+        }
+        node.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+        compose.waitForIdle()
+        val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java)
+        return clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+    }
+
+    private fun ScriptedDaemon.sentTexts() =
+        calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("text").jsonPrimitive.content }
+
+    private fun fakeJwt(sub: String, jti: String): String {
+        val enc = Base64.getUrlEncoder().withoutPadding()
+        val header = enc.encodeToString("""{"alg":"none"}""".toByteArray())
+        val payload = enc.encodeToString("""{"sub":"$sub","jti":"$jti"}""".toByteArray())
+        return "$header.$payload."
+    }
+
+    private fun commitControlledContext(allowCommit: AtomicBoolean): Context {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        val name = "first_turns_test_${System.nanoTime()}"
+        return object : ContextWrapper(base) {
+            override fun getSharedPreferences(ignored: String, mode: Int): SharedPreferences {
+                val real = base.getSharedPreferences(name, mode)
+                return object : SharedPreferences by real {
+                    override fun edit(): SharedPreferences.Editor {
+                        val editor = real.edit()
+                        return object : SharedPreferences.Editor by editor {
+                            override fun commit(): Boolean = if (allowCommit.get()) editor.commit() else false
+
+                            override fun apply() {
+                                if (allowCommit.get()) editor.apply()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val PROMPT = "Fix the login race"
+        const val NOT_CONNECTED = "The machine is not connected."
+        const val OLDER = "Older prompt on a machine that was away"
+        const val NEWER = "Newer prompt that failed to start"
+        const val FRESH = "Summarize the harbor repository"
+        const val REFUSED = "Earlier refused prompt"
+        const val ORDINARY = "Run the harbor tests"
+        val LONG_UNKNOWN = "Audit the harbor sync job. ".repeat(12).trim()
+        val LONG_FAILED = "Rename the lantern build flags. ".repeat(12).trim()
+    }
+}

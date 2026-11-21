@@ -1,7 +1,16 @@
 package dev.parthd.android
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -12,29 +21,39 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.components.LocalCovered
 import dev.parthd.android.ui.theme.FactoryTheme
 
-/** A screen over Home. Home's own sheets are not screens; they draw over whatever is open. */
+/** A screen over the New session screen. The sidebar's sheets are not screens; they draw over whatever is open. */
 internal sealed interface Screen {
     data object Settings : Screen
     data object Inbox : Screen
@@ -54,22 +73,26 @@ private fun Screen.sameAs(other: Screen): Boolean = when (this) {
 private fun OpenSession.sameSession(other: OpenSession) = machineId == other.machineId && sessionId == other.sessionId
 
 /**
- * The screens over Home, bottom first. Empty is Home alone. One pane draws the top screen and two panes draw Home beside it,
- * so crossing 840dp changes only the layout.
+ * The screens over the New session screen, bottom first. Empty is New session alone. Every window size draws the top screen,
+ * so a resize changes only where the sidebar goes.
  */
 @Immutable
 internal data class NavStack(val screens: List<Screen> = emptyList()) {
     val top: Screen? get() = screens.lastOrNull()
 
-    /** The session on screen, a mission's included, which Home marks as selected and which counts as read. */
+    /** The session on screen, a mission's included, which the sidebar marks as selected and which counts as read. */
     val session: OpenSession? get() = when (val top = top) {
         is Screen.Session -> top.open
         is Screen.Mission -> top.open
         else -> null
     }
 
-    /** A tap in Home replaces what is open. One pane shows Home only over an empty stack, so there it opens [screen] over Home. */
-    fun fromHome(screen: Screen): NavStack = if (screens.size == 1 && screens[0].sameAs(screen)) this else NavStack(listOf(screen))
+    /** A tap in the sidebar replaces what is open, with [screen] or, when null, the New session screen. */
+    fun fromHome(screen: Screen?): NavStack = when {
+        screen == null -> NavStack()
+        screens.size == 1 && screens[0].sameAs(screen) -> this
+        else -> NavStack(listOf(screen))
+    }
 
     /** A tap inside an open screen opens over it, so Back returns to it. */
     fun push(screen: Screen): NavStack = NavStack(screens + screen)
@@ -161,16 +184,16 @@ private val Screen.chat: OpenSession? get() = when (this) {
     else -> null
 }
 
-/** One of the sheets Home opens over what is open. */
+/** One of the sheets the sidebar opens over what is open. */
 internal sealed interface HomeSheet {
+    data object Account : HomeSheet
     data class Machine(val id: String) : HomeSheet
-    data object NewSession : HomeSheet
     data object NewMission : HomeSheet
 }
 
 /**
- * The Home sheet on screen, one at a time. In two panes Home stays tappable beside an open sheet, so a sheet opened from it
- * replaces the open one rather than opening under its scrim.
+ * The sheet on screen, one at a time. Beside a docked sidebar the sidebar stays tappable under an open sheet, so a sheet opened
+ * from it replaces the open one rather than opening under its scrim.
  */
 @Stable
 internal class HomeSheets(open: HomeSheet? = null) {
@@ -196,16 +219,16 @@ internal class HomeSheets(open: HomeSheet? = null) {
             save = { sheets ->
                 when (val sheet = sheets.open) {
                     null -> arrayListOf()
+                    HomeSheet.Account -> arrayListOf(ACCOUNT)
                     is HomeSheet.Machine -> arrayListOf(MACHINE, sheet.id)
-                    HomeSheet.NewSession -> arrayListOf(NEW_SESSION)
                     HomeSheet.NewMission -> arrayListOf(NEW_MISSION)
                 }
             },
             restore = { saved ->
                 HomeSheets(
                     when (saved.firstOrNull()) {
+                        ACCOUNT -> HomeSheet.Account
                         MACHINE -> HomeSheet.Machine(saved[1])
-                        NEW_SESSION -> HomeSheet.NewSession
                         NEW_MISSION -> HomeSheet.NewMission
                         else -> null
                     },
@@ -213,68 +236,157 @@ internal class HomeSheets(open: HomeSheet? = null) {
             },
         )
 
+        private const val ACCOUNT = "account"
         private const val MACHINE = "machine"
-        private const val NEW_SESSION = "new session"
         private const val NEW_MISSION = "new mission"
     }
 }
 
-internal const val HOME_PANE_TAG = "home pane"
-internal const val DETAIL_PANE_TAG = "detail pane"
+/** Material 3's window width classes, each with the sidebar it gets. */
+internal enum class WindowClass(val sidebarWidth: Dp, val docksSidebar: Boolean) {
+    Compact(332.dp, docksSidebar = false),
+    Medium(280.dp, docksSidebar = false),
+    Expanded(260.dp, docksSidebar = true),
+    Large(300.dp, docksSidebar = true),
+    ;
+
+    companion object {
+        fun of(width: Dp): WindowClass = when {
+            width < 600.dp -> Compact
+            width < 840.dp -> Medium
+            width < 1200.dp -> Expanded
+            else -> Large
+        }
+    }
+}
 
 /**
- * Home, the [stack]'s top screen, and [overlay], Home's sheets, which [overlayShown] says are open. At 840dp and wider Home is a left pane and the rest draws to its
- * right, [empty] when nothing is open. Back pops the stack; with nothing open it leaves the app.
+ * The drawer's state on narrow windows and the docked column's on wide ones. Each keeps its own, so a window that crosses
+ * 840dp and back finds the sidebar as it was left there.
+ */
+@Stable
+internal class SidebarState(drawerOpen: Boolean = false, collapsed: Boolean = false) {
+    var drawerOpen by mutableStateOf(drawerOpen)
+        private set
+    var collapsed by mutableStateOf(collapsed)
+        private set
+
+    fun shown(window: WindowClass): Boolean = if (window.docksSidebar) !collapsed else drawerOpen
+
+    fun toggle(window: WindowClass) {
+        if (window.docksSidebar) collapsed = !collapsed else drawerOpen = !drawerOpen
+    }
+
+    fun closeDrawer() {
+        drawerOpen = false
+    }
+
+    companion object {
+        val Saver = Saver<SidebarState, BooleanArray>(
+            save = { booleanArrayOf(it.drawerOpen, it.collapsed) },
+            restore = { SidebarState(it[0], it[1]) },
+        )
+    }
+}
+
+/** Opens or collapses the sidebar while it is hidden, for a screen's top bar to offer. Null while the sidebar shows. */
+internal val LocalSidebarToggle = compositionLocalOf<(() -> Unit)?> { null }
+
+internal const val SIDEBAR_TAG = "sidebar"
+internal const val CONTENT_TAG = "content"
+
+/**
+ * The sidebar beside or over the content: [home], the New session screen, with nothing open, else the [stack]'s top screen.
+ * Expanded and Large windows dock it, Compact and Medium draw it as a drawer over a scrim. [overlay] holds the sidebar's sheets,
+ * which [overlayShown] says are open, over the content alone. Back closes the drawer, then pops the stack; with nothing open it
+ * leaves the app.
  */
 @Composable
 internal fun AdaptiveNav(
     stack: NavStack,
+    sidebarState: SidebarState,
     onBack: () -> Unit,
+    sidebar: @Composable (toggle: () -> Unit) -> Unit,
     home: @Composable () -> Unit,
     screen: @Composable (Screen) -> Unit,
-    empty: @Composable () -> Unit,
     overlay: @Composable () -> Unit = {},
     overlayShown: Boolean = false,
 ) {
     val top = stack.top
-    val twoPanes = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() } >= TWO_PANES_MIN_WIDTH
+    val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
+    val window = WindowClass.of(width)
+    val shown = sidebarState.shown(window)
+    val docked = shown && window.docksSidebar
+    val drawer = shown && !window.docksSidebar
+    val toggle = { sidebarState.toggle(window) }
     BackHandler(enabled = top != null, onBack = onBack)
-    // Each slot is called from one place at both widths, so its saved state (draft, tab, scroll) is found again after crossing 840dp.
+    // One instance for both places, so its scroll and collapsed groups survive crossing 840dp, and saved state for the
+    // drawer, which leaves the composition each time it closes.
+    val currentSidebar by rememberUpdatedState(sidebar)
+    val sidebarSaved = rememberSaveableStateHolder()
+    val sidebarContent = remember { movableContentOf { onToggle: () -> Unit -> sidebarSaved.SaveableStateProvider(SIDEBAR_TAG) { currentSidebar(onToggle) } } }
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
-            if (twoPanes || top == null) {
-                Box(
-                    Modifier
-                        .then(if (twoPanes) Modifier.width(HomePaneWidth).consumeWindowInsets(endInsets) else Modifier.weight(1f))
-                        .fillMaxHeight()
-                        .testTag(HOME_PANE_TAG),
-                ) { home() }
+            if (docked) {
+                Box(Modifier.width(window.sidebarWidth).fillMaxHeight().consumeWindowInsets(endInsets).testTag(SIDEBAR_TAG)) { sidebarContent(toggle) }
+                Box(Modifier.width(PaneBorder).fillMaxHeight().background(FactoryTheme.colors.borderOuter))
             }
-            if (twoPanes) Box(Modifier.width(PaneBorder).fillMaxHeight().background(FactoryTheme.colors.borderOuter))
-            val right = Modifier.weight(1f).fillMaxHeight().then(if (twoPanes) Modifier.consumeWindowInsets(startInsets) else Modifier)
-            if (top != null) {
-                Box(right.testTag(DETAIL_PANE_TAG)) { CompositionLocalProvider(LocalCovered provides overlayShown) { screen(top) } }
-            } else if (twoPanes) {
-                Box(right.background(FactoryTheme.colors.page)) { empty() }
+            // The content is called from one place at every size, so its saved state (draft, tab, scroll) is found again after a resize.
+            Box(Modifier.weight(1f).fillMaxHeight().then(if (docked) Modifier.consumeWindowInsets(startInsets) else Modifier).testTag(CONTENT_TAG)) {
+                CompositionLocalProvider(LocalCovered provides overlayShown, LocalSidebarToggle provides toggle.takeIf { !docked }) {
+                    if (top != null) screen(top) else home()
+                }
             }
         }
-        Box(Modifier.fillMaxSize().padding(start = if (twoPanes) HomePaneWidth + PaneBorder else 0.dp)) { overlay() }
+        AnimatedVisibility(drawer, enter = fadeIn(tween(DRAWER_MILLIS)), exit = fadeOut(tween(DRAWER_MILLIS))) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = if (FactoryTheme.colors.isDark) 0.6f else 0.32f))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = sidebarState::closeDrawer),
+            )
+        }
+        AnimatedVisibility(
+            drawer,
+            enter = slideInHorizontally(tween(DRAWER_MILLIS)) { -it },
+            exit = slideOutHorizontally(tween(DRAWER_MILLIS)) { -it },
+        ) {
+            // Registered as the drawer shows, so Back reaches it before any handler the content under it composed earlier. A sheet
+            // opened from the drawer stays first even when a resize hid the drawer and showed it again after the sheet.
+            BackHandler(enabled = drawer && !overlayShown, onBack = sidebarState::closeDrawer)
+            Box(
+                Modifier
+                    .width(minOf(window.sidebarWidth, width - DRAWER_GAP))
+                    .fillMaxHeight()
+                    .background(FactoryTheme.colors.page)
+                    .testTag(SIDEBAR_TAG),
+            ) {
+                // A live resize past 840dp docks the sidebar while this drawer still slides out, and one sidebar may compose at a time.
+                if (!docked) sidebarContent(toggle)
+            }
+        }
+        Box(Modifier.fillMaxSize().padding(start = if (docked) window.sidebarWidth + PaneBorder else 0.dp)) { overlay() }
     }
 }
 
-/** Android's expanded width class starts here. */
-private val TWO_PANES_MIN_WIDTH = 840.dp
-private val HomePaneWidth = 320.dp
 private val PaneBorder = 1.dp
+
+/** Material's drawer leaves at least this much of the content showing beside it. */
+private val DRAWER_GAP = 56.dp
+private const val DRAWER_MILLIS = 220
 
 // The pane on each side of the border keeps only the system insets on its own outer edge.
 private val endInsets @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.End)
 private val startInsets @Composable get() = WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
 
-/** The right pane with nothing open. Desktop has no such pane, so the copy is ours. */
+/** The sidebar's open and close button, lucide's panel-left. */
 @Composable
-internal fun EmptyPane() {
-    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), contentAlignment = Alignment.Center) {
-        BasicText(stringResource(R.string.two_pane_empty), style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textSecondary, textAlign = TextAlign.Center))
+internal fun SidebarToggle(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val label = stringResource(R.string.sidebar_toggle)
+    Box(
+        modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(painterResource(R.drawable.ic_panel_left), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(FactoryTheme.colors.textSecondary))
     }
 }

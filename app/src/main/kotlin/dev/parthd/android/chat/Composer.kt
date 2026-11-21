@@ -175,6 +175,7 @@ internal fun SegmentDivider() = Box(Modifier.fillMaxWidth().height(1.dp).backgro
 private fun placeholder(prompt: ComposerPrompt) = stringResource(
     when (prompt) {
         ComposerPrompt.NewSession -> R.string.chat_placeholder_new
+        ComposerPrompt.Task -> R.string.new_session_placeholder
         ComposerPrompt.Message -> R.string.chat_placeholder
         ComposerPrompt.FollowUp -> R.string.chat_placeholder_follow_up
         ComposerPrompt.WaitingForSession -> R.string.chat_placeholder_waiting
@@ -447,11 +448,11 @@ internal fun ModelChip(
 }
 
 /**
- * The model, autonomy, and mode chips of the new session sheet. The Autonomy label opens its sheet;
- * the bars beside it cycle the value in place.
+ * The model, autonomy, and mode chips of the New session screen. The Autonomy label opens its sheet;
+ * the bars beside it cycle the value in place. The model chip gives up width first on a narrow row.
  */
 @Composable
-internal fun SettingsChips(
+internal fun RowScope.SettingsChips(
     settings: SessionSettings,
     models: List<ModelInfo>,
     onOpen: (ComposerPicker) -> Unit,
@@ -459,7 +460,7 @@ internal fun SettingsChips(
     onCycleAutonomy: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    ModelChip(settings, models, { onOpen(ComposerPicker.Model) }, onCycleEffort)
+    ModelChip(settings, models, { onOpen(ComposerPicker.Model) }, onCycleEffort, Modifier.weight(1f, fill = false))
     settings.autonomyLevel?.let { level ->
         val tooltip = stringResource(R.string.autonomy_tooltip, autonomyLabel(level), autonomyDescription(level).orEmpty())
         Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 26.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -541,7 +542,7 @@ private fun providerLabel(group: ProviderGroup) = stringResource(
 /** The model sheet scrolls its own list under a pinned search, so its sheet must not scroll too. */
 internal fun pickerScrolls(picker: ComposerPicker?) = picker != ComposerPicker.Model
 
-/** The body of a picker sheet, shared by the chat and the new-session sheet. */
+/** The body of a picker sheet, shared by the chat and the New session screen. */
 @Composable
 internal fun ColumnScope.PickerContent(
     picker: ComposerPicker,

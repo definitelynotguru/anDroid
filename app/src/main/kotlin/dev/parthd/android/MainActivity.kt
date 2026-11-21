@@ -27,21 +27,27 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
-import dev.parthd.android.chat.NewSessionSheet
-import dev.parthd.android.chat.NewSessionState
+import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.SessionExit
+import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.debug.export.ExportIntents
+import dev.parthd.android.home.Account
+import dev.parthd.android.home.AccountSheet
 import dev.parthd.android.home.AllSessionsScreen
-import dev.parthd.android.home.HomeScreen
+import dev.parthd.android.home.Sidebar
+import dev.parthd.android.home.connectionOf
 import dev.parthd.android.inbox.InboxScreen
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachineStatus
@@ -89,11 +95,13 @@ class MainActivity : ComponentActivity() {
             val dark = isSystemInDarkTheme()
             AppTheme(appSettings, dark) {
                 val authState by app.auth.state.collectAsStateWithLifecycle()
-                if (authState is AuthState.SignedIn) {
+                val signedIn = authState
+                if (signedIn is AuthState.SignedIn) {
                     val machines by app.machines.machines.collectAsStateWithLifecycle()
                     val loaded by app.machines.loaded.collectAsStateWithLifecycle()
                     val notice by app.machines.notice.collectAsStateWithLifecycle()
                     val sheets = rememberSaveable(saver = HomeSheets.Saver) { HomeSheets() }
+                    val sidebar = rememberSaveable(saver = SidebarState.Saver) { SidebarState() }
                     val openMachine = sheets.machineId
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
@@ -102,10 +110,27 @@ class MainActivity : ComponentActivity() {
                     // Every move goes through here, so a screen that leaves the stack also ends its chat or search.
                     val navigate = { next: NavStack -> stack = stack.moveTo(next, app.chats::close, app.search::clear) }
                     val close = { screen: Screen -> navigate(stack.close(screen)) }
-                    // The screen a tap in Home asked for while the session beside it asks about an unsaved edit.
+                    // What a sidebar tap asked for while the open session asks about an unsaved edit.
                     var homeTap by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
-                    val fromHome = { screen: Screen -> app.chats.openFromHome(stack, screen, hold = { homeTap = NavStack(listOf(it)) }, navigate = navigate) }
-                    val logOut = { app.chats.logOut(stack, navigate, app.auth::signOut) }
+                    var homeTapHeld by rememberSaveable { mutableStateOf(false) }
+                    val fromHome = { screen: Screen? ->
+                        sidebar.closeDrawer()
+                        app.chats.openFromHome(stack, screen, hold = {
+                            homeTap = stack.fromHome(it)
+                            homeTapHeld = true
+                        }, navigate = navigate)
+                    }
+                    val logOut = {
+                        app.chats.logOut(
+                            stack,
+                            sidebar,
+                            navigate,
+                            onCleanupFailed = {
+                                Toast.makeText(this@MainActivity, R.string.home_log_out_cleanup_failed, Toast.LENGTH_LONG).show()
+                            },
+                            signOut = app.auth::signOut,
+                        )
+                    }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
@@ -113,9 +138,10 @@ class MainActivity : ComponentActivity() {
                         app.chats.openInPlace((stack.top as? Screen.Session)?.open, target) { navigate(stack.showSession(it)) }
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
-                    // Keeps the scroll and expanded rows of Home and the list screens while a screen covers them.
+                    // Keeps the New session screen's draft and the list screens' scroll while a screen covers them.
                     val saved = rememberSaveableStateHolder()
-                    val creating by app.chats.creating.collectAsStateWithLifecycle()
+                    val turns by app.chats.turns.collectAsStateWithLifecycle()
+                    val startedSession by app.chats.created.collectAsStateWithLifecycle()
                     val newSessionDefaults by app.chats.defaults.collectAsStateWithLifecycle()
                     val legacyOverrides by app.chats.legacy.byMachine.collectAsStateWithLifecycle()
                     val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
@@ -132,13 +158,9 @@ class MainActivity : ComponentActivity() {
                     val missionWaits by app.missions.waits.collectAsStateWithLifecycle()
                     val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
                     val folderChecks by app.folders.known.collectAsStateWithLifecycle()
-                    // A sheet a Home tap replaces is dismissed as Back would dismiss it.
+                    // A sheet a sidebar tap replaces is dismissed as Back would dismiss it.
                     val showSheet = { sheet: HomeSheet ->
-                        when (sheets.show(sheet)) {
-                            HomeSheet.NewMission -> if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
-                            HomeSheet.NewSession -> if (creating is NewSessionState.Failed) app.chats.acknowledge()
-                            else -> {}
-                        }
+                        if (sheets.show(sheet) == HomeSheet.NewMission && creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
                     }
                     val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                     val suggested = { ui: MachineUi -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() }
@@ -167,96 +189,64 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    // The export banner would otherwise sit under the sheet's scrim, still readable.
                     val sheetOpen = sheets.open != null
-                    // Keyed on the export too, so one that finishes while a sheet is open is hidden as well.
-                    LaunchedEffect(sheetOpen, exportState) { if (sheetOpen) exporter.dismiss() }
-                    LaunchedEffect(creating) {
-                        (creating as? NewSessionState.Created)?.let {
-                            app.chats.acknowledge()
-                            val fromSheet = sheets.open == HomeSheet.NewSession
-                            sheets.close(HomeSheet.NewSession)
-                            val created = OpenSession(it.machineId, it.sessionId, "")
-                            app.chats.landNewSession(fromSheet, (stack.top as? Screen.Session)?.open, created, list = app.sessions::refresh) { navigate(stack.showSession(it)) }
+                    LaunchedEffect(startedSession) {
+                        startedSession?.let {
+                            app.chats.acknowledge(it)
+                            val made = OpenSession(it.machineId, it.sessionId, "")
+                            app.chats.landNewSession(stack.top == null, (stack.top as? Screen.Session)?.open, made, list = app.sessions::refresh) { navigate(stack.showSession(it)) }
                         }
                     }
-                    val startNewSession = {
-                        if (creating is NewSessionState.Failed) app.chats.acknowledge()
-                        showSheet(HomeSheet.NewSession)
-                    }
+                    val account = Account(accountName(signedIn.credential))
+                    val connection = connectionOf(machines, loaded)
                     ReportOnScreen(app.unread, stack.session?.let { SessionKey(it.machineId, it.sessionId) })
                     val online = machines.filter { it.status == MachineStatus.Online }
                     AdaptiveNav(
                         stack = stack,
+                        sidebarState = sidebar,
                         onBack = { navigate(stack.pop()) },
+                        sidebar = { toggle ->
+                            Sidebar(
+                                sessions = sessions,
+                                account = account,
+                                connection = connection,
+                                inboxCount = pending.size,
+                                onToggle = toggle,
+                                onNewSession = { fromHome(null) },
+                                onSearch = { fromHome(Screen.AllSessions) },
+                                onMissions = {
+                                    missionsEntry++
+                                    fromHome(Screen.Missions)
+                                },
+                                onInbox = { fromHome(Screen.Inbox) },
+                                onSession = { fromHome(Screen.Session(OpenSession(it.machineId, it.id, it.title))) },
+                                onAccount = { showSheet(HomeSheet.Account) },
+                                onSettings = { fromHome(Screen.Settings) },
+                                selected = { row -> stack.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
+                                refreshing = refreshing,
+                                onRefresh = {
+                                    app.machines.refresh()
+                                    app.sessions.refresh()
+                                },
+                            )
+                        },
                         home = {
-                            saved.SaveableStateProvider("home") {
-                                HomeScreen(
-                                    machines = machines,
-                                    loaded = loaded,
-                                    notice = notice,
-                                    onMachine = { showSheet(HomeSheet.Machine(it)) },
-                                    onWake = app.machines::wake,
-                                    onRetry = {
-                                        app.machines.dismissNotice()
-                                        app.machines.refresh()
-                                    },
-                                    exportState = exportState,
-                                    exportOpenUnhandled = exportOpenUnhandled,
-                                    onExport = {
-                                        exportOpenUnhandled = false
-                                        if (needsStoragePermission()) {
-                                            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                                        } else {
-                                            app.exportLogs()
-                                        }
-                                    },
-                                    onShareExport = { done ->
-                                        try {
-                                            startActivity(ExportIntents.shareIntent(done.contentUri))
-                                        } catch (e: ActivityNotFoundException) {
-                                            exportOpenUnhandled = true
-                                        }
-                                    },
-                                    onOpenExport = { done ->
-                                        try {
-                                            startActivity(ExportIntents.openIntent(done.contentUri))
-                                        } catch (e: ActivityNotFoundException) {
-                                            exportOpenUnhandled = true
-                                        }
-                                    },
-                                    onDismissExport = {
-                                        exportOpenUnhandled = false
-                                        exporter.dismiss()
-                                    },
-                                    onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
-                                    onLogOut = logOut,
-                                    sessions = sessions,
-                                    onSession = { fromHome(Screen.Session(OpenSession(it.machineId, it.id, it.title))) },
-                                    onNewSession = startNewSession,
-                                    sessionsUpdatedAt = sessionsUpdatedAt,
-                                    refreshing = refreshing,
-                                    onRefresh = {
-                                        app.machines.refresh()
-                                        app.sessions.refresh()
-                                    },
-                                    onMissions = {
-                                        missionsEntry++
-                                        fromHome(Screen.Missions)
-                                    },
-                                    inboxCount = pending.size,
-                                    onInbox = { fromHome(Screen.Inbox) },
-                                    onAllSessions = { fromHome(Screen.AllSessions) },
-                                    onSettings = { fromHome(Screen.Settings) },
-                                    selected = { row -> stack.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
-                                    startNotices = startNotices(creating, creatingMission, sheets.open),
-                                    onOpenStart = { notice ->
-                                        when (notice) {
-                                            is StartNotice.SessionFailed -> startNewSession()
-                                            // The sheet keeps the failure and the draft, so Start again can still resend an unsent goal.
-                                            StartNotice.MissionNotReady, is StartNotice.MissionFailed -> sheets.show(HomeSheet.NewMission)
-                                        }
-                                    },
+                            saved.SaveableStateProvider("new session") {
+                                NewSessionScreen(
+                                    machines = online,
+                                    folders = folders,
+                                    defaults = { machineId -> newSessionDefaults[machineId] },
+                                    onLoadDefaults = app.chats::loadDefaults,
+                                    turn = turns.onNewSession(),
+                                    onStart = app.chats::create,
+                                    onCheckFolders = checkFolders,
+                                    legacyOverrides = { machineId -> legacyOverrides[machineId] },
+                                    onKeepLegacy = app.chats::keepLegacy,
+                                    notices = startNotices(creatingMission, sheets.open),
+                                    // The sheet keeps the failure and the draft, so Start again can still resend an unsent goal.
+                                    onOpenNotice = { sheets.show(HomeSheet.NewMission) },
+                                    turns = turns,
+                                    onDiscardTurn = app.chats::discardTurn,
                                 )
                             }
                         },
@@ -291,7 +281,12 @@ class MainActivity : ComponentActivity() {
                                                 val target = OpenSession(exit.machineId, exit.sessionId, "")
                                                 navigate(if (exit.mission) stack.close(screen).landMission(target) else stack.showSession(target))
                                             },
-                                            onHome = { homeTap.top?.let { navigate(stack.fromHome(it)) } },
+                                            onHome = {
+                                                if (homeTapHeld) {
+                                                    homeTapHeld = false
+                                                    navigate(homeTap)
+                                                }
+                                            },
                                             onLogOut = logOut,
                                             onRewound = { rewound ->
                                                 app.chats.rewound(current.machineId, current.sessionId, rewound)
@@ -383,9 +378,61 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        empty = { EmptyPane() },
                         overlayShown = sheetOpen,
                         overlay = {
+                            AccountSheet(
+                                visible = sheets.open == HomeSheet.Account,
+                                onDismiss = { sheets.close(HomeSheet.Account) },
+                                account = account,
+                                connection = connection,
+                                machines = machines,
+                                loaded = loaded,
+                                notice = notice,
+                                onMachine = { showSheet(HomeSheet.Machine(it)) },
+                                onWake = app.machines::wake,
+                                onRetry = {
+                                    app.machines.dismissNotice()
+                                    app.machines.refresh()
+                                },
+                                exportState = exportState,
+                                exportOpenUnhandled = exportOpenUnhandled,
+                                onExport = {
+                                    exportOpenUnhandled = false
+                                    if (needsStoragePermission()) {
+                                        storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                    } else {
+                                        app.exportLogs()
+                                    }
+                                },
+                                onShareExport = { done ->
+                                    try {
+                                        startActivity(ExportIntents.shareIntent(done.contentUri))
+                                    } catch (e: ActivityNotFoundException) {
+                                        exportOpenUnhandled = true
+                                    }
+                                },
+                                onOpenExport = { done ->
+                                    try {
+                                        startActivity(ExportIntents.openIntent(done.contentUri))
+                                    } catch (e: ActivityNotFoundException) {
+                                        exportOpenUnhandled = true
+                                    }
+                                },
+                                onDismissExport = {
+                                    exportOpenUnhandled = false
+                                    exporter.dismiss()
+                                },
+                                onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
+                                onSettings = {
+                                    sheets.close(HomeSheet.Account)
+                                    fromHome(Screen.Settings)
+                                },
+                                onLogOut = {
+                                    sheets.close(HomeSheet.Account)
+                                    logOut()
+                                },
+                                updatedAt = sessionsUpdatedAt,
+                            )
                             MachineSheet(
                                 machine = machines.firstOrNull { it.machine.id == openMachine },
                                 prefs = openMachine?.let(app.machines::prefsFor) ?: MachinePrefs(),
@@ -393,23 +440,7 @@ class MainActivity : ComponentActivity() {
                                 onSave = { prefs -> openMachine?.let { app.machines.savePrefs(it, prefs) } },
                                 onDismiss = { openMachine?.let { sheets.close(HomeSheet.Machine(it)) } },
                             )
-                            NewSessionSheet(
-                                visible = sheets.open == HomeSheet.NewSession,
-                                machines = online,
-                                folders = folders,
-                                defaults = { machineId -> newSessionDefaults[machineId] },
-                                onLoadDefaults = app.chats::loadDefaults,
-                                state = creating,
-                                onStart = app.chats::create,
-                                onDismiss = {
-                                    if (creating is NewSessionState.Failed) app.chats.acknowledge()
-                                    sheets.close(HomeSheet.NewSession)
-                                },
-                                onCheckFolders = checkFolders,
-                                legacyOverrides = { machineId -> legacyOverrides[machineId] },
-                                onKeepLegacy = app.chats::keepLegacy,
-                            )
-                            // Drawn here rather than in its screen, so a Home tap beside it in two panes keeps the form.
+                            // Drawn here rather than in its screen, so a tap in the docked sidebar beside it keeps the form.
                             NewMissionSheet(
                                 visible = sheets.open == HomeSheet.NewMission,
                                 machines = online,
@@ -430,7 +461,7 @@ class MainActivity : ComponentActivity() {
                     )
                 } else {
                     SignInScreen(
-                        state = authState,
+                        state = signedIn,
                         onSignInWithFactory = app.auth::signInWithFactory,
                         onSubmitApiKey = app.auth::signInWithApiKey,
                         onOpenBrowser = ::openInCustomTab,
@@ -452,7 +483,7 @@ class MainActivity : ComponentActivity() {
         return OpenSession(machineId, sessionId, "")
     }
 
-    /** Once per install, the first time a signed-in Home shows. Android shows the prompt at most twice anyway. */
+    /** Once per install, the first time the signed-in app shows. Android shows the prompt at most twice anyway. */
     private fun askForNotifications() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
@@ -531,10 +562,10 @@ internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession
 }
 
 /**
- * A tap in Home. In two panes it replaces the session beside Home, which first asks about an unsaved file edit; [hold] keeps
- * [screen] until the session's ChatScreen opens it through `onHome`.
+ * A tap in the sidebar, for [screen] or, when null, the New session screen. It replaces the open session, which first asks
+ * about an unsaved file edit; [hold] keeps the tap until the session's ChatScreen takes it through `onHome`.
  */
-internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen, hold: (Screen) -> Unit, navigate: (NavStack) -> Unit) {
+internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen?, hold: (Screen?) -> Unit, navigate: (NavStack) -> Unit) {
     val next = stack.fromHome(screen)
     val session = (stack.top as? Screen.Session)?.open
     // A tap on the session already open only drops the screens under it, so its edit stays.
@@ -543,33 +574,45 @@ internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen, hold: (S
 }
 
 /**
- * Home's Log out. In two panes the session beside Home first asks about an unsaved file edit, and its ChatScreen logs out
- * through `onLogOut` once it may go. The empty stack ends every chat on it, which signing out would otherwise leave open.
+ * The account sheet's Log out. An open session first asks about an unsaved file edit, and its ChatScreen logs out
+ * through `onLogOut` once it may go. The drawer closes first, since that prompt draws under it. The empty stack ends every
+ * chat on it, which signing out would otherwise leave open.
  */
-internal fun ChatSessions.logOut(stack: NavStack, navigate: (NavStack) -> Unit, signOut: () -> Unit) {
+internal fun ChatSessions.logOut(
+    stack: NavStack,
+    sidebar: SidebarState,
+    navigate: (NavStack) -> Unit,
+    onCleanupFailed: () -> Unit = {},
+    signOut: () -> Unit,
+) {
+    sidebar.closeDrawer()
     val session = (stack.top as? Screen.Session)?.open
     if (session != null && !mayLeave(session, SessionExit.LogOut)) return
+    if (!clearTurnsForSignOut()) {
+        onCleanupFailed()
+        return
+    }
     navigate(NavStack())
     signOut()
 }
 
-/** A session New session made opens in place of [current], once [current] may go. One whose sheet was dismissed while it started is only listed. */
-internal fun ChatSessions.landNewSession(sheetOpen: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
-    if (sheetOpen) openInPlace(current, created, show) else list()
+/**
+ * A session New session made opens in place of [current], once [current] may go. One started from a New session screen that
+ * was left while it started is only listed.
+ */
+internal fun ChatSessions.landNewSession(startShown: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
+    if (startShown) openInPlace(current, created, show) else list()
 }
 
-/** A New session or New Mission start that ended while its sheet was closed, shown on Home until the sheet opens again. */
+/** A New Mission start that ended while its sheet was closed, shown on the New session screen until the sheet opens again. */
 sealed interface StartNotice {
-    data class SessionFailed(val message: String) : StartNotice
-
     data class MissionFailed(val message: String) : StartNotice
 
     data object MissionNotReady : StartNotice
 }
 
 /** Dismissing a sheet clears its failure, so a failure left with the sheet closed came after the sheet closed. */
-internal fun startNotices(session: NewSessionState, mission: NewMissionState, open: HomeSheet?): List<StartNotice> = listOfNotNull(
-    (session as? NewSessionState.Failed)?.takeIf { open != HomeSheet.NewSession }?.let { StartNotice.SessionFailed(it.message) },
+internal fun startNotices(mission: NewMissionState, open: HomeSheet?): List<StartNotice> = listOfNotNull(
     when (mission) {
         is NewMissionState.Failed -> StartNotice.MissionFailed(mission.message)
         is NewMissionState.NotReady -> StartNotice.MissionNotReady
@@ -584,4 +627,11 @@ internal fun missionLanding(sheetOpen: Boolean, origin: MissionOrigin?, onScreen
     !sheetOpen -> MissionLanding.ListOnly
     origin != null && onScreen != null && onScreen.machineId == origin.machineId && onScreen.sessionId == origin.sessionId -> MissionLanding.OpenAndCloseOrigin
     else -> MissionLanding.Open
+}
+
+/** The signed-in account's name: the email in a WorkOS token, else a stand-in. An API key names no one. */
+@Composable
+private fun accountName(credential: Credential): String = when (credential) {
+    is Credential.ApiKey -> stringResource(R.string.account_api_key)
+    is Credential.WorkOs -> WorkOsAuth.jwtClaim(credential.accessToken, "email") ?: stringResource(R.string.account_factory)
 }

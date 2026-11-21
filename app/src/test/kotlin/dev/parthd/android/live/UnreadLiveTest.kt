@@ -5,18 +5,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
-import dev.parthd.android.debug.export.ExportState
+import dev.parthd.android.home.Account
 import dev.parthd.android.home.AllSessionsScreen
-import dev.parthd.android.home.HomeScreen
+import dev.parthd.android.home.Connection
+import dev.parthd.android.home.Sidebar
+import dev.parthd.android.home.sessionRowKey
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -64,7 +70,7 @@ import kotlin.time.Duration.Companion.seconds
 
 /**
  * Unread against a real daemon, run with `scripts/live-lanes.sh run <port> '*UnreadLiveTest*'`. Each
- * lane runs a real turn in a fresh session and watches Home or All Sessions through the app's own
+ * lane runs a real turn in a fresh session and watches the sidebar or All Sessions through the app's own
  * session list and read tracking.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -113,7 +119,7 @@ class UnreadLiveTest {
         val seen = mutableListOf<SessionStatus?>()
         live.screenshot(compose, "home-unread", prepare = {
             runTurn(live, lane, key, seen)
-            waitUntil(TURN_MS) { count("Unread") > 0 }
+            showUnreadRow(lane, key, title, TURN_MS)
         }) { home(lane) }
         println("LIVE lane 1 statuses seen=$seen")
         assertTrue("the list never showed the turn: $seen", SessionStatus.Working in seen)
@@ -131,9 +137,9 @@ class UnreadLiveTest {
         Thread.sleep(POLLS_MS)
         compose.waitForIdle()
         capture(live, "home-read-after-reconnect")
-        println("LIVE lane 1 after reconnect status=${statusOf(lane, key)} unreadRows=${count("Unread")}")
+        println("LIVE lane 1 after reconnect status=${statusOf(lane, key)} unreadRows=${unreadRows()}")
         assertEquals(SessionStatus.Idle, statusOf(lane, key))
-        assertEquals(0, count("Unread"))
+        assertEquals(0, unreadRows())
     }
 
     @Test
@@ -153,7 +159,7 @@ class UnreadLiveTest {
         println("LIVE lane 2 statuses seen=$seen after=${statusOf(lane, key)}")
         assertTrue("the list never showed the turn: $seen", SessionStatus.Working in seen)
         assertEquals(SessionStatus.Idle, statusOf(lane, key))
-        assertEquals(0, count("Unread"))
+        assertEquals(0, unreadRows())
     }
 
     @Test
@@ -208,7 +214,7 @@ class UnreadLiveTest {
         live.screenshot(compose, "home-unread-after-leaving-a-running-chat", prepare = {
             awaitDaemonIdle(live, key)
             lane.sessions.refresh()
-            waitUntil(LOAD_MS) { count("Unread") > 0 }
+            showUnreadRow(lane, key, title, LOAD_MS)
         }) { home(lane) }
         println("LIVE lane 4 status=${statusOf(lane, key)}")
         assertEquals(SessionStatus.Unread, statusOf(lane, key))
@@ -221,6 +227,16 @@ class UnreadLiveTest {
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(key.sessionId, PROMPT)) }
         awaitTurn(lane, key, seen)
+    }
+
+    /**
+     * Waits for the list to hold [key] as Unread, scrolls the sidebar to its row, which a project that moved to the top can leave
+     * above the viewport, and waits for that row to read Unread.
+     */
+    private fun showUnreadRow(lane: Lane, key: SessionKey, title: String, timeout: Long) {
+        compose.waitUntil(timeout) { statusOf(lane, key) == SessionStatus.Unread }
+        compose.onNode(hasScrollToKeyAction()).performScrollToKey(sessionRowKey(key.machineId, key.sessionId))
+        compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText(title) and isUnread).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun awaitTurn(lane: Lane, key: SessionKey, seen: MutableList<SessionStatus?>) {
@@ -266,11 +282,10 @@ class UnreadLiveTest {
     @Composable
     private fun home(lane: Lane) {
         val sessions by lane.unread.state.collectAsState()
-        HomeScreen(
-            machines = listOf(machine()), loaded = true, notice = null, onMachine = {}, onWake = {}, onRetry = {},
-            exportState = ExportState.Idle, exportOpenUnhandled = false, onExport = {}, onShareExport = {},
-            onOpenExport = {}, onDismissExport = {}, onShareDiagnostics = {}, onLogOut = {},
-            sessions = sessions, onSession = { lane.unread.view(it.key) }, onNewSession = {},
+        Sidebar(
+            sessions = sessions, account = Account("Live"), connection = Connection.One(MACHINE_NAME), inboxCount = 0,
+            onToggle = {}, onNewSession = {}, onSearch = {}, onMissions = {}, onInbox = {},
+            onSession = { lane.unread.view(it.key) }, onAccount = {}, onSettings = {},
         )
     }
 
@@ -291,6 +306,11 @@ class UnreadLiveTest {
     private fun machine() = MachineUi(Machine(LIVE_MACHINE, MACHINE_NAME, Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online)
 
     private fun title() = "$TITLE ${UUID.randomUUID().toString().take(8)}"
+
+    /** The sidebar marks an unread row with a dot whose row reads "Unread" as its state. */
+    private fun unreadRows() = compose.onAllNodes(isUnread).fetchSemanticsNodes().size
+
+    private val isUnread = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")
 
     private fun count(text: String) = compose.onAllNodes(hasText(text, substring = true), useUnmergedTree = true).fetchSemanticsNodes().size
 
