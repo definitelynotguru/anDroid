@@ -125,6 +125,10 @@ fun NewSessionScreen(
     // shows while the composer still holds a newer one, so the composer's try is never also offered as a Retry row.
     var recovered by rememberSaveable { mutableStateOf<String?>(null) }
     var recoveredInComposer by rememberSaveable { mutableStateOf<String?>(null) }
+    // Emptying the composer lets go of its try, so a new message typed after it does not retire that try.
+    LaunchedEffect(draft) {
+        snapshotFlow { draft.text.isBlank() }.collect { blank -> if (blank) recoveredInComposer = null }
+    }
     var saveFailed by rememberSaveable { mutableStateOf(false) }
     val failedTurns = turns.failedOnNewSession()
     val activeFailed = turn?.takeIf { it.phase is FirstTurnPhase.Failed } ?: failedTurns.firstOrNull()

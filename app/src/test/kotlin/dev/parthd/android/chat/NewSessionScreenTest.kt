@@ -387,7 +387,7 @@ class NewSessionScreenTest {
     }
 
     @Test
-    fun aMessageGivenBackOnceStaysGoneWhenTheUserClearsItAndTheScreenRotates() {
+    fun aMessageGivenBackOnceAndClearedStaysOutOfTheComposerAcrossRotationAndWaitsAsItsOwnRow() {
         show()
         send("Fix the login race")
         turn = failed()
@@ -395,7 +395,11 @@ class NewSessionScreenTest {
         compose.onNodeWithText("Fix the login race").assertIsDisplayed()
         compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
         restoration.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText("Fix the login race").assertDoesNotExist()
+        compose.waitForIdle()
+        val draft = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        assertEquals("the composer is not filled a second time", "", draft)
+        compose.onNodeWithText("Fix the login race").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
         assertEquals(listOf("Fix the login race"), messages)
     }
 
