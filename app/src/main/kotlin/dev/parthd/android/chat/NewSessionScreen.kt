@@ -125,7 +125,7 @@ fun NewSessionScreen(
     // shows while the composer still holds a newer one, so the composer's try is never also offered as a Retry row.
     var recovered by rememberSaveable { mutableStateOf<String?>(null) }
     var recoveredInComposer by rememberSaveable { mutableStateOf<String?>(null) }
-    // Emptying the composer lets go of its try, so a new message typed after it does not retire that try.
+    // Emptying the composer lets go of its try at once, so the try shows as its own row while the user types something else.
     LaunchedEffect(draft) {
         snapshotFlow { draft.text.isBlank() }.collect { blank -> if (blank) recoveredInComposer = null }
     }
@@ -162,7 +162,9 @@ fun NewSessionScreen(
     val start = {
         machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
-            if (onStart(it.machine.id, folder.text.toString(), chosen, text, composerTurn?.attempt)) {
+            // Only the try's own text retires it. An edit can replace the whole text without the composer ever being seen empty.
+            val retiring = composerTurn?.takeIf { turn -> turn.text == text }?.attempt
+            if (onStart(it.machine.id, folder.text.toString(), chosen, text, retiring)) {
                 saveFailed = false
                 attempted = "${it.machine.id}\n${folder.text}"
                 intended = null

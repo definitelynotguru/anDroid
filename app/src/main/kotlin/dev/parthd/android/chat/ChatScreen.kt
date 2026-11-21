@@ -147,7 +147,7 @@ fun ChatScreen(
     // The app keeps a first message that did not go in, handling each refusal once and keeping it separate if the composer is non-empty.
     var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
     var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
-    // Emptying the composer lets go of the refused message, so a new message typed after it does not retire it.
+    // Emptying the composer lets go of the refused message at once, so it shows as its own row while the user types something else.
     LaunchedEffect(draft) {
         snapshotFlow { draft.text.isBlank() }.collect { blank -> if (blank) firstTurnInComposer = null }
     }
@@ -454,7 +454,8 @@ fun ChatScreen(
                     ),
                     onSend = {
                         val text = draft.text.toString()
-                        val retrying = firstTurn?.attempt?.takeIf { it == firstTurnInComposer }
+                        // Only the refused message's own text retries it. An edit can replace the whole text without the composer ever being seen empty.
+                        val retrying = firstTurn?.takeIf { it.attempt == firstTurnInComposer && it.text == text }?.attempt
                         when (controller.submit(text, retrying)) {
                             Submitted.Sent -> {
                                 saveFailed = false
