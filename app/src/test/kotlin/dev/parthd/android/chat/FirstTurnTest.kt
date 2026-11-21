@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
@@ -12,6 +13,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -24,6 +28,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performMouseInput
+import androidx.compose.ui.test.withKeyDown
+import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
@@ -1023,6 +1031,198 @@ class FirstTurnTest {
         assertEquals("disk still holds the uncleaned turn", 1, store.load().size)
     }
 
+    @Test
+    fun aFailedPromptInTheComposerIsNeverAlsoARetryRowAfterAnOlderRecoveryIsDiscarded(): Unit = runBlocking {
+        val boxDaemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        connections.value = mapOf("box" to daemons.connect(boxDaemon))
+        stored.save(listOf(FirstTurn("a-old", OLDER, "far", "/far", phase = FirstTurnPhase.Delivering("s-old"))))
+        val sessions = sessions()
+        showNewSession(sessions)
+        compose.onNodeWithText(OLDER).assertIsDisplayed()
+
+        send(NEWER)
+        assertComposer(NEWER, "a failed start fills the empty composer")
+        val farDaemon = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
+        connections.value = connections.value + ("far" to daemons.connect(farDaemon))
+        sessions.turns.await { turns -> turns.count { it.phase is FirstTurnPhase.Failed } == 2 }
+        compose.waitForIdle()
+
+        compose.onAllNodesWithText("Discard")[0].performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(NEWER), sessions.turns.value.map { it.text })
+        assertEquals("the newer prompt stays in the composer", NEWER, composer())
+
+        boxDaemon.failing = emptySet()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        val retries = compose.onAllNodesWithText("Retry").fetchSemanticsNodes().size
+        if (retries > 0) compose.onAllNodesWithText("Retry")[0].performClick()
+        boxDaemon.awaitCalls("daemon.add_user_message", 1)
+        delay(500)
+        assertEquals("the newer prompt goes out once", 1, boxDaemon.sentTexts().count { it == NEWER })
+        assertEquals("no Retry row repeats the prompt the composer held", 0, retries)
+        assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
+    }
+
+    @Test
+    fun aRetryActivatedTwiceBeforeTheScreenRedrawsStartsTheSavedPromptOnce(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(FirstTurn("a1", "Earlier failed prompt", "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED))))
+        val sessions = sessions()
+        val turnsFlow = MutableStateFlow<List<FirstTurn>>(emptyList())
+        showNewSession(sessions, turnsFlow)
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing this")
+        compose.waitForIdle()
+        turnsFlow.value = sessions.turns.value
+        compose.waitForIdle()
+
+        val retry = checkNotNull(compose.onNodeWithText("Retry").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnUiThread {
+            retry()
+            retry()
+        }
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        delay(500)
+        assertEquals("one Retry tap pair starts one session", 1, daemon.count("daemon.initialize_session"))
+        assertEquals(1, daemon.sentTexts().count { it == "Earlier failed prompt" })
+    }
+
+    @Test
+    fun aFileOnlyRetryLeftBeforeTheReplyKeepsItsFileWhenTheDaemonRefuses() = runBlocking {
+        val holdAdd = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        daemon.deferUntil = { method, _ -> holdAdd.takeIf { method == "daemon.add_user_message" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        assertEquals(Submitted.Sent, chat.submit("", firstTurnAttempt = "a1"))
+        daemon.awaitCalls("daemon.add_user_message", 1)
+
+        sessions.close("box", "s1")
+        holdAdd.countDown()
+        sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        delay(300)
+
+        val reopened = sessions.open("box", "s1")
+        val restored = withTimeoutOrNull(2_000) { reopened.draft.first { it.items.isNotEmpty() } }
+        assertEquals("the refused retry's file waits for its chat", listOf("notes.txt"), restored?.items?.map { it.name })
+    }
+
+    @Test
+    fun durableRetryDoesNotTreatALocalQueueEntryAsDelivery() = runBlocking {
+        val holdFirst = CountDownLatch(1)
+        val calls = AtomicInteger()
+        val daemon = ScriptedDaemon("[]", loadExtra = ""","isAgentLoopInProgress":true""")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.add_user_message" && calls.incrementAndGet() == 1) holdFirst else null
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.working }
+
+        val pending = checkNotNull(chat.postDurable(PROMPT, emptyList(), messageId = "a1", beforeSend = { true }))
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        pending.cancel()
+        assertTrue("precondition: the cancelled post leaves a local queue entry for a1", chat.state.value.queued.any { it.id == "a1" })
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        val calledDaemon = withTimeoutOrNull(2_000) {
+            while (daemon.count("daemon.add_user_message") < 2) delay(10)
+            true
+        }
+        holdFirst.countDown()
+        assertEquals("a durable retry calls the daemon instead of trusting a local queue entry", true, calledDaemon)
+    }
+
+    @Test
+    fun credentialExpiryHidesFirstTurnsUntilTheSameUserSignsInAgain() = runBlocking {
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
+        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val sessions = sessions()
+        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
+        sessions.turns.await { it.size == 1 }
+
+        auth.value = AuthState.Error("Your session expired. Sign in again.")
+        val hidden = withTimeoutOrNull(2_000) { sessions.turns.first { it.isEmpty() } }
+        assertEquals("an expired credential publishes no first turns", emptyList<FirstTurn>(), hidden)
+        assertEquals("the drafts stay on disk", listOf(PROMPT), stored.load().map { it.text })
+
+        auth.value = AuthState.SignedIn(Credential.ApiKey("key-alpha"))
+        assertEquals(listOf(PROMPT), sessions.turns.await { it.size == 1 }.map { it.text })
+        observing.cancel()
+    }
+
+    @Test
+    fun anUnverifiedAndAFailedPromptCanBeCopiedInFull(): Unit = runBlocking {
+        stored.save(
+            listOf(
+                FirstTurn("a1", LONG_UNKNOWN, "far", "/far", phase = FirstTurnPhase.Delivering("s1")),
+                FirstTurn("a2", LONG_FAILED, "box", "/repo", phase = FirstTurnPhase.Failed(NOT_CONNECTED)),
+            ),
+        )
+        val sessions = sessions()
+        val turnsFlow = MutableStateFlow<List<FirstTurn>>(emptyList())
+        showNewSession(sessions, turnsFlow)
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing this")
+        compose.waitForIdle()
+        turnsFlow.value = sessions.turns.value
+        compose.waitForIdle()
+
+        assertEquals(LONG_UNKNOWN, copyAll(LONG_UNKNOWN))
+        assertEquals(LONG_FAILED, copyAll(LONG_FAILED))
+    }
+
+    /** New session over [sessions]. A [held] list stands in for the app's, so a test decides when the screen sees each change; Discard still refreshes it. */
+    private fun showNewSession(
+        sessions: ChatSessions,
+        held: MutableStateFlow<List<FirstTurn>>? = null,
+    ) {
+        compose.setContent {
+            val turns by (held ?: sessions.turns).collectAsState()
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = sessions::create,
+                    turns = turns,
+                    onDiscardTurn = { attempt -> sessions.discardTurn(attempt).also { held?.value = sessions.turns.value } },
+                )
+            }
+        }
+    }
+
+    /** Drags a mouse over the whole of [text], past its end, then presses Ctrl+C, and reads the clipboard. */
+    private fun copyAll(text: String): String? {
+        val node = compose.onNodeWithText(text)
+        node.performMouseInput {
+            moveTo(topLeft + Offset(1f, 1f))
+            press()
+            moveTo(bottomRight + Offset(40f, 40f))
+            release()
+        }
+        node.performKeyInput { withKeyDown(Key.CtrlLeft) { pressKey(Key.C) } }
+        compose.waitForIdle()
+        val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java)
+        return clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+    }
+
+    private fun ScriptedDaemon.sentTexts() =
+        calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("text").jsonPrimitive.content }
+
     private fun fakeJwt(sub: String, jti: String): String {
         val enc = Base64.getUrlEncoder().withoutPadding()
         val header = enc.encodeToString("""{"alg":"none"}""".toByteArray())
@@ -1055,5 +1255,9 @@ class FirstTurnTest {
     private companion object {
         const val PROMPT = "Fix the login race"
         const val NOT_CONNECTED = "The machine is not connected."
+        const val OLDER = "Older prompt on a machine that was away"
+        const val NEWER = "Newer prompt that failed to start"
+        val LONG_UNKNOWN = "Audit the harbor sync job. ".repeat(12).trim()
+        val LONG_FAILED = "Rename the lantern build flags. ".repeat(12).trim()
     }
 }
