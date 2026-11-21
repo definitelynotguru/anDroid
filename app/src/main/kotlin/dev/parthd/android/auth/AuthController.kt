@@ -75,11 +75,18 @@ class AuthController(
 
     /** Must run under [sessionLock], so listeners hear changes in order and before the caller returns. */
     private fun sendAccountChange(event: AuthEvent) {
-        send(event)
-        val signedIn = state.value is AuthState.SignedIn
-        accountListeners.toList().forEach { notifyListener(it, signedIn) }
+        val nextSignedIn = reduceAuth(state.value, event) is AuthState.SignedIn
+        if (nextSignedIn) {
+            send(event)
+            accountListeners.toList().forEach { notifyListener(it, signedIn = true) }
+        } else {
+            // Clear listeners before auth.state exposes SignedOut or Error, so no observer sees old-account data after it.
+            accountListeners.toList().forEach { notifyListener(it, signedIn = false) }
+            send(event)
+        }
     }
 
+    /** Catches [Exception] so one failing listener cannot block later listeners or fail a committed auth change. [Error]s still propagate. */
     private fun notifyListener(listener: (Boolean) -> Unit, signedIn: Boolean) {
         try {
             listener(signedIn)
