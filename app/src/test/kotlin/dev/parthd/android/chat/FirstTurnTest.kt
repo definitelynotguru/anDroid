@@ -970,7 +970,8 @@ class FirstTurnTest {
 
         holdAdd.countDown()
         live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
-        compose.waitForIdle()
+        // The chat hears of the refusal on its own scope after ChatSessions does, so idle alone can come first.
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty() }
 
         assertEquals("chat composer must not merge refused text into non-empty draft", "Still typing in chat", composer())
         compose.onNodeWithText("Earlier refused prompt").assertIsDisplayed()
