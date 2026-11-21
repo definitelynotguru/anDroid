@@ -758,25 +758,11 @@ class WorkstreamsRepositoryTest {
         assertEquals(CloudState.Loading, signOutFeed.value)
     }
 
-    @Test
-    fun aCollectorWokenBeforeASignOutReadsTheStateOnItsOwnTurn() {
-        val auth = account("old")
-        val feed = steppedFeed(auth) { "Harbor" }
-        val seen = CopyOnWriteArrayList<String>()
-        observing.launch { feed.state.collect { seen += "$it as ${auth.who()}" } }
-        drainObservers()
-        feed.show()
-        settle()
-        observers.runNext()
-
-        auth.signOut()
-        drainObservers()
-
-        assertEquals(listOf("Loading as old", "Loaded(value=Harbor) as old", "Loading as nobody"), seen)
-    }
-
-    @Test
-    fun aCollectorWokenBeforeASignInWithAnotherKeyNeverGetsTheOldAccount() {
+    /**
+     * What a FIFO collector of a shown feed gets when [change] runs after the old account's list commits. With
+     * [wakeRunFirst] the collector takes the old list before the change, otherwise its wake is still queued.
+     */
+    private fun seenAcross(wakeRunFirst: Boolean, change: (AuthController) -> Unit): List<String> {
         val auth = account("old")
         val feed = steppedFeed(auth) { if (auth.who() == "new") "Lantern" else "Harbor" }
         val seen = CopyOnWriteArrayList<String>()
@@ -784,14 +770,47 @@ class WorkstreamsRepositoryTest {
         drainObservers()
         feed.show()
         settle()
-        observers.runNext()
+        if (wakeRunFirst) observers.runNext()
 
-        auth.signOut()
-        auth.signInWithApiKey("new")
+        change(auth)
         settle()
         drainObservers()
+        return seen
+    }
 
-        assertEquals(listOf("Loading as old", "Loaded(value=Harbor) as old", "Loaded(value=Lantern) as new"), seen)
+    @Test
+    fun aCollectorWokenBeforeASignOutReadsTheStateOnItsOwnTurn() {
+        assertEquals(
+            listOf("Loading as old", "Loaded(value=Harbor) as old", "Loading as nobody"),
+            seenAcross(wakeRunFirst = true) { it.signOut() },
+        )
+    }
+
+    @Test
+    fun aCollectorWokenBeforeASignInWithAnotherKeyNeverGetsTheOldAccount() {
+        assertEquals(
+            listOf("Loading as old", "Loaded(value=Harbor) as old", "Loaded(value=Lantern) as new"),
+            seenAcross(wakeRunFirst = true) {
+                it.signOut()
+                it.signInWithApiKey("new")
+            },
+        )
+    }
+
+    @Test
+    fun aCollectorWhoseWakeIsStillQueuedAtASignOutNeverGetsTheOldList() {
+        assertEquals(listOf("Loading as old"), seenAcross(wakeRunFirst = false) { it.signOut() })
+    }
+
+    @Test
+    fun aCollectorWhoseWakeIsStillQueuedAtASignInWithAnotherKeyGetsOnlyTheNewList() {
+        assertEquals(
+            listOf("Loading as old", "Loaded(value=Lantern) as new"),
+            seenAcross(wakeRunFirst = false) {
+                it.signOut()
+                it.signInWithApiKey("new")
+            },
+        )
     }
 
     @Test
