@@ -1,0 +1,418 @@
+{
+ "sessions": [
+  {
+   "id": "00000000-0000-4000-9000-000000000101",
+   "isLegacy": false,
+   "messagesCount": 30,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000002",
+   "computerId": "00000000-0000-4000-8000-000000000003",
+   "title": "Two agents",
+   "createdAt": 1794569961400,
+   "updatedAt": 1794571846302,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "orchestrator",
+      "symbol": "terminal",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "machines": "[{\"label\":\"example-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-9000-000000000101",
+      "agentModel": "auto",
+      "defaultMachineLabel": "example-environment",
+      "agentReasoningEffort": "none"
+     }
+    }
+   ],
+   "originalWorkingDirectory": "/home/example-user",
+   "artifacts": [],
+   "factoryCredits": 213979,
+   "attention": null
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000104",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "First agent",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-9000-000000000101",
+      "agentModel": "auto",
+      "templateId": "00000000-0000-4000-8000-000000000005",
+      "agentReasoningEffort": "none",
+      "orchestratorComputerId": "00000000-0000-4000-8000-000000000003"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-9000-000000000101",
+   "callingToolUseId": "toolu_fake",
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000105",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Second agent",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-9000-000000000101",
+      "agentModel": "auto",
+      "templateId": "00000000-0000-4000-8000-000000000005",
+      "agentReasoningEffort": "none",
+      "orchestratorComputerId": "00000000-0000-4000-8000-000000000003"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-9000-000000000101",
+   "callingToolUseId": "toolu_fake",
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000106",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Archived agent",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-9000-000000000101",
+      "agentModel": "auto",
+      "templateId": "00000000-0000-4000-8000-000000000005",
+      "agentReasoningEffort": "none",
+      "orchestratorComputerId": "00000000-0000-4000-8000-000000000003"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-9000-000000000101",
+   "callingToolUseId": "toolu_fake",
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": [],
+   "archivedAt": 1784000000001
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000102",
+   "isLegacy": false,
+   "messagesCount": 30,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000002",
+   "computerId": "00000000-0000-4000-8000-000000000003",
+   "title": "Archived",
+   "createdAt": 1794569961400,
+   "updatedAt": 1794571846302,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "orchestrator",
+      "symbol": "terminal",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "machines": "[{\"label\":\"example-environment\",\"target\":{\"kind\":\"template\",\"templateId\":\"00000000-0000-4000-8000-000000000005\"},\"description\":\"This is the environment your own computer was created from, so agents here get the same setup as you. Prefer it unless another machine fits the work better.\"}]",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-9000-000000000102",
+      "agentModel": "auto",
+      "defaultMachineLabel": "example-environment",
+      "agentReasoningEffort": "none"
+     }
+    }
+   ],
+   "originalWorkingDirectory": "/home/example-user",
+   "artifacts": [],
+   "factoryCredits": 213979,
+   "attention": null,
+   "archivedAt": 1784000000000
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000107",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Agent of archived",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-9000-000000000102",
+      "agentModel": "auto",
+      "templateId": "00000000-0000-4000-8000-000000000005",
+      "agentReasoningEffort": "none",
+      "orchestratorComputerId": "00000000-0000-4000-8000-000000000003"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-9000-000000000102",
+   "callingToolUseId": "toolu_fake",
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000108",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Orphan agent",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "agent",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-9000-999999999999",
+      "agentModel": "auto",
+      "templateId": "00000000-0000-4000-8000-000000000005",
+      "agentReasoningEffort": "none",
+      "orchestratorComputerId": "00000000-0000-4000-8000-000000000003"
+     }
+    }
+   ],
+   "callingSessionId": "00000000-0000-4000-9000-999999999999",
+   "callingToolUseId": "toolu_fake",
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000103",
+   "isLegacy": false,
+   "messagesCount": 30,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000002",
+   "computerId": "00000000-0000-4000-8000-000000000003",
+   "title": "Malformed machines",
+   "createdAt": 1794569961400,
+   "updatedAt": 1794571846302,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "orchestrator",
+      "symbol": "terminal",
+      "spaceId": "00000000-0000-4000-8000-000000000004",
+      "machines": "[{not json",
+      "cloudSync": "on",
+      "missionId": "00000000-0000-4000-9000-000000000103",
+      "agentModel": "auto",
+      "defaultMachineLabel": "example-environment",
+      "agentReasoningEffort": "none"
+     }
+    }
+   ],
+   "originalWorkingDirectory": "/home/example-user",
+   "artifacts": [],
+   "factoryCredits": 213979,
+   "attention": null
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000110",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Rewind tag",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    {
+     "name": "rewind",
+     "metadata": {
+      "rewoundFromSessionId": "00000000-0000-4000-9000-000000000109"
+     }
+    }
+   ],
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000111",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Odd tags",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    "just-a-string",
+    42,
+    {
+     "name": "mission-v2"
+    },
+    {
+     "name": "mission-v2",
+     "metadata": "x"
+    }
+   ],
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000112",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Listener kind",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": [
+    {
+     "name": "mission-v2",
+     "metadata": {
+      "kind": "listener",
+      "missionId": "00000000-0000-4000-9000-000000000101"
+     }
+    }
+   ],
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000113",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "No tags",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  },
+  {
+   "id": "00000000-0000-4000-9000-000000000114",
+   "isLegacy": false,
+   "messagesCount": 74,
+   "machineConnectionType": "computer",
+   "hostId": "00000000-0000-4000-8000-000000000007",
+   "computerId": "00000000-0000-4000-8000-000000000008",
+   "title": "Tags not a list",
+   "createdAt": 1794571174837,
+   "updatedAt": 1794571817965,
+   "ownerPrincipalKind": "human",
+   "privacyLevel": "private",
+   "droidStatus": "idle",
+   "sessionLocation": "Unknown",
+   "tags": {
+    "name": "mission-v2"
+   },
+   "originalWorkingDirectory": "/home/example-user",
+   "factoryCredits": 1033858,
+   "attention": null,
+   "artifacts": []
+  }
+ ],
+ "pagination": {
+  "nextBefore": "cGFnZTI",
+  "hasMore": true
+ }
+}

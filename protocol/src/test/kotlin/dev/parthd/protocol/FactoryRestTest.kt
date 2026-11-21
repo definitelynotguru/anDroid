@@ -56,12 +56,12 @@ class FactoryRestTest {
     @Test
     fun listComputersParsesAndIgnoresUnknownKeys() = runBlocking {
         enqueue(
-            """{"computers":[{"id":"c1","name":"aevum","providerType":"e2b","status":"active",
-               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c1/client","remoteUser":"factory-user",
-               |"clonedRepoDirectories":["/home/factory-user/repos/Recall"],"hostId":"h1","createdAt":1784743767081,
+            """{"computers":[{"id":"c1","name":"cloud-box","providerType":"e2b","status":"active",
+               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c1/client","remoteUser":"example-user",
+               |"clonedRepoDirectories":["/home/example-user/repos/example-repo"],"hostId":"h1","createdAt":1784743767081,
                |"relayAgentUrl":"wss://example","computerIdentity":{"publicKey":"x"}},
-               |{"id":"c2","name":"cachyos","providerType":"byom","status":"active",
-               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c2/client","remoteUser":"parthd"}]}"""
+               |{"id":"c2","name":"desk-box","providerType":"byom","status":"active",
+               |"relayClientUrl":"wss://relay.factory.ai/v0/computer/c2/client","remoteUser":"desk-user"}]}"""
                 .trimMargin().replace("\n", ""),
         )
 
@@ -71,12 +71,12 @@ class FactoryRestTest {
         assertEquals(
             Computer(
                 id = "c1",
-                name = "aevum",
+                name = "cloud-box",
                 providerType = "e2b",
                 status = "active",
                 relayClientUrl = "wss://relay.factory.ai/v0/computer/c1/client",
-                remoteUser = "factory-user",
-                clonedRepoDirectories = listOf("/home/factory-user/repos/Recall"),
+                remoteUser = "example-user",
+                clonedRepoDirectories = listOf("/home/example-user/repos/example-repo"),
                 hostId = "h1",
                 createdAt = 1784743767081,
             ),
@@ -217,7 +217,7 @@ class FactoryRestTest {
                 .body("""{"computers":[]}""")
                 .build(),
         )
-        enqueue("""{"computers":[{"id":"c2","name":"cachyos","providerType":"byom","status":"active","relayClientUrl":"wss://r"}]}""")
+        enqueue("""{"computers":[{"id":"c2","name":"desk-box","providerType":"byom","status":"active","relayClientUrl":"wss://r"}]}""")
 
         val uncaught = Collections.synchronizedList(mutableListOf<Throwable>())
         val previous = Thread.getDefaultUncaughtExceptionHandler()
@@ -282,6 +282,83 @@ class FactoryRestTest {
         }
         enqueue("""{"computers":[]}""")
         assertEquals(emptyList<Computer>(), rest.listComputers())
+    }
+
+    @Test
+    fun listComputersWithUnlistedAsksForTheMissionComputers() = runBlocking {
+        enqueue(
+            """{"computers":[{"id":"c4","name":"mission-x","providerType":"e2b","status":"active","isListed":false,"provisioningSteps":[]},
+               |{"id":"c1","name":"cloud-box","providerType":"e2b","status":"active"}]}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val computers = rest.listComputers(includeUnlisted = true)
+
+        assertEquals(listOf(false, true), computers.map { it.isListed })
+        takeRequest().assertRequest("GET", "/api/v0/computers?includeUnlisted=true")
+    }
+
+    @Test
+    fun listAutomationsParsesDesktopsShapeAndIgnoresUnknownKeys() = runBlocking {
+        // The live list is empty for this account, so the rows follow desktop 1.10's automation schema.
+        enqueue(
+            """{"automations":[{"id":"a1","ownerId":"u1","name":"Nightly triage","description":null,"prompt":"Triage new issues",
+               |"triggerType":"schedule","schedule":"0 9 * * *","triggerConfig":{},"tags":[],"status":"active","privacyLevel":"organization",
+               |"createdAt":1784000000000,"updatedAt":1784000000001,"nextAutomationIds":[],"runCount":3,"lastRunStatus":"completed"},
+               |{"id":"a2","ownerId":"u1","name":"On PR","prompt":"Review","triggerType":"ci","schedule":"","status":"paused",
+               |"createdAt":1,"updatedAt":2,"futureField":{"x":1}}]}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val automations = rest.listAutomations()
+
+        assertEquals(
+            Automation(
+                id = "a1", name = "Nightly triage", prompt = "Triage new issues", triggerType = "schedule", schedule = "0 9 * * *",
+                status = "active", privacyLevel = "organization", lastRunStatus = "completed", runCount = 3,
+                createdAt = 1784000000000, updatedAt = 1784000000001,
+            ),
+            automations[0],
+        )
+        assertEquals(listOf("ci" to null), automations.drop(1).map { it.triggerType to it.privacyLevel })
+        takeRequest().assertRequest("GET", "/api/v0/automations")
+    }
+
+    @Test
+    fun scanCiWorkflowsParsesTheRealScan() = runBlocking {
+        enqueue(checkNotNull(javaClass.getResource("/rest/ci-scan.json")).readText())
+
+        val scan = rest.scanCiWorkflows()
+
+        assertEquals(
+            CiWorkflow(
+                repoFullName = "example-org/example-repo",
+                filePath = ".github/workflows/droid-review.yml",
+                workflowName = "Droid Review",
+                triggerEvents = listOf("pull_request_target"),
+                githubUrl = "https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml",
+                authoredBy = GithubAuthor(login = "example-author", name = "Example Author", avatarUrl = "https://example.com/a.png"),
+                userPermission = "write",
+            ),
+            scan.workflows.single(),
+        )
+        assertTrue(scan.integration.connected)
+        takeRequest().assertRequest("GET", "/api/v0/automations/ci/scan")
+    }
+
+    @Test
+    fun listCiJobsParsesPendingWorkflowEdits() = runBlocking {
+        enqueue(
+            """{"jobs":[{"id":"j1","repoFullName":"example-org/example-repo","filePath":".github/workflows/droid-review.yml","action":"update",
+               |"sessionId":"s1","status":"ready","prUrl":"https://github.com/example-org/example-repo/pull/7","createdAt":1,"updatedAt":2,
+               |"initiatedByUserId":"u1"}]}"""
+                .trimMargin().replace("\n", ""),
+        )
+
+        val job = rest.listCiJobs().single()
+
+        assertEquals("ready" to "https://github.com/example-org/example-repo/pull/7", job.status to job.prUrl)
+        takeRequest().assertRequest("GET", "/api/v0/automations/ci/jobs")
     }
 
     @Test

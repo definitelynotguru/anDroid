@@ -23,6 +23,12 @@ import java.io.IOException
 /** Hands out a credential that is good to use right now, refreshing a WorkOS token near expiry. */
 fun interface CredentialSource {
     suspend fun freshCredential(forceRefresh: Boolean): Credential?
+
+    /**
+     * Tells [listener] whether someone is signed in at every sign-in, sign-out and expiry, before the call that
+     * made the change returns. The default is for a source whose credential never changes, so it tells nothing.
+     */
+    fun onAccountChanged(listener: (signedIn: Boolean) -> Unit) {}
 }
 
 /**
@@ -56,7 +62,38 @@ class AuthController(
     private val refreshLock = Mutex()
     private val sessionLock = Any()
 
+    // Guarded by [sessionLock].
+    private val accountListeners = mutableListOf<(Boolean) -> Unit>()
+
     private fun send(event: AuthEvent) = _state.update { reduceAuth(it, event) }
+
+    /** Also tells [listener] at once whether someone is signed in now. */
+    override fun onAccountChanged(listener: (signedIn: Boolean) -> Unit) = synchronized(sessionLock) {
+        accountListeners += listener
+        notifyListener(listener, state.value is AuthState.SignedIn)
+    }
+
+    /** Must run under [sessionLock], so listeners hear changes in order and before the caller returns. */
+    private fun sendAccountChange(event: AuthEvent) {
+        val nextSignedIn = reduceAuth(state.value, event) is AuthState.SignedIn
+        if (nextSignedIn) {
+            send(event)
+            accountListeners.toList().forEach { notifyListener(it, signedIn = true) }
+        } else {
+            // Clear listeners before auth.state exposes SignedOut or Error, so no observer sees old-account data after it.
+            accountListeners.toList().forEach { notifyListener(it, signedIn = false) }
+            send(event)
+        }
+    }
+
+    /** Catches [Exception] so one failing listener cannot block later listeners or fail a committed auth change. [Error]s still propagate. */
+    private fun notifyListener(listener: (Boolean) -> Unit, signedIn: Boolean) {
+        try {
+            listener(signedIn)
+        } catch (e: Exception) {
+            debug.record(Category.Auth, "account listener failed", data = buildJsonObject { put("signedIn", signedIn) }, error = e)
+        }
+    }
 
     /** Runs [commit] only while [credential] is still the signed-in one, so a refresh cannot outlive Log out. */
     private inline fun ifStillSignedIn(credential: Credential, commit: () -> Unit): Boolean = synchronized(sessionLock) {
@@ -107,7 +144,7 @@ class AuthController(
         attempt?.cancel()
         // Cleared first and synchronously, so a process death after Log out cannot restore the session.
         vault.clear()
-        send(AuthEvent.SignedOut)
+        sendAccountChange(AuthEvent.SignedOut)
     }
 
     override suspend fun freshCredential(forceRefresh: Boolean): Credential? = refreshLock.withLock {
@@ -128,7 +165,7 @@ class AuthController(
             debug.record(Category.Auth, "token refresh rejected", data = buildJsonObject { put("status", e.status) })
             ifStillSignedIn(current) {
                 vault.clear()
-                send(AuthEvent.Expired("Your session expired. Sign in again."))
+                sendAccountChange(AuthEvent.Expired("Your session expired. Sign in again."))
             }
             null
         } catch (e: IOException) {
@@ -154,7 +191,7 @@ class AuthController(
                     registerSecrets(credential)
                     vault.save(credential)
                     debug.record(Category.Auth, "sign-in succeeded", data = buildJsonObject { put("kind", kindOf(credential)) })
-                    send(AuthEvent.Succeeded(credential))
+                    sendAccountChange(AuthEvent.Succeeded(credential))
                 }
             } catch (e: CancellationException) {
                 throw e

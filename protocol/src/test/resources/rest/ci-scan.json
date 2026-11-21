@@ -1,0 +1,32 @@
+{
+ "workflows": [
+  {
+   "repoFullName": "example-org/example-repo",
+   "filePath": ".github/workflows/droid-review.yml",
+   "workflowName": "Droid Review",
+   "triggerEvents": [
+    "pull_request_target"
+   ],
+   "droidActionInputs": {},
+   "githubUrl": "https://github.com/example-org/example-repo/blob/main/.github/workflows/droid-review.yml",
+   "fileSha": "0000000000000000000000000000000000000000",
+   "authoredBy": {
+    "login": "example-author",
+    "name": "Example Author",
+    "email": "author@example.com",
+    "avatarUrl": "https://example.com/a.png"
+   },
+   "userPermission": "write",
+   "createdBy": {
+    "name": "Example Author",
+    "email": "author@example.com",
+    "avatarUrl": "https://example.com/a.png"
+   }
+  }
+ ],
+ "scannedAt": 1784000000000,
+ "cacheTtlMs": 600000,
+ "integration": {
+  "connected": true
+ }
+}

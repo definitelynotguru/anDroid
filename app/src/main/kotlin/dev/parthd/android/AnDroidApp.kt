@@ -12,6 +12,7 @@ import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.CredentialStore
 import dev.parthd.android.auth.KeystoreKeyProvider
 import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.automations.AutomationsRepository
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.debug.Category
@@ -38,6 +39,7 @@ import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.UnreadStore
 import dev.parthd.android.settings.SettingsStore
+import dev.parthd.android.workstreams.WorkstreamsRepository
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +73,10 @@ class AnDroidApp : Application() {
     lateinit var missions: MissionsRepository
         private set
     lateinit var newMission: MissionCreator
+        private set
+    lateinit var workstreams: WorkstreamsRepository
+        private set
+    lateinit var automations: AutomationsRepository
         private set
     lateinit var folders: FolderChecks
         private set
@@ -191,6 +197,8 @@ class AnDroidApp : Application() {
         }
         appScope.launch { chats.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
         appScope.launch { newMission.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
+        workstreams = WorkstreamsRepository(appScope, auth, client, debug = debug)
+        automations = AutomationsRepository(appScope, auth, client, debug = debug)
         @Suppress("DEPRECATION")
         val packageInfo = packageManager.getPackageInfo(packageName, 0)
         facts = HeaderFacts(
