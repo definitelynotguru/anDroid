@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -108,6 +109,8 @@ class WorkstreamsRepositoryTest {
     private val coroutines = Steps()
     private val calls = Steps()
     private val stepped = CoroutineScope(SupervisorJob() + coroutines.asCoroutineDispatcher())
+    private val observers = Steps()
+    private val observing = CoroutineScope(SupervisorJob() + observers.asCoroutineDispatcher())
     private val steppedClient = OkHttpClient.Builder().dispatcher(okhttp3.Dispatcher(calls)).build()
 
     @Volatile
@@ -132,6 +135,7 @@ class WorkstreamsRepositoryTest {
         scope.cancel()
         inline.cancel()
         stepped.cancel()
+        observing.cancel()
         server.close()
     }
 
@@ -181,6 +185,12 @@ class WorkstreamsRepositoryTest {
     /** A feed on the stepped queues whose whole load is [load], so a test can change the account partway through a load. */
     private fun <T> steppedFeed(credentials: CredentialSource, load: suspend (FactoryRest) -> T) =
         CloudFeed(stepped, credentials, steppedClient, server.url("/").toString().removeSuffix("/"), DebugLog.None, 1.hours, "workstreams", load)
+
+    private fun drainObservers() {
+        while (observers.runNext()) Unit
+    }
+
+    private fun AuthController.who() = (state.value as? AuthState.SignedIn)?.credential?.bearer ?: "nobody"
 
     private fun WorkstreamsRepository.settledList() =
         (state.value as CloudState.Loaded).value.map { it.title to it.agents.map { agent -> agent.id } }
@@ -766,6 +776,115 @@ class WorkstreamsRepositoryTest {
         assertTrue("refreshing must run onSubscription", refreshingSubscribed.get())
         assertEquals(CloudState.Loading, firstState)
         assertEquals(false, firstRefreshing)
+    }
+
+    @Test
+    fun aCollectorWokenBeforeASignOutReadsTheStateOnItsOwnTurn() {
+        val auth = account("old")
+        val feed = steppedFeed(auth) { "Harbor" }
+        val seen = CopyOnWriteArrayList<String>()
+        observing.launch { feed.state.collect { seen += "$it as ${auth.who()}" } }
+        drainObservers()
+        feed.show()
+        settle()
+        observers.runNext()
+
+        auth.signOut()
+        drainObservers()
+
+        assertEquals(listOf("Loading as old", "Loaded(value=Harbor) as old", "Loading as nobody"), seen)
+    }
+
+    @Test
+    fun aCollectorWokenBeforeASignInWithAnotherKeyNeverGetsTheOldAccount() {
+        val auth = account("old")
+        val feed = steppedFeed(auth) { if (auth.who() == "new") "Lantern" else "Harbor" }
+        val seen = CopyOnWriteArrayList<String>()
+        observing.launch { feed.state.collect { seen += "$it as ${auth.who()}" } }
+        drainObservers()
+        feed.show()
+        settle()
+        observers.runNext()
+
+        auth.signOut()
+        auth.signInWithApiKey("new")
+        settle()
+        drainObservers()
+
+        assertEquals(listOf("Loading as old", "Loaded(value=Harbor) as old", "Loaded(value=Lantern) as new"), seen)
+    }
+
+    @Test
+    fun aRefreshingCollectorWokenBeforeTheLastHideGetsNoRefreshAfterIt() {
+        val loads = AtomicInteger()
+        val feed = steppedFeed(CredentialSource { Credential.ApiKey("old") }) {
+            if (loads.incrementAndGet() > 1) awaitCancellation()
+            "Harbor"
+        }
+        val hidden = AtomicBoolean(false)
+        val seen = CopyOnWriteArrayList<String>()
+        observing.launch { feed.refreshing.collect { seen += if (hidden.get()) "$it after hide" else "$it" } }
+        drainObservers()
+        val hide = feed.show()
+        settle()
+        feed.refresh()
+        settle()
+        observers.runNext()
+
+        hide()
+        hidden.set(true)
+        drainObservers()
+
+        assertEquals(listOf("false", "true", "false after hide"), seen)
+    }
+
+    @Test
+    fun aCollectorThatFallsBehindSkipsToTheLatestStateAndNeverGetsTheSameOneTwice() {
+        val answers = ArrayDeque(listOf("Harbor", "Lantern", "Harbor"))
+        val feed = steppedFeed(CredentialSource { Credential.ApiKey("old") }) { answers.removeFirst() }
+        val slowGate = CompletableDeferred<Unit>()
+        val slow = CopyOnWriteArrayList<CloudState<String>>()
+        val fast = CopyOnWriteArrayList<CloudState<String>>()
+        observing.launch {
+            feed.state.collect {
+                slow += it
+                if (it is CloudState.Loaded) slowGate.await()
+            }
+        }
+        observing.launch { feed.state.collect { fast += it } }
+        drainObservers()
+
+        feed.show()
+        settle()
+        drainObservers()
+        repeat(2) {
+            feed.refresh()
+            settle()
+            drainObservers()
+        }
+        slowGate.complete(Unit)
+        drainObservers()
+
+        val harbor = CloudState.Loaded("Harbor")
+        assertEquals(listOf(CloudState.Loading, harbor, CloudState.Loaded("Lantern"), harbor), fast)
+        assertEquals(listOf(CloudState.Loading, harbor), slow)
+    }
+
+    @Test
+    fun aLastHideBeforeThePassCommitsItsAnswerKeepsTheAnswerFromEveryCollector() {
+        var hide: () -> Unit = {}
+        val feed = steppedFeed(CredentialSource { Credential.ApiKey("old") }) { "Harbor".also { hide() } }
+        val seen = CopyOnWriteArrayList<CloudState<String>>()
+        observing.launch { feed.state.collect { seen += it } }
+        drainObservers()
+
+        hide = feed.show()
+        settle()
+        drainObservers()
+        observing.launch { feed.state.collect { seen += it } }
+        drainObservers()
+
+        assertEquals(listOf(CloudState.Loading, CloudState.Loading), seen)
     }
 
     @Test
