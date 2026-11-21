@@ -27,6 +27,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performMouseInput
@@ -1232,6 +1233,62 @@ class FirstTurnTest {
         assertTrue(sessions.clearTurnsForSignOut())
         assertEquals("sign-out leaves no first turn on disk", emptyList<FirstTurn>(), store.load())
     }
+
+    @Test
+    fun aRecoveredPromptClearedFromTheComposerIsNotRetiredByTheNextSend(): Unit = runBlocking {
+        val boxDaemon = ScriptedDaemon("[]", failing = setOf("daemon.initialize_session"))
+        connections.value = mapOf("box" to daemons.connect(boxDaemon))
+        stored.save(listOf(FirstTurn("a-old", OLDER, "far", "/far", phase = FirstTurnPhase.Delivering("s-old"))))
+        val sessions = sessions()
+        showNewSession(sessions)
+
+        send(NEWER)
+        assertComposer(NEWER, "a failed start fills the empty composer")
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(FRESH)
+        compose.waitForIdle()
+        val farDaemon = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
+        connections.value = connections.value + ("far" to daemons.connect(farDaemon))
+        sessions.turns.await { turns -> turns.count { it.phase is FirstTurnPhase.Failed } == 2 }
+        compose.waitForIdle()
+
+        boxDaemon.failing = emptySet()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        boxDaemon.awaitCalls("daemon.add_user_message", 1)
+        sessions.turns.await { turns -> turns.none { it.text == FRESH } }
+        assertEquals(listOf(FRESH), boxDaemon.sentTexts())
+        assertEquals("both failed prompts wait for their own Retry or Discard", setOf(OLDER, NEWER), sessions.turns.value.map { it.text }.toSet())
+    }
+
+    @Test
+    fun aRefusedPromptClearedFromTheChatComposerIsNotRetiredByTheNextSend(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val live = sessions()
+        live.create("box", "/repo", firstMessage = REFUSED)
+        val created = checkNotNull(live.created.await { it != null })
+        live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        val screenChat = live.open(created.machineId, created.sessionId)
+        compose.setContent { FactoryTheme { ChatScreen(screenChat, "Session", onBack = {}) } }
+        screenChat.status.await { it == ChatStatus.Ready }
+        assertComposer(REFUSED, "a refusal fills the empty chat composer")
+
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(FRESH)
+        compose.waitForIdle()
+        daemon.failing = emptySet()
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        daemon.awaitCalls("daemon.add_user_message", 2)
+        delay(300)
+        compose.waitForIdle()
+
+        assertEquals(listOf(FRESH), daemon.sentTexts().drop(1))
+        assertEquals("the refused prompt waits for its own Retry or Discard", listOf(REFUSED), live.turns.value.map { it.text })
+        compose.onNodeWithText(REFUSED).assertIsDisplayed()
+    }
+
     /** New session over [sessions]. A [held] list stands in for the app's, so a test decides when the screen sees each change; Discard still refreshes it. */
     private fun showNewSession(
         sessions: ChatSessions,
@@ -1306,6 +1363,8 @@ class FirstTurnTest {
         const val NOT_CONNECTED = "The machine is not connected."
         const val OLDER = "Older prompt on a machine that was away"
         const val NEWER = "Newer prompt that failed to start"
+        const val FRESH = "Summarize the harbor repository"
+        const val REFUSED = "Earlier refused prompt"
         val LONG_UNKNOWN = "Audit the harbor sync job. ".repeat(12).trim()
         val LONG_FAILED = "Rename the lantern build flags. ".repeat(12).trim()
     }
