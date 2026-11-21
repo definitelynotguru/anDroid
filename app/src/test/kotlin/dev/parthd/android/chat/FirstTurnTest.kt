@@ -1298,6 +1298,41 @@ class FirstTurnTest {
         compose.onNodeWithText(REFUSED).assertIsDisplayed()
     }
 
+    @Test
+    fun aRecoveredFirstPromptSentAfterALostOrdinarySendEndsThatSendsRetry(): Unit = runBlocking {
+        val dropping = ScriptedDaemon("[]")
+        val held = CountDownLatch(1)
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertTrue(chat.send(ORDINARY))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        firstConn.close()
+        held.countDown()
+        assertEquals(ORDINARY, withTimeout(5_000) { chat.unsentTexts.first() })
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        sessions.turns.await { it.isEmpty() }
+        assertTrue(chat.send(ORDINARY))
+        after.awaitCalls("daemon.add_user_message", 2)
+
+        val lost = dropping.messageIds().single()
+        val (durable, again) = after.messageIds()
+        assertEquals("a1", durable)
+        assertTrue("the same text after another send is a new message, not the lost one's retry", again != lost)
+    }
+
+    private fun ScriptedDaemon.messageIds() =
+        calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
+
     private fun clearAndType(text: String) {
         compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(text)
@@ -1384,6 +1419,7 @@ class FirstTurnTest {
         const val NEWER = "Newer prompt that failed to start"
         const val FRESH = "Summarize the harbor repository"
         const val REFUSED = "Earlier refused prompt"
+        const val ORDINARY = "Run the harbor tests"
         val LONG_UNKNOWN = "Audit the harbor sync job. ".repeat(12).trim()
         val LONG_FAILED = "Rename the lantern build flags. ".repeat(12).trim()
     }
