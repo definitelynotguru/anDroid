@@ -1183,6 +1183,55 @@ class FirstTurnTest {
         assertEquals(LONG_FAILED, copyAll(LONG_FAILED))
     }
 
+    @Test
+    fun aRetryRowStartsItsPromptWithItsOwnSettingsAndNotThePickedMachines() {
+        val harbor = MachineUi(Machine("home", "Harbor", Kind.BYOM, "", "", listOf("/home/dev"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        var turns by mutableStateOf(emptyList<FirstTurn>())
+        val started = mutableListOf<SessionSettings?>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(harbor, box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = turns.onNewSession(),
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                    turns = turns,
+                )
+            }
+        }
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Still typing this")
+        compose.waitForIdle()
+        turns = listOf(FirstTurn("a1", "Earlier failed prompt", "box", "/repo", settings = null, phase = FirstTurnPhase.Failed(NOT_CONNECTED)))
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Retry").performClick()
+        compose.waitForIdle()
+        assertEquals("a retry keeps the failed start's own settings", listOf<SessionSettings?>(null), started)
+    }
+
+    @Test
+    fun signOutErasesADeliveredFirstTurnWhoseRemovalHasNotReachedDiskYet() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val daemon = ScriptedDaemon("[]")
+        daemon.beforeAnswer = { method -> if (method == "daemon.add_user_message") allowCommit.set(false) }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
+
+        assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        sessions.turns.await { it.isEmpty() }
+        assertEquals("precondition: the delivered turn is still on disk", 1, store.load().size)
+
+        allowCommit.set(true)
+        assertTrue(sessions.clearTurnsForSignOut())
+        assertEquals("sign-out leaves no first turn on disk", emptyList<FirstTurn>(), store.load())
+    }
     /** New session over [sessions]. A [held] list stands in for the app's, so a test decides when the screen sees each change; Discard still refreshes it. */
     private fun showNewSession(
         sessions: ChatSessions,
