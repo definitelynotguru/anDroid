@@ -1,5 +1,8 @@
 package dev.parthd.android.auth
 
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.DebugLog
+import dev.parthd.android.debug.RecordingDebugLog
 import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +25,7 @@ import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -68,12 +72,14 @@ class AuthControllerTest {
     private fun controller(
         vault: CredentialVault,
         sleep: suspend (Long) -> Unit = {},
+        debug: DebugLog = DebugLog.None,
         validate: suspend (Credential) -> Unit = { FactoryRest(it.bearer, client, base).listComputers() },
     ) = AuthController(
         vault = vault,
         workOs = WorkOsAuth(client, workOsBaseUrl = "$base/user_management", factoryBaseUrl = base, clock = { now }, sleep = sleep),
         validate = validate,
         scope = scope,
+        debug = debug,
         clock = { now },
     )
 
@@ -497,6 +503,58 @@ class AuthControllerTest {
             assertEquals("HTTP $status", AuthState.SignedIn(Credential.ApiKey("other-key")), auth.state.value)
             assertNull("HTTP $status", returned)
         }
+    }
+
+    @Test
+    fun everyChangeOfAccountReachesAListenerBeforeTheCallReturnsAndARefreshDoesNot() = runBlocking {
+        val auth = controller(MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 30_000)))
+        val heard = Collections.synchronizedList(mutableListOf<Boolean>())
+        auth.onAccountChanged { heard += it }
+
+        enqueue(200, """{"access_token":"${jwt("""{"exp":1790007200}""")}","refresh_token":"new-refresh"}""")
+        auth.freshCredential(forceRefresh = false)
+        assertEquals("a refresh keeps the account", listOf(true), heard)
+
+        now = 1_790_007_200_000
+        enqueue(401, """{"error":"invalid_grant"}""")
+        auth.freshCredential(forceRefresh = false)
+        assertEquals("an expiry", listOf(true, false), heard)
+
+        enqueue(200, """{"computers":[]}""")
+        auth.signInWithApiKey("next-key")
+        joinAttempts()
+        assertEquals("a sign-in", listOf(true, false, true), heard)
+
+        auth.signOut()
+        assertEquals("a sign-out", listOf(true, false, true, false), heard)
+    }
+
+    @Test
+    fun aThrowingAccountListenerStillNotifiesLaterListenersAndNeverFailsACommittedSignIn() = runBlocking {
+        val debug = RecordingDebugLog()
+        val auth = controller(MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 30_000)), debug = debug)
+        var armed = false
+        auth.onAccountChanged { if (armed) throw IllegalStateException("listener boom") }
+        val heard = Collections.synchronizedList(mutableListOf<Boolean>())
+        auth.onAccountChanged { heard += it }
+        armed = true
+
+        now = 1_790_007_200_000
+        enqueue(401, """{"error":"invalid_grant"}""")
+        auth.freshCredential(forceRefresh = false)
+        assertEquals("an expiry", listOf(true, false), heard)
+
+        enqueue(200, """{"computers":[]}""")
+        auth.signInWithApiKey("next-key")
+        joinAttempts()
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("next-key")), auth.state.value)
+        assertEquals("a sign-in", listOf(true, false, true), heard)
+        assertFalse("a failing listener must not log sign-in failed", "sign-in failed" in debug.messages(Category.Auth))
+
+        auth.signOut()
+        assertEquals(AuthState.SignedOut, auth.state.value)
+        assertEquals("a sign-out", listOf(true, false, true, false), heard)
+        assertEquals(3, debug.messages(Category.Auth).count { it == "account listener failed" })
     }
 
     @Test

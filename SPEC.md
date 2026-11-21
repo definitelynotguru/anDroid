@@ -200,6 +200,42 @@ Base URL `https://api.factory.ai`. This org has access (measured).
 
 The REST API has no streaming endpoint and no way to answer a permission prompt. The app uses it for session search on machines it cannot reach, history, the machine list, and waking computers.
 
+### Workstreams and Automations data
+
+Desktop 1.10 lists Workstreams (Beta) and Automations from REST, not from the daemon. `daemon.sf.*` answers -32601 on the CLI daemon, so the app does not use it (measured). Every call here is a read. The app changes nothing in either list.
+
+| Call | Behavior | Status |
+|---|---|---|
+| `GET /api/sessions/v2?limit=50&lite=true&missionSessions=true&missionVersion=v2&includeChildSessions=true&includeAttention=true[&cursor=]` | desktop's mission list: `{sessions, pagination: {nextBefore, hasMore}}`. `nextBefore` is the next page's `cursor` | measured |
+| `GET /api/v0/computers?includeUnlisted=true` | also lists the mission computers a workstream runs on, with `isListed: false`. Without the flag they are left out. Desktop also sends `includeProvisioningSteps=true`, which the app does not need | measured |
+| `GET /api/v0/automations` | `{automations: [...]}`, the user's automations and the ones shared with the org. Empty for this user | measured |
+| `GET /api/v0/automations/ci/scan` | `{workflows: [{repoFullName, filePath, workflowName, triggerEvents, authoredBy, userPermission, ...}], integration: {connected}}`, the GitHub workflows that run Droid | measured |
+| `GET /api/v0/automations/ci/jobs` | `{jobs: [...]}`, pending workflow edits with their PRs. Empty for this user | measured |
+
+A workstream is a session tagged `{"name": "mission-v2", "metadata": {"kind": "orchestrator", "missionId": <its own id>, ...}}` with no `archivedAt` and no `callingSessionId`. Its metadata holds `symbol`, `spaceId`, `cloudSync`, `agentModel`, `agentReasoningEffort`, `defaultMachineLabel`, and `machines`, a JSON string of `[{label, target: {kind: "local" | "computer" | "template", computerId | templateId}, description}]`. Its agents are the sessions tagged with kind `agent` whose `missionId` and `callingSessionId` are the orchestrator's id. That is desktop's linking rule (measured in the 1.10 bundle).
+
+```kotlin
+data class Workstream(
+	val orchestrator: SessionRef,     // the workstream's own session
+	val agents: List<SessionRef>,     // live agent sessions, in list order
+	val settings: WorkstreamSettings, // the orchestrator's tag metadata, `machines` parsed
+)
+```
+
+`workstreams()` builds them from the sessions of every page. An archived session, a tag that is not `mission-v2`, a kind other than orchestrator or agent, and an agent whose orchestrator is not listed belong to no workstream. A `machines` string that is not valid JSON gives no machines, and the workstream still lists. A transcript is `GET /api/v0/sessions/{id}/messages`, as for any session. A live session opens through the relay of its `computerId`, which is a mission computer for a cloud workstream.
+
+Desktop's Shared automations are those with `privacyLevel` "organization", with the CI workflows from the scan beside them (measured in the 1.10 bundle). The rest are Private.
+
+The app asks for either list only while a screen shows it. It asks once when the first screen shows it, then every 30 s. Hiding the last screen ends the load in flight before the hide returns. So does every change of account. A sign-out, a session that expires, and a sign-in each tell every account listener directly before the call that made the change returns, and a failing listener does not block the rest. A load once ended keeps these rules.
+
+- It admits no new logical REST call. Each logical call passes an OkHttp application interceptor that checks whether its load is still the live one under the feed lock. That admission point is separate from call queueing, from WorkOS token refresh, and from retries or redirects inside an already admitted call.
+- A logical call already admitted is cancelled best effort, but its bytes can still reach the server. OkHttp 5.5 opens and flushes an HTTP/2 stream before it checks for a cancel (measured).
+- It publishes no answer, even one it had already computed.
+
+A load publishes an answer when it commits the answer under the feed lock. A commit only wakes collectors. Each collector reads the committed state on its own turn, never a copy queued for it, so no collector gets one account's list after the sign-out returns or under another login. An answer committed before a last hide still reaches collectors after the hide, since the same account's live load committed it. A hide is not a change of account.
+
+Showing the list again, or signing in while a screen shows it, starts a fresh load from the first page. Every change of account also clears the list, so one account's data never reaches the next.
+
 ## Measured latency
 
 Relay numbers are request-to-response round trips from the captured frames (`frames-relay*.jsonl`). The phone and both machines were on the same home connection, so a mobile network will add to them.

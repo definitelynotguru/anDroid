@@ -25,10 +25,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -72,6 +74,7 @@ class HostedSearchTest {
 
         /** Blocks the lookup thread without suspending, as a stalled response body read does. */
         @Volatile var heldLookups = emptyMap<String, CountDownLatch>()
+        @Volatile var lookupArrived = emptyMap<String, CountDownLatch>()
 
         override suspend fun search(query: String, limit: Int): SearchSessionsResult {
             queries += query to limit
@@ -84,6 +87,7 @@ class HostedSearchTest {
 
         override suspend fun hostOf(sessionId: String): SessionHost {
             lookups += sessionId
+            lookupArrived[sessionId]?.countDown()
             if (sessionId in hungLookups) awaitCancellation()
             heldLookups[sessionId]?.await()
             delay(lookupDelay)
@@ -305,12 +309,15 @@ class HostedSearchTest {
     fun aRenameWhileAHostLookupIsHeldKeepsItsTitleWhenItsMachineShowsTheCloud() = runBlocking {
         val cloud = usual
         val held = CountDownLatch(1)
+        val arrived = CountDownLatch(1)
         cloud.heldLookups = mapOf("c1" to held)
+        cloud.lookupArrived = mapOf("c1" to arrived)
         val daemon = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("c1", "Deploy notes", 4_000L))))
         val ready = MutableStateFlow(mapOf("aevum" to connect(daemon)))
         val search = search(ready, cloud)
         search.search("flaky")
-        search.state.await { it is SearchState.Results && it.matches.any { m -> m.machineId == "aevum" && m.sessionId == "c1" } && "c1" in cloud.lookups }
+        search.state.await { it is SearchState.Results && it.matches.any { m -> m.machineId == "aevum" && m.sessionId == "c1" } }
+        assertTrue(withContext(Dispatchers.IO) { arrived.await(5, TimeUnit.SECONDS) })
 
         search.renamed("aevum", "c1", "Renamed deploy")
         assertEquals("Renamed deploy", (search.state.value as SearchState.Results).matches.single { it.sessionId == "c1" }.title)
