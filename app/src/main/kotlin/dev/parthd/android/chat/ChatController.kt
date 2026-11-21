@@ -1568,7 +1568,8 @@ class ChatSessions(
      */
     fun clearTurnsForSignOut(): Boolean {
         val chats = synchronized(open) {
-            if (allTurns.isNotEmpty() && !firstTurns.save(emptyList())) {
+            // Memory can be empty while disk still holds a record whose removal failed to commit.
+            if (!firstTurns.save(emptyList())) {
                 debug.record(Category.Sessions, "first turns sign-out commit failed")
                 return false
             }
@@ -1588,16 +1589,12 @@ class ChatSessions(
         val chats = synchronized(open) {
             currentAccount = null
             signedIn = false
-            if (allTurns.isNotEmpty()) {
-                if (firstTurns.save(emptyList())) {
-                    allTurns = emptyList()
-                    _turns.value = emptyList()
-                } else {
-                    cleaned = false
-                    debug.record(Category.Sessions, "first turns sign-out cleanup failed")
-                }
-            } else {
+            if (firstTurns.save(emptyList())) {
+                allTurns = emptyList()
                 _turns.value = emptyList()
+            } else {
+                cleaned = false
+                debug.record(Category.Sessions, "first turns sign-out cleanup failed")
             }
             resetSessionStateLocked()
         }

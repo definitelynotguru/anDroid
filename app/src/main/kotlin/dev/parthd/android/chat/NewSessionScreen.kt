@@ -226,7 +226,7 @@ fun NewSessionScreen(
                                 FactoryButton(
                                     stringResource(R.string.retry),
                                     {
-                                        if (onStart(separateFailed.machineId, separateFailed.cwd, separateFailed.settings ?: chosen, separateFailed.text, separateFailed.attempt)) {
+                                        if (onStart(separateFailed.machineId, separateFailed.cwd, separateFailed.settings, separateFailed.text, separateFailed.attempt)) {
                                             saveFailed = false
                                         } else {
                                             saveFailed = true
