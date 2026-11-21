@@ -7,15 +7,12 @@ import dev.parthd.protocol.FactoryRest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.BufferOverflow
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.FlowCollector
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
@@ -50,43 +47,13 @@ private data class Core<T>(
     val refreshing: Boolean = false,
 )
 
-private object Unset
-
-@OptIn(ExperimentalForInheritanceCoroutinesApi::class)
-private class LiveStateFlow<T>(
-    private val tick: StateFlow<Long>,
-    private val read: () -> T,
-) : StateFlow<T> {
-    override val replayCache: List<T> get() = listOf(value)
-    override val value: T get() = read()
-
-    override suspend fun collect(collector: FlowCollector<T>): Nothing = coroutineScope {
-        val local = MutableSharedFlow<T>(replay = 0, extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-        val forwarder = launch(start = CoroutineStart.UNDISPATCHED) {
-            local.subscriptionCount.first { it > 0 }
-            var last: Any? = Unset
-            tick.collect {
-                val current = read()
-                if (last === Unset || last != current) {
-                    last = current
-                    local.tryEmit(current)
-                }
-            }
-        }
-        try {
-            local.collect(collector)
-        } finally {
-            forwarder.cancel()
-        }
-    }
-}
-
 /**
  * One read from Factory's REST API with the signed-in credential, asked every [interval] while
  * any caller is between [show] and its matching hide, and at once on [show] and [refresh].
  * Hiding the last caller or a change of account at [credentials] ends the load in flight before
  * that call returns. From then on that load admits no new logical call and publishes nothing.
  * A logical call it had already admitted is cancelled best effort, but it may still reach the server.
+ * A load publishes an answer by committing it under [lock]. [state] and [refreshing] only wake collectors.
  */
 open class CloudFeed<T>(
     private val scope: CoroutineScope,
@@ -104,13 +71,24 @@ open class CloudFeed<T>(
     /** Single committed state, mutated only under [lock] so pass invalidation and visible state move atomically. */
     private val core = AtomicReference<Core<T>>(Core())
 
-    /** Monotonic version tick that wakes collectors outside [lock] to read the live [core]. */
+    /** Carries no state, only wakes collectors, which read [core] on their own turn. Bumped outside [lock]. */
     private val tick = MutableStateFlow(0L)
 
-    val state: StateFlow<CloudState<T>> = LiveStateFlow(tick) { core.get().state }
+    /** The state committed now. */
+    val value: CloudState<T> get() = core.get().state
+
+    /**
+     * [value] as read on each collector's own turn, never a copy queued for it, so no collector gets a state a
+     * later commit such as a sign-out has replaced. A collector that falls behind skips to the latest state and
+     * never gets the one it last got again.
+     */
+    val state: Flow<CloudState<T>> = tick.map { value }.distinctUntilChanged()
 
     /** True from a [refresh] while loading until an ask started after it has answered or the feed stops loading. */
-    val refreshing: StateFlow<Boolean> = LiveStateFlow(tick) { core.get().refreshing }
+    val isRefreshing: Boolean get() = core.get().refreshing
+
+    /** [isRefreshing], read on each collector's own turn like [state]. */
+    val refreshing: Flow<Boolean> = tick.map { isRefreshing }.distinctUntilChanged()
 
     /** Wakes a waiting pass after [show] or [refresh]. Published monotonically outside [lock]. */
     private val requests = MutableStateFlow(0L)

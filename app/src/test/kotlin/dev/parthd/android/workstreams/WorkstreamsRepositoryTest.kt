@@ -21,7 +21,6 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -193,7 +192,7 @@ class WorkstreamsRepositoryTest {
     private fun AuthController.who() = (state.value as? AuthState.SignedIn)?.credential?.bearer ?: "nobody"
 
     private fun WorkstreamsRepository.settledList() =
-        (state.value as CloudState.Loaded).value.map { it.title to it.agents.map { agent -> agent.id } }
+        (value as CloudState.Loaded).value.map { it.title to it.agents.map { agent -> agent.id } }
 
     private suspend fun WorkstreamsRepository.loaded(): List<Workstream> =
         (withTimeout(5.seconds) { state.first { it is CloudState.Loaded } } as CloudState.Loaded).value
@@ -208,7 +207,7 @@ class WorkstreamsRepositoryTest {
         val repo = repo()
         delay(300)
         assertEquals(0, server.requestCount)
-        assertEquals(CloudState.Loading, repo.state.value)
+        assertEquals(CloudState.Loading, repo.value)
 
         val hide = repo.show()
         val found = repo.loaded()
@@ -234,7 +233,7 @@ class WorkstreamsRepositoryTest {
         repo.refresh()
         withTimeout(5.seconds) { repo.refreshing.first { !it } }
         assertEquals(3, server.requestCount)
-        assertEquals(listOf("Alpha"), (repo.state.value as CloudState.Loaded).value.map { it.title })
+        assertEquals(listOf("Alpha"), (repo.value as CloudState.Loaded).value.map { it.title })
     }
 
     @Test
@@ -254,12 +253,12 @@ class WorkstreamsRepositoryTest {
         repo.refresh()
         assertTrue(asked.await(5, TimeUnit.SECONDS))
         auth.signOut()
-        assertEquals(CloudState.Loading, repo.state.value)
+        assertEquals(CloudState.Loading, repo.value)
         held.countDown()
         delay(500)
 
-        assertEquals(CloudState.Loading, repo.state.value)
-        assertEquals(false, repo.refreshing.value)
+        assertEquals(CloudState.Loading, repo.value)
+        assertEquals(false, repo.isRefreshing)
     }
 
     @Test
@@ -289,7 +288,7 @@ class WorkstreamsRepositoryTest {
         repo.loaded()
 
         auth.signOut()
-        assertEquals(CloudState.Loading, repo.state.value)
+        assertEquals(CloudState.Loading, repo.value)
         auth.signInWithApiKey("old")
 
         assertEquals(listOf("Alpha"), repo.loaded().map { it.title })
@@ -350,18 +349,18 @@ class WorkstreamsRepositoryTest {
         }
         val repo = repo()
         repo.refresh()
-        assertEquals(false, repo.refreshing.value)
+        assertEquals(false, repo.isRefreshing)
 
         val hide = repo.show()
         repo.loaded()
         repo.refresh()
         assertTrue(asked.await(5, TimeUnit.SECONDS))
-        assertEquals(true, repo.refreshing.value)
+        assertEquals(true, repo.isRefreshing)
         hide()
-        assertEquals(false, repo.refreshing.value)
+        assertEquals(false, repo.isRefreshing)
 
         repo.refresh()
-        assertEquals(false, repo.refreshing.value)
+        assertEquals(false, repo.isRefreshing)
         held.countDown()
     }
 
@@ -382,7 +381,7 @@ class WorkstreamsRepositoryTest {
         settle()
 
         assertEquals(listOf("first Bearer old"), asks)
-        assertEquals(CloudState.Loading, repo.state.value)
+        assertEquals(CloudState.Loading, repo.value)
     }
 
     @Test
@@ -426,7 +425,7 @@ class WorkstreamsRepositoryTest {
         settle()
 
         assertEquals(listOf("first Bearer old"), asks)
-        assertEquals(CloudState.Loading, repo.state.value)
+        assertEquals(CloudState.Loading, repo.value)
     }
 
     @Test
@@ -456,7 +455,7 @@ class WorkstreamsRepositoryTest {
         settle()
 
         assertEquals(listOf("first Bearer old"), asks)
-        assertEquals(CloudState.Loading, feed.state.value)
+        assertEquals(CloudState.Loading, feed.value)
     }
 
     @Test
@@ -472,7 +471,7 @@ class WorkstreamsRepositoryTest {
         settle()
 
         assertEquals(listOf("first Bearer old"), asks)
-        assertEquals(CloudState.Loading, feed.state.value)
+        assertEquals(CloudState.Loading, feed.value)
     }
 
     @Test
@@ -487,7 +486,7 @@ class WorkstreamsRepositoryTest {
         settle()
 
         assertEquals(emptyList<String>(), asks)
-        assertEquals(CloudState.Loading, feed.state.value)
+        assertEquals(CloudState.Loading, feed.value)
     }
 
     @Test
@@ -550,7 +549,7 @@ class WorkstreamsRepositoryTest {
             settle()
 
             assertTrue("old account answer must never publish", seen.none { it == CloudState.Loaded(listOf("Harbor")) })
-            assertEquals(CloudState.Loaded(listOf("Lantern")), feed.state.value)
+            assertEquals(CloudState.Loaded(listOf("Lantern")), feed.value)
             assertEquals(listOf("first Bearer old", "first Bearer new"), asks)
         } finally {
             collector.cancel()
@@ -620,8 +619,8 @@ class WorkstreamsRepositoryTest {
         assertEquals(null, collectorError.get())
         assertEquals(null, refreshError.get())
         assertEquals(null, signOutError.get())
-        assertEquals(CloudState.Loading, repo.state.value)
-        assertEquals(false, repo.refreshing.value)
+        assertEquals(CloudState.Loading, repo.value)
+        assertEquals(false, repo.isRefreshing)
     }
 
     @Test
@@ -659,8 +658,8 @@ class WorkstreamsRepositoryTest {
         }
         val authCollector = inline.launch {
             auth.state.collect { authState ->
-                if (authState !is AuthState.SignedIn && feed.state.value is CloudState.Loaded) {
-                    leaked += "auth=$authState feed=${feed.state.value}"
+                if (authState !is AuthState.SignedIn && feed.value is CloudState.Loaded) {
+                    leaked += "auth=$authState feed=${feed.value}"
                 }
             }
         }
@@ -694,7 +693,7 @@ class WorkstreamsRepositoryTest {
         assertFalse("signOut thread did not finish", signerOut.isAlive)
         assertEquals(null, signOutError.get())
         assertEquals(emptyList<String>(), leaked)
-        assertEquals(CloudState.Loading, feed.state.value)
+        assertEquals(CloudState.Loading, feed.value)
         assertEquals(AuthState.SignedOut, auth.state.value)
     }
 
@@ -712,8 +711,8 @@ class WorkstreamsRepositoryTest {
             } else {
                 suspendCancellableCoroutine { cont ->
                     cont.invokeOnCancellation {
-                        stateAtHideCancel.set(hideFeed.state.value)
-                        refreshingAtHideCancel.set(hideFeed.refreshing.value)
+                        stateAtHideCancel.set(hideFeed.value)
+                        refreshingAtHideCancel.set(hideFeed.isRefreshing)
                     }
                     secondLoadStarted.countDown()
                 }
@@ -723,7 +722,7 @@ class WorkstreamsRepositoryTest {
         withTimeout(5.seconds) { hideFeed.state.first { it == CloudState.Loaded("Harbor") } }
         hideFeed.refresh()
         assertTrue(secondLoadStarted.await(5, TimeUnit.SECONDS))
-        assertEquals(true, hideFeed.refreshing.value)
+        assertEquals(true, hideFeed.isRefreshing)
 
         hide()
         assertEquals(CloudState.Loaded("Harbor"), stateAtHideCancel.get())
@@ -743,7 +742,7 @@ class WorkstreamsRepositoryTest {
             } else {
                 suspendCancellableCoroutine { cont ->
                     cont.invokeOnCancellation {
-                        stateAtSignOutCancel.set(signOutFeed.state.value)
+                        stateAtSignOutCancel.set(signOutFeed.value)
                     }
                     signOutLoadStarted.countDown()
                 }
@@ -756,26 +755,7 @@ class WorkstreamsRepositoryTest {
 
         auth.signOut()
         assertEquals(CloudState.Loading, stateAtSignOutCancel.get())
-        assertEquals(CloudState.Loading, signOutFeed.state.value)
-    }
-
-    @Test
-    fun stateAndRefreshingForwardOnSubscription() = runBlocking {
-        val repo = steppedRepo()
-        val stateSubscribed = AtomicBoolean(false)
-        val refreshingSubscribed = AtomicBoolean(false)
-
-        val firstState = withTimeout(5.seconds) {
-            repo.state.onSubscription { stateSubscribed.set(true) }.first()
-        }
-        val firstRefreshing = withTimeout(5.seconds) {
-            repo.refreshing.onSubscription { refreshingSubscribed.set(true) }.first()
-        }
-
-        assertTrue("state must run onSubscription", stateSubscribed.get())
-        assertTrue("refreshing must run onSubscription", refreshingSubscribed.get())
-        assertEquals(CloudState.Loading, firstState)
-        assertEquals(false, firstRefreshing)
+        assertEquals(CloudState.Loading, signOutFeed.value)
     }
 
     @Test
@@ -907,7 +887,7 @@ class WorkstreamsRepositoryTest {
         assertTrue(heldAsked.await(5, TimeUnit.SECONDS))
 
         auth.signOut()
-        assertEquals(CloudState.Loading, repo.state.value)
+        assertEquals(CloudState.Loading, repo.value)
         auth.signInWithApiKey("old")
 
         try {

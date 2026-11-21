@@ -232,6 +232,8 @@ The app asks for either list only while a screen shows it. It asks once when the
 - A logical call already admitted is cancelled best effort, but its bytes can still reach the server. OkHttp 5.5 opens and flushes an HTTP/2 stream before it checks for a cancel (measured).
 - It publishes no answer, even one it had already computed.
 
+A load publishes an answer when it commits the answer under the feed lock. A commit only wakes collectors. Each collector reads the committed state on its own turn, never a copy queued for it, so no collector gets one account's list after the sign-out returns or under another login. An answer committed before a last hide still reaches collectors after the hide, since the same account's live load committed it. A hide is not a change of account.
+
 Showing the list again, or signing in while a screen shows it, starts a fresh load from the first page. Every change of account also clears the list, so one account's data never reaches the next.
 
 ## Measured latency

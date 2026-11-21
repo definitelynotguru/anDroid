@@ -85,7 +85,7 @@ class AutomationsRepositoryTest {
             repo.show()
 
             withTimeout(5.seconds) { repo.state.first { it != CloudState.Loading } }
-            assertEquals(path, CloudState.Failed, repo.state.value)
+            assertEquals(path, CloudState.Failed, repo.value)
         }
     }
 }
