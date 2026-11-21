@@ -745,7 +745,6 @@ class FirstTurnTest {
                     onStart = sessions::create,
                     turns = turns,
                     onDiscardTurn = sessions::discardTurn,
-                    onRecoverUnknown = sessions::recoverUnknown,
                 )
             }
         }

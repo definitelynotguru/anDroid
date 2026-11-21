@@ -337,7 +337,6 @@
     <string name="first_turn_save_failed">Could not save the message on this phone. Try again.</string>
     <string name="first_turn_checking">Checking whether a previous message was sent.</string>
     <string name="first_turn_checking_session">Checking whether your previous message was sent.</string>
-    <string name="first_turn_use_draft">Use draft</string>
     <string name="first_turn_discard">Discard</string>
     <string name="home_log_out_cleanup_failed">Could not clear saved messages on this phone. Try again.</string>
 

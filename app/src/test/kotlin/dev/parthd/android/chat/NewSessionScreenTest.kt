@@ -350,7 +350,7 @@ class NewSessionScreenTest {
     }
 
     @Test
-    fun aStartThatFailsAfterTheUserTypedAgainPutsTheMessageBackAboveTheNewDraft() {
+    fun aStartThatFailsAfterTheUserTypedAgainShowsTheMessageAsASeparateRowWithoutMerging() {
         show()
         send("Fix the login race")
         turn = creating()
@@ -359,7 +359,10 @@ class NewSessionScreenTest {
         turn = failed()
         compose.waitForIdle()
         val draft = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
-        assertEquals("Fix the login race\n\nAlso check the logout", draft)
+        assertEquals("Also check the logout", draft)
+        compose.onNodeWithText("Fix the login race").assertIsDisplayed()
+        compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.onNodeWithText("Discard").assertIsDisplayed()
     }
 
     @Test

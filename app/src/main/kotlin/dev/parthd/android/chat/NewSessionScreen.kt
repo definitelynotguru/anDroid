@@ -95,7 +95,6 @@ fun NewSessionScreen(
     onOpenNotice: (StartNotice) -> Unit = {},
     turns: List<FirstTurn> = listOfNotNull(turn),
     onDiscardTurn: (attempt: String) -> Boolean = { true },
-    onRecoverUnknown: (attempt: String) -> Boolean = { true },
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -121,8 +120,9 @@ fun NewSessionScreen(
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
     var attempted by rememberSaveable { mutableStateOf<String?>(null) }
-    // The try whose message the composer took back, so each failed try gives its own back once.
+    // The try whose message was handled once, and whether it was placed into an empty composer (vs shown as its own row).
     var recovered by rememberSaveable { mutableStateOf<String?>(null) }
+    var recoveredInComposer by rememberSaveable { mutableStateOf<String?>(null) }
     var saveFailed by rememberSaveable { mutableStateOf(false) }
     val failedTurns = turns.failedOnNewSession()
     val activeFailed = turn?.takeIf { it.phase is FirstTurnPhase.Failed } ?: failedTurns.firstOrNull()
@@ -130,17 +130,23 @@ fun NewSessionScreen(
     LaunchedEffect(activeFailed) {
         val failed = activeFailed ?: run {
             recovered = null
+            recoveredInComposer = null
             return@LaunchedEffect
         }
         if (failed.attempt == recovered) return@LaunchedEffect
         recovered = failed.attempt
         saveFailed = false
-        val typed = draft.text.toString()
-        if (failed.text !in typed) draft.setTextAndPlaceCursorAtEnd(restoredDraft(typed, failed.text))
-        picked = failed.machineId
-        intended = failed.machineId
-        placeFolder.place(failed.machineId, failed.cwd)
-        attempted = "${failed.machineId}\n${failed.cwd}"
+        if (draft.text.isBlank()) {
+            draft.setTextAndPlaceCursorAtEnd(failed.text)
+            recoveredInComposer = failed.attempt
+            picked = failed.machineId
+            intended = failed.machineId
+            placeFolder.place(failed.machineId, failed.cwd)
+            attempted = "${failed.machineId}\n${failed.cwd}"
+        } else {
+            recoveredInComposer = null
+            attempted = "${failed.machineId}\n${failed.cwd}"
+        }
     }
     val creating = turn?.phase is FirstTurnPhase.Creating
     var picker by remember { mutableStateOf<StartPicker?>(null) }
@@ -153,7 +159,7 @@ fun NewSessionScreen(
     val start = {
         machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
-            val retiring = activeFailed?.attempt?.takeIf { attempt -> attempt == recovered }
+            val retiring = activeFailed?.attempt?.takeIf { attempt -> attempt == recoveredInComposer }
             if (onStart(it.machine.id, folder.text.toString(), chosen, text, retiring)) {
                 saveFailed = false
                 attempted = "${it.machine.id}\n${folder.text}"
@@ -186,7 +192,61 @@ fun NewSessionScreen(
                     style = FactoryTheme.type.title.copy(color = colors.textPrimary, fontSize = 24.sp, lineHeight = 30.sp, textAlign = TextAlign.Center),
                 )
                 Spacer(Modifier.height(24.dp))
+                val failure = activeFailed?.phase as? FirstTurnPhase.Failed
+                val separateFailed = activeFailed?.takeIf { failure != null && recovered == it.attempt && recoveredInComposer != it.attempt }
                 Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
+                    if (separateFailed != null && failure != null) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                                .background(colors.surfaceRaised, FactoryTheme.shapes.control)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            BasicText(
+                                stringResource(R.string.new_session_failed, failure.reason),
+                                style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                            )
+                            BasicText(
+                                separateFailed.text,
+                                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (failedTurns.size > 1) {
+                                val more = failedTurns.size - 1
+                                BasicText(
+                                    pluralStringResource(R.plurals.new_session_more_failed, more, more),
+                                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                                )
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                FactoryButton(
+                                    stringResource(R.string.retry),
+                                    {
+                                        if (onStart(separateFailed.machineId, separateFailed.cwd, separateFailed.settings ?: chosen, separateFailed.text, separateFailed.attempt)) {
+                                            saveFailed = false
+                                        } else {
+                                            saveFailed = true
+                                        }
+                                    },
+                                    style = ButtonStyle.Text,
+                                )
+                                FactoryButton(
+                                    stringResource(R.string.first_turn_discard),
+                                    {
+                                        if (onDiscardTurn(separateFailed.attempt)) {
+                                            saveFailed = false
+                                        } else {
+                                            saveFailed = true
+                                        }
+                                    },
+                                    style = ButtonStyle.Text,
+                                )
+                            }
+                        }
+                    }
                     Composer(
                         draft = draft,
                         prompt = ComposerPrompt.Task,
@@ -265,8 +325,7 @@ fun NewSessionScreen(
                             style = FactoryTheme.type.caption.copy(color = colors.errorText),
                         )
                     }
-                    val failure = activeFailed?.phase as? FirstTurnPhase.Failed
-                    if (failure != null && attempted != null) {
+                    if (failure != null && attempted != null && separateFailed == null) {
                         Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 BasicText(
@@ -286,7 +345,10 @@ fun NewSessionScreen(
                                 {
                                     if (onDiscardTurn(activeFailed.attempt)) {
                                         saveFailed = false
-                                        if (draft.text.toString() == activeFailed.text) draft.clearText()
+                                        if (recoveredInComposer == activeFailed.attempt && draft.text.toString() == activeFailed.text) {
+                                            draft.clearText()
+                                        }
+                                        recoveredInComposer = null
                                         attempted = null
                                         intended = null
                                     } else {
@@ -317,11 +379,6 @@ fun NewSessionScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                FactoryButton(
-                                    stringResource(R.string.first_turn_use_draft),
-                                    { if (!onRecoverUnknown(pending.attempt)) saveFailed = true },
-                                    style = ButtonStyle.Text,
-                                )
                                 FactoryButton(
                                     stringResource(R.string.first_turn_discard),
                                     { if (!onDiscardTurn(pending.attempt)) saveFailed = true },

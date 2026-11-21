@@ -170,7 +170,6 @@ class FirstTurnActivityTest {
                             onStart = chats::create,
                             turns = turns,
                             onDiscardTurn = chats::discardTurn,
-                            onRecoverUnknown = chats::recoverUnknown,
                         )
                     }
                 },

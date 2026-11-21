@@ -140,20 +140,27 @@ fun ChatScreen(
     LaunchedEffect(controller) {
         controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
     }
-    val firstTurn by controller.firstTurn.collectAsStateWithLifecycle(null)
-    val unknownFirstTurn by controller.unknownFirstTurn.collectAsStateWithLifecycle(null)
+    val firstTurn by controller.firstTurn.collectAsStateWithLifecycle()
+    val unknownFirstTurn by controller.unknownFirstTurn.collectAsStateWithLifecycle()
     var saveFailed by rememberSaveable { mutableStateOf(false) }
-    // The app keeps a first message that did not go in, so each refusal puts it in the composer once.
+    // The app keeps a first message that did not go in, handling each refusal once and keeping it separate if the composer is non-empty.
     var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
+    var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(firstTurn) {
         val waiting = firstTurn ?: run {
             shownFirstTurn = null
+            firstTurnInComposer = null
             return@LaunchedEffect
         }
         if (waiting.attempt == shownFirstTurn) return@LaunchedEffect
         shownFirstTurn = waiting.attempt
         saveFailed = false
-        draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), waiting.text))
+        if (draft.text.isBlank()) {
+            draft.setTextAndPlaceCursorAtEnd(waiting.text)
+            firstTurnInComposer = waiting.attempt
+        } else {
+            firstTurnInComposer = null
+        }
     }
     var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
     val rewind by controller.rewind.collectAsStateWithLifecycle()
@@ -336,20 +343,66 @@ fun ChatScreen(
                 firstTurn?.let { waiting ->
                     val reason = (waiting.phase as? FirstTurnPhase.Refused)?.reason
                     if (reason != null) {
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            BasicText(reason, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
-                            FactoryButton(
-                                stringResource(R.string.first_turn_discard),
-                                {
-                                    if (controller.discardFirstTurn(waiting.attempt)) {
-                                        saveFailed = false
-                                        if (draft.text.toString() == waiting.text) draft.clearText()
-                                    } else {
-                                        saveFailed = true
-                                    }
-                                },
-                                style = ButtonStyle.Text,
-                            )
+                        val separate = shownFirstTurn == waiting.attempt && firstTurnInComposer != waiting.attempt
+                        if (separate) {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(colors.surfaceRaised, FactoryTheme.shapes.control)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                BasicText(reason, style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                                BasicText(
+                                    waiting.text,
+                                    style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    FactoryButton(
+                                        stringResource(R.string.retry),
+                                        {
+                                            when (controller.retryFirstTurn(waiting.attempt, waiting.text)) {
+                                                Submitted.Sent -> saveFailed = false
+                                                Submitted.SaveFailed -> saveFailed = true
+                                                else -> {}
+                                            }
+                                        },
+                                        style = ButtonStyle.Text,
+                                    )
+                                    FactoryButton(
+                                        stringResource(R.string.first_turn_discard),
+                                        {
+                                            if (controller.discardFirstTurn(waiting.attempt)) {
+                                                saveFailed = false
+                                            } else {
+                                                saveFailed = true
+                                            }
+                                        },
+                                        style = ButtonStyle.Text,
+                                    )
+                                }
+                            }
+                        } else {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                BasicText(reason, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                                FactoryButton(
+                                    stringResource(R.string.first_turn_discard),
+                                    {
+                                        if (controller.discardFirstTurn(waiting.attempt)) {
+                                            saveFailed = false
+                                            if (firstTurnInComposer == waiting.attempt && draft.text.toString() == waiting.text) {
+                                                draft.clearText()
+                                            }
+                                            firstTurnInComposer = null
+                                        } else {
+                                            saveFailed = true
+                                        }
+                                    },
+                                    style = ButtonStyle.Text,
+                                )
+                            }
                         }
                     }
                 }
@@ -394,7 +447,7 @@ fun ChatScreen(
                     ),
                     onSend = {
                         val text = draft.text.toString()
-                        val retrying = firstTurn?.attempt?.takeIf { it == shownFirstTurn }
+                        val retrying = firstTurn?.attempt?.takeIf { it == firstTurnInComposer }
                         when (controller.submit(text, retrying)) {
                             Submitted.Sent -> {
                                 saveFailed = false

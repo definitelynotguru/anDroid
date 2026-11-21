@@ -247,7 +247,6 @@ class MainActivity : ComponentActivity() {
                                     onOpenNotice = { sheets.show(HomeSheet.NewMission) },
                                     turns = turns,
                                     onDiscardTurn = app.chats::discardTurn,
-                                    onRecoverUnknown = app.chats::recoverUnknown,
                                 )
                             }
                         },
