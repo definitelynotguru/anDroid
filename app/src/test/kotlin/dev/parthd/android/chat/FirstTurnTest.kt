@@ -1317,6 +1317,7 @@ class FirstTurnTest {
         assertEquals(ORDINARY, withTimeout(5_000) { chat.unsentTexts.first() })
         val after = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(after))
+        after.awaitCalls("daemon.load_session", 1)
         chat.status.await { it == ChatStatus.Ready }
 
         assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
