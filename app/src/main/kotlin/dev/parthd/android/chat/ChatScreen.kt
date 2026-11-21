@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.input.setTextAndSelectAll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -325,12 +326,14 @@ fun ChatScreen(
                             stringResource(R.string.first_turn_checking_session),
                             style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
                         )
-                        BasicText(
-                            pending.text,
-                            style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        SelectionContainer {
+                            BasicText(
+                                pending.text,
+                                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             FactoryButton(
                                 stringResource(R.string.first_turn_discard),

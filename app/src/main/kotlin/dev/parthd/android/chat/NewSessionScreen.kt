@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -120,33 +121,31 @@ fun NewSessionScreen(
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
     var attempted by rememberSaveable { mutableStateOf<String?>(null) }
-    // The try whose message was handled once, and whether it was placed into an empty composer (vs shown as its own row).
+    // The try whose failure was handled once, and the try whose text the composer holds. They differ once an older failure
+    // shows while the composer still holds a newer one, so the composer's try is never also offered as a Retry row.
     var recovered by rememberSaveable { mutableStateOf<String?>(null) }
     var recoveredInComposer by rememberSaveable { mutableStateOf<String?>(null) }
     var saveFailed by rememberSaveable { mutableStateOf(false) }
     val failedTurns = turns.failedOnNewSession()
     val activeFailed = turn?.takeIf { it.phase is FirstTurnPhase.Failed } ?: failedTurns.firstOrNull()
+    val composerTurn = failedTurns.firstOrNull { it.attempt == recoveredInComposer }
     val unknownTurns = turns.unknownTurns()
     LaunchedEffect(activeFailed) {
         val failed = activeFailed ?: run {
             recovered = null
-            recoveredInComposer = null
             return@LaunchedEffect
         }
         if (failed.attempt == recovered) return@LaunchedEffect
         recovered = failed.attempt
         saveFailed = false
-        if (draft.text.isBlank()) {
+        if (composerTurn == null && draft.text.isBlank()) {
             draft.setTextAndPlaceCursorAtEnd(failed.text)
             recoveredInComposer = failed.attempt
             picked = failed.machineId
             intended = failed.machineId
             placeFolder.place(failed.machineId, failed.cwd)
-            attempted = "${failed.machineId}\n${failed.cwd}"
-        } else {
-            recoveredInComposer = null
-            attempted = "${failed.machineId}\n${failed.cwd}"
         }
+        attempted = "${failed.machineId}\n${failed.cwd}"
     }
     val creating = turn?.phase is FirstTurnPhase.Creating
     var picker by remember { mutableStateOf<StartPicker?>(null) }
@@ -159,11 +158,11 @@ fun NewSessionScreen(
     val start = {
         machine?.takeIf { draft.text.isNotBlank() }?.let {
             val text = draft.text.toString()
-            val retiring = activeFailed?.attempt?.takeIf { attempt -> attempt == recoveredInComposer }
-            if (onStart(it.machine.id, folder.text.toString(), chosen, text, retiring)) {
+            if (onStart(it.machine.id, folder.text.toString(), chosen, text, composerTurn?.attempt)) {
                 saveFailed = false
                 attempted = "${it.machine.id}\n${folder.text}"
                 intended = null
+                recoveredInComposer = null
                 draft.clearText()
             } else {
                 saveFailed = true
@@ -208,12 +207,14 @@ fun NewSessionScreen(
                                 stringResource(R.string.new_session_failed, failure.reason),
                                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
                             )
-                            BasicText(
-                                separateFailed.text,
-                                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            SelectionContainer {
+                                BasicText(
+                                    separateFailed.text,
+                                    style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             if (failedTurns.size > 1) {
                                 val more = failedTurns.size - 1
                                 BasicText(
@@ -345,10 +346,10 @@ fun NewSessionScreen(
                                 {
                                     if (onDiscardTurn(activeFailed.attempt)) {
                                         saveFailed = false
-                                        if (recoveredInComposer == activeFailed.attempt && draft.text.toString() == activeFailed.text) {
-                                            draft.clearText()
+                                        if (recoveredInComposer == activeFailed.attempt) {
+                                            if (draft.text.toString() == activeFailed.text) draft.clearText()
+                                            recoveredInComposer = null
                                         }
-                                        recoveredInComposer = null
                                         attempted = null
                                         intended = null
                                     } else {
@@ -372,12 +373,14 @@ fun NewSessionScreen(
                                 stringResource(R.string.first_turn_checking),
                                 style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
                             )
-                            BasicText(
-                                pending.text,
-                                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            SelectionContainer {
+                                BasicText(
+                                    pending.text,
+                                    style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 FactoryButton(
                                     stringResource(R.string.first_turn_discard),

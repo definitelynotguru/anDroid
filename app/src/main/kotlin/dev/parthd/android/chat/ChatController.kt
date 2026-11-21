@@ -1609,6 +1609,7 @@ class ChatSessions(
         val chats = synchronized(open) {
             val chatsToClose = resetSessionStateLocked()
             signedIn = false
+            _turns.value = emptyList()
             val paused = allTurns.map { it.afterRestart() }
             if (paused != allTurns) {
                 allTurns = paused
@@ -1807,7 +1808,8 @@ class ChatSessions(
     /**
      * Starts a session on [machineId] in [cwd] with [settings], if picked, whose first turn is [firstMessage]. The message is
      * committed to storage before any RPC starts; returns false when the disk write fails. Retires only [retiringAttempt]
-     * if it was a Failed attempt, leaving all unseen failures intact.
+     * if it was a Failed attempt, leaving all unseen failures intact. A [retiringAttempt] that no longer names a Failed record
+     * was already retried or discarded, so nothing starts and the call returns true.
      */
     fun create(
         machineId: String,
@@ -1816,11 +1818,14 @@ class ChatSessions(
         firstMessage: String,
         retiringAttempt: String? = null,
     ): Boolean = synchronized(open) {
+        if (retiringAttempt != null && allTurns.none { it.attempt == retiringAttempt && it.phase is FirstTurnPhase.Failed }) {
+            return@synchronized true
+        }
         val folder = cwd.trim()
         val sessionId = UUID.randomUUID().toString()
         val phase = if (folder.isEmpty()) FirstTurnPhase.Failed("Choose a folder for the session.") else FirstTurnPhase.Creating(sessionId)
         val turn = FirstTurn(UUID.randomUUID().toString(), firstMessage, machineId, folder, settings, phase, accountId = currentAccount)
-        val next = allTurns.filterNot { retiringAttempt != null && it.attempt == retiringAttempt && it.phase is FirstTurnPhase.Failed } + turn
+        val next = allTurns.filterNot { it.attempt == retiringAttempt } + turn
         if (!persistStrictLocked(next)) return@synchronized false
         val mine = epoch
         if (phase is FirstTurnPhase.Creating) launchWork(mine) { start(turn, sessionId, mine) }
@@ -1934,13 +1939,10 @@ class ChatSessions(
                 retryAttachments.remove(turn.attempt)
                 settleTurnLocked(turn.attempt, mine) { null }
             }
-            is SendOutcome.Refused -> {
-                val restoreTarget = synchronized(open) {
-                    if (epoch != mine) return
-                    settleTurnLocked(turn.attempt, mine) { FirstTurnPhase.Refused(sessionId, outcome.reason) }
-                    open[turn.machineId to sessionId]?.let { chat -> retryAttachments.remove(turn.attempt)?.let { chat to it } }
-                }
-                restoreTarget?.let { (chat, items) -> chat.restoreAttachments(items) }
+            is SendOutcome.Refused -> synchronized(open) {
+                if (epoch != mine) return
+                settleTurnLocked(turn.attempt, mine) { FirstTurnPhase.Refused(sessionId, outcome.reason) }
+                giveBackAttachmentsLocked(turn.attempt, turn.machineId to sessionId)
             }
             is SendOutcome.Unanswered -> {
                 val unknown = FirstTurnPhase.Unknown(sessionId, created = true)
@@ -2035,19 +2037,11 @@ class ChatSessions(
                     delay(reconcileRetry)
                     continue
                 }
-                val restoreTarget = synchronized(open) {
+                synchronized(open) {
                     if (epoch != mine || allTurns.none { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) return@launchWork
                     settleTurnLocked(turn.attempt, mine) { next }
-                    when (next) {
-                        is FirstTurnPhase.Refused ->
-                            open[turn.machineId to next.sessionId]?.let { chat -> retryAttachments.remove(turn.attempt)?.let { chat to it } }
-                        else -> {
-                            retryAttachments.remove(turn.attempt)
-                            null
-                        }
-                    }
+                    if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, turn.machineId to next.sessionId) else retryAttachments.remove(turn.attempt)
                 }
-                restoreTarget?.let { (chat, items) -> chat.restoreAttachments(items) }
                 return@launchWork
             }
         } finally {
@@ -2055,6 +2049,15 @@ class ChatSessions(
                 if (epoch == mine) reconciling.remove(turn.attempt)
             }
         }
+    }
+
+    /**
+     * Called under [open]. A refused retry's attachments go back only to its chat while a screen shows it, under the same lock
+     * as [close], so a chat left before the refusal does not take them with it as it closes. Otherwise they wait for [open].
+     */
+    private fun giveBackAttachmentsLocked(attempt: String, key: Pair<String, String>) {
+        val chat = open[key]?.takeIf { key in shown } ?: return
+        retryAttachments.remove(attempt)?.let(chat::restoreAttachments)
     }
 
     private fun stillUnknown(attempt: String, mine: Int): Boolean = synchronized(open) {
