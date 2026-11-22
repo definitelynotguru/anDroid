@@ -3,8 +3,13 @@ package dev.parthd.android.settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
@@ -16,30 +21,63 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
+import dev.parthd.android.chat.Choice
+import dev.parthd.android.chat.ChoiceList
+import dev.parthd.android.chat.ComposerPicker
+import dev.parthd.android.chat.PickerContent
+import dev.parthd.android.chat.autonomyDescription
+import dev.parthd.android.chat.autonomyLabel
+import dev.parthd.android.chat.effortLabel
+import dev.parthd.android.chat.modelLabel
 import dev.parthd.android.home.Account
+import dev.parthd.android.home.AccountBadge
 import dev.parthd.android.home.Connection
+import dev.parthd.android.home.connectionText
 import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.missions.FilterChip
 import dev.parthd.android.missions.MissionTopBar
+import dev.parthd.android.ui.components.BottomSheet
+import dev.parthd.android.ui.components.ButtonStyle
+import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.SectionLabel
+import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.components.SwitchRow
 import dev.parthd.android.ui.theme.AppearancePreset
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.SessionSettings
 
+/** Where the Org group sends the user, since the app has no data source for organization settings. */
+const val ORG_SETTINGS_URL = "https://app.factory.ai/settings/organization"
+
+/** The Settings index: the account card, then This device and Org. [exportRows] draws the account sheet's export rows. */
 @Composable
 internal fun SettingsScreen(
     account: Account,
@@ -54,8 +92,61 @@ internal fun SettingsScreen(
     exportRows: @Composable () -> Unit,
     onBack: () -> Unit,
 ) {
+    val colors = FactoryTheme.colors
+    Page(stringResource(R.string.settings_title), onBack) {
+        Row(
+            Modifier
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+                .fillMaxWidth()
+                .background(colors.surfaceRaised, FactoryTheme.shapes.control)
+                .border(1.dp, colors.borderOuter, FactoryTheme.shapes.control)
+                .clickable(role = Role.Button, onClick = onGeneral)
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AccountBadge(account, size = 36)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                BasicText(account.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(stringResource(R.string.settings_account_subtitle), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+            }
+            Chevron()
+        }
+        GroupLabel(stringResource(R.string.settings_this_device))
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { StatusDot(connectionColor(connection)) }
+            Spacer(Modifier.width(12.dp))
+            BasicText(stringResource(R.string.settings_connection), Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+            BasicText(
+                connectionText(connection),
+                Modifier.padding(start = 8.dp),
+                style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        NavRow(R.drawable.ic_bell, stringResource(R.string.settings_notifications), onNotifications, help = stringResource(R.string.settings_notifications_help), external = true)
+        NavRow(R.drawable.ic_palette, stringResource(R.string.settings_appearance), onAppearance, value = settings.appearance.preset(dark).label)
+        Box(Modifier.padding(horizontal = 16.dp)) {
+            // The stored flag keeps desktop's negative name, while the switch reads on for the statuses showing.
+            SwitchRow(
+                label = stringResource(R.string.settings_dynamic_statuses),
+                help = stringResource(R.string.settings_dynamic_statuses_help),
+                checked = !settings.disableDynamicLoadingStatuses,
+                onChange = { onDisableDynamicLoadingStatuses(!it) },
+            )
+        }
+        exportRows()
+        GroupLabel(stringResource(R.string.settings_org))
+        NavRow(R.drawable.ic_globe, stringResource(R.string.settings_manage_on_web), { onOpenWeb(ORG_SETTINGS_URL) }, external = true)
+    }
 }
 
+/**
+ * The account, then each computer's session defaults, which live on that computer. A pick shows with a spinner until the daemon
+ * answers, and a refused one goes back to the daemon's value with the reason under the rows.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GeneralScreen(
     account: Account,
@@ -66,46 +157,300 @@ internal fun GeneralScreen(
     onWrite: (machineId: String, DefaultsWrite) -> Unit,
     onBack: () -> Unit,
 ) {
+    val colors = FactoryTheme.colors
+    var picked by rememberSaveable { mutableStateOf<String?>(null) }
+    val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull { it.machine.id in online } ?: machines.firstOrNull()
+    val machineId = machine?.machine?.id
+    val reachable = machineId != null && machineId in online
+    LaunchedEffect(machineId, reachable) { if (machineId != null && reachable) onLoad(machineId) }
+    val shown = machineId?.let { defaults[it] }
+    val loaded = shown as? MachineDefaults.Loaded
+    val editable = reachable && loaded != null && loaded.saving == null
+    var open by rememberSaveable { mutableStateOf<DefaultField?>(null) }
+    Box(Modifier.fillMaxSize()) {
+        Page(stringResource(R.string.settings_general), onBack) {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Heading(stringResource(R.string.settings_your_account))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AccountBadge(account, size = 40)
+                    Spacer(Modifier.width(12.dp))
+                    BasicText(account.name, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(8.dp))
+                Heading(stringResource(R.string.settings_session_defaults))
+                BasicText(stringResource(R.string.settings_session_defaults_help), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+                if (machines.size > 1) {
+                    FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (ui in machines) FilterChip(ui.machine.name, ui.machine.id == machineId) { picked = ui.machine.id }
+                    }
+                }
+                if (machine == null) Caption(stringResource(R.string.account_no_computers))
+                if (machine != null && !reachable) Caption(stringResource(R.string.settings_defaults_offline, machine.machine.name))
+                when {
+                    loaded != null -> {
+                        Column {
+                            for (field in DefaultField.entries) {
+                                val opens = editable && !loaded.managed(field) && choicesOf(field, loaded)
+                                DefaultRow(field, loaded, onClick = if (opens) { { open = field } } else null)
+                            }
+                        }
+                        loaded.refused?.let { refusal ->
+                            BasicText(
+                                stringResource(R.string.settings_default_refused, fieldName(refusal.field), refusal.message).trim(),
+                                style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                            )
+                        }
+                    }
+                    !reachable -> {}
+                    shown is MachineDefaults.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        BasicText(shown.message, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                        FactoryButton(stringResource(R.string.retry), { machineId?.let(onLoad) }, style = ButtonStyle.Text)
+                    }
+                    else -> Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Spinner()
+                        Caption(stringResource(R.string.settings_defaults_loading))
+                    }
+                }
+            }
+        }
+        val field = open?.takeIf { editable }
+        // The model list scrolls under its own pinned search, so its sheet must not scroll too.
+        BottomSheet(field != null && loaded != null, onDismiss = { open = null }, scrollable = field != DefaultField.Model) {
+            if (field == null || loaded == null || machineId == null) return@BottomSheet
+            DefaultPicker(field, loaded) { value ->
+                open = null
+                if (value != loaded.value(field)) onWrite(machineId, DefaultsWrite(field, value))
+            }
+        }
+    }
+}
+
+/** Desktop's Appearance for the mode on screen: the preset as a field that opens its list, then the preset's values, read-only. */
+@Composable
+fun AppearanceScreen(settings: AppSettings, dark: Boolean, onPickPreset: (String) -> Unit, onBack: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val current = settings.appearance.preset(dark)
+    var listing by rememberSaveable { mutableStateOf(false) }
+    Page(stringResource(R.string.settings_appearance), onBack) {
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            Heading(stringResource(if (dark) R.string.settings_dark_theme else R.string.settings_light_theme))
+            val label = stringResource(R.string.settings_preset_field, current.label)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .clickable(role = Role.DropdownList) { listing = !listing }
+                    .semantics(mergeDescendants = true) { contentDescription = label },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(stringResource(R.string.settings_preset), Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+                Field {
+                    Swatch(current, dark)
+                    BasicText(current.label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1)
+                    Image(
+                        painterResource(if (listing) R.drawable.ic_chevron_up else R.drawable.ic_chevron_down),
+                        null,
+                        Modifier.size(14.dp),
+                        colorFilter = ColorFilter.tint(colors.textSecondary),
+                    )
+                }
+            }
+            if (listing) {
+                Column(Modifier.fillMaxWidth().border(1.dp, colors.borderInner, FactoryTheme.shapes.control).selectableGroup()) {
+                    for (preset in settings.appearance.choices(dark)) {
+                        PresetRow(preset, dark, selected = preset.id == current.id) {
+                            listing = false
+                            if (preset.id != current.id) onPickPreset(preset.id)
+                        }
+                    }
+                }
+            }
+            Rule()
+            val palette = current.palette(dark)
+            ValueRow(stringResource(R.string.settings_accent), null) { ColorValue(palette.accent) }
+            ValueRow(stringResource(R.string.settings_background), null) { ColorValue(palette.background) }
+            ValueRow(stringResource(R.string.settings_bubble), stringResource(R.string.settings_bubble_help)) { ColorValue(palette.bubble) }
+            ValueRow(stringResource(R.string.settings_contrast), stringResource(R.string.settings_contrast_help)) {
+                BasicText(palette.contrast.toString(), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
+            }
+        }
+    }
 }
 
 @Composable
-fun AppearanceScreen(
-    settings: AppSettings,
-    dark: Boolean,
-    onPickPreset: (String) -> Unit,
-    onBack: () -> Unit,
-    onDisableDynamicLoadingStatuses: (Boolean) -> Unit = {},
-) {
-    val colors = FactoryTheme.colors
-    val current = settings.appearance.preset(dark)
-    Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
-        MissionTopBar(stringResource(R.string.settings_title), onBack)
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-            SectionLabel(stringResource(R.string.settings_appearance), Modifier.padding(top = 8.dp, bottom = 8.dp))
-            BasicText(
-                stringResource(if (dark) R.string.settings_dark_theme else R.string.settings_light_theme),
-                style = FactoryTheme.type.title.copy(color = colors.textPrimary),
-            )
-            BasicText(
-                stringResource(R.string.settings_preset),
-                Modifier.padding(top = 8.dp, bottom = 4.dp),
-                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-            )
-            Column(Modifier.selectableGroup()) {
-                for (preset in settings.appearance.choices(dark)) {
-                    PresetRow(preset, dark, selected = preset.id == current.id) { if (preset.id != current.id) onPickPreset(preset.id) }
-                }
-            }
-            SectionLabel(stringResource(R.string.settings_preferences), Modifier.padding(top = 24.dp, bottom = 8.dp))
-            // The stored flag keeps desktop's negative name, while the switch reads on for the statuses showing.
-            SwitchRow(
-                label = stringResource(R.string.settings_dynamic_statuses),
-                help = stringResource(R.string.settings_dynamic_statuses_help),
-                checked = !settings.disableDynamicLoadingStatuses,
-                onChange = { onDisableDynamicLoadingStatuses(!it) },
-            )
-            Spacer(Modifier.height(16.dp))
+private fun Page(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize().background(FactoryTheme.colors.page).safeDrawingPadding()) {
+        MissionTopBar(title, onBack)
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            // A wide window keeps the rows at a reading width, as desktop's settings pane does.
+            Column(Modifier.widthIn(max = 720.dp), content = content)
         }
+    }
+}
+
+@Composable
+private fun GroupLabel(text: String) = SectionLabel(text, Modifier.padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp))
+
+@Composable
+private fun Heading(text: String) =
+    BasicText(text, Modifier.padding(top = 8.dp), style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textPrimary, fontWeight = FontWeight.Medium))
+
+@Composable
+private fun Caption(text: String) = BasicText(text, style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textSecondary))
+
+@Composable
+private fun Chevron() = Image(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(FactoryTheme.colors.textTertiary))
+
+@Composable
+private fun NavRow(icon: Int, label: String, onClick: () -> Unit, help: String? = null, value: String? = null, external: Boolean = false) {
+    val colors = FactoryTheme.colors
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(icon), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+            help?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary)) }
+        }
+        value?.let { BasicText(it, Modifier.padding(horizontal = 8.dp), style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 1) }
+        if (external) {
+            Image(painterResource(R.drawable.ic_external_link), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
+        } else {
+            Chevron()
+        }
+    }
+}
+
+@Composable
+private fun connectionColor(connection: Connection): Color = when (connection) {
+    is Connection.One, is Connection.Many -> FactoryTheme.colors.successFill
+    Connection.Connecting -> FactoryTheme.colors.warningFill
+    Connection.Offline, Connection.NoComputers -> FactoryTheme.colors.textTertiary
+}
+
+/** A bordered value on the right of a row, as desktop's selects and color fields draw it. */
+@Composable
+private fun Field(content: @Composable () -> Unit) {
+    Row(
+        Modifier
+            .heightIn(min = 36.dp)
+            .background(FactoryTheme.colors.surface, FactoryTheme.shapes.control)
+            .border(1.dp, FactoryTheme.colors.borderInner, FactoryTheme.shapes.control)
+            .padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) { content() }
+}
+
+@Composable
+private fun Rule() = Box(Modifier.fillMaxWidth().height(1.dp).background(FactoryTheme.colors.borderOuter))
+
+@Composable
+private fun ValueRow(label: String, help: String?, value: @Composable () -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+            help?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.textTertiary)) }
+        }
+        value()
+    }
+    Rule()
+}
+
+@Composable
+private fun ColorValue(color: Color) = Field {
+    Box(Modifier.size(14.dp).background(color, FactoryTheme.shapes.control).border(1.dp, FactoryTheme.colors.borderInner, FactoryTheme.shapes.control))
+    BasicText("#%06X".format(color.toArgb() and 0xFFFFFF), style = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textPrimary))
+}
+
+@Composable
+private fun fieldLabel(field: DefaultField) = stringResource(
+    when (field) {
+        DefaultField.Model -> R.string.settings_default_model
+        DefaultField.Reasoning -> R.string.settings_default_reasoning
+        DefaultField.Autonomy -> R.string.settings_default_autonomy
+    },
+)
+
+@Composable
+private fun fieldName(field: DefaultField) = stringResource(
+    when (field) {
+        DefaultField.Model -> R.string.settings_field_model
+        DefaultField.Reasoning -> R.string.settings_field_reasoning
+        DefaultField.Autonomy -> R.string.settings_field_autonomy
+    },
+)
+
+private fun efforts(loaded: MachineDefaults.Loaded): List<String> =
+    loaded.models.firstOrNull { it.id == loaded.value(DefaultField.Model) }?.supportedReasoningEfforts.orEmpty()
+
+/** A field opens only when there is something to pick from. */
+private fun choicesOf(field: DefaultField, loaded: MachineDefaults.Loaded): Boolean = when (field) {
+    DefaultField.Model -> loaded.models.isNotEmpty()
+    DefaultField.Reasoning -> efforts(loaded).isNotEmpty()
+    DefaultField.Autonomy -> true
+}
+
+@Composable
+private fun valueLabel(field: DefaultField, loaded: MachineDefaults.Loaded): String {
+    val value = loaded.value(field) ?: return stringResource(R.string.settings_default_unset)
+    return when (field) {
+        DefaultField.Model -> modelLabel(value, loaded.models)
+        DefaultField.Reasoning -> effortLabel(value)
+        DefaultField.Autonomy -> autonomyLabel(value)
+    }
+}
+
+@Composable
+private fun DefaultRow(field: DefaultField, loaded: MachineDefaults.Loaded, onClick: (() -> Unit)?) {
+    val colors = FactoryTheme.colors
+    val saving = loaded.saving?.field == field
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .then(if (onClick != null) Modifier.clickable(role = Role.DropdownList, onClick = onClick) else Modifier.semantics(mergeDescendants = true) {})
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            BasicText(fieldLabel(field), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+            if (loaded.managed(field)) BasicText(stringResource(R.string.settings_default_managed), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
+        }
+        if (saving) Spinner(Modifier.padding(end = 8.dp))
+        Field {
+            BasicText(
+                valueLabel(field, loaded),
+                Modifier.widthIn(max = 180.dp),
+                style = FactoryTheme.type.ui.copy(color = if (onClick != null || saving) colors.textPrimary else colors.textSecondary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (onClick != null) Image(painterResource(R.drawable.ic_chevron_down), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        }
+    }
+    Rule()
+}
+
+@Composable
+private fun ColumnScope.DefaultPicker(field: DefaultField, loaded: MachineDefaults.Loaded, onPick: (String) -> Unit) {
+    val settings = loaded.settings
+    val session = SessionSettings(
+        modelId = settings.modelId.orEmpty(),
+        reasoningEffort = settings.reasoningEffort.orEmpty(),
+        autonomyLevel = settings.autonomyLevel,
+        availableAutonomyLevels = settings.availableAutonomyLevels,
+    )
+    when (field) {
+        DefaultField.Model -> PickerContent(
+            ComposerPicker.Model, session, loaded.models, emptyList(), emptyList(),
+            onModel = { onPick(it.id) }, onAutonomy = {}, onMode = {}, legacyOverrides = settings.legacyModelOverrides,
+        )
+        DefaultField.Autonomy -> PickerContent(ComposerPicker.Autonomy, session, loaded.models, emptyList(), emptyList(), onModel = {}, onAutonomy = onPick, onMode = {})
+        DefaultField.Reasoning -> ChoiceList(fieldLabel(field), efforts(loaded).map { Choice(it, effortLabel(it), null) }, settings.reasoningEffort, onPick)
     }
 }
 
@@ -116,7 +461,9 @@ private fun PresetRow(preset: AppearancePreset, dark: Boolean, selected: Boolean
         Modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+            .background(if (selected) colors.selected else Color.Transparent)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Swatch(preset, dark)

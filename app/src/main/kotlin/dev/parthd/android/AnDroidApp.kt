@@ -40,6 +40,7 @@ import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.UnreadStore
+import dev.parthd.android.settings.SessionDefaultsEditor
 import dev.parthd.android.settings.SettingsStore
 import dev.parthd.android.workstreams.WorkstreamsRepository
 import dev.parthd.protocol.FactoryRest
@@ -89,6 +90,10 @@ class AnDroidApp : Application() {
     lateinit var notifier: Notifier
         private set
     lateinit var settings: SettingsStore
+        private set
+
+    /** Each computer's session defaults, for Settings' General. */
+    lateinit var sessionDefaults: SessionDefaultsEditor
         private set
 
     private val foreground = MutableStateFlow(false)
@@ -202,6 +207,8 @@ class AnDroidApp : Application() {
         }
         appScope.launch { chats.observeAuth(auth.state, auth.signOuts) }
         appScope.launch { newMission.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
+        sessionDefaults = SessionDefaultsEditor(CoroutineScope(SupervisorJob() + Dispatchers.Default), machines.readyConnections, debug)
+        appScope.launch { sessionDefaults.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }) }
         workstreams = WorkstreamsRepository(appScope, auth, client, debug = debug)
         automations = AutomationsRepository(appScope, auth, client, debug = debug)
         @Suppress("DEPRECATION")

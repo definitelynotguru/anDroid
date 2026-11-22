@@ -765,7 +765,7 @@ private fun Check() = Image(
 internal data class Choice(val id: String, val label: String, val description: String?)
 
 @Composable
-private fun ColumnScope.ChoiceList(title: String, options: List<Choice>, selected: String?, onPick: (String) -> Unit) {
+internal fun ColumnScope.ChoiceList(title: String, options: List<Choice>, selected: String?, onPick: (String) -> Unit) {
     val colors = FactoryTheme.colors
     SectionLabel(title, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp))
     options.forEach { option ->

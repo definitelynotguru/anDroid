@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -43,9 +44,11 @@ import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.debug.export.ExportIntents
+import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.AccountSheet
 import dev.parthd.android.home.AllSessionsScreen
+import dev.parthd.android.home.ExportRows
 import dev.parthd.android.home.Sidebar
 import dev.parthd.android.home.connectionOf
 import dev.parthd.android.inbox.InboxScreen
@@ -65,6 +68,8 @@ import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.settings.AppTheme
 import dev.parthd.android.settings.AppearanceScreen
+import dev.parthd.android.settings.GeneralScreen
+import dev.parthd.android.settings.SettingsScreen
 import dev.parthd.android.signin.SignInScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -105,6 +110,33 @@ class MainActivity : ComponentActivity() {
                     val openMachine = sheets.machineId
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
+                    // Shared by the account sheet and Settings, which show the same export rows.
+                    val onExport = {
+                        exportOpenUnhandled = false
+                        if (needsStoragePermission()) {
+                            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                        } else {
+                            app.exportLogs()
+                        }
+                    }
+                    val onShareExport = { done: ExportState.Done ->
+                        try {
+                            startActivity(ExportIntents.shareIntent(done.contentUri))
+                        } catch (e: ActivityNotFoundException) {
+                            exportOpenUnhandled = true
+                        }
+                    }
+                    val onOpenExport = { done: ExportState.Done ->
+                        try {
+                            startActivity(ExportIntents.openIntent(done.contentUri))
+                        } catch (e: ActivityNotFoundException) {
+                            exportOpenUnhandled = true
+                        }
+                    }
+                    val onDismissExport = {
+                        exportOpenUnhandled = false
+                        exporter.dismiss()
+                    }
                     val sessions by app.unread.state.collectAsStateWithLifecycle()
                     var stack by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
                     // Every move goes through here, so a screen that leaves the stack also ends its chat or search.
@@ -368,14 +400,38 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 Screen.Settings -> saved.SaveableStateProvider("settings") {
-                                    AppearanceScreen(
+                                    SettingsScreen(
+                                        account = account,
+                                        connection = connection,
                                         settings = appSettings,
                                         dark = dark,
-                                        onPickPreset = { app.settings.pickPreset(it, dark) },
+                                        onGeneral = { navigate(stack.push(Screen.SettingsGeneral)) },
+                                        onAppearance = { navigate(stack.push(Screen.SettingsAppearance)) },
+                                        onNotifications = ::openNotificationSettings,
+                                        onOpenWeb = { openInCustomTab(it) },
                                         onDisableDynamicLoadingStatuses = app.settings::setDisableDynamicLoadingStatuses,
+                                        exportRows = { ExportRows(exportState, exportOpenUnhandled, shown = true, onExport, onShareExport, onOpenExport, onDismissExport) },
                                         onBack = { close(screen) },
                                     )
                                 }
+                                Screen.SettingsGeneral -> {
+                                    val sessionDefaults by app.sessionDefaults.state.collectAsStateWithLifecycle()
+                                    GeneralScreen(
+                                        account = account,
+                                        machines = machines,
+                                        online = ready.keys,
+                                        defaults = sessionDefaults,
+                                        onLoad = app.sessionDefaults::load,
+                                        onWrite = app.sessionDefaults::write,
+                                        onBack = { close(screen) },
+                                    )
+                                }
+                                Screen.SettingsAppearance -> AppearanceScreen(
+                                    settings = appSettings,
+                                    dark = dark,
+                                    onPickPreset = { app.settings.pickPreset(it, dark) },
+                                    onBack = { close(screen) },
+                                )
                             }
                         },
                         overlayShown = sheetOpen,
@@ -396,32 +452,10 @@ class MainActivity : ComponentActivity() {
                                 },
                                 exportState = exportState,
                                 exportOpenUnhandled = exportOpenUnhandled,
-                                onExport = {
-                                    exportOpenUnhandled = false
-                                    if (needsStoragePermission()) {
-                                        storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                                    } else {
-                                        app.exportLogs()
-                                    }
-                                },
-                                onShareExport = { done ->
-                                    try {
-                                        startActivity(ExportIntents.shareIntent(done.contentUri))
-                                    } catch (e: ActivityNotFoundException) {
-                                        exportOpenUnhandled = true
-                                    }
-                                },
-                                onOpenExport = { done ->
-                                    try {
-                                        startActivity(ExportIntents.openIntent(done.contentUri))
-                                    } catch (e: ActivityNotFoundException) {
-                                        exportOpenUnhandled = true
-                                    }
-                                },
-                                onDismissExport = {
-                                    exportOpenUnhandled = false
-                                    exporter.dismiss()
-                                },
+                                onExport = onExport,
+                                onShareExport = onShareExport,
+                                onOpenExport = onOpenExport,
+                                onDismissExport = onDismissExport,
                                 onShareDiagnostics = { shareDiagnostics(ExportIntents.diagnosticsIssueUrl(app.facts)) },
                                 onSettings = {
                                     sheets.close(HomeSheet.Account)
@@ -502,6 +536,10 @@ class MainActivity : ComponentActivity() {
         if (openInCustomTab(url)) return
         getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(getString(R.string.share_diagnostics), url))
         Toast.makeText(this, R.string.share_diagnostics_no_browser, Toast.LENGTH_LONG).show()
+    }
+
+    private fun openNotificationSettings() {
+        startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
     }
 
     private fun openInCustomTab(url: String): Boolean = try {
