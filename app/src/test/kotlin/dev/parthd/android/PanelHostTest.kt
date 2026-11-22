@@ -382,7 +382,11 @@ class PanelHostTest {
         val connection = runBlocking { daemons.connect(daemon) }
         chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
         cleanups += { chat.close() }
-        runBlocking { chat.status.await { it == ChatStatus.Ready } }
+        runBlocking {
+            chat.status.await { it == ChatStatus.Ready }
+            // The chip waits on the stats-only diff the settled session asks for.
+            chat.changes.state.await { it.diff != null }
+        }
     }
 
     /** A window class change the way Android makes one: a configuration change that recreates the activity. */
