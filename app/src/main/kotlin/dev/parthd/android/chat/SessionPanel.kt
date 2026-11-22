@@ -38,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -99,6 +101,13 @@ internal const val PANEL_TABS_TAG = "session panel tabs"
 private val ChatMinWidth = 480.dp
 private val PanelWidth = 460.dp
 
+/** Measures to [width] of the incoming max width, so the panel and the chat beside it split the room without a subcomposition. */
+internal fun Modifier.widthOf(width: (available: Dp) -> Dp) = layout { measurable, constraints ->
+    val px = width(constraints.maxWidth.toDp()).roundToPx().coerceIn(0, constraints.maxWidth)
+    val placeable = measurable.measure(constraints.copy(minWidth = px, maxWidth = px))
+    layout(px, placeable.height) { placeable.place(0, 0) }
+}
+
 /** The panel's width in a chat [available] wide, its border left out. */
 internal fun panelWidth(window: WindowClass, available: Dp): Dp = when (window.panel) {
     PanelPlacement.Page -> available
@@ -118,7 +127,8 @@ internal fun SessionPanel(panel: PanelState, placement: PanelPlacement, modifier
     // Keyed by tab, so each pane finds its scroll again when its pill is picked after another.
     val panes = rememberSaveableStateHolder()
     val insets = if (placement == PanelPlacement.Page) WindowInsets.safeDrawing else WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical)
-    Box(modifier.background(colors.page).testTag(PANEL_TAG)) {
+    // An empty pointerInput makes blank panel space a hit target, so a tap there never reaches the scrim under an overlay.
+    Box(modifier.background(colors.page).pointerInput(Unit) {}.testTag(PANEL_TAG)) {
         Column(Modifier.windowInsetsPadding(insets)) {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (placement == PanelPlacement.Page) PanelButton(R.drawable.ic_chevron_left, stringResource(R.string.panel_close), panel::close)

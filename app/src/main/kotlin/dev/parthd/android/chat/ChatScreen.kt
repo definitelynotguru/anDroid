@@ -9,7 +9,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -44,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -88,6 +88,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+
+private const val CHAT_STATE = "chat"
 
 /** The chat column caps at desktop's width. */
 private val ColumnWidth = 768.dp
@@ -273,112 +275,134 @@ fun ChatScreen(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().background(colors.page)) {
+    // The page takes the chat's place, so the chat's own saved state (scroll, a half-answered question) waits here until it closes.
+    val chatState = rememberSaveableStateHolder()
+    Box(Modifier.fillMaxSize().background(colors.page)) {
         val openTab = panel.shown
         val placement = window.panel
-        val panelWidth = panelWidth(window, maxWidth)
         val beside = openTab != null && placement == PanelPlacement.Beside
-        if (openTab == null || placement != PanelPlacement.Page) Column(Modifier.fillMaxSize().padding(end = if (beside) panelWidth + PaneBorder else 0.dp).safeDrawingPadding()) {
-            val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
-            if (!embedded) TopBar(title, state.workingState, leave, onMenu = { sessionSheet = SessionSheet.Menu })
-            StatusBanner(status, onRetry = controller::retry)
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
-                val transcript = state.transcript
-                // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
-                // A popup grows the composer up into this box, so the line would peek out above it.
-                val popupOpen = draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
-                if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working && !popupOpen) {
-                    BasicText(
-                        stringResource(R.string.chat_empty),
-                        Modifier.align(Alignment.Center),
-                        style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
-                    )
-                } else {
-                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState, rewindOffer)
-                }
-            }
-            Column(
-                modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = ColumnWidth).fillMaxWidth().align(Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val diff = changes.diff
-                if (!embedded && diff != null && diff.unstagedFiles.isNotEmpty()) ChangesChip(diff) { panel.open(PanelTab.Changes) }
-                val pendingPermission = state.pendingPermissions.isNotEmpty()
-                val pendingQuestion = state.pendingQuestions.isNotEmpty()
-                // An open strip and a spec's panel together can push the approval buttons off a short screen.
-                if (!pendingPermission && !pendingQuestion) state.plan?.takeIf { showsPlan(it, state.working) }?.let { PlanStrip(it) }
-                if (startingNewChat) {
-                    BasicText(
-                        stringResource(R.string.chat_spec_starting_new_chat),
-                        Modifier.padding(horizontal = 4.dp),
-                        style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-                    )
-                }
-                unknownFirstTurn?.let { pending ->
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(colors.surfaceRaised, FactoryTheme.shapes.control)
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+        if (openTab == null || placement != PanelPlacement.Page) chatState.SaveableStateProvider(CHAT_STATE) {
+            Column(Modifier.fillMaxHeight().widthOf { if (beside) it - panelWidth(window, it) - PaneBorder else it }.safeDrawingPadding()) {
+                val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
+                if (!embedded) TopBar(title, state.workingState, leave, onMenu = { sessionSheet = SessionSheet.Menu })
+                StatusBanner(status, onRetry = controller::retry)
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
+                    val transcript = state.transcript
+                    // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
+                    // A popup grows the composer up into this box, so the line would peek out above it.
+                    val popupOpen = draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
+                    if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working && !popupOpen) {
                         BasicText(
-                            stringResource(R.string.first_turn_checking_session),
-                            style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                            stringResource(R.string.chat_empty),
+                            Modifier.align(Alignment.Center),
+                            style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
                         )
-                        SelectionContainer {
-                            BasicText(
-                                pending.text,
-                                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            FactoryButton(
-                                stringResource(R.string.first_turn_discard),
-                                { if (!controller.discardFirstTurn(pending.attempt)) saveFailed = true },
-                                style = ButtonStyle.Text,
-                            )
-                        }
+                    } else {
+                        Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState, rewindOffer)
                     }
                 }
-                firstTurn?.let { waiting ->
-                    val reason = (waiting.phase as? FirstTurnPhase.Refused)?.reason
-                    if (reason != null) {
-                        val separate = shownFirstTurn == waiting.attempt && firstTurnInComposer != waiting.attempt
-                        if (separate) {
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.surfaceRaised, FactoryTheme.shapes.control)
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                BasicText(reason, style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = ColumnWidth).fillMaxWidth().align(Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val diff = changes.diff
+                    if (!embedded && diff != null && diff.unstagedFiles.isNotEmpty()) ChangesChip(diff) { panel.open(PanelTab.Changes) }
+                    val pendingPermission = state.pendingPermissions.isNotEmpty()
+                    val pendingQuestion = state.pendingQuestions.isNotEmpty()
+                    // An open strip and a spec's panel together can push the approval buttons off a short screen.
+                    if (!pendingPermission && !pendingQuestion) state.plan?.takeIf { showsPlan(it, state.working) }?.let { PlanStrip(it) }
+                    if (startingNewChat) {
+                        BasicText(
+                            stringResource(R.string.chat_spec_starting_new_chat),
+                            Modifier.padding(horizontal = 4.dp),
+                            style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                        )
+                    }
+                    unknownFirstTurn?.let { pending ->
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceRaised, FactoryTheme.shapes.control)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            BasicText(
+                                stringResource(R.string.first_turn_checking_session),
+                                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                            )
+                            SelectionContainer {
                                 BasicText(
-                                    waiting.text,
+                                    pending.text,
                                     style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                    FactoryButton(
-                                        stringResource(R.string.retry),
-                                        {
-                                            when (controller.retryFirstTurn(waiting.attempt, waiting.text)) {
-                                                Submitted.Sent -> saveFailed = false
-                                                Submitted.SaveFailed -> saveFailed = true
-                                                else -> {}
-                                            }
-                                        },
-                                        style = ButtonStyle.Text,
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                FactoryButton(
+                                    stringResource(R.string.first_turn_discard),
+                                    { if (!controller.discardFirstTurn(pending.attempt)) saveFailed = true },
+                                    style = ButtonStyle.Text,
+                                )
+                            }
+                        }
+                    }
+                    firstTurn?.let { waiting ->
+                        val reason = (waiting.phase as? FirstTurnPhase.Refused)?.reason
+                        if (reason != null) {
+                            val separate = shownFirstTurn == waiting.attempt && firstTurnInComposer != waiting.attempt
+                            if (separate) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.surfaceRaised, FactoryTheme.shapes.control)
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    BasicText(reason, style = FactoryTheme.type.caption.copy(color = colors.errorText))
+                                    BasicText(
+                                        waiting.text,
+                                        style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        FactoryButton(
+                                            stringResource(R.string.retry),
+                                            {
+                                                when (controller.retryFirstTurn(waiting.attempt, waiting.text)) {
+                                                    Submitted.Sent -> saveFailed = false
+                                                    Submitted.SaveFailed -> saveFailed = true
+                                                    else -> {}
+                                                }
+                                            },
+                                            style = ButtonStyle.Text,
+                                        )
+                                        FactoryButton(
+                                            stringResource(R.string.first_turn_discard),
+                                            {
+                                                if (controller.discardFirstTurn(waiting.attempt)) {
+                                                    saveFailed = false
+                                                } else {
+                                                    saveFailed = true
+                                                }
+                                            },
+                                            style = ButtonStyle.Text,
+                                        )
+                                    }
+                                }
+                            } else {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    BasicText(reason, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
                                     FactoryButton(
                                         stringResource(R.string.first_turn_discard),
                                         {
                                             if (controller.discardFirstTurn(waiting.attempt)) {
                                                 saveFailed = false
+                                                if (firstTurnInComposer == waiting.attempt && draft.text.toString() == waiting.text) {
+                                                    draft.clearText()
+                                                }
+                                                firstTurnInComposer = null
                                             } else {
                                                 saveFailed = true
                                             }
@@ -387,140 +411,121 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                        } else {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                BasicText(reason, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
-                                FactoryButton(
-                                    stringResource(R.string.first_turn_discard),
-                                    {
-                                        if (controller.discardFirstTurn(waiting.attempt)) {
-                                            saveFailed = false
-                                            if (firstTurnInComposer == waiting.attempt && draft.text.toString() == waiting.text) {
-                                                draft.clearText()
-                                            }
-                                            firstTurnInComposer = null
-                                        } else {
-                                            saveFailed = true
-                                        }
-                                    },
-                                    style = ButtonStyle.Text,
-                                )
-                            }
                         }
                     }
-                }
-                if (saveFailed) {
-                    BasicText(
-                        stringResource(R.string.first_turn_save_failed),
-                        Modifier.padding(horizontal = 4.dp),
-                        style = FactoryTheme.type.caption.copy(color = colors.errorText),
-                    )
-                }
-                if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
-                val ready = status == ChatStatus.Ready
-                val permission = state.pendingPermissions.firstOrNull()
-                val question = state.pendingQuestions.firstOrNull()
-                if (permission == null && question == null) {
-                    SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first)
-                    MentionMenu(draft, fileMatches, controller.mentions::query)
-                }
-                val noImagesModel = state.settings?.modelId
-                    ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
-                    ?.let { modelLabel(it, models) }
-                val noPdfsModel = state.settings?.modelId
-                    ?.takeIf { id -> models.any { it.id == id && !it.supportsPDFs } }
-                    ?.let { modelLabel(it, models) }
-                val attachmentBytes = remember(attached.items) { attached.items.sumOf(::wireBytes) }
-                Composer(
-                    draft = draft,
-                    prompt = composerPrompt(ready, state.transcript.isEmpty(), state.working, pendingPermission, pendingQuestion),
-                    status = if (compaction == Compaction.Running) StatusMode.Compacting else statusMode(state.workingState, pendingPermission || pendingQuestion),
-                    queued = state.queued.size,
-                    working = state.working,
-                    block = sendBlock(
-                        ready,
-                        draft.text.isNotBlank(),
-                        pendingPermission,
-                        pendingQuestion,
+                    if (saveFailed) {
+                        BasicText(
+                            stringResource(R.string.first_turn_save_failed),
+                            Modifier.padding(horizontal = 4.dp),
+                            style = FactoryTheme.type.caption.copy(color = colors.errorText),
+                        )
+                    }
+                    if (state.queued.isNotEmpty()) QueuedStrip(state.queued)
+                    val ready = status == ChatStatus.Ready
+                    val permission = state.pendingPermissions.firstOrNull()
+                    val question = state.pendingQuestions.firstOrNull()
+                    if (permission == null && question == null) {
+                        SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first)
+                        MentionMenu(draft, fileMatches, controller.mentions::query)
+                    }
+                    val noImagesModel = state.settings?.modelId
+                        ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
+                        ?.let { modelLabel(it, models) }
+                    val noPdfsModel = state.settings?.modelId
+                        ?.takeIf { id -> models.any { it.id == id && !it.supportsPDFs } }
+                        ?.let { modelLabel(it, models) }
+                    val attachmentBytes = remember(attached.items) { attached.items.sumOf(::wireBytes) }
+                    Composer(
+                        draft = draft,
+                        prompt = composerPrompt(ready, state.transcript.isEmpty(), state.working, pendingPermission, pendingQuestion),
+                        status = if (compaction == Compaction.Running) StatusMode.Compacting else statusMode(state.workingState, pendingPermission || pendingQuestion),
+                        queued = state.queued.size,
+                        working = state.working,
+                        block = sendBlock(
+                            ready,
+                            draft.text.isNotBlank(),
+                            pendingPermission,
+                            pendingQuestion,
+                            hasAttachments = attached.items.isNotEmpty(),
+                            noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
+                            attaching = attached.pending > 0,
+                            tooLong = !fitsFrame(draft.text, attachmentBytes),
+                            noPdfs = noPdfsModel != null && attached.items.any(::isPdf),
+                        ),
+                        onSend = {
+                            val text = draft.text.toString()
+                            // Only the refused message's own text retries it. An edit can replace the whole text without the composer ever being seen empty.
+                            val retrying = firstTurn?.takeIf { it.attempt == firstTurnInComposer && it.text == text }?.attempt
+                            when (controller.submit(text, retrying)) {
+                                Submitted.Sent -> {
+                                    saveFailed = false
+                                    draft.clearText()
+                                }
+                                Submitted.OpenContext -> {
+                                    saveFailed = false
+                                    draft.clearText()
+                                    contextOpen = true
+                                }
+                                Submitted.NeedsTitle -> notice = SlashNotice.NeedsTitle to text
+                                Submitted.SaveFailed -> saveFailed = true
+                                Submitted.NotSent -> {}
+                            }
+                        },
+                        onStop = controller::stop,
+                        ready = ready,
+                        controls = {
+                            AttachButton(controller::attachLater)
+                            val settings = state.settings
+                            if (settings != null) {
+                                ModelChip(
+                                    settings,
+                                    models,
+                                    onOpen = { picker = ComposerPicker.Model },
+                                    onCycleEffort = controller::cycleReasoningEffort,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    enabled = ready,
+                                )
+                                SessionSettingsChip(settings, enabled = ready) { settingsOpen = true }
+                            } else if (status !is ChatStatus.Failed) {
+                                LoadingChips()
+                            }
+                        },
+                        answer = when {
+                            permission != null -> {
+                                {
+                                    PermissionPrompt(permission, 1, state.pendingPermissions.size, ready, newChatAllowed = onSpecHandoff != null) {
+                                        controller.answer(permission.requestId, it)
+                                    }
+                                }
+                            }
+                            question != null -> {
+                                {
+                                    AskUserPrompt(question, ready, onCancel = { exitingQuestion = question.requestId }) {
+                                        controller.answer(question.requestId, it)
+                                    }
+                                }
+                            }
+                            else -> null
+                        },
+                        attachments = if (attached.items.isEmpty() && attached.skipped == null) {
+                            null
+                        } else {
+                            { AttachmentStrip(attached, noImagesModel, noPdfsModel, controller::removeAttachment) }
+                        },
+                        noImagesModel = noImagesModel,
                         hasAttachments = attached.items.isNotEmpty(),
-                        noImages = noImagesModel != null && attached.items.any { it is Attachment.Image },
-                        attaching = attached.pending > 0,
-                        tooLong = !fitsFrame(draft.text, attachmentBytes),
-                        noPdfs = noPdfsModel != null && attached.items.any(::isPdf),
-                    ),
-                    onSend = {
-                        val text = draft.text.toString()
-                        // Only the refused message's own text retries it. An edit can replace the whole text without the composer ever being seen empty.
-                        val retrying = firstTurn?.takeIf { it.attempt == firstTurnInComposer && it.text == text }?.attempt
-                        when (controller.submit(text, retrying)) {
-                            Submitted.Sent -> {
-                                saveFailed = false
-                                draft.clearText()
-                            }
-                            Submitted.OpenContext -> {
-                                saveFailed = false
-                                draft.clearText()
-                                contextOpen = true
-                            }
-                            Submitted.NeedsTitle -> notice = SlashNotice.NeedsTitle to text
-                            Submitted.SaveFailed -> saveFailed = true
-                            Submitted.NotSent -> {}
-                        }
-                    },
-                    onStop = controller::stop,
-                    ready = ready,
-                    controls = {
-                        AttachButton(controller::attachLater)
-                        val settings = state.settings
-                        if (settings != null) {
-                            ModelChip(
-                                settings,
-                                models,
-                                onOpen = { picker = ComposerPicker.Model },
-                                onCycleEffort = controller::cycleReasoningEffort,
-                                modifier = Modifier.weight(1f, fill = false),
-                                enabled = ready,
-                            )
-                            SessionSettingsChip(settings, enabled = ready) { settingsOpen = true }
-                        } else if (status !is ChatStatus.Failed) {
-                            LoadingChips()
-                        }
-                    },
-                    answer = when {
-                        permission != null -> {
-                            {
-                                PermissionPrompt(permission, 1, state.pendingPermissions.size, ready, newChatAllowed = onSpecHandoff != null) {
-                                    controller.answer(permission.requestId, it)
-                                }
-                            }
-                        }
-                        question != null -> {
-                            {
-                                AskUserPrompt(question, ready, onCancel = { exitingQuestion = question.requestId }) {
-                                    controller.answer(question.requestId, it)
-                                }
-                            }
-                        }
-                        else -> null
-                    },
-                    attachments = if (attached.items.isEmpty() && attached.skipped == null) {
-                        null
-                    } else {
-                        { AttachmentStrip(attached, noImagesModel, noPdfsModel, controller::removeAttachment) }
-                    },
-                    noImagesModel = noImagesModel,
-                    hasAttachments = attached.items.isNotEmpty(),
-                    noPdfsModel = noPdfsModel,
-                    onPasteImages = { paste -> controller.attachLater({ paste.images.map { context.picked(it.uri, it.mimeType) } }, paste::release) },
-                )
-                Spacer(Modifier.height(4.dp))
+                        noPdfsModel = noPdfsModel,
+                        onPasteImages = { paste -> controller.attachLater({ paste.images.map { context.picked(it.uri, it.mimeType) } }, paste::release) },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
             }
         }
         if (openTab != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
         if (openTab != null) {
-            Row(Modifier.align(Alignment.TopEnd).fillMaxHeight()) {
+            Row(Modifier.align(Alignment.TopEnd).fillMaxHeight().widthOf { panelWidth(window, it) + if (beside) PaneBorder else 0.dp }) {
                 if (beside) Box(Modifier.fillMaxHeight().width(PaneBorder).background(colors.borderOuter))
-                SessionPanel(panel, placement, Modifier.fillMaxHeight().width(panelWidth)) { tab ->
+                SessionPanel(panel, placement, Modifier.weight(1f).fillMaxHeight()) { tab ->
                     when (tab) {
                         PanelTab.Changes -> ChangesPane(
                             state = changes,
