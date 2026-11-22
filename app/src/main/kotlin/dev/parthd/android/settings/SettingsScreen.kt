@@ -31,6 +31,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
+import dev.parthd.android.home.Account
+import dev.parthd.android.home.Connection
+import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.missions.MissionTopBar
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.SwitchRow
@@ -38,12 +41,40 @@ import dev.parthd.android.ui.theme.AppearancePreset
 import dev.parthd.android.ui.theme.FactoryTheme
 
 @Composable
-fun SettingsScreen(
+internal fun SettingsScreen(
+    account: Account,
+    connection: Connection,
+    settings: AppSettings,
+    dark: Boolean,
+    onGeneral: () -> Unit,
+    onAppearance: () -> Unit,
+    onNotifications: () -> Unit,
+    onOpenWeb: (String) -> Unit,
+    onDisableDynamicLoadingStatuses: (Boolean) -> Unit,
+    exportRows: @Composable () -> Unit,
+    onBack: () -> Unit,
+) {
+}
+
+@Composable
+internal fun GeneralScreen(
+    account: Account,
+    machines: List<MachineUi>,
+    online: Set<String>,
+    defaults: Map<String, MachineDefaults>,
+    onLoad: (machineId: String) -> Unit,
+    onWrite: (machineId: String, DefaultsWrite) -> Unit,
+    onBack: () -> Unit,
+) {
+}
+
+@Composable
+fun AppearanceScreen(
     settings: AppSettings,
     dark: Boolean,
     onPickPreset: (String) -> Unit,
-    onDisableDynamicLoadingStatuses: (Boolean) -> Unit,
     onBack: () -> Unit,
+    onDisableDynamicLoadingStatuses: (Boolean) -> Unit = {},
 ) {
     val colors = FactoryTheme.colors
     val current = settings.appearance.preset(dark)

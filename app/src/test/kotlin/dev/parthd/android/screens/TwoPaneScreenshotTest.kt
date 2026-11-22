@@ -30,7 +30,9 @@ import dev.parthd.android.chat.TRANSCRIPT_TAG
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.android.home.Account
 import dev.parthd.android.home.AllSessionsScreen
+import dev.parthd.android.home.Connection
 import dev.parthd.android.inbox.InboxScreen
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -178,7 +180,19 @@ class TwoPaneScreenshotTest {
     }
 
     private fun settings(dark: Boolean) = shot("settings", dark, Screen.Settings) {
-        SettingsScreen(AppSettings(Appearance()), dark = dark, onPickPreset = {}, onDisableDynamicLoadingStatuses = {}, onBack = {})
+        SettingsScreen(
+            account = Account("ada@example.com"),
+            connection = Connection.One("Box"),
+            settings = AppSettings(Appearance()),
+            dark = dark,
+            onGeneral = {},
+            onAppearance = {},
+            onNotifications = {},
+            onOpenWeb = {},
+            onDisableDynamicLoadingStatuses = {},
+            exportRows = {},
+            onBack = {},
+        )
     }
 
     @Test

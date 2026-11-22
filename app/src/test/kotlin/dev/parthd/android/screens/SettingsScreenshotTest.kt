@@ -7,8 +7,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
@@ -29,7 +27,7 @@ import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.settings.AppSettings
-import dev.parthd.android.settings.SettingsScreen
+import dev.parthd.android.settings.AppearanceScreen
 import dev.parthd.android.ui.theme.Appearance
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
@@ -73,13 +71,8 @@ class SettingsScreenshotTest {
         return "#%06x".format(bitmap.getPixel(bitmap.width - 2, bitmap.height - 2) and 0xFFFFFF)
     }
 
-    private fun settings(name: String, appearance: Appearance, dark: Boolean, bottom: Boolean = false) = compose.screenshot(
-        name,
-        dark = dark,
-        appearance = appearance,
-        prepare = { if (bottom) onNodeWithText("Dynamic loading statuses").performScrollTo() },
-    ) {
-        Box(Modifier.size(400.dp, 800.dp)) { SettingsScreen(AppSettings(appearance), dark = dark, onPickPreset = {}, onDisableDynamicLoadingStatuses = {}, onBack = {}) }
+    private fun settings(name: String, appearance: Appearance, dark: Boolean) = compose.screenshot(name, dark = dark, appearance = appearance) {
+        Box(Modifier.size(400.dp, 800.dp)) { AppearanceScreen(AppSettings(appearance), dark = dark, onPickPreset = {}, onBack = {}) }
     }
 
     @Test fun settingsMidnightDark() = settings("settings-midnight-dark", Appearance(), dark = true)
@@ -87,8 +80,6 @@ class SettingsScreenshotTest {
     @Test fun settingsMidnightLight() = settings("settings-midnight-light", Appearance(), dark = false)
 
     @Test fun settingsDraculaDark() = settings("settings-dracula-dark", dracula, dark = true)
-
-    @Test fun settingsDraculaDarkPreferences() = settings("settings-dracula-dark-preferences", dracula, dark = true, bottom = true)
 
     private fun home(name: String, appearance: Appearance, dark: Boolean) = compose.screenshot(name, dark = dark, appearance = appearance) {
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/work/app"), null, ConnectionMode.RELAY), MachineStatus.Online)

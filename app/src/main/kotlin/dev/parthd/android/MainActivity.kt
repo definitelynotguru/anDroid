@@ -64,7 +64,7 @@ import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.sessions.UnreadSessions
 import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.settings.AppTheme
-import dev.parthd.android.settings.SettingsScreen
+import dev.parthd.android.settings.AppearanceScreen
 import dev.parthd.android.signin.SignInScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -368,7 +368,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 Screen.Settings -> saved.SaveableStateProvider("settings") {
-                                    SettingsScreen(
+                                    AppearanceScreen(
                                         settings = appSettings,
                                         dark = dark,
                                         onPickPreset = { app.settings.pickPreset(it, dark) },

@@ -21,7 +21,7 @@ object DaemonMethods {
     val Authenticate = method("daemon.authenticate", AuthenticateParams.serializer(), AuthenticateResult.serializer())
     val GetDefaultSettings = method("daemon.get_default_settings", NoParams.serializer(), DefaultSettings.serializer())
     val UpdateSessionDefaults =
-        method("daemon.update_session_defaults", UpdateSessionDefaultsParams.serializer(), EmptyResult.serializer())
+        method("daemon.update_session_defaults", UpdateSessionDefaultsParams.serializer(), UpdateSessionDefaultsResult.serializer())
     val ListModels = method("daemon.list_models", ListModelsParams.serializer(), ListModelsResult.serializer())
     val ListAvailableSessions =
         method("daemon.list_available_sessions", ListAvailableSessionsParams.serializer(), ListAvailableSessionsResult.serializer())

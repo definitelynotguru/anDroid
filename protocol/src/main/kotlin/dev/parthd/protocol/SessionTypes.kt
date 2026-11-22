@@ -68,10 +68,32 @@ data class DefaultSettings(
     val legacyModelOverrides: List<String> = emptyList(),
     /** The user's mission defaults, which a mission's settings start from. */
     val missionSettings: MissionSettings? = null,
+    val management: DefaultsManagement? = null,
+)
+
+/** Which defaults a policy sets, so the user cannot change them. Only the fields the app edits are read. */
+@Serializable
+data class DefaultsManagement(
+    val modelId: Managed? = null,
+    val reasoningEffort: Managed? = null,
+    val autonomyLevel: Managed? = null,
 )
 
 @Serializable
-data class UpdateSessionDefaultsParams(val acknowledgeLegacyModelId: String? = null)
+data class Managed(val disabled: Boolean = false, val source: String? = null)
+
+/** Each field set is written on its own; the rest are left out of the request and keep their values. */
+@Serializable
+data class UpdateSessionDefaultsParams(
+    val acknowledgeLegacyModelId: String? = null,
+    val modelId: String? = null,
+    val reasoningEffort: String? = null,
+    val autonomyLevel: String? = null,
+)
+
+/** droid 1.17.2 answers with the defaults after the change. */
+@Serializable
+data class UpdateSessionDefaultsResult(val defaults: DefaultSettings? = null)
 
 @Serializable
 data class ListModelsParams(val includeDisabled: Boolean? = null)
