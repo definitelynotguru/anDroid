@@ -6,6 +6,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -173,6 +174,27 @@ class WorkstreamScreenTest {
         compose.onNodeWithTag(workstreamTabTag("a1")).performClick()
         compose.onNodeWithTag(workstreamTabTag("o1")).performClick()
         compose.onNodeWithTag("composer").assertTextEquals("half a thought")
+    }
+
+    @Test
+    fun theOrchestratorsDraftComesBackWithTheScreenFromItsSavedState() {
+        var shown by mutableStateOf(true)
+        compose.setContent {
+            val saved = rememberSaveableStateHolder()
+            FactoryTheme {
+                if (shown) {
+                    saved.SaveableStateProvider("workstream o1") {
+                        WorkstreamScreen(CloudState.Loaded(listOf(lighthouse)), "o1", "", { Reach.Ready("box", "Harbor") }, chatMachine = "box", onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("composer").performTextInput("before the agent")
+        shown = false
+        compose.waitForIdle()
+        shown = true
+        compose.waitForIdle()
+        compose.onNodeWithTag("composer").assertTextEquals("before the agent")
     }
 
     @Test

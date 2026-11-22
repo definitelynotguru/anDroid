@@ -377,7 +377,8 @@ class MainActivity : ComponentActivity() {
                                         onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
                                     )
                                 }
-                                is Screen.Workstream -> {
+                                // Saved by id, so an agent's session opened over the workstream comes back to its tab and draft.
+                                is Screen.Workstream -> saved.SaveableStateProvider("workstream ${screen.id}") {
                                     val workstreams = app.workstreams.collectShown()
                                     // Opened before the machine list answered, the route learns the orchestrator's machine later, so its chat opens and ends with it.
                                     val found = (workstreams as? CloudState.Loaded)?.value?.firstOrNull { it.id == screen.id }?.let { machineOf(it.orchestrator, machines)?.machine?.id }
