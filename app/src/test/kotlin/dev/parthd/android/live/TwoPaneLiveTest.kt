@@ -38,7 +38,9 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.closePanel
 import dev.parthd.android.chat.files.FILE_EDITOR_TAG
+import dev.parthd.android.chat.showPanel
 import dev.parthd.android.logOut
 import dev.parthd.android.moveTo
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -169,13 +171,13 @@ class TwoPaneLiveTest {
             }
         }
         compose.waitUntil(LOAD_MS) { chats.open(LIVE_MACHINE, id).status.value == ChatStatus.Ready }
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         waitForText(NOTES)
         compose.onNodeWithText(NOTES).performClick()
         waitForText("val before = 1")
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("val after = 2\n")
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
 
         compose.onNodeWithText(LOG_OUT).performClick()
         waitForText("Save changes before leaving this session?")

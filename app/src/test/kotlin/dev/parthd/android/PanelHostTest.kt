@@ -5,7 +5,9 @@ import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -19,6 +21,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -71,9 +74,14 @@ import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
-/** The session panel at each window class: a page on phones, an overlay at Medium, a column beside the chat from 840dp. */
+/**
+ * The session panel at each window class: a page on phones, an overlay at Medium, a column beside the chat from 840dp. Native
+ * graphics give the terminal's font real metrics, so its view can size the PTY.
+ */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PanelHostTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
@@ -99,11 +107,11 @@ class PanelHostTest {
         show()
         openChanges()
         panel().assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(412.dp)
-        assertTrue("the page replaces the chat", compose.onAllNodesWithText(TITLE).fetchSemanticsNodes().isEmpty())
+        assertTrue("the page replaces the chat", compose.onAllNodes(hasContentDescription(MENU)).fetchSemanticsNodes().isEmpty())
 
         back()
         assertPanelClosed("Back")
-        compose.onNodeWithText(TITLE).assertIsDisplayed()
+        chatShows()
         assertEquals("Back closes the page, not the session", 1, stack.screens.size)
         back()
         assertTrue("the next Back leaves the session", stack.screens.isEmpty())
@@ -117,7 +125,7 @@ class PanelHostTest {
         compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
         compose.waitForIdle()
         assertPanelClosed("the back arrow")
-        compose.onNodeWithText(TITLE).assertIsDisplayed()
+        chatShows()
     }
 
     @Test
@@ -127,7 +135,7 @@ class PanelHostTest {
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
         openChanges()
         panel().assertLeftPositionInRootIsEqualTo(213.dp).assertWidthIsEqualTo(460.dp)
-        compose.onNodeWithText(TITLE).assertIsDisplayed()
+        chatShows()
         compose.onNodeWithText("half a thought").assertIsDisplayed()
 
         compose.onRoot().performTouchInput { click(Offset(40f, centerY)) }
@@ -155,7 +163,7 @@ class PanelHostTest {
         openChanges()
         assertTrue("the sidebar steps aside", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
         panel().assertLeftPositionInRootIsEqualTo(440.dp).assertWidthIsEqualTo(460.dp)
-        compose.onNodeWithText(TITLE).assertIsDisplayed()
+        chatShows()
         assertTrue("no toggle while the panel holds the sidebar's place", compose.onAllNodes(hasContentDescription("Toggle sidebar")).fetchSemanticsNodes().isEmpty())
 
         compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
@@ -184,7 +192,7 @@ class PanelHostTest {
         openChanges()
         compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertWidthIsEqualTo(300.dp)
         panel().assertLeftPositionInRootIsEqualTo(820.dp).assertWidthIsEqualTo(460.dp)
-        compose.onNodeWithText(TITLE).assertIsDisplayed()
+        chatShows()
     }
 
     @Test
@@ -226,7 +234,7 @@ class PanelHostTest {
     @Config(qualifiers = "w412dp-h915dp")
     fun theSessionMenuOpensTheTerminal() {
         show()
-        compose.onNode(hasContentDescription("Session menu")).performClick()
+        compose.onNode(hasContentDescription(MENU)).performClick()
         compose.onNodeWithText("Open Machine Terminal").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Create new terminal").assertIsDisplayed()
@@ -245,6 +253,7 @@ class PanelHostTest {
     }
 
     @Test
+    @Config(qualifiers = "w1280dp-h900dp")
     fun aResizeWithoutARecreationKeepsTheTabsTheOneShownEachScrollAndTheTerminal() {
         var width by mutableStateOf(412)
         openChat()
@@ -254,7 +263,7 @@ class PanelHostTest {
                 override val isWindowFocused = true
                 override val containerSize get() = with(density) { IntSize(width.dp.roundToPx(), 900.dp.roundToPx()) }
             }
-            CompositionLocalProvider(LocalWindowInfo provides window) { FactoryTheme { Nav() } }
+            CompositionLocalProvider(LocalWindowInfo provides window) { FactoryTheme { Box(Modifier.width(width.dp)) { Nav() } } }
         }
         compose.waitForIdle()
         openTabs()
@@ -268,6 +277,9 @@ class PanelHostTest {
         }
     }
 
+    /** The file at the top of the Files tree once it is scrolled, which a kept scroll keeps at the top. */
+    private var scrolledTo = ""
+
     /** Changes, then Files scrolled to its last file, then Terminal with one terminal running, shown. */
     private fun openTabs() {
         openChanges()
@@ -276,6 +288,8 @@ class PanelHostTest {
         awaitText("f00.txt")
         compose.onNode(hasScrollToIndexAction() and inPanel).performScrollToNode(hasText(LAST_FILE))
         compose.onNodeWithText(LAST_FILE).assertIsDisplayed()
+        scrolledTo = topFile()
+        assertTrue("the tree scrolled", scrolledTo != "f00.txt")
         compose.onNode(hasContentDescription(ADD)).performClick()
         compose.onNodeWithText("A shell on the session computer").performClick()
         compose.onNodeWithText("Create new terminal").performClick()
@@ -290,13 +304,25 @@ class PanelHostTest {
         assertEquals("the terminal is the one already running", 1, creates())
         pill("Files").performClick()
         compose.waitForIdle()
-        awaitText(LAST_FILE)
-        compose.onNodeWithText(LAST_FILE).assertIsDisplayed()
+        awaitText(scrolledTo)
+        assertEquals("the tree keeps its scroll", scrolledTo, topFile())
     }
+
+    private fun topFile(): String = compose.onAllNodes(hasText(".txt", substring = true) and inPanel, useUnmergedTree = true)
+        .fetchSemanticsNodes()
+        .minBy { it.boundsInRoot.top }
+        .config[SemanticsProperties.Text]
+        .single()
+        .text
 
     private fun creates() = daemon.calls.count { it.first == "daemon.create_terminal" }
 
     private val inPanel = hasAnyAncestor(hasTestTag(PANEL))
+
+    /** The chat's header, the session menu at its end, is on screen. */
+    private fun chatShows() {
+        compose.onNode(hasContentDescription(MENU)).assertIsDisplayed()
+    }
 
     private fun panel(): SemanticsNodeInteraction = compose.onNodeWithTag(PANEL).assertIsDisplayed()
 
@@ -405,6 +431,7 @@ class PanelHostTest {
         const val PANEL_TABS = "session panel tabs"
         const val CLOSE = "Close panel"
         const val ADD = "Add panel"
+        const val MENU = "Session menu"
         const val LAST_FILE = "f59.txt"
         const val DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",""" +
             """"unstagedFiles":[{"path":"app/Queue.kt","additions":41,"deletions":9,"status":"modified"}],"unstagedTotalAdditions":41,"unstagedTotalDeletions":9}}"""

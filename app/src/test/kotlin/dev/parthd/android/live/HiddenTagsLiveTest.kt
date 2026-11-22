@@ -17,6 +17,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.TRANSCRIPT_TAG
 import dev.parthd.android.chat.TranscriptItem
+import dev.parthd.android.chat.showPanel
 import dev.parthd.android.chat.transcriptOf
 import dev.parthd.android.missions.MISSION_TAG
 import dev.parthd.android.missions.MODE_MISSION
@@ -275,7 +276,7 @@ class HiddenTagsLiveTest {
         val chat = live.chat(id)
         live.screenshot(compose, "tags-git", prepare = {
             ready(chat)
-            onNodeWithText("Changes").performClick()
+            showPanel("Changes")
             waitUntil(LOAD_MS) { chat.changes.state.value.diff != null }
             onNodeWithContentDescription("Select Git action").performClick()
             waitForIdle()

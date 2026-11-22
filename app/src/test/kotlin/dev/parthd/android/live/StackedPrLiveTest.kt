@@ -13,6 +13,7 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.RequestState
 import dev.parthd.android.chat.changes.availabilityOf
 import dev.parthd.android.chat.changes.gitActionPrompt
+import dev.parthd.android.chat.showPanel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -57,7 +58,7 @@ class StackedPrLiveTest {
 
     private fun openMenu(live: LiveDaemon, chat: ChatController, name: String) = live.screenshot(compose, name, prepare = {
         waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
-        onNodeWithText("Changes").performClick()
+        showPanel("Changes")
         waitUntil(LOOKUP_MS) { settled(chat) }
         onNodeWithContentDescription("Select Git action").performClick()
         waitForIdle()

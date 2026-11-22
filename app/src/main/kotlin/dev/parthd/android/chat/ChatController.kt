@@ -1204,7 +1204,7 @@ class ChatController(
                 }
             }
         }
-        // A turn that ends may have changed the working tree, so the Changes tab and its badge catch up.
+        // A turn that ends may have changed the working tree, so the Changes panel and its chip catch up.
         scope.launch {
             combine(_status, session.map { it.working to it.turnsEnded }) { status, (working, ended) -> (status == ChatStatus.Ready && !working) to ended }
                 .distinctUntilChanged()

@@ -7,14 +7,14 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.input.setTextAndSelectAll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,19 +61,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.parthd.android.LocalPanelOpen
 import dev.parthd.android.LocalSidebarToggle
+import dev.parthd.android.PaneBorder
+import dev.parthd.android.PanelPlacement
 import dev.parthd.android.R
+import dev.parthd.android.Scrim
 import dev.parthd.android.SidebarToggle
 import dev.parthd.android.chat.changes.ChangesPane
-import dev.parthd.android.chat.changes.ChangesState
 import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
-import dev.parthd.android.chat.diff.diffStat
 import dev.parthd.android.chat.files.FilesPane
 import dev.parthd.android.chat.files.GitMarks
 import dev.parthd.android.chat.files.LeaveWithEditSheet
 import dev.parthd.android.chat.terminal.TerminalPane
+import dev.parthd.android.currentWindowClass
 import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
@@ -167,7 +171,14 @@ fun ChatScreen(
             firstTurnInComposer = null
         }
     }
-    var tab by rememberSaveable { mutableStateOf(ChatTab.Chat) }
+    val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
+    val window = currentWindowClass()
+    val reportPanel = LocalPanelOpen.current
+    val panelOpen = panel.shown != null
+    DisposableEffect(panelOpen) {
+        reportPanel(panelOpen)
+        onDispose { reportPanel(false) }
+    }
     val rewind by controller.rewind.collectAsStateWithLifecycle()
     // The key of the message the rewind sheet is open for.
     var rewindKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -235,10 +246,10 @@ fun ChatScreen(
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
     val activity = LocalActivity.current
-    // A rotation stops and disposes the screen and then restores the same tab, so it keeps Changes shown.
-    LifecycleStartEffect(tab) {
-        controller.showChanges(tab == ChatTab.Changes)
-        controller.files.show(tab == ChatTab.Files)
+    // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
+    LifecycleStartEffect(panel.shown) {
+        controller.showChanges(panel.shown == PanelTab.Changes)
+        controller.files.show(panel.shown == PanelTab.Files)
         onStopOrDispose {
             if (activity?.isChangingConfigurations != true) {
                 controller.showChanges(false)
@@ -249,45 +260,28 @@ fun ChatScreen(
     val editingFile by remember(controller) { controller.files.state.map { it.open?.editing == true }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
     val leave = { leaveFor(SessionExit.Back) }
-    // Back in the Files tab's editor goes back a level, as Back in its viewer does, so only Back from another tab leaves.
-    BackHandler(enabled = editingFile && (tab == ChatTab.Files || !embedded)) {
-        if (tab == ChatTab.Files) controller.files.closeEditor() else leave()
+    // Back in the Files panel's editor goes back a level, as Back in its viewer does, so only Back from elsewhere leaves.
+    BackHandler(enabled = editingFile && (panel.shown == PanelTab.Files || !embedded)) {
+        if (panel.shown == PanelTab.Files) controller.files.closeEditor() else leave()
     }
+    BackHandler(enabled = panelOpen && !(editingFile && panel.shown == PanelTab.Files), onBack = panel::close)
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
             requestUrl(changes.diff)?.let(uriHandler::openUri)
-        } else if (controller.runGitAction(action)) {
-            tab = ChatTab.Chat
+        } else if (controller.runGitAction(action) && window.panel != PanelPlacement.Beside) {
+            panel.close()
         }
     }
 
-    Box(Modifier.fillMaxSize().background(colors.page)) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(colors.page)) {
+        val shown = panel.shown
+        val placement = window.panel
+        val panelWidth = panelWidth(window, maxWidth)
+        val beside = shown != null && placement == PanelPlacement.Beside
+        if (shown == null || placement != PanelPlacement.Page) Column(Modifier.fillMaxSize().padding(end = if (beside) panelWidth + PaneBorder else 0.dp).safeDrawingPadding()) {
             val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
             if (!embedded) TopBar(title, state.workingState, leave, onMenu = { sessionSheet = SessionSheet.Menu })
             StatusBanner(status, onRetry = controller::retry)
-            if (!embedded) Tabs(tab, changes, onSelect = { tab = it })
-            if (tab == ChatTab.Changes) {
-                ChangesPane(
-                    state = changes,
-                    working = state.working || status != ChatStatus.Ready,
-                    onRefresh = { controller.changes.refresh(manual = true) },
-                    onCommit = controller.changes::commit,
-                    onAction = onGitAction,
-                    onOpenMenu = { gitMenu = true },
-                    modifier = Modifier.weight(1f),
-                )
-                return@Column
-            }
-            if (tab == ChatTab.Files) {
-                val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
-                FilesPane(controller.files, marks, Modifier.fillMaxWidth().weight(1f))
-                return@Column
-            }
-            if (tab == ChatTab.Terminal) {
-                TerminalPane(controller.terminals, Modifier.fillMaxWidth().weight(1f))
-                return@Column
-            }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 val transcript = state.transcript
                 // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
@@ -307,6 +301,8 @@ fun ChatScreen(
                 modifier = Modifier.padding(horizontal = 12.dp).widthIn(max = ColumnWidth).fillMaxWidth().align(Alignment.CenterHorizontally),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val diff = changes.diff
+                if (!embedded && diff != null && diff.unstagedFiles.isNotEmpty()) ChangesChip(diff) { panel.open(PanelTab.Changes) }
                 val pendingPermission = state.pendingPermissions.isNotEmpty()
                 val pendingQuestion = state.pendingQuestions.isNotEmpty()
                 // An open strip and a spec's panel together can push the approval buttons off a short screen.
@@ -520,25 +516,49 @@ fun ChatScreen(
                 Spacer(Modifier.height(4.dp))
             }
         }
-        val shown = picker
+        if (shown != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
+        if (shown != null) {
+            Row(Modifier.align(Alignment.TopEnd).fillMaxHeight()) {
+                if (beside) Box(Modifier.fillMaxHeight().width(PaneBorder).background(colors.borderOuter))
+                SessionPanel(panel, placement, Modifier.fillMaxHeight().width(panelWidth)) { tab ->
+                    when (tab) {
+                        PanelTab.Changes -> ChangesPane(
+                            state = changes,
+                            working = state.working || status != ChatStatus.Ready,
+                            onRefresh = { controller.changes.refresh(manual = true) },
+                            onCommit = controller.changes::commit,
+                            onAction = onGitAction,
+                            onOpenMenu = { gitMenu = true },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        PanelTab.Files -> {
+                            val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
+                            FilesPane(controller.files, marks, Modifier.fillMaxSize())
+                        }
+                        PanelTab.Terminal -> TerminalPane(controller.terminals, Modifier.fillMaxSize())
+                    }
+                }
+            }
+        }
+        val picked = picker
         val sheetSettings = state.settings
         BottomSheet(
-            (shown != null || settingsOpen) && sheetSettings != null,
+            (picked != null || settingsOpen) && sheetSettings != null,
             onDismiss = {
                 picker = null
                 settingsOpen = false
             },
-            scrollable = pickerScrolls(shown),
+            scrollable = pickerScrolls(picked),
         ) {
-            if (shown == null && settingsOpen && sheetSettings != null) {
+            if (picked == null && settingsOpen && sheetSettings != null) {
                 SessionSettingsList(sheetSettings, state.mcpServers, skills) {
                     settingsOpen = false
                     picker = it
                 }
             }
-            if (shown != null) {
+            if (picked != null) {
                 PickerContent(
-                    picker = shown,
+                    picker = picked,
                     settings = state.settings,
                     models = models,
                     skills = skills.orEmpty(),
@@ -587,6 +607,7 @@ fun ChatScreen(
                             sessionSheet = SessionSheet.Fork
                         }
                         SessionAction.Archive -> sessionSheet = SessionSheet.Archive
+                        SessionAction.OpenTerminal -> panel.open(PanelTab.Terminal)
                         SessionAction.CopyId -> copy(controller.sessionId)
                         SessionAction.CopyDirectory -> state.cwd?.let(copy)
                         SessionAction.Details -> sessionSheet = SessionSheet.Details
@@ -658,7 +679,7 @@ fun ChatScreen(
             }
         }
         GitActionSheet(
-            visible = gitMenu && tab == ChatTab.Changes,
+            visible = gitMenu && panel.shown == PanelTab.Changes,
             state = changes,
             working = state.working || status != ChatStatus.Ready,
             onAction = onGitAction,
@@ -676,57 +697,11 @@ fun ChatScreen(
         LeaveWithEditSheet(
             controller.files,
             onStay = {
-                tab = ChatTab.Files
+                panel.open(PanelTab.Files)
                 closeRewind()
             },
         )
     }
-}
-
-internal enum class ChatTab { Chat, Changes, Files, Terminal }
-
-/** Chat, Changes, Files, and Terminal, with the uncommitted totals beside Changes once known. Scrolls when they do not fit. */
-@Composable
-internal fun Tabs(selected: ChatTab, changes: ChangesState, onSelect: (ChatTab) -> Unit) {
-    val colors = FactoryTheme.colors
-    val diff = changes.diff
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-        ChatTab.entries.forEach { tab ->
-            val active = tab == selected
-            // Intrinsic width, so the indicator's fillMaxWidth spans this tab rather than the whole row.
-            Column(
-                Modifier
-                    .width(IntrinsicSize.Max)
-                    .heightIn(min = 40.dp)
-                    .clickable(role = Role.Tab) { onSelect(tab) }
-                    .padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.Bottom,
-            ) {
-                Row(
-                    Modifier.padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicText(
-                        stringResource(
-                            when (tab) {
-                                ChatTab.Chat -> R.string.chat_tab_chat
-                                ChatTab.Changes -> R.string.chat_tab_changes
-                                ChatTab.Files -> R.string.chat_tab_files
-                                ChatTab.Terminal -> R.string.chat_tab_terminal
-                            },
-                        ),
-                        style = FactoryTheme.type.ui.copy(color = if (active) colors.textPrimary else colors.textSecondary),
-                    )
-                    if (tab == ChatTab.Changes && diff != null && diff.unstagedFiles.isNotEmpty()) {
-                        BasicText(diffStat(diff.unstagedTotalAdditions, diff.unstagedTotalDeletions), style = FactoryTheme.type.mono)
-                    }
-                }
-                Box(Modifier.align(Alignment.CenterHorizontally).fillMaxWidth().height(2.dp).background(if (active) colors.accentFill else colors.page))
-            }
-        }
-    }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderInner))
 }
 
 internal const val TRANSCRIPT_TAG = "transcript"

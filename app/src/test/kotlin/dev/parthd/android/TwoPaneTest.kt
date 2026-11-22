@@ -61,6 +61,8 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
+import dev.parthd.android.chat.closePanel
+import dev.parthd.android.chat.showPanel
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.debug.export.ExportState
 import dev.parthd.android.home.ACCOUNT_FOOTER_TAG
@@ -492,14 +494,14 @@ class TwoPaneTest {
         stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Thread"))))
         val content = show(chat = chat)
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
-        compose.onNodeWithText("Changes").performClick()
+        compose.showPanel("Changes")
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isNotEmpty() }
 
         cross("w1280dp-h800dp", content)
 
         compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.onNodeWithText("half a thought").assertIsDisplayed()
     }
 

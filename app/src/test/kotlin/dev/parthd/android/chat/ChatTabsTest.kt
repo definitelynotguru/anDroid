@@ -5,23 +5,13 @@ import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
-import dev.parthd.android.chat.changes.ChangesState
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,17 +42,6 @@ class ChatTabsTest {
         cleanups.asReversed().forEach { it() }
         scope.cancel()
         daemons.close()
-    }
-
-    @Test
-    fun bothTabsShowAndChangesCanBeSelected() {
-        var selected by mutableStateOf(ChatTab.Chat)
-        compose.setContent {
-            FactoryTheme { Column(Modifier.width(360.dp)) { Tabs(selected, ChangesState()) { selected = it } } }
-        }
-        compose.onNodeWithText("Chat").assertIsDisplayed()
-        compose.onNodeWithText("Changes").assertIsDisplayed().performClick()
-        assertEquals(ChatTab.Changes, selected)
     }
 
     @Test
@@ -146,7 +125,7 @@ class ChatTabsTest {
     @Test
     fun tappingBackToChatThenSettlingOnlyFetchesStats() {
         val (daemon, chat) = openChanges()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.waitForIdle()
         settleATurn(daemon, chat)
         awaitDiffs(daemon, 3)
@@ -191,7 +170,7 @@ class ChatTabsTest {
     /** A loaded session on the Changes tab, after its first stats-only refresh and the full diff the tab opened. */
     private fun openChanges(diff: String = DIFF, capture: (@Composable () -> Unit) -> Unit = {}): Pair<ScriptedDaemon, ChatController> {
         val opened = openChat(diff, capture)
-        compose.onNodeWithText("Changes").performClick()
+        compose.showPanel("Changes")
         awaitDiffs(opened.first, 2)
         return opened
     }

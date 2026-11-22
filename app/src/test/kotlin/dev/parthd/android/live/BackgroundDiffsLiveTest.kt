@@ -35,6 +35,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.chat.TranscriptItem
+import dev.parthd.android.chat.showPanel
 import dev.parthd.android.missions.MISSION_TAG
 import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.android.missions.MissionControls
@@ -338,7 +339,7 @@ class BackgroundDiffsLiveTest {
         compose.setContent(content)
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
         awaitDiffs(diffs) { it.stats >= 1 }
-        compose.onNodeWithText("Changes").performClick()
+        compose.showPanel("Changes")
         awaitDiffs(diffs) { it.full >= 1 }
         compose.waitUntil(LOAD_MS) { chat.changes.state.value.let { !it.loading && it.scopes.isNotEmpty() } }
         quiet()

@@ -37,6 +37,7 @@ internal enum class SessionAction(val label: Int, val icon: Int) {
     Rename(R.string.session_rename, R.drawable.ic_pen_line),
     Fork(R.string.session_fork, R.drawable.ic_git_fork),
     Archive(R.string.session_archive, R.drawable.ic_archive),
+    OpenTerminal(R.string.session_open_terminal, R.drawable.ic_terminal),
     CopyId(R.string.session_copy_id, R.drawable.ic_copy),
     CopyDirectory(R.string.session_copy_directory, R.drawable.ic_folder),
     Details(R.string.session_details, R.drawable.ic_info),
@@ -49,7 +50,7 @@ internal enum class SessionAction(val label: Int, val icon: Int) {
 internal fun sessionActionBlocked(action: SessionAction, ready: Boolean, cwd: String?): Int? = when (action) {
     SessionAction.Rename, SessionAction.Fork, SessionAction.Archive -> if (ready) null else R.string.session_action_not_ready
     SessionAction.CopyDirectory -> if (cwd.isNullOrBlank()) R.string.session_no_directory else null
-    SessionAction.CopyId, SessionAction.Details -> null
+    SessionAction.OpenTerminal, SessionAction.CopyId, SessionAction.Details -> null
 }
 
 @Composable
