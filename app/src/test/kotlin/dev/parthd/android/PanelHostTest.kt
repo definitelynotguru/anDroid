@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,6 +92,9 @@ class PanelHostTest {
     private val cleanups = mutableListOf<() -> Unit>()
     private var stack by mutableStateOf(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, TITLE)))))
     private val sidebar = SidebarState()
+
+    /** A sheet of the sidebar's, such as the account sheet, open over the content. */
+    private var sheetOpen by mutableStateOf(false)
     private lateinit var daemon: ScriptedDaemon
     private lateinit var chat: ChatController
 
@@ -277,6 +281,52 @@ class PanelHostTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun theChatThePageCoveredKeepsItsScrollWhenThePanelCloses() {
+        show(transcript = MESSAGES)
+        compose.onNodeWithTag(TRANSCRIPT).performScrollToNode(hasText("Message 0"))
+        compose.onNodeWithText("Message 0").assertIsDisplayed()
+        openChanges()
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Message 0").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun atMediumATapOnBlankPanelSpaceKeepsTheOverlayOpen() {
+        show(listing = EMPTY_LISTING)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("No files in this workspace.")
+        compose.onRoot().performTouchInput { click(Offset(600f, 700f)) }
+        compose.waitForIdle()
+        panel()
+        pill("Files").assert(isSelected())
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun afterARecreationBackClosesTheSidebarsSheetBeforeTheFilesViewer() {
+        val content = show()
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("f00.txt")
+        compose.onNodeWithText("f00.txt").performClick()
+        awaitUntil("the viewer to open") { chat.files.state.value.open != null }
+        sheetOpen = true
+        compose.waitForIdle()
+
+        cross("w412dp-h915dp", content)
+        back()
+
+        assertTrue("Back closes the sheet over the content first", !sheetOpen)
+        assertTrue("the viewer stays open", chat.files.state.value.open != null)
+    }
+
     /** The file at the top of the Files tree once it is scrolled, which a kept scroll keeps at the top. */
     private var scrolledTo = ""
 
@@ -342,8 +392,8 @@ class PanelHostTest {
         assertTrue("$by must close Changes", compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isEmpty())
     }
 
-    private fun show(): @Composable () -> Unit {
-        openChat()
+    private fun show(transcript: String = "[]", listing: String = LISTING): @Composable () -> Unit {
+        openChat(transcript, listing)
         val content: @Composable () -> Unit = { FactoryTheme { Nav() } }
         compose.setContent(content)
         compose.waitForIdle()
@@ -367,15 +417,22 @@ class PanelHostTest {
             screen = { screen ->
                 if (screen is Screen.Session) key(screen.open.sessionId) { ChatScreen(chat, TITLE, onBack = { stack = stack.close(screen) }) }
             },
+            overlay = {
+                if (sheetOpen) {
+                    BackHandler { sheetOpen = false }
+                    BasicText("Account sheet")
+                }
+            },
+            overlayShown = sheetOpen,
         )
     }
 
-    private fun openChat() {
+    private fun openChat(transcript: String = "[]", listing: String = LISTING) {
         daemon = ScriptedDaemon(
-            "[]",
+            transcript,
             gitDiff = DIFF,
             answers = mapOf(
-                "daemon.list_files" to LISTING,
+                "daemon.list_files" to listing,
                 "daemon.list_terminals" to """{"terminals":[]}""",
                 "daemon.create_terminal" to """{"success":true}""",
             ),
@@ -438,6 +495,9 @@ class PanelHostTest {
         const val ADD = "Add panel"
         const val MENU = "Session menu"
         const val LAST_FILE = "f59.txt"
+        const val TRANSCRIPT = "transcript"
+        const val EMPTY_LISTING = """{"files":[],"totalFiles":0,"truncated":false}"""
+        val MESSAGES = (0 until 40).joinToString(",", "[", "]") { """{"id":"u$it","role":"user","content":[{"type":"text","text":"Message $it"}]}""" }
         const val DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",""" +
             """"unstagedFiles":[{"path":"app/Queue.kt","additions":41,"deletions":9,"status":"modified"}],"unstagedTotalAdditions":41,"unstagedTotalDeletions":9}}"""
         val LISTING = (0 until 60).joinToString(",", """{"files":[""", """],"totalFiles":60,"truncated":false}""") { "\"f%02d.txt\"".format(it) }
