@@ -3,7 +3,6 @@ package dev.parthd.android.workstreams
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -18,6 +17,9 @@ import dev.parthd.android.home.ACCOUNT_FOOTER_TAG
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.Connection
 import dev.parthd.android.home.Sidebar
+import dev.parthd.android.sessions.ProjectGroup
+import dev.parthd.android.sessions.SessionStatus
+import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.SessionRef
@@ -88,9 +90,13 @@ class WorkstreamsSidebarTest {
         WorkstreamsRepository(scope, auth, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = 1.hours)
 
     @Composable
-    private fun SidebarWith(workstreams: CloudState<List<Workstream>>?, onWorkstream: (Workstream) -> Unit = {}) = FactoryTheme {
+    private fun SidebarWith(
+        workstreams: CloudState<List<Workstream>>?,
+        sessions: SessionsState = SessionsState.NoMachine,
+        onWorkstream: (Workstream) -> Unit = {},
+    ) = FactoryTheme {
         Sidebar(
-            sessions = SessionsState.NoMachine,
+            sessions = sessions,
             account = Account("dev@example.com"),
             connection = Connection.NoComputers,
             inboxCount = 0,
@@ -167,12 +173,32 @@ class WorkstreamsSidebarTest {
 
     @Test
     @Config(qualifiers = "w640dp-h360dp")
-    fun aShortWindowKeepsProjectsAndTheAccountInViewUnderManyWorkstreams() {
+    fun aShortWindowKeepsProjectsAndTheAccountInViewUnderManyWorkstreams() = shortWindowReachesEveryList(openMore = false)
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun aShortWindowWithMoreOpenStillReachesAWorkstreamAndAProject() = shortWindowReachesEveryList(openMore = true)
+
+    @Test
+    @Config(qualifiers = "w640dp-h400dp")
+    fun aLandscapeWindowWithMoreOpenStillReachesAWorkstreamAndAProject() = shortWindowReachesEveryList(openMore = true)
+
+    /** The last workstream and a project's session can each be scrolled into view, with the account footer in view throughout. */
+    private fun shortWindowReachesEveryList(openMore: Boolean) {
         val names = listOf("Harbor", "Lantern", "Lighthouse", "Beacon", "Pier", "Buoy")
-        compose.setContent { SidebarWith(CloudState.Loaded(names.mapIndexed { i, name -> Workstream(SessionRef("o$i", name), emptyList(), WorkstreamSettings()) })) }
+        val harbor = ProjectGroup("box", null, "/work/harbor", "harbor", listOf(SessionSummary("s1", "box", "Fix the login race", SessionStatus.Idle, "/work/harbor", 0)))
+        compose.setContent {
+            SidebarWith(
+                CloudState.Loaded(names.mapIndexed { i, name -> Workstream(SessionRef("o$i", name), emptyList(), WorkstreamSettings()) }),
+                sessions = SessionsState.Loaded(listOf(harbor)),
+            )
+        }
+        if (openMore) compose.onNodeWithText("More").performClick()
         compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).assertIsDisplayed()
-        compose.onNodeWithContentDescription("Filter sessions").assertIsDisplayed()
         compose.onNodeWithText("Buoy").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).assertIsDisplayed()
+        compose.onNodeWithText("Fix the login race").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).assertIsDisplayed()
     }
 
     private fun lighthouse() = Workstream(

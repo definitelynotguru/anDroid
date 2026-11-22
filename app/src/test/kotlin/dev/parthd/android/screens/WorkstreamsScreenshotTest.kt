@@ -8,7 +8,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.AdaptiveNav
 import dev.parthd.android.NavStack
@@ -111,6 +113,17 @@ class WorkstreamsScreenshotTest {
     @Test @Config(qualifiers = "w412dp-h915dp")
     fun phoneSheet() = shot("w412-this-workstream-dark", 412, 915, true, SidebarState(), open) {
         compose.onNodeWithContentDescription("This workstream").performClick()
+    }
+
+    @Test @Config(qualifiers = "w640dp-h400dp")
+    fun landscapeSidebarWithMoreOpen() = shot("w640-sidebar-more-dark", 640, 400, true, SidebarState(drawerOpen = true), open) {
+        compose.onNodeWithText("More").performClick()
+    }
+
+    @Test @Config(qualifiers = "w640dp-h400dp")
+    fun landscapeSidebarScrolledToProjects() = shot("w640-sidebar-projects-dark", 640, 400, true, SidebarState(drawerOpen = true), open) {
+        compose.onNodeWithText("More").performClick()
+        compose.onNodeWithText("Add the Changes tab").performScrollTo()
     }
 
     @Test @Config(qualifiers = "w1280dp-h800dp")

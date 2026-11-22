@@ -18,7 +18,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import dev.parthd.android.OpenSession
@@ -195,6 +197,24 @@ class WorkstreamScreenTest {
         shown = true
         compose.waitForIdle()
         compose.onNodeWithTag("composer").assertTextEquals("before the agent")
+    }
+
+    @Test
+    fun theAgentTabAndTheDraftComeBackAfterRecreation() {
+        val restore = StateRestorationTester(compose)
+        restore.setContent {
+            FactoryTheme {
+                WorkstreamScreen(CloudState.Loaded(listOf(lighthouse)), "o1", "", { Reach.Ready("box", "Harbor") }, chatMachine = "box", onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
+            }
+        }
+        compose.onNodeWithTag("composer").performTextInput("kept across recreation")
+        compose.onNodeWithTag(workstreamTabTag("a1")).performClick()
+
+        restore.emulateSavedInstanceStateRestore()
+
+        compose.onNodeWithTag(workstreamTabTag("a1")).assertIsSelected()
+        compose.onNodeWithTag(workstreamTabTag("o1")).performClick()
+        compose.onNodeWithTag("composer").assertTextEquals("kept across recreation")
     }
 
     @Test
