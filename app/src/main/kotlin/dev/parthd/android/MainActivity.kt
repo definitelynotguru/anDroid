@@ -66,6 +66,11 @@ import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.settings.AppTheme
 import dev.parthd.android.settings.SettingsScreen
 import dev.parthd.android.signin.SignInScreen
+import dev.parthd.android.workstreams.WorkstreamScreen
+import dev.parthd.android.workstreams.collectShown
+import dev.parthd.android.workstreams.machineOf
+import dev.parthd.android.workstreams.reachOf
+import dev.parthd.android.workstreams.sidebarWorkstreams
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
@@ -227,7 +232,11 @@ class MainActivity : ComponentActivity() {
                                 onRefresh = {
                                     app.machines.refresh()
                                     app.sessions.refresh()
+                                    app.workstreams.refresh()
                                 },
+                                workstreams = sidebarWorkstreams(app.auth.state, app.workstreams),
+                                onWorkstream = { fromHome(Screen.Workstream(it.id, it.title.orEmpty(), machineOf(it.orchestrator, machines)?.machine?.id)) },
+                                selectedWorkstream = (stack.top as? Screen.Workstream)?.id,
                             )
                         },
                         home = {
@@ -367,7 +376,25 @@ class MainActivity : ComponentActivity() {
                                         onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
                                     )
                                 }
-                                is Screen.Workstream -> {}
+                                is Screen.Workstream -> {
+                                    val workstreams = app.workstreams.collectShown()
+                                    WorkstreamScreen(
+                                        state = workstreams,
+                                        id = screen.id,
+                                        fallbackTitle = screen.title,
+                                        reachOf = { reachOf(it, machines) },
+                                        chatMachine = screen.machineId,
+                                        onBack = { close(screen) },
+                                        onOpen = { navigate(stack.push(Screen.Session(it))) },
+                                        orchestratorChat = { machineId ->
+                                            LifecycleStartEffect(machineId) {
+                                                val stop = app.machines.keepAwake(machineId)
+                                                onStopOrDispose { stop() }
+                                            }
+                                            ChatScreen(app.chats.open(machineId, screen.id), screen.title.ifEmpty { null }, onBack = { close(screen) }, embedded = true)
+                                        },
+                                    )
+                                }
                                 Screen.Settings -> saved.SaveableStateProvider("settings") {
                                     SettingsScreen(
                                         settings = appSettings,

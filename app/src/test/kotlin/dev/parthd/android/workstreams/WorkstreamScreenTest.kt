@@ -42,10 +42,10 @@ internal val lighthouseOrchestrator = SessionRef(
     privacyLevel = "private",
     createdAt = NOW - 6 * 24 * HOUR,
     updatedAt = NOW - 2 * HOUR,
-    factoryCredits = 300,
+    factoryCredits = 300.0,
 )
-internal val lanternAgent = SessionRef("a1", "Lantern agent", droidStatus = "running", computerId = "box", updatedAt = NOW - 3 * 60_000, factoryCredits = 600)
-internal val beaconAgent = SessionRef("a2", "Beacon agent", droidStatus = "idle", computerId = "cloud-9", updatedAt = NOW - 5 * HOUR, factoryCredits = 100)
+internal val lanternAgent = SessionRef("a1", "Lantern agent", droidStatus = "running", computerId = "box", updatedAt = NOW - 3 * 60_000, factoryCredits = 600.0)
+internal val beaconAgent = SessionRef("a2", "Beacon agent", droidStatus = "idle", computerId = "cloud-9", updatedAt = NOW - 5 * HOUR, factoryCredits = 100.0)
 internal val lighthouse = Workstream(
     lighthouseOrchestrator,
     listOf(lanternAgent, beaconAgent),
@@ -71,7 +71,7 @@ class WorkstreamScreenTest {
         chat: @Composable (String) -> Unit = {},
     ) = compose.setContent {
         FactoryTheme {
-            WorkstreamScreen(state, "o1", "Lighthouse", reach, onBack = {}, onOpen = onOpen, orchestratorChat = chat, clock = { NOW })
+            WorkstreamScreen(state, "o1", "Lighthouse", reach, chatMachine = "box", onBack = {}, onOpen = onOpen, orchestratorChat = chat, clock = { NOW })
         }
     }
 
@@ -113,7 +113,7 @@ class WorkstreamScreenTest {
 
     @Test
     fun anUnreachableOrchestratorShowsWhatTheListSaysAndTheAgentCards() {
-        show(reach = { Reach.Down("Harbor") })
+        show(reach = { if (it.id == "o1") Reach.Down("Harbor") else Reach.NotListed })
         compose.onNodeWithText("Can't reach Harbor. It is asleep or offline.").assertExists()
         compose.onNodeWithTag(agentCardTag("a1")).assertExists()
         compose.onNodeWithTag(agentCardTag("a2")).assertExists()

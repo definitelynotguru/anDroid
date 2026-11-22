@@ -190,6 +190,7 @@ internal fun NavStack.moveTo(next: NavStack, closeChat: (machineId: String, sess
 private val Screen.chat: OpenSession? get() = when (this) {
     is Screen.Session -> open.copy(title = "")
     is Screen.Mission -> open.copy(title = "")
+    is Screen.Workstream -> machineId?.let { OpenSession(it, id, "") }
     else -> null
 }
 

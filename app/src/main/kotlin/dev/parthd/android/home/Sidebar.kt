@@ -25,12 +25,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -50,6 +53,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
 import dev.parthd.android.SidebarToggle
 import dev.parthd.android.cloud.CloudState
@@ -65,6 +69,9 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.android.workstreams.WORKSTREAMS_SECTION_TAG
+import dev.parthd.android.workstreams.symbolIcon
+import dev.parthd.android.workstreams.working
 import dev.parthd.protocol.Workstream
 import kotlinx.coroutines.delay
 
@@ -112,8 +119,8 @@ internal fun projectTag(group: ProjectGroup) = "project ${group.key}"
 internal fun sessionRowKey(machineId: String, sessionId: String) = "session $machineId $sessionId"
 
 /**
- * Desktop's sidebar: the mark and the toggle, the nav rows, the sessions grouped by project, and the account footer.
- * [selected] marks the open session.
+ * Desktop's sidebar: the mark and the toggle, the nav rows, the workstreams, the sessions grouped by project, and the account
+ * footer. [selected] marks the open session. A null [workstreams] leaves the section out; [selectedWorkstream] marks the open one.
  */
 @Composable
 internal fun Sidebar(
@@ -179,6 +186,13 @@ internal fun Sidebar(
                 )
             }
         }
+        val now by produceState(System.currentTimeMillis() / 1000) {
+            while (true) {
+                delay(AGE_TICK_MILLIS)
+                value = System.currentTimeMillis() / 1000
+            }
+        }
+        if (workstreams != null) WorkstreamsSection(workstreams, now, selectedWorkstream, onWorkstream)
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             SectionLabel(stringResource(R.string.home_projects), Modifier.weight(1f))
             val filter = stringResource(R.string.sidebar_filter)
@@ -191,12 +205,6 @@ internal fun Sidebar(
         }
         val collapsed = rememberSaveable { mutableStateOf(emptyList<String>()) }
         val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
-        val now by produceState(System.currentTimeMillis() / 1000) {
-            while (true) {
-                delay(AGE_TICK_MILLIS)
-                value = System.currentTimeMillis() / 1000
-            }
-        }
         val list = rememberLazyListState()
         val topProject = (sessions as? SessionsState.Loaded)?.groups?.firstOrNull()?.key
         // Keyed rows anchor on the old first row, so a project that moves to the top would land offscreen above a list at its top.
@@ -233,6 +241,83 @@ internal fun Sidebar(
             }
         }
         AccountFooter(account, connection, onAccount, onSettings)
+    }
+}
+
+/**
+ * The Workstreams (Beta) header and its rows, above Projects. It scrolls on its own past [WORKSTREAMS_MAX_HEIGHT], so a long
+ * list leaves Projects room and the Projects list keeps its own scroll.
+ */
+@Composable
+private fun WorkstreamsSection(workstreams: CloudState<List<Workstream>>, nowSeconds: Long, selected: String?, onWorkstream: (Workstream) -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, top = 12.dp).testTag(WORKSTREAMS_SECTION_TAG),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionLabel(stringResource(R.string.workstreams_title))
+        Spacer(Modifier.width(8.dp))
+        BasicText(
+            stringResource(R.string.workstreams_beta),
+            Modifier.border(1.dp, colors.borderInner, FactoryTheme.shapes.surface).padding(horizontal = 5.dp),
+            style = FactoryTheme.type.label.copy(color = colors.textSecondary, fontSize = 10.sp),
+        )
+    }
+    Column(Modifier.fillMaxWidth().heightIn(max = WORKSTREAMS_MAX_HEIGHT).verticalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
+        when (workstreams) {
+            CloudState.Loading -> LoadingRow(stringResource(R.string.workstreams_loading))
+            CloudState.Failed -> Note(stringResource(R.string.workstreams_failed))
+            is CloudState.Loaded -> if (workstreams.value.isEmpty()) {
+                Note(stringResource(R.string.workstreams_empty))
+            } else {
+                for (workstream in workstreams.value) {
+                    key(workstream.id) { WorkstreamRow(workstream, nowSeconds, workstream.id == selected) { onWorkstream(workstream) } }
+                }
+            }
+        }
+    }
+}
+
+/** 40dp: the symbol, the title, a spinner while the orchestrator works, the agent count, then the age. */
+@Composable
+private fun WorkstreamRow(workstream: Workstream, nowSeconds: Long, selected: Boolean, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val orchestrator = workstream.orchestrator
+    val working = orchestrator.working
+    val workingLabel = stringResource(R.string.session_status_working)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .then(if (selected) Modifier.background(colors.selected, FactoryTheme.shapes.surface).semantics { this.selected = true } else Modifier)
+            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (working) Modifier.semantics { stateDescription = workingLabel } else Modifier)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(symbolIcon(workstream.settings.symbol)), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
+        Spacer(Modifier.width(10.dp))
+        BasicText(
+            workstream.title ?: stringResource(R.string.workstream_untitled),
+            Modifier.weight(1f),
+            style = FactoryTheme.type.ui.copy(color = if (selected) colors.textPrimary else colors.textSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (working) Spinner(Modifier.padding(start = 8.dp))
+        val agents = workstream.agents.size
+        BasicText(
+            pluralStringResource(R.plurals.workstream_agents, agents, agents),
+            Modifier.padding(start = 8.dp),
+            style = FactoryTheme.type.label.copy(color = colors.textTertiary),
+        )
+        orchestrator.updatedAt?.let {
+            BasicText(
+                relativeAge(nowSeconds, it / 1000),
+                Modifier.padding(start = 8.dp).widthIn(min = 20.dp),
+                style = FactoryTheme.type.label.copy(color = colors.textTertiary, textAlign = TextAlign.End),
+            )
+        }
     }
 }
 
@@ -421,3 +506,6 @@ private fun AccountFooter(account: Account, connection: Connection, onAccount: (
 /** Desktop's sidebar shows five sessions per project before "Show more". */
 private const val SESSIONS_PER_PROJECT = 5
 private const val AGE_TICK_MILLIS = 30_000L
+
+/** Five rows. */
+private val WORKSTREAMS_MAX_HEIGHT = 200.dp
