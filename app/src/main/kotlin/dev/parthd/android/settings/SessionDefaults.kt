@@ -23,14 +23,12 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** The session defaults General edits, each one `daemon.update_session_defaults` field. */
 enum class DefaultField { Model, Reasoning, Autonomy }
 
 data class DefaultsWrite(val field: DefaultField, val value: String)
 
 data class Refusal(val field: DefaultField, val message: String)
 
-/** One computer's session defaults, as General shows them. */
 sealed interface MachineDefaults {
     data object Loading : MachineDefaults
 
@@ -43,7 +41,6 @@ sealed interface MachineDefaults {
         val saving: DefaultsWrite? = null,
         val refused: Refusal? = null,
     ) : MachineDefaults {
-        /** What a row shows: the pick while it is out, else the daemon's value. */
         fun value(field: DefaultField): String? = saving?.takeIf { it.field == field }?.value ?: when (field) {
             DefaultField.Model -> settings.modelId
             DefaultField.Reasoning -> settings.reasoningEffort

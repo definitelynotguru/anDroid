@@ -92,7 +92,6 @@ class AnDroidApp : Application() {
     lateinit var settings: SettingsStore
         private set
 
-    /** Each computer's session defaults, for Settings' General. */
     lateinit var sessionDefaults: SessionDefaultsEditor
         private set
 

@@ -140,7 +140,6 @@ internal fun AccountSheet(
     }
 }
 
-/** Export logs, then its running line or its result with Share, Open, and Dismiss, as the account sheet and Settings show it. */
 @Composable
 internal fun ExportRows(
     exportState: ExportState,

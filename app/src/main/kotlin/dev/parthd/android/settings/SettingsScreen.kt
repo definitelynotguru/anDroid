@@ -77,7 +77,6 @@ import dev.parthd.protocol.SessionSettings
 /** Where the Org group sends the user, since the app has no data source for organization settings. */
 const val ORG_SETTINGS_URL = "https://app.factory.ai/settings/organization"
 
-/** The Settings index: the account card, then This device and Org. [exportRows] draws the account sheet's export rows. */
 @Composable
 internal fun SettingsScreen(
     account: Account,
@@ -143,10 +142,6 @@ internal fun SettingsScreen(
     }
 }
 
-/**
- * The account, then each computer's session defaults, which live on that computer. A pick shows with a spinner until the daemon
- * answers, and a refused one goes back to the daemon's value with the reason under the rows.
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GeneralScreen(
@@ -191,7 +186,7 @@ internal fun GeneralScreen(
                     loaded != null -> {
                         Column {
                             for (field in DefaultField.entries) {
-                                val opens = editable && !loaded.managed(field) && choicesOf(field, loaded)
+                                val opens = editable && !loaded.managed(field) && hasChoices(field, loaded)
                                 DefaultRow(field, loaded, onClick = if (opens) { { open = field } } else null)
                             }
                         }
@@ -226,7 +221,6 @@ internal fun GeneralScreen(
     }
 }
 
-/** Desktop's Appearance for the mode on screen: the preset as a field that opens its list, then the preset's values, read-only. */
 @Composable
 fun AppearanceScreen(settings: AppSettings, dark: Boolean, onPickPreset: (String) -> Unit, onBack: () -> Unit) {
     val colors = FactoryTheme.colors
@@ -331,7 +325,6 @@ private fun connectionColor(connection: Connection): Color = when (connection) {
     Connection.Offline, Connection.NoComputers -> FactoryTheme.colors.textTertiary
 }
 
-/** A bordered value on the right of a row, as desktop's selects and color fields draw it. */
 @Composable
 private fun Field(content: @Composable () -> Unit) {
     Row(
@@ -388,8 +381,7 @@ private fun fieldName(field: DefaultField) = stringResource(
 private fun efforts(loaded: MachineDefaults.Loaded): List<String> =
     loaded.models.firstOrNull { it.id == loaded.value(DefaultField.Model) }?.supportedReasoningEfforts.orEmpty()
 
-/** A field opens only when there is something to pick from. */
-private fun choicesOf(field: DefaultField, loaded: MachineDefaults.Loaded): Boolean = when (field) {
+private fun hasChoices(field: DefaultField, loaded: MachineDefaults.Loaded): Boolean = when (field) {
     DefaultField.Model -> loaded.models.isNotEmpty()
     DefaultField.Reasoning -> efforts(loaded).isNotEmpty()
     DefaultField.Autonomy -> true

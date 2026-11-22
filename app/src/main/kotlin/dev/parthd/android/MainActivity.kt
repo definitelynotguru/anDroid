@@ -110,7 +110,6 @@ class MainActivity : ComponentActivity() {
                     val openMachine = sheets.machineId
                     val exportState by exporter.state.collectAsStateWithLifecycle()
                     var exportOpenUnhandled by rememberSaveable { mutableStateOf(false) }
-                    // Shared by the account sheet and Settings, which show the same export rows.
                     val onExport = {
                         exportOpenUnhandled = false
                         if (needsStoragePermission()) {
