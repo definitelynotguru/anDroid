@@ -37,7 +37,7 @@ Rules that apply at every size.
 
 - The panel keeps its tab state (open tabs, scroll, terminal session) when the layout class changes, for example on rotation or unfolding.
 - Tabletop posture (a horizontal fold, half open) splits at the hinge. The top half shows chat or one panel, chosen by a Chat / Changes / Terminal switch. The bottom half holds the composer and keyboard (Fold C, Fold D). This needs `WindowInfoTracker` and `FoldingFeature`. The app reads neither today.
-- `WindowClass` in `Navigation.kt` holds the table above. It replaced the single `TWO_PANES_MIN_WIDTH = 840.dp` breakpoint and its 320 home pane. Panels are not built yet.
+- `WindowClass` in `Navigation.kt` holds the table above. It replaced the single `TWO_PANES_MIN_WIDTH = 840.dp` breakpoint and its 320 home pane. Each class also says where the session panel goes (`PanelPlacement`), and `chat/SessionPanel.kt` draws it. The panel is not resizable yet, so on Large it stays 460 unless the chat would drop under 480.
 
 ## Tokens
 
@@ -79,7 +79,7 @@ Status legend.
 |---|---|---|---|---|
 | A | New session (home) | T3-0 | Built | `chat/NewSessionScreen.kt` is the start screen: mark, "What should we work on?", composer, machine and folder chips. Send starts the session with the message as its first turn. The composer footer and the wallpaper art are still open. |
 | B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Search, More (Mission Control, Inbox). Projects grouped by project, then the account footer. Automations and Workstreams are not built yet. |
-| C | Active session | YA-0 | Restyle | `chat/ChatScreen.kt`. The tab row goes away. A changes chip under the reply opens R. |
+| C | Active session | YA-0 | Restyle | `chat/ChatScreen.kt`. Partly built: the tab row is gone, and the changes chip under the transcript ("{n} files changed +a -d", Review) opens R. The header, transcript, and composer restyle is still open. |
 | D | Approval (permission) | 1L1-0 | Restyle | `chat/Approvals.kt`. |
 | E | Question (AskUser) | 1N7-0 | Restyle | `chat/Approvals.kt`. |
 | F | Model picker sheet | 1QZ-0 | Restyle | `chat/ComposerSettings.kt`. Recent and All, multiplier, effort. |
@@ -94,10 +94,10 @@ Status legend.
 | O | Session filters sheet | 2KJ-0 | Restyle | Filters exist in `home/AllSessionsScreen.kt`. Group by and Sort by are New. |
 | P | Session panel sheet | 2RP-0 | Restyle | Environment (machine, Changes, branch, subagents) and Artifacts. Pulls from data the session already loads. |
 | Q | Session menu sheet | 3CX-0 | Restyle | `chat/SessionMenu.kt` has Rename, Fork, Archive, Copy ID, Copy dir. Share and Pin are New (no method found yet). |
-| R | Changes panel | 2VB-0 | Restyle | `chat/changes/ChangesPane.kt`. |
-| S | Files panel | 303-0 | Restyle | `chat/files/FilesPane.kt`. |
-| T | Terminal panel | 34Q-0 | Restyle | `chat/terminal/TerminalPane.kt`. |
-| U | New panel menu sheet | 3F3-0 | Restyle | Changes, Files and Terminal exist. Browser, Side chat, Subagents and Artifacts are New. |
+| R | Changes panel | 2VB-0 | Restyle | `chat/changes/ChangesPane.kt` in `chat/SessionPanel.kt`. The panel is built: pills, plus, back arrow or close, and its place at each class. The pane inside keeps its old look (source tabs and commit box over the diff), not the artboard's branch row and Create PR. |
+| S | Files panel | 303-0 | Restyle | `chat/files/FilesPane.kt` in `chat/SessionPanel.kt`. The panel is built and keeps the tree's scroll across tab switches and class changes. The tree and viewer keep their old look. |
+| T | Terminal panel | 34Q-0 | Restyle | `chat/terminal/TerminalPane.kt` in `chat/SessionPanel.kt`, opened from the session menu's "Open Machine Terminal". The panel is built and its terminals survive a class change. The pane keeps its own terminal tabs and extra key row. |
+| U | New panel menu sheet | 3F3-0 | Built | The panel's plus opens "Open panel" in `chat/SessionPanel.kt`: Changes, Files and Terminal with their descriptions, each marked "Open" once it has a tab. Browser, Side chat, Subagents and Artifacts are New. |
 | V | Settings index | 3W6-0 | Restyle | `settings/SettingsScreen.kt` has Appearance and loading status only. Adds Account, This device and Org groups. |
 | W | Settings General | 3Z6-0 | New UI | Session defaults via `daemon.get_default_settings` and `daemon.update_session_defaults`. |
 | X | Settings Appearance | 41J-0 | Restyle | `ui/theme/AppearancePresets.kt`. |
@@ -113,7 +113,7 @@ Status legend.
 | Tablet A | New session | 10N-0 | Built | Docked sidebar, collapsible from its toggle, hero centered in the content. |
 | Tablet B | Sidebar open | 12F-0 | Built | Docked at 300. Workstreams (Beta) are not built yet. |
 | Tablet C | Active session | 15X-0 | Built | Sidebar plus chat, the open session marked. The chat restyle is tracked under C. |
-| Tablet D | Session plus Changes panel | 3MJ-0 | Restyle | Large class. Sidebar 300, chat 520, panel 460. |
+| Tablet D | Session plus Changes panel | 3MJ-0 | Built | Large class. Sidebar 300, chat 519, panel 460 with a 1dp border, narrower when the chat would drop under 480. Not resizable yet. The Changes pane's look is tracked under R. |
 
 ### Foldable
 
