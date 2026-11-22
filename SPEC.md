@@ -222,7 +222,7 @@ data class Workstream(
 )
 ```
 
-`workstreams()` builds them from the sessions of every page. An archived session, a tag that is not `mission-v2`, a kind other than orchestrator or agent, and an agent whose orchestrator is not listed belong to no workstream. A `machines` string that is not valid JSON gives no machines, and the workstream still lists. A transcript is `GET /api/v0/sessions/{id}/messages`, as for any session. A live session opens through the relay of its `computerId`, which is a mission computer for a cloud workstream.
+Each `SessionRef` carries the session's `factoryCredits`, the usage the list reports for it. `workstreams()` builds them from the sessions of every page. An archived session, a tag that is not `mission-v2`, a kind other than orchestrator or agent, and an agent whose orchestrator is not listed belong to no workstream. A `machines` string that is not valid JSON gives no machines, and the workstream still lists. A transcript is `GET /api/v0/sessions/{id}/messages`, as for any session. A live session opens through the relay of its `computerId`, which is a mission computer for a cloud workstream.
 
 Desktop's Shared automations are those with `privacyLevel` "organization", with the CI workflows from the scan beside them (measured in the 1.10 bundle). The rest are Private.
 
@@ -235,6 +235,17 @@ The app asks for either list only while a screen shows it. It asks once when the
 A load publishes an answer when it commits the answer under the feed lock. A commit only wakes collectors. Each collector reads the committed state on its own turn, never a copy queued for it, so no collector gets one account's list after the sign-out returns or under another login. An answer committed before a last hide still reaches collectors after the hide, since the same account's live load committed it. A hide is not a change of account.
 
 Showing the list again, or signing in while a screen shows it, starts a fresh load from the first page. Every change of account also clears the list, so one account's data never reaches the next.
+
+### Workstreams UI
+
+The sidebar, the Workstream screen (AA), and the This workstream sheet (AB) show the list above. They read it and change nothing.
+
+- **Sidebar.** A Workstreams section with a Beta chip sits above Projects at every sidebar size. It shows only while someone is signed in, so a sign-out leaves no section and no row of the old account. A row has the orchestrator's symbol, its title, a spinner while it works, its agent count, and the age of its last update. The section says so while the list loads, when it fails, and when the account has none.
+- **Collection.** A screen that shows the list calls `show()` when it starts and the matching hide when it stops. It draws `value` on its first frame and then each state it collects. It queues nothing: no `stateIn`, `shareIn`, or `buffer` on the feed's flows.
+- **Reach.** A session is reachable when the account's machine list holds its machine and that machine is online. The machine is the one whose id is the session's `computerId`, or, for a session with none (one run in the `droid` TUI), the one with its `hostId`. Mission computers are unlisted and the machine list does not ask for them, so a cloud workstream's sessions read as can't reach. The app starts no wake for them.
+- **Opening.** A row opens the Workstream screen in place of what is open, like any sidebar tap. The route keeps the orchestrator's id, its title, and the id of the listed machine it runs on, found at the tap. Leaving the route ends the orchestrator's chat, as leaving a session ends its chat.
+- **Workstream screen.** The header has the title, "Workstream" with the default machine label, and a button that opens the sheet. The tabs are Orchestrator, then one per agent in list order. The Orchestrator tab shows the orchestrator's live chat through its machine when it is reachable. Otherwise it shows the orchestrator's title, status, and last activity with a can't-reach line, then the agent cards. An agent's tab shows its card. A card has the title, status, last activity, and the workstream's agent model. Open on a reachable agent opens its session in the chat screen over the Workstream screen. An agent that is not reachable shows a can't-reach line that names its machine when it is listed.
+- **This workstream sheet.** Environment lists the orchestrator's machine when it is listed and the agent machines from `machines`. Models lists the agents' model and effort. Sharing says who can view, from `privacyLevel`, and whether cloud sync is on. Usage share gives each session's `factoryCredits` as a share of the workstream's total. A row with no data is left out. The orchestrator's model, PR auto-fix, and every edit have no source in the list, so the sheet has none of them.
 
 ## Measured latency
 
