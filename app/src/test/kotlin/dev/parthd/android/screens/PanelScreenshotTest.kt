@@ -99,6 +99,7 @@ class PanelScreenshotTest {
             }
             "Terminal" -> {
                 compose.onNodeWithText("A shell on the session computer").performClick()
+                awaitText("Create new terminal")
                 compose.onNodeWithText("Create new terminal").performClick()
                 awaitText("Terminal 1")
             }

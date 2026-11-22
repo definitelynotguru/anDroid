@@ -236,7 +236,7 @@ class PanelHostTest {
         show()
         compose.onNode(hasContentDescription(MENU)).performClick()
         compose.onNodeWithText("Open Machine Terminal").performClick()
-        compose.waitForIdle()
+        awaitText("Create new terminal")
         compose.onNodeWithText("Create new terminal").assertIsDisplayed()
         pill("Terminal").assert(isSelected())
     }
@@ -292,6 +292,7 @@ class PanelHostTest {
         assertTrue("the tree scrolled", scrolledTo != "f00.txt")
         compose.onNode(hasContentDescription(ADD)).performClick()
         compose.onNodeWithText("A shell on the session computer").performClick()
+        awaitText("Create new terminal")
         compose.onNodeWithText("Create new terminal").performClick()
         awaitUntil("a terminal to start") { creates() == 1 }
         awaitText("Terminal 1")

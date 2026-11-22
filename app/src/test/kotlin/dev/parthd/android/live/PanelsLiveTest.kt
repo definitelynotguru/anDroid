@@ -159,6 +159,7 @@ class PanelsLiveTest {
         shot(live, "panels-$size-files")
         compose.onNode(hasContentDescription("Add panel")).performClick()
         compose.onNodeWithText("A shell on the session computer").performClick()
+        waitForText("Create new terminal")
         compose.onNodeWithText("Create new terminal").performClick()
         waitForText("Terminal 1")
     }
