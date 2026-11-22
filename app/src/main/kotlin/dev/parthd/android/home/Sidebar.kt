@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +53,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
@@ -192,48 +195,54 @@ internal fun Sidebar(
                 value = System.currentTimeMillis() / 1000
             }
         }
-        if (workstreams != null) WorkstreamsSection(workstreams, now, selectedWorkstream, onWorkstream)
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel(stringResource(R.string.home_projects), Modifier.weight(1f))
-            val filter = stringResource(R.string.sidebar_filter)
-            Box(
-                Modifier.size(40.dp).clickable(role = Role.Button, onClickLabel = filter, onClick = onSearch).semantics { contentDescription = filter },
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(painterResource(R.drawable.ic_list_filter), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
-            }
-        }
-        val collapsed = rememberSaveable { mutableStateOf(emptyList<String>()) }
-        val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
-        val list = rememberLazyListState()
-        val topProject = (sessions as? SessionsState.Loaded)?.groups?.firstOrNull()?.key
-        // Keyed rows anchor on the old first row, so a project that moves to the top would land offscreen above a list at its top.
-        // A drag at the top is left alone, since the request stops it.
-        DisposableEffect(topProject) {
-            if (!list.isScrollInProgress && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
-            onDispose {}
-        }
-        PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp), state = list) {
-                when (sessions) {
-                    SessionsState.NoMachine -> item(key = "sessions empty") { Note(stringResource(R.string.home_sessions_no_machine)) }
-                    SessionsState.Loading -> item(key = "sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) }
-                    is SessionsState.Loaded -> if (sessions.groups.isEmpty()) {
-                        item(key = "sessions empty") { Note(stringResource(R.string.home_empty_body)) }
-                    } else {
-                        for (group in sessions.groups) {
-                            val open = group.key !in collapsed.value
-                            item(key = "project ${group.key}") {
-                                ProjectRow(group, open) { collapsed.value = if (open) collapsed.value + group.key else collapsed.value - group.key }
-                            }
-                            if (!open) continue
-                            val all = group.key in expanded.value
-                            val shown = if (all) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
-                            items(shown, key = { sessionRowKey(it.machineId, it.id) }) { session ->
-                                SidebarSessionRow(session, now, selected(session)) { onSession(session) }
-                            }
-                            if (!all && group.sessions.size > SESSIONS_PER_PROJECT) {
-                                item(key = "more ${group.key}") { ShowMoreRow { expanded.value = expanded.value + group.key } }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            // The workstream rows and the Projects list split what their headers leave, so a short window keeps both in reach.
+            val rowsHeight = ((maxHeight - SECTION_HEADERS_HEIGHT) / 2).coerceIn(0.dp, WORKSTREAMS_MAX_HEIGHT)
+            Column(Modifier.fillMaxSize()) {
+                if (workstreams != null) WorkstreamsSection(workstreams, now, selectedWorkstream, onWorkstream, rowsHeight)
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    SectionLabel(stringResource(R.string.home_projects), Modifier.weight(1f))
+                    val filter = stringResource(R.string.sidebar_filter)
+                    Box(
+                        Modifier.size(40.dp).clickable(role = Role.Button, onClickLabel = filter, onClick = onSearch).semantics { contentDescription = filter },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(painterResource(R.drawable.ic_list_filter), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
+                    }
+                }
+                val collapsed = rememberSaveable { mutableStateOf(emptyList<String>()) }
+                val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
+                val list = rememberLazyListState()
+                val topProject = (sessions as? SessionsState.Loaded)?.groups?.firstOrNull()?.key
+                // Keyed rows anchor on the old first row, so a project that moves to the top would land offscreen above a list at its top.
+                // A drag at the top is left alone, since the request stops it.
+                DisposableEffect(topProject) {
+                    if (!list.isScrollInProgress && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+                    onDispose {}
+                }
+                PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
+                    LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp), state = list) {
+                        when (sessions) {
+                            SessionsState.NoMachine -> item(key = "sessions empty") { Note(stringResource(R.string.home_sessions_no_machine)) }
+                            SessionsState.Loading -> item(key = "sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) }
+                            is SessionsState.Loaded -> if (sessions.groups.isEmpty()) {
+                                item(key = "sessions empty") { Note(stringResource(R.string.home_empty_body)) }
+                            } else {
+                                for (group in sessions.groups) {
+                                    val open = group.key !in collapsed.value
+                                    item(key = "project ${group.key}") {
+                                        ProjectRow(group, open) { collapsed.value = if (open) collapsed.value + group.key else collapsed.value - group.key }
+                                    }
+                                    if (!open) continue
+                                    val all = group.key in expanded.value
+                                    val shown = if (all) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
+                                    items(shown, key = { sessionRowKey(it.machineId, it.id) }) { session ->
+                                        SidebarSessionRow(session, now, selected(session)) { onSession(session) }
+                                    }
+                                    if (!all && group.sessions.size > SESSIONS_PER_PROJECT) {
+                                        item(key = "more ${group.key}") { ShowMoreRow { expanded.value = expanded.value + group.key } }
+                                    }
+                                }
                             }
                         }
                     }
@@ -245,11 +254,17 @@ internal fun Sidebar(
 }
 
 /**
- * The Workstreams (Beta) header and its rows, above Projects. It scrolls on its own past [WORKSTREAMS_MAX_HEIGHT], so a long
- * list leaves Projects room and the Projects list keeps its own scroll.
+ * The Workstreams (Beta) header and its rows, above Projects. The rows scroll on their own past [rowsHeight], so a long list
+ * leaves Projects room and the Projects list keeps its own scroll.
  */
 @Composable
-private fun WorkstreamsSection(workstreams: CloudState<List<Workstream>>, nowSeconds: Long, selected: String?, onWorkstream: (Workstream) -> Unit) {
+private fun WorkstreamsSection(
+    workstreams: CloudState<List<Workstream>>,
+    nowSeconds: Long,
+    selected: String?,
+    onWorkstream: (Workstream) -> Unit,
+    rowsHeight: Dp,
+) {
     val colors = FactoryTheme.colors
     Row(
         Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, top = 12.dp).testTag(WORKSTREAMS_SECTION_TAG),
@@ -263,7 +278,7 @@ private fun WorkstreamsSection(workstreams: CloudState<List<Workstream>>, nowSec
             style = FactoryTheme.type.label.copy(color = colors.textSecondary, fontSize = 10.sp),
         )
     }
-    Column(Modifier.fillMaxWidth().heightIn(max = WORKSTREAMS_MAX_HEIGHT).verticalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
+    Column(Modifier.fillMaxWidth().heightIn(max = rowsHeight).verticalScroll(rememberScrollState()).padding(horizontal = 6.dp)) {
         when (workstreams) {
             CloudState.Loading -> LoadingRow(stringResource(R.string.workstreams_loading))
             CloudState.Failed -> Note(stringResource(R.string.workstreams_failed))
@@ -509,3 +524,6 @@ private const val AGE_TICK_MILLIS = 30_000L
 
 /** Five rows. */
 private val WORKSTREAMS_MAX_HEIGHT = 200.dp
+
+/** The Workstreams header's 40dp and the Projects header's 52dp. */
+private val SECTION_HEADERS_HEIGHT = 92.dp

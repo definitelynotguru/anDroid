@@ -1,7 +1,14 @@
 package dev.parthd.android.workstreams
 
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -10,7 +17,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import dev.parthd.android.OpenSession
 import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.machines.ConnectionMode
@@ -153,6 +162,50 @@ class WorkstreamScreenTest {
         assertEquals(0, compose.onAllNodesWithText("Agent machines").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("Who can view").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("Usage share", substring = true).fetchSemanticsNodes().size)
+    }
+
+    private val composer: @Composable (String) -> Unit = { BasicTextField(rememberTextFieldState(), Modifier.testTag("composer")) }
+
+    @Test
+    fun anAgentTabKeepsTheOrchestratorsDraft() {
+        show(reach = { Reach.Ready("box", "Harbor") }, chat = composer)
+        compose.onNodeWithTag("composer").performTextInput("half a thought")
+        compose.onNodeWithTag(workstreamTabTag("a1")).performClick()
+        compose.onNodeWithTag(workstreamTabTag("o1")).performClick()
+        compose.onNodeWithTag("composer").assertTextEquals("half a thought")
+    }
+
+    @Test
+    fun anotherWorkstreamOpensWithItsOwnComposerAndTheSheetClosed() {
+        val beacon = Workstream(SessionRef("o2", "Beacon", computerId = "box"), emptyList(), WorkstreamSettings())
+        var id by mutableStateOf("o1")
+        compose.setContent {
+            FactoryTheme {
+                WorkstreamScreen(CloudState.Loaded(listOf(lighthouse, beacon)), id, "", { Reach.Ready("box", "Harbor") }, chatMachine = "box", onBack = {}, onOpen = {}, orchestratorChat = composer, clock = { NOW })
+            }
+        }
+        compose.onNodeWithTag("composer").performTextInput("for Lighthouse")
+        compose.onNodeWithContentDescription("This workstream").performClick()
+        compose.waitForIdle()
+        assertEquals(1, compose.onAllNodesWithText("This workstream").fetchSemanticsNodes().size)
+
+        id = "o2"
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("composer").assertTextEquals("")
+        assertEquals(0, compose.onAllNodesWithText("This workstream").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun theUsageShareLeavesOutASessionTheListReportsNoUsageFor() {
+        show(state = CloudState.Loaded(listOf(lighthouse.copy(agents = listOf(lanternAgent, beaconAgent.copy(factoryCredits = null))))))
+        val beaconNames = compose.onAllNodesWithText("Beacon agent").fetchSemanticsNodes().size
+        compose.onNodeWithContentDescription("This workstream").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("67%").assertExists()
+        compose.onNodeWithText("33%").assertExists()
+        compose.onNodeWithText("0%").assertDoesNotExist()
+        assertEquals("the sheet names Beacon agent nowhere", beaconNames, compose.onAllNodesWithText("Beacon agent").fetchSemanticsNodes().size)
     }
 
     private val harbor = Machine("box", "Harbor", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY, hostId = "host-1")

@@ -103,6 +103,9 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
 
     fun pop(): NavStack = NavStack(screens.dropLast(1))
 
+    /** [screen] in place of the same screen, once it learned what it did not know when it opened. */
+    fun learned(screen: Screen): NavStack = NavStack(screens.map { if (it.sameAs(screen)) screen else it })
+
     /** Back or a close from [screen]. A callback can land after its screen left the top, and must not close what replaced it. */
     fun close(screen: Screen): NavStack = if (top?.sameAs(screen) == true) pop() else this
 

@@ -145,6 +145,15 @@ class NavStackTest {
         assertEquals(stack, NavStack.Saver.restore(saved))
     }
 
+    @Test
+    fun aWorkstreamThatLearnsItsMachineEndsThatChatWhenItLeaves() {
+        val opened = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", null), s1))
+        val learned = opened.learned(Screen.Workstream("o1", "Lighthouse", "box"))
+        assertEquals(listOf(Screen.Workstream("o1", "Lighthouse", "box"), s1), learned.screens)
+        assertEquals(emptyList<String>(), ended(opened, learned))
+        assertEquals(listOf("chat box o1", "chat box s1"), ended(learned, NavStack()))
+    }
+
     private fun ended(from: NavStack, to: NavStack): List<String> {
         val ended = mutableListOf<String>()
         assertSame(to, from.moveTo(to, { machine, session -> ended += "chat $machine $session" }, { ended += "search" }))

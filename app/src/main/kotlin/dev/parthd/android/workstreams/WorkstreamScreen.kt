@@ -29,9 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,36 +94,43 @@ internal fun WorkstreamScreen(
         }
     }
     val workstream = (state as? CloudState.Loaded)?.value?.firstOrNull { it.id == id }
-    var tab by rememberSaveable { mutableStateOf(id) }
-    var sheetOpen by rememberSaveable { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
-            Header(
-                title = workstream?.title ?: fallbackTitle.ifEmpty { stringResource(R.string.workstream_untitled) },
-                machineLabel = workstream?.settings?.defaultMachineLabel,
-                onBack = onBack,
-                onMore = workstream?.let { { sheetOpen = true } },
-            )
-            when {
-                workstream != null -> {
-                    // An agent that left the list since its tab was picked hands the screen back to the orchestrator.
-                    val selected = workstream.agents.firstOrNull { it.id == tab } ?: workstream.orchestrator
-                    Tabs(workstream, selected.id) { tab = it }
-                    Box(Modifier.fillMaxWidth().weight(1f)) {
-                        if (selected.id == workstream.id) {
-                            OrchestratorPane(workstream, reachOf, chatMachine, now, onOpen, orchestratorChat)
-                        } else {
-                            Cards(listOf(selected), workstream, reachOf, now, onOpen)
+    // Another workstream starts with its own tab, sheet, and composer.
+    key(id) {
+        var tab by rememberSaveable { mutableStateOf(id) }
+        var sheetOpen by rememberSaveable { mutableStateOf(false) }
+        // Keeps the orchestrator's chat, its draft included, while an agent's tab shows.
+        val chats = rememberSaveableStateHolder()
+        Box(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
+                Header(
+                    title = workstream?.title ?: fallbackTitle.ifEmpty { stringResource(R.string.workstream_untitled) },
+                    machineLabel = workstream?.settings?.defaultMachineLabel,
+                    onBack = onBack,
+                    onMore = workstream?.let { { sheetOpen = true } },
+                )
+                when {
+                    workstream != null -> {
+                        // An agent that left the list since its tab was picked hands the screen back to the orchestrator.
+                        val selected = workstream.agents.firstOrNull { it.id == tab } ?: workstream.orchestrator
+                        Tabs(workstream, selected.id) { tab = it }
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            if (selected.id == workstream.id) {
+                                OrchestratorPane(workstream, reachOf, chatMachine, now, onOpen) { machineId ->
+                                    chats.SaveableStateProvider(machineId) { orchestratorChat(machineId) }
+                                }
+                            } else {
+                                Cards(listOf(selected), workstream, reachOf, now, onOpen)
+                            }
                         }
                     }
+                    state is CloudState.Loaded -> Message(stringResource(R.string.workstream_gone))
+                    state is CloudState.Failed -> Message(stringResource(R.string.workstream_failed))
+                    else -> Box(Modifier.padding(horizontal = 6.dp)) { LoadingRow(stringResource(R.string.workstream_loading)) }
                 }
-                state is CloudState.Loaded -> Message(stringResource(R.string.workstream_gone))
-                state is CloudState.Failed -> Message(stringResource(R.string.workstream_failed))
-                else -> Box(Modifier.padding(horizontal = 6.dp)) { LoadingRow(stringResource(R.string.workstream_loading)) }
             }
-        }
-        if (workstream != null) {
-            ThisWorkstreamSheet(sheetOpen, workstream, reachOf(workstream.orchestrator).machineName, now) { sheetOpen = false }
+            if (workstream != null) {
+                ThisWorkstreamSheet(sheetOpen, workstream, reachOf(workstream.orchestrator).machineName, now) { sheetOpen = false }
+            }
         }
     }
 }
@@ -347,11 +356,15 @@ private fun ColumnScope.Section(title: String, rows: List<Pair<String, String>>)
     }
 }
 
-/** Each session's share of the usage the list reports for the workstream, largest first. Left out when it reports none. */
+/**
+ * Each session's share of the usage the list reports for the workstream, largest first. A session it reports no usage for has
+ * no row, and the section is left out when it reports none.
+ */
 @Composable
 private fun ColumnScope.UsageShare(workstream: Workstream) {
     val sessions = listOf(workstream.orchestrator) + workstream.agents
-    val total = sessions.sumOf { it.factoryCredits ?: 0.0 }
+    val reported = sessions.mapNotNull { session -> session.factoryCredits?.let { session to it } }
+    val total = reported.sumOf { it.second }
     if (total <= 0.0) return
     val colors = FactoryTheme.colors
     val agents = workstream.agents.size
@@ -364,8 +377,8 @@ private fun ColumnScope.UsageShare(workstream: Workstream) {
         Modifier.padding(top = 20.dp, bottom = 4.dp),
         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
     )
-    for (session in sessions.sortedByDescending { it.factoryCredits ?: 0.0 }) {
-        val share = (session.factoryCredits ?: 0.0) / total
+    for ((session, credits) in reported.sortedByDescending { it.second }) {
+        val share = credits / total
         Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
             BasicText(
                 if (session.id == workstream.id) stringResource(R.string.workstream_orchestrator) else session.title ?: stringResource(R.string.workstream_untitled),

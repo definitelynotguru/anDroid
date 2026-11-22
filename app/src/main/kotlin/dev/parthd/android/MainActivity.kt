@@ -42,6 +42,7 @@ import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
+import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.AccountSheet
@@ -378,6 +379,9 @@ class MainActivity : ComponentActivity() {
                                 }
                                 is Screen.Workstream -> {
                                     val workstreams = app.workstreams.collectShown()
+                                    // Opened before the machine list answered, the route learns the orchestrator's machine later, so its chat opens and ends with it.
+                                    val found = (workstreams as? CloudState.Loaded)?.value?.firstOrNull { it.id == screen.id }?.let { machineOf(it.orchestrator, machines)?.machine?.id }
+                                    if (screen.machineId == null && found != null) LaunchedEffect(found) { navigate(stack.learned(screen.copy(machineId = found))) }
                                     WorkstreamScreen(
                                         state = workstreams,
                                         id = screen.id,
@@ -391,7 +395,13 @@ class MainActivity : ComponentActivity() {
                                                 val stop = app.machines.keepAwake(machineId)
                                                 onStopOrDispose { stop() }
                                             }
-                                            ChatScreen(app.chats.open(machineId, screen.id), screen.title.ifEmpty { null }, onBack = { close(screen) }, embedded = true)
+                                            ChatScreen(
+                                                app.chats.open(machineId, screen.id),
+                                                screen.title.ifEmpty { null },
+                                                onBack = { close(screen) },
+                                                embedded = true,
+                                                onOpenSession = { forked -> navigate(stack.push(Screen.Session(OpenSession(machineId, forked, "")))) },
+                                            )
                                         },
                                     )
                                 }

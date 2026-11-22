@@ -1,16 +1,20 @@
 package dev.parthd.android.workstreams
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import dev.parthd.android.auth.AuthController
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialVault
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.cloud.CloudState
+import dev.parthd.android.home.ACCOUNT_FOOTER_TAG
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.Connection
 import dev.parthd.android.home.Sidebar
@@ -159,6 +163,16 @@ class WorkstreamsSidebarTest {
         compose.onNodeWithText("2 agents").assertExists()
         compose.onNodeWithText("Lighthouse").performClick()
         assertEquals(lighthouse, opened)
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp")
+    fun aShortWindowKeepsProjectsAndTheAccountInViewUnderManyWorkstreams() {
+        val names = listOf("Harbor", "Lantern", "Lighthouse", "Beacon", "Pier", "Buoy")
+        compose.setContent { SidebarWith(CloudState.Loaded(names.mapIndexed { i, name -> Workstream(SessionRef("o$i", name), emptyList(), WorkstreamSettings()) })) }
+        compose.onNodeWithTag(ACCOUNT_FOOTER_TAG).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Filter sessions").assertIsDisplayed()
+        compose.onNodeWithText("Buoy").performScrollTo().assertIsDisplayed()
     }
 
     private fun lighthouse() = Workstream(
