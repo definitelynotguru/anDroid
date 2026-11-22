@@ -85,7 +85,7 @@ internal fun <T> CloudFeed<T>.collectShown(): CloudState<T> {
         val hide = show()
         onStopOrDispose { hide() }
     }
-    val current by this.state.collectAsStateWithLifecycle(value)
+    val current by state.collectAsStateWithLifecycle(value)
     return current
 }
 
