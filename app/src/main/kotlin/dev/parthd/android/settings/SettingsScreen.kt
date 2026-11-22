@@ -127,7 +127,8 @@ internal fun SettingsScreen(
         }
         NavRow(R.drawable.ic_bell, stringResource(R.string.settings_notifications), onNotifications, help = stringResource(R.string.settings_notifications_help), external = true)
         NavRow(R.drawable.ic_palette, stringResource(R.string.settings_appearance), onAppearance, value = settings.appearance.preset(dark).label)
-        Box(Modifier.padding(horizontal = 16.dp)) {
+        // Starts where the icon rows' labels do.
+        Box(Modifier.padding(start = 44.dp, end = 16.dp)) {
             // The stored flag keeps desktop's negative name, while the switch reads on for the statuses showing.
             SwitchRow(
                 label = stringResource(R.string.settings_dynamic_statuses),
