@@ -114,6 +114,37 @@ class NavStackTest {
         assertEquals(emptyList<String>(), ended(stack, stack.pop()))
     }
 
+    @Test
+    fun leavingAWorkstreamEndsItsOrchestratorsChat() {
+        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box")))
+        assertEquals(listOf("chat box o1"), ended(stack, stack.fromHome(null)))
+    }
+
+    @Test
+    fun anAgentOpenedOverAWorkstreamKeepsTheOrchestratorsChat() {
+        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box")))
+        assertEquals(emptyList<String>(), ended(stack, stack.push(Screen.Session(OpenSession("box", "a1", "Lantern agent")))))
+    }
+
+    @Test
+    fun aWorkstreamOnNoListedMachineEndsNoChat() {
+        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", null)))
+        assertEquals(emptyList<String>(), ended(stack, stack.pop()))
+    }
+
+    @Test
+    fun aHomeTapOnTheOpenWorkstreamKeepsItWhateverTitleItHas() {
+        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box")))
+        assertSame(stack, stack.fromHome(Screen.Workstream("o1", "Renamed", "box")))
+    }
+
+    @Test
+    fun aWorkstreamSurvivesSavingWithOrWithoutItsMachine() {
+        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box"), Screen.Workstream("o2", "Beacon", null), s1))
+        val saved = with(NavStack.Saver) { SaverScope { true }.save(stack) }!!
+        assertEquals(stack, NavStack.Saver.restore(saved))
+    }
+
     private fun ended(from: NavStack, to: NavStack): List<String> {
         val ended = mutableListOf<String>()
         assertSame(to, from.moveTo(to, { machine, session -> ended += "chat $machine $session" }, { ended += "search" }))

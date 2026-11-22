@@ -1,0 +1,169 @@
+package dev.parthd.android.workstreams
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import dev.parthd.android.auth.AuthController
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialVault
+import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.cloud.CloudState
+import dev.parthd.android.home.Account
+import dev.parthd.android.home.Connection
+import dev.parthd.android.home.Sidebar
+import dev.parthd.android.sessions.SessionsState
+import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.SessionRef
+import dev.parthd.protocol.Workstream
+import dev.parthd.protocol.WorkstreamSettings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.hours
+
+private class Vault(var saved: Credential?) : CredentialVault {
+    override fun save(credential: Credential) {
+        saved = credential
+    }
+
+    override fun load() = saved
+
+    override fun clear() {
+        saved = null
+    }
+}
+
+/** The sidebar's Workstreams section, through the real feed and the real sign-in state where the test says so. */
+@RunWith(RobolectricTestRunner::class)
+@Config(qualifiers = "w412dp-h915dp")
+class WorkstreamsSidebarTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val server = MockWebServer()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val asks = AtomicInteger()
+
+    @Before
+    fun setUp() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                asks.incrementAndGet()
+                return json(page(orchestrator("o1", "Harbor"), agent("a1", "o1"), orchestrator("o2", "Lantern")))
+            }
+        }
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        server.close()
+    }
+
+    private fun auth(credential: Credential?) = AuthController(vault = Vault(credential), workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = scope)
+
+    private fun feed(auth: AuthController) =
+        WorkstreamsRepository(scope, auth, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = 1.hours)
+
+    @Composable
+    private fun SidebarWith(workstreams: CloudState<List<Workstream>>?, onWorkstream: (Workstream) -> Unit = {}) = FactoryTheme {
+        Sidebar(
+            sessions = SessionsState.NoMachine,
+            account = Account("dev@example.com"),
+            connection = Connection.NoComputers,
+            inboxCount = 0,
+            onToggle = {},
+            onNewSession = {},
+            onSearch = {},
+            onMissions = {},
+            onInbox = {},
+            onSession = {},
+            onAccount = {},
+            onSettings = {},
+            workstreams = workstreams,
+            onWorkstream = onWorkstream,
+        )
+    }
+
+    private fun shows(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun aSignOutWhileTheSectionCollectsLeavesNoWorkstreamRows() {
+        val auth = auth(Credential.ApiKey("harbor-key"))
+        val feed = feed(auth)
+        compose.setContent { SidebarWith(feed.collectShown()) }
+        compose.waitUntil(5_000) { shows("Harbor") && shows("Lantern") }
+
+        auth.signOut()
+        compose.waitForIdle()
+
+        assertEquals(false, shows("Harbor"))
+        assertEquals(false, shows("Lantern"))
+    }
+
+    @Test
+    fun theSectionShowsOnlyWhileSignedIn() {
+        val auth = auth(null)
+        val feed = feed(auth)
+        compose.setContent { SidebarWith(sidebarWorkstreams(auth.state, feed)) }
+        compose.waitForIdle()
+        compose.onNodeWithTag(WORKSTREAMS_SECTION_TAG).assertDoesNotExist()
+        assertEquals(0, asks.get())
+
+        auth.signInWithApiKey("harbor-key")
+        compose.waitUntil(5_000) { shows("Harbor") }
+        compose.onNodeWithTag(WORKSTREAMS_SECTION_TAG).assertExists()
+
+        auth.signOut()
+        compose.waitForIdle()
+        compose.onNodeWithTag(WORKSTREAMS_SECTION_TAG).assertDoesNotExist()
+        assertEquals(false, shows("Harbor"))
+    }
+
+    @Test
+    fun theSectionIsMarkedBeta() {
+        compose.setContent { SidebarWith(CloudState.Loaded(listOf(lighthouse()))) }
+        compose.onNodeWithTag(WORKSTREAMS_SECTION_TAG).assertExists()
+        compose.onNodeWithText("Beta").assertExists()
+    }
+
+    @Test
+    fun anAccountWithNoWorkstreamsSaysSo() {
+        compose.setContent { SidebarWith(CloudState.Loaded(emptyList())) }
+        compose.onNodeWithText("No workstreams yet").assertExists()
+    }
+
+    @Test
+    fun aRowNamesItsAgentsAndOpensItsWorkstream() {
+        var opened: Workstream? = null
+        val lighthouse = lighthouse()
+        compose.setContent { SidebarWith(CloudState.Loaded(listOf(lighthouse))) { opened = it } }
+        compose.onNodeWithText("2 agents").assertExists()
+        compose.onNodeWithText("Lighthouse").performClick()
+        assertEquals(lighthouse, opened)
+    }
+
+    private fun lighthouse() = Workstream(
+        SessionRef("o9", "Lighthouse", droidStatus = "idle"),
+        listOf(SessionRef("a8", "Lantern agent"), SessionRef("a9", "Beacon agent")),
+        WorkstreamSettings(symbol = "terminal"),
+    )
+}

@@ -367,6 +367,7 @@ class MainActivity : ComponentActivity() {
                                         onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
                                     )
                                 }
+                                is Screen.Workstream -> {}
                                 Screen.Settings -> saved.SaveableStateProvider("settings") {
                                     SettingsScreen(
                                         settings = appSettings,

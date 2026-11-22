@@ -26,6 +26,8 @@ data class SessionRef(
     /** Unix epoch milliseconds. */
     val updatedAt: Long? = null,
     val messagesCount: Int? = null,
+    /** The usage the list reports for this session. */
+    val factoryCredits: Long? = null,
 )
 
 /** Where a workstream's agents can run. */

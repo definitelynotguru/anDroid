@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
 import dev.parthd.android.SidebarToggle
+import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.ProjectGroup
@@ -64,6 +65,7 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.Workstream
 import kotlinx.coroutines.delay
 
 /** Who is signed in, as the account footer and sheet name them. */
@@ -130,6 +132,9 @@ internal fun Sidebar(
     selected: (SessionSummary) -> Boolean = { false },
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
+    workstreams: CloudState<List<Workstream>>? = null,
+    onWorkstream: (Workstream) -> Unit = {},
+    selectedWorkstream: String? = null,
 ) {
     val colors = FactoryTheme.colors
     Column(
