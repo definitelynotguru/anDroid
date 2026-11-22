@@ -274,11 +274,11 @@ fun ChatScreen(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.page)) {
-        val shown = panel.shown
+        val openTab = panel.shown
         val placement = window.panel
         val panelWidth = panelWidth(window, maxWidth)
-        val beside = shown != null && placement == PanelPlacement.Beside
-        if (shown == null || placement != PanelPlacement.Page) Column(Modifier.fillMaxSize().padding(end = if (beside) panelWidth + PaneBorder else 0.dp).safeDrawingPadding()) {
+        val beside = openTab != null && placement == PanelPlacement.Beside
+        if (openTab == null || placement != PanelPlacement.Page) Column(Modifier.fillMaxSize().padding(end = if (beside) panelWidth + PaneBorder else 0.dp).safeDrawingPadding()) {
             val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
             if (!embedded) TopBar(title, state.workingState, leave, onMenu = { sessionSheet = SessionSheet.Menu })
             StatusBanner(status, onRetry = controller::retry)
@@ -516,8 +516,8 @@ fun ChatScreen(
                 Spacer(Modifier.height(4.dp))
             }
         }
-        if (shown != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
-        if (shown != null) {
+        if (openTab != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
+        if (openTab != null) {
             Row(Modifier.align(Alignment.TopEnd).fillMaxHeight()) {
                 if (beside) Box(Modifier.fillMaxHeight().width(PaneBorder).background(colors.borderOuter))
                 SessionPanel(panel, placement, Modifier.fillMaxHeight().width(panelWidth)) { tab ->
@@ -540,25 +540,25 @@ fun ChatScreen(
                 }
             }
         }
-        val picked = picker
+        val shown = picker
         val sheetSettings = state.settings
         BottomSheet(
-            (picked != null || settingsOpen) && sheetSettings != null,
+            (shown != null || settingsOpen) && sheetSettings != null,
             onDismiss = {
                 picker = null
                 settingsOpen = false
             },
-            scrollable = pickerScrolls(picked),
+            scrollable = pickerScrolls(shown),
         ) {
-            if (picked == null && settingsOpen && sheetSettings != null) {
+            if (shown == null && settingsOpen && sheetSettings != null) {
                 SessionSettingsList(sheetSettings, state.mcpServers, skills) {
                     settingsOpen = false
                     picker = it
                 }
             }
-            if (picked != null) {
+            if (shown != null) {
                 PickerContent(
-                    picker = picked,
+                    picker = shown,
                     settings = state.settings,
                     models = models,
                     skills = skills.orEmpty(),
