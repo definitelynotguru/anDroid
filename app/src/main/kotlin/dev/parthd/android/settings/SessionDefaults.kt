@@ -111,9 +111,7 @@ class SessionDefaultsEditor(
             calls.withLock {
                 var refusal: Refusal? = null
                 val defaults = try {
-                    if (change.keepLegacy) {
-                        connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = change.value))
-                    }
+                    if (change.keepLegacy) acknowledgeLegacy(connection, change.value)
                     val params = when (change.field) {
                         DefaultField.Model -> UpdateSessionDefaultsParams(modelId = change.value)
                         DefaultField.Reasoning -> UpdateSessionDefaultsParams(reasoningEffort = change.value)
@@ -133,6 +131,20 @@ class SessionDefaultsEditor(
                     all + (machineId to if (defaults != null) base.copy(settings = defaults, saving = null) else base.copy(saving = null, refused = refusal))
                 }
             }
+        }
+    }
+
+    /**
+     * The app's legacy list can disagree with the daemon's, which refuses a model it does not count as legacy, so a refusal here
+     * still lets the model be saved, as the composer's keep does.
+     */
+    private suspend fun acknowledgeLegacy(connection: DaemonConnection, modelId: String) {
+        try {
+            connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure("acknowledge legacy model", e)
         }
     }
 

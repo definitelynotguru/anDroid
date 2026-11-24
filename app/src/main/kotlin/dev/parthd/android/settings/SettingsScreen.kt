@@ -162,8 +162,8 @@ internal fun GeneralScreen(
     val shown = machineId?.let { defaults[it] }
     val loaded = shown as? MachineDefaults.Loaded
     val editable = reachable && loaded != null && loaded.saving == null
-    // Keyed to the computer, so a picker left open never writes to the one that takes its place.
-    var open by rememberSaveable(machineId) { mutableStateOf<DefaultField?>(null) }
+    // Holds the computer it opened for, so neither another computer showing in its place nor a restore sends a pick there.
+    var open by rememberSaveable(machineId) { mutableStateOf<Pair<String, DefaultField>?>(null) }
     Box(Modifier.fillMaxSize()) {
         Page(stringResource(R.string.settings_general), onBack) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,7 +188,7 @@ internal fun GeneralScreen(
                         Column {
                             for (field in DefaultField.entries) {
                                 val opens = editable && !loaded.managed(field) && hasChoices(field, loaded)
-                                DefaultRow(field, loaded, onClick = if (opens) { { open = field } } else null)
+                                DefaultRow(field, loaded, onClick = if (opens) { { open = machineId?.let { it to field } } } else null)
                             }
                         }
                         loaded.refused?.let { refusal ->
@@ -210,7 +210,7 @@ internal fun GeneralScreen(
                 }
             }
         }
-        val field = open?.takeIf { editable }
+        val field = open?.takeIf { it.first == machineId && editable }?.second
         // The model list scrolls under its own pinned search, so its sheet must not scroll too.
         BottomSheet(field != null && loaded != null, onDismiss = { open = null }, scrollable = field != DefaultField.Model) {
             if (field == null || loaded == null || machineId == null) return@BottomSheet
