@@ -4,6 +4,7 @@ import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -249,6 +250,35 @@ class ApprovalPromptsTest {
         tap("Submit")
         assertEquals(
             listOf(AskUserAnswer(listOf(AskUserAnswer.Answer(1, "Which languages?", "Rust"), AskUserAnswer.Answer(2, "Pick a color", "Teal")))),
+            askAnswers,
+        )
+    }
+
+    @Test
+    fun aNewRequestThatArrivesWhileThePromptIsSavedAwayStartsFresh() {
+        val first = AskUserRequest("s1", "q1", "tool-1", listOf(color, name))
+        var request by mutableStateOf(first)
+        var shown by mutableStateOf(true)
+        compose.setContent {
+            FactoryTheme {
+                val holder = rememberSaveableStateHolder()
+                if (shown) {
+                    holder.SaveableStateProvider("chat") { AskUserPrompt(request, online = true, onCancel = {}) { askAnswers += it } }
+                }
+            }
+        }
+        tap("Red")
+        compose.onNodeWithText("What should it be called?").assertIsDisplayed()
+        shown = false
+        compose.waitForIdle()
+        request = first.copy(requestId = "q2", toolCallId = "tool-2")
+        shown = true
+        compose.waitForIdle()
+        compose.onNodeWithText("Pick a color").assertIsDisplayed()
+        tap("Blue")
+        tap("anDroid")
+        assertEquals(
+            listOf(AskUserAnswer(listOf(AskUserAnswer.Answer(2, "Pick a color", "Blue"), AskUserAnswer.Answer(3, "What should it be called?", "anDroid")))),
             askAnswers,
         )
     }
