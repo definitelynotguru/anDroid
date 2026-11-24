@@ -285,7 +285,7 @@ class SettingsScreenTest {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                 FactoryTheme(dark = true) {
                     Sidebar(
-                        sessions = SessionsState.Loaded(emptyList()), account = Account("Ada"), connection = Connection.One("cachyos"),
+                        sessions = SessionsState.Loaded(emptyList()), account = Account("Ada"), connection = Connection.One("Workstation"),
                         inboxCount = 0, onToggle = {}, onNewSession = {}, onSearch = {}, onMissions = {}, onInbox = {}, onSession = {},
                         onAccount = {}, onSettings = { opened = true },
                     )
