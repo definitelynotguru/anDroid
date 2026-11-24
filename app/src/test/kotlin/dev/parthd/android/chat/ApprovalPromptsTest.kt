@@ -255,7 +255,7 @@ class ApprovalPromptsTest {
     }
 
     @Test
-    fun aNewRequestThatArrivesWhileThePromptIsSavedAwayStartsFresh() {
+    fun theSameRequestComesBackWithItsPicksButANewOneStartsFresh() {
         val first = AskUserRequest("s1", "q1", "tool-1", listOf(color, name))
         var request by mutableStateOf(first)
         var shown by mutableStateOf(true)
@@ -268,6 +268,11 @@ class ApprovalPromptsTest {
             }
         }
         tap("Red")
+        compose.onNodeWithText("What should it be called?").assertIsDisplayed()
+        shown = false
+        compose.waitForIdle()
+        shown = true
+        compose.waitForIdle()
         compose.onNodeWithText("What should it be called?").assertIsDisplayed()
         shown = false
         compose.waitForIdle()
