@@ -18,15 +18,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.click
@@ -36,6 +39,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -44,9 +48,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
@@ -57,6 +65,7 @@ import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -68,6 +77,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -76,6 +86,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.TimeUnit
 
 /**
  * The session panel at each window class: a page on phones, an overlay at Medium, a column beside the chat from 840dp. Native
@@ -327,6 +338,75 @@ class PanelHostTest {
         assertTrue("the viewer stays open", chat.files.state.value.open != null)
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun atMediumAPermissionUnderTheOverlayLeavesFilesSearchItsFocusAndItsEnter() {
+        focusFilesSearch()
+        askPermission()
+        search().assertIsFocused()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter meant for Files answered the hidden permission", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+        search().assertIsFocused()
+        repeat(12) {
+            compose.onNode(isFocused()).performKeyInput { pressKey(Key.Tab) }
+            compose.waitForIdle()
+            assertTrue("Tab moved focus into the covered chat", compose.onAllNodes(isFocused() and !inPanel).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun besideTheChatAnArrivingPermissionLeavesTheFocusedFilesSearchAlone() {
+        focusFilesSearch()
+        askPermission()
+        search().assertIsFocused()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun aPaneKeepsItsScrollWhenThePanelClosesAndOpensAgain() {
+        show()
+        openChanges()
+        openFiles()
+        compose.onNode(hasScrollToIndexAction() and inPanel).performScrollToNode(hasText(LAST_FILE))
+        val scrolled = topFile()
+        assertTrue("the tree scrolled", scrolled != "f00.txt")
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the back arrow")
+
+        openChanges()
+        pill("Files").performClick()
+        awaitText(scrolled)
+        assertEquals("the tree keeps its scroll", scrolled, topFile())
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun theMessageTheReaderLeftStaysInPlaceWhileRowsArriveUnderThePage() {
+        show(transcript = MESSAGES)
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"streaming_assistant_message"}""")
+        awaitUntil("the turn to start") { chat.state.value.working }
+        compose.onNodeWithTag(TRANSCRIPT).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        val message = compose.onAllNodes(hasText("Message ", substring = true) and hasAnyAncestor(hasTestTag(TRANSCRIPT)))
+            .fetchSemanticsNodes()
+            .sortedBy { it.boundsInRoot.top }
+            .let { it[it.size / 2] }
+        val read = message.config[SemanticsProperties.Text].single().text
+        val top = message.boundsInRoot.top
+        assertTrue("the reader scrolled back", read != "Message 39")
+        openChanges()
+        for (i in 0 until 5) daemon.notify("""{"type":"assistant_text_delta","messageId":"a$i","blockIndex":0,"textDelta":"Reply $i"}""")
+        awaitUntil("the new rows") { chat.state.value.transcript.count { it is TranscriptItem.AssistantText } == 5 }
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(read).assertIsDisplayed()
+        assertEquals("$read stays where the reader left it", top, compose.onNodeWithText(read).fetchSemanticsNode().boundsInRoot.top)
+    }
+
     /** The file at the top of the Files tree once it is scrolled, which a kept scroll keeps at the top. */
     private var scrolledTo = ""
 
@@ -365,6 +445,29 @@ class PanelHostTest {
         .config[SemanticsProperties.Text]
         .single()
         .text
+
+    private fun openFiles() {
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("f00.txt")
+    }
+
+    private fun search() = compose.onNode(hasSetTextAction() and inPanel)
+
+    private fun focusFilesSearch() {
+        show()
+        openChanges()
+        openFiles()
+        search().requestFocus()
+        compose.waitForIdle()
+        search().assertIsFocused()
+    }
+
+    private fun askPermission() {
+        daemon.request("req-1", "daemon.request_permission", PERMISSION)
+        runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
+        compose.waitForIdle()
+    }
 
     private fun creates() = daemon.calls.count { it.first == "daemon.create_terminal" }
 
@@ -495,6 +598,9 @@ class PanelHostTest {
         const val ADD = "Add panel"
         const val MENU = "Session menu"
         const val LAST_FILE = "f59.txt"
+        const val QUIET_MS = 300L
+        const val PERMISSION = """{"sessionId":"$SESSION","toolUses":[{"toolUse":{"id":"t1","name":"Execute","input":{"command":"ls"}},"confirmationType":"exec"}],""" +
+            """"options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}"""
         const val TRANSCRIPT = "transcript"
         const val EMPTY_LISTING = """{"files":[],"totalFiles":0,"truncated":false}"""
         val MESSAGES = (0 until 40).joinToString(",", "[", "]") { """{"id":"u$it","role":"user","content":[{"type":"text","text":"Message $it"}]}""" }
