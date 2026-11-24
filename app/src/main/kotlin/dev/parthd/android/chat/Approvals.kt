@@ -574,13 +574,20 @@ private fun PendingToolRow(tool: ToolConfirmation) {
  */
 @Composable
 internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onCancel: () -> Unit, onAnswer: (AskUserAnswer) -> Unit) {
+    // Keyed, not passed as rememberSaveable inputs, since a SaveableStateHolder restores by position and ignores
+    // inputs, so a request that replaced this one while the chat sat under a page would come back with its picks.
+    key(request.requestId) { AskUserQuestions(request, online, onCancel, onAnswer) }
+}
+
+@Composable
+private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel: () -> Unit, onAnswer: (AskUserAnswer) -> Unit) {
     val colors = FactoryTheme.colors
     val questions = request.questions
-    var current by rememberSaveable(request.requestId) { mutableIntStateOf(0) }
-    val picked = rememberSaveable(request.requestId, saver = PickedAnswersSaver) { mutableStateMapOf() }
-    val typed = rememberSaveable(request.requestId, saver = TypedAnswersSaver) { questions.associate { it.index to TextFieldState() } }
-    val answers = rememberSaveable(request.requestId, saver = CommittedAnswersSaver) { mutableStateMapOf() }
-    var sent by remember(request.requestId) { mutableStateOf(false) }
+    var current by rememberSaveable { mutableIntStateOf(0) }
+    val picked = rememberSaveable(saver = PickedAnswersSaver) { mutableStateMapOf() }
+    val typed = rememberSaveable(saver = TypedAnswersSaver) { questions.associate { it.index to TextFieldState() } }
+    val answers = rememberSaveable(saver = CommittedAnswersSaver) { mutableStateMapOf() }
+    var sent by remember { mutableStateOf(false) }
     val enabled = online && !sent
     val question = questions.getOrNull(current)
 
