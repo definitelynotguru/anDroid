@@ -2,6 +2,8 @@ package dev.parthd.android.settings
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
@@ -41,6 +43,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.serialization.json.jsonPrimitive
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -213,5 +217,76 @@ class GeneralScreenTest {
         row("Default autonomy level", "Set by your organization").assertIsDisplayed()
         row("Default reasoning level", "High").performClick()
         compose.onNodeWithText("Medium").assertIsDisplayed()
+    }
+
+    @Test
+    fun aPickerOpenForTheShownComputerClosesWhenAnotherComputerTakesItsPlace() {
+        var online by mutableStateOf(setOf("a", "b"))
+        val writes = mutableListOf<Pair<String, DefaultsWrite>>()
+        compose.setContent {
+            FactoryTheme(dark = true) {
+                GeneralScreen(
+                    account = Account("ada@example.com"),
+                    machines = listOf(boxA, boxB),
+                    online = online,
+                    defaults = mapOf("a" to MachineDefaults.Loaded(read, models), "b" to MachineDefaults.Loaded(read, models)),
+                    onLoad = {},
+                    onWrite = { id, write -> writes += id to write },
+                    onBack = {},
+                )
+            }
+        }
+        row("Default autonomy level", "High").performClick()
+        compose.onNodeWithText("Low").assertIsDisplayed()
+
+        online = setOf("b")
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Low").assertCountEquals(0)
+        assertEquals(emptyList<Pair<String, DefaultsWrite>>(), writes)
+    }
+
+    @Test
+    fun keepingALegacyDefaultModelAcknowledgesItSoPickingItAgainDoesNotAsk() {
+        val model = AtomicReference("claude-opus-5-5")
+        val kept = AtomicReference(emptyList<String>())
+        fun defaults() = """{"modelId":"${model.get()}","reasoningEffort":"high","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"],""" +
+            """"legacyModelOverrides":[${kept.get().joinToString { "\"$it\"" }}]}"""
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, params ->
+            when (method) {
+                "daemon.list_models" ->
+                    """{"models":[{"id":"claude-opus-5-5","displayName":"Opus 5.5","shortDisplayName":"Opus 5.5","modelProvider":"anthropic","tokenMultiplier":1.6},""" +
+                        """{"id":"claude-opus-5","displayName":"Opus 5","shortDisplayName":"Opus 5","modelProvider":"anthropic","tokenMultiplier":2.0}]}"""
+                "daemon.get_default_settings" -> defaults()
+                "daemon.update_session_defaults" -> {
+                    params["acknowledgeLegacyModelId"]?.let { id -> kept.updateAndGet { it + id.jsonPrimitive.content } }
+                    params["modelId"]?.let { model.set(it.jsonPrimitive.content) }
+                    """{"success":true,"defaults":${defaults()}}"""
+                }
+                else -> null
+            }
+        }
+        showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        waitForRow("Default model", "Opus 5.5")
+
+        row("Default model", "Opus 5.5").performClick()
+        compose.onNodeWithText("Show legacy models (1)").performClick()
+        compose.onNodeWithText("Opus 5").performClick()
+        compose.onNodeWithText("Keep using legacy").performClick()
+        waitForRow("Default model", "Opus 5")
+        assertEquals(
+            listOf("""{"acknowledgeLegacyModelId":"claude-opus-5"}""", """{"modelId":"claude-opus-5"}"""),
+            daemon.calls.filter { it.first == "daemon.update_session_defaults" }.map { it.second.toString() },
+        )
+
+        row("Default model", "Opus 5").performClick()
+        compose.onNodeWithText("Opus 5.5").performClick()
+        waitForRow("Default model", "Opus 5.5")
+        row("Default model", "Opus 5.5").performClick()
+        compose.onNodeWithText("Show legacy models (1)").performClick()
+        compose.onNodeWithText("Opus 5").performClick()
+        waitForRow("Default model", "Opus 5")
+        compose.onAllNodesWithText("Keep using legacy").assertCountEquals(0)
+        assertEquals(1, daemon.calls.count { it.first == "daemon.update_session_defaults" && "acknowledgeLegacyModelId" in it.second })
     }
 }
