@@ -448,7 +448,7 @@ class MainActivity : ComponentActivity() {
                                         onNotifications = ::openNotificationSettings,
                                         onOpenWeb = { openInCustomTab(it) },
                                         onDisableDynamicLoadingStatuses = app.settings::setDisableDynamicLoadingStatuses,
-                                        exportRows = { ExportRows(exportState, exportOpenUnhandled, shown = true, onExport, onShareExport, onOpenExport, onDismissExport) },
+                                        exportRows = { ExportRows(exportState, exportOpenUnhandled, shown = !sheetOpen, onExport, onShareExport, onOpenExport, onDismissExport) },
                                         onBack = { close(screen) },
                                     )
                                 }

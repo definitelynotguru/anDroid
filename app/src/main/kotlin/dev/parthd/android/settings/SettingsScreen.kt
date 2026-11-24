@@ -162,7 +162,8 @@ internal fun GeneralScreen(
     val shown = machineId?.let { defaults[it] }
     val loaded = shown as? MachineDefaults.Loaded
     val editable = reachable && loaded != null && loaded.saving == null
-    var open by rememberSaveable { mutableStateOf<DefaultField?>(null) }
+    // Keyed to the computer, so a picker left open never writes to the one that takes its place.
+    var open by rememberSaveable(machineId) { mutableStateOf<DefaultField?>(null) }
     Box(Modifier.fillMaxSize()) {
         Page(stringResource(R.string.settings_general), onBack) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -213,9 +214,9 @@ internal fun GeneralScreen(
         // The model list scrolls under its own pinned search, so its sheet must not scroll too.
         BottomSheet(field != null && loaded != null, onDismiss = { open = null }, scrollable = field != DefaultField.Model) {
             if (field == null || loaded == null || machineId == null) return@BottomSheet
-            DefaultPicker(field, loaded) { value ->
+            DefaultPicker(field, loaded) { write ->
                 open = null
-                if (value != loaded.value(field)) onWrite(machineId, DefaultsWrite(field, value))
+                if (write.value != loaded.value(field)) onWrite(machineId, write)
             }
         }
     }
@@ -429,7 +430,7 @@ private fun DefaultRow(field: DefaultField, loaded: MachineDefaults.Loaded, onCl
 }
 
 @Composable
-private fun ColumnScope.DefaultPicker(field: DefaultField, loaded: MachineDefaults.Loaded, onPick: (String) -> Unit) {
+private fun ColumnScope.DefaultPicker(field: DefaultField, loaded: MachineDefaults.Loaded, onPick: (DefaultsWrite) -> Unit) {
     val settings = loaded.settings
     val session = SessionSettings(
         modelId = settings.modelId.orEmpty(),
@@ -440,10 +441,16 @@ private fun ColumnScope.DefaultPicker(field: DefaultField, loaded: MachineDefaul
     when (field) {
         DefaultField.Model -> PickerContent(
             ComposerPicker.Model, session, loaded.models, emptyList(), emptyList(),
-            onModel = { onPick(it.id) }, onAutonomy = {}, onMode = {}, legacyOverrides = settings.legacyModelOverrides,
+            onModel = { onPick(DefaultsWrite(field, it.id)) }, onAutonomy = {}, onMode = {}, legacyOverrides = settings.legacyModelOverrides,
+            onKeepLegacy = { onPick(DefaultsWrite(field, it.id, keepLegacy = true)) },
         )
-        DefaultField.Autonomy -> PickerContent(ComposerPicker.Autonomy, session, loaded.models, emptyList(), emptyList(), onModel = {}, onAutonomy = onPick, onMode = {})
-        DefaultField.Reasoning -> ChoiceList(fieldLabel(field), efforts(loaded).map { Choice(it, effortLabel(it), null) }, settings.reasoningEffort, onPick)
+        DefaultField.Autonomy -> PickerContent(
+            ComposerPicker.Autonomy, session, loaded.models, emptyList(), emptyList(),
+            onModel = {}, onAutonomy = { onPick(DefaultsWrite(field, it)) }, onMode = {},
+        )
+        DefaultField.Reasoning -> ChoiceList(fieldLabel(field), efforts(loaded).map { Choice(it, effortLabel(it), null) }, settings.reasoningEffort) {
+            onPick(DefaultsWrite(field, it))
+        }
     }
 }
 

@@ -25,7 +25,8 @@ import kotlinx.serialization.json.put
 
 enum class DefaultField { Model, Reasoning, Autonomy }
 
-data class DefaultsWrite(val field: DefaultField, val value: String)
+/** [keepLegacy] also acknowledges the legacy model [value], as desktop's Keep using legacy does. */
+data class DefaultsWrite(val field: DefaultField, val value: String, val keepLegacy: Boolean = false)
 
 data class Refusal(val field: DefaultField, val message: String)
 
@@ -68,7 +69,7 @@ class SessionDefaultsEditor(
     private val _state = MutableStateFlow<Map<String, MachineDefaults>>(emptyMap())
     val state: StateFlow<Map<String, MachineDefaults>> = _state.asStateFlow()
 
-    /** One call at a time, so a read sent before a write cannot answer after it with the old values. */
+    /** Held until the answer is on screen, so a read sent before a write cannot show its old values after the write's. */
     private val calls = Mutex()
 
     fun load(machineId: String) {
@@ -78,8 +79,8 @@ class SessionDefaultsEditor(
         if (current is MachineDefaults.Loaded && current.saving != null) return
         if (current !is MachineDefaults.Loaded) _state.update { it + (machineId to MachineDefaults.Loading) }
         scope.launch {
-            val read = calls.withLock {
-                try {
+            calls.withLock {
+                val read = try {
                     val settings = connection.call(DaemonMethods.GetDefaultSettings, NoParams)
                     val models = connection.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled }
                     MachineDefaults.Loaded(settings, models)
@@ -88,10 +89,10 @@ class SessionDefaultsEditor(
                 } catch (e: Exception) {
                     MachineDefaults.Failed(failure("get_default_settings", e))
                 }
-            }
-            _state.update { all ->
-                val kept = all[machineId] ?: return@update all
-                all + (machineId to if (read is MachineDefaults.Loaded && kept is MachineDefaults.Loaded) read.copy(saving = kept.saving, refused = kept.refused) else read)
+                _state.update { all ->
+                    val kept = all[machineId] ?: return@update all
+                    all + (machineId to if (read is MachineDefaults.Loaded && kept is MachineDefaults.Loaded) read.copy(saving = kept.saving, refused = kept.refused) else read)
+                }
             }
         }
     }
@@ -107,9 +108,12 @@ class SessionDefaultsEditor(
         }
         val before = start ?: return
         scope.launch {
-            var refusal: Refusal? = null
-            val defaults = calls.withLock {
-                try {
+            calls.withLock {
+                var refusal: Refusal? = null
+                val defaults = try {
+                    if (change.keepLegacy) {
+                        connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = change.value))
+                    }
                     val params = when (change.field) {
                         DefaultField.Model -> UpdateSessionDefaultsParams(modelId = change.value)
                         DefaultField.Reasoning -> UpdateSessionDefaultsParams(reasoningEffort = change.value)
@@ -122,12 +126,12 @@ class SessionDefaultsEditor(
                     refusal = Refusal(change.field, failure("update_session_defaults", e))
                     null
                 }
-            }
-            _state.update { all ->
-                // Gone after a sign-out, which this answer must not bring back.
-                if (machineId !in all) return@update all
-                val base = all[machineId] as? MachineDefaults.Loaded ?: before
-                all + (machineId to if (defaults != null) base.copy(settings = defaults, saving = null) else base.copy(saving = null, refused = refusal))
+                _state.update { all ->
+                    // Gone after a sign-out, which this answer must not bring back.
+                    if (machineId !in all) return@update all
+                    val base = all[machineId] as? MachineDefaults.Loaded ?: before
+                    all + (machineId to if (defaults != null) base.copy(settings = defaults, saving = null) else base.copy(saving = null, refused = refusal))
+                }
             }
         }
     }
