@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -245,35 +246,50 @@ class GeneralScreenTest {
         assertEquals(emptyList<Pair<String, DefaultsWrite>>(), writes)
     }
 
-    @Test
-    fun keepingALegacyDefaultModelAcknowledgesItSoPickingItAgainDoesNotAsk() {
+    /** A daemon with Opus 5.5 and its legacy Opus 5, which keeps the default model and the acknowledged legacy models it is sent. */
+    private fun legacyDaemon(): ScriptedDaemon {
         val model = AtomicReference("claude-opus-5-5")
         val kept = AtomicReference(emptyList<String>())
         fun defaults() = """{"modelId":"${model.get()}","reasoningEffort":"high","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"],""" +
             """"legacyModelOverrides":[${kept.get().joinToString { "\"$it\"" }}]}"""
-        val daemon = ScriptedDaemon("[]")
-        daemon.answerFor = { method, params ->
-            when (method) {
-                "daemon.list_models" ->
-                    """{"models":[{"id":"claude-opus-5-5","displayName":"Opus 5.5","shortDisplayName":"Opus 5.5","modelProvider":"anthropic","tokenMultiplier":1.6},""" +
-                        """{"id":"claude-opus-5","displayName":"Opus 5","shortDisplayName":"Opus 5","modelProvider":"anthropic","tokenMultiplier":2.0}]}"""
-                "daemon.get_default_settings" -> defaults()
-                "daemon.update_session_defaults" -> {
-                    params["acknowledgeLegacyModelId"]?.let { id -> kept.updateAndGet { it + id.jsonPrimitive.content } }
-                    params["modelId"]?.let { model.set(it.jsonPrimitive.content) }
-                    """{"success":true,"defaults":${defaults()}}"""
+        return ScriptedDaemon("[]").apply {
+            answerFor = { method, params ->
+                when (method) {
+                    "daemon.list_models" ->
+                        """{"models":[{"id":"claude-opus-5-5","displayName":"Opus 5.5","shortDisplayName":"Opus 5.5","modelProvider":"anthropic","tokenMultiplier":1.6},""" +
+                            """{"id":"claude-opus-5","displayName":"Opus 5","shortDisplayName":"Opus 5","modelProvider":"anthropic","tokenMultiplier":2.0}]}"""
+                    "daemon.get_default_settings" -> defaults()
+                    "daemon.update_session_defaults" -> {
+                        params["acknowledgeLegacyModelId"]?.let { id -> kept.updateAndGet { it + id.jsonPrimitive.content } }
+                        params["modelId"]?.let { model.set(it.jsonPrimitive.content) }
+                        """{"success":true,"defaults":${defaults()}}"""
+                    }
+                    else -> null
                 }
-                else -> null
             }
         }
-        showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
-        waitForRow("Default model", "Opus 5.5")
+    }
 
-        row("Default model", "Opus 5.5").performClick()
+    /** Waits for the daemon's answer, not the pick, which the row shows while it is out. */
+    private fun waitForSavedModel(editor: SessionDefaultsEditor, modelId: String) = compose.waitUntil(5_000) {
+        (editor.state.value["a"] as? MachineDefaults.Loaded)?.let { it.saving == null && it.settings.modelId == modelId } == true
+    }
+
+    private fun keepOpus5() {
         compose.onNodeWithText("Show legacy models (1)").performClick()
         compose.onNodeWithText("Opus 5").performClick()
         compose.onNodeWithText("Keep using legacy").performClick()
-        waitForRow("Default model", "Opus 5")
+    }
+
+    @Test
+    fun keepingALegacyDefaultModelAcknowledgesItSoPickingItAgainDoesNotAsk() {
+        val daemon = legacyDaemon()
+        val editor = showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        waitForSavedModel(editor, "claude-opus-5-5")
+
+        row("Default model", "Opus 5.5").performClick()
+        keepOpus5()
+        waitForSavedModel(editor, "claude-opus-5")
         assertEquals(
             listOf("""{"acknowledgeLegacyModelId":"claude-opus-5"}""", """{"modelId":"claude-opus-5"}"""),
             daemon.calls.filter { it.first == "daemon.update_session_defaults" }.map { it.second.toString() },
@@ -281,12 +297,58 @@ class GeneralScreenTest {
 
         row("Default model", "Opus 5").performClick()
         compose.onNodeWithText("Opus 5.5").performClick()
-        waitForRow("Default model", "Opus 5.5")
+        waitForSavedModel(editor, "claude-opus-5-5")
         row("Default model", "Opus 5.5").performClick()
         compose.onNodeWithText("Show legacy models (1)").performClick()
         compose.onNodeWithText("Opus 5").performClick()
-        waitForRow("Default model", "Opus 5")
+        waitForSavedModel(editor, "claude-opus-5")
         compose.onAllNodesWithText("Keep using legacy").assertCountEquals(0)
         assertEquals(1, daemon.calls.count { it.first == "daemon.update_session_defaults" && "acknowledgeLegacyModelId" in it.second })
+    }
+
+    @Test
+    fun aLegacyModelTheDaemonWillNotAcknowledgeIsStillSaved() {
+        val daemon = legacyDaemon()
+        daemon.errors = mapOf("daemon.update_session_defaults" to """{"code":-32602,"message":"Model is not legacy"}""")
+        // Only the acknowledgement, the first write, is refused.
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.update_session_defaults" && daemon.calls.count { it.first == method } > 1) daemon.errors = emptyMap()
+        }
+        val editor = showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        waitForSavedModel(editor, "claude-opus-5-5")
+
+        row("Default model", "Opus 5.5").performClick()
+        keepOpus5()
+        waitForSavedModel(editor, "claude-opus-5")
+        compose.onAllNodesWithText("Couldn't save", substring = true).assertCountEquals(0)
+        row("Default model", "Opus 5").assertIsDisplayed()
+    }
+
+    @Test
+    fun aPickerRestoredAfterRecreationStaysWithTheComputerItOpenedFor() {
+        var online = setOf("a", "b")
+        val writes = mutableListOf<Pair<String, DefaultsWrite>>()
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            FactoryTheme(dark = true) {
+                GeneralScreen(
+                    account = Account("ada@example.com"),
+                    machines = listOf(boxA, boxB),
+                    online = online,
+                    defaults = mapOf("a" to MachineDefaults.Loaded(read, models), "b" to MachineDefaults.Loaded(read, models)),
+                    onLoad = {},
+                    onWrite = { id, write -> writes += id to write },
+                    onBack = {},
+                )
+            }
+        }
+        row("Default autonomy level", "High").performClick()
+        compose.onNodeWithText("Low").assertIsDisplayed()
+
+        // Box A drops while the activity is gone, so the recreated screen shows Box B first.
+        online = setOf("b")
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onAllNodesWithText("Low").assertCountEquals(0)
+        assertEquals(emptyList<Pair<String, DefaultsWrite>>(), writes)
     }
 }
