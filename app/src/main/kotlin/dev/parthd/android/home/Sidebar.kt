@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,12 +26,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,9 +53,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.parthd.android.R
 import dev.parthd.android.SidebarToggle
+import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.sessions.ProjectGroup
@@ -64,6 +72,10 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.android.workstreams.WORKSTREAMS_SECTION_TAG
+import dev.parthd.android.workstreams.symbolIcon
+import dev.parthd.android.workstreams.working
+import dev.parthd.protocol.Workstream
 import kotlinx.coroutines.delay
 
 /** Who is signed in, as the account footer and sheet name them. */
@@ -110,8 +122,8 @@ internal fun projectTag(group: ProjectGroup) = "project ${group.key}"
 internal fun sessionRowKey(machineId: String, sessionId: String) = "session $machineId $sessionId"
 
 /**
- * Desktop's sidebar: the mark and the toggle, the nav rows, the sessions grouped by project, and the account footer.
- * [selected] marks the open session.
+ * Desktop's sidebar: the mark and the toggle, the nav rows, the workstreams, the sessions grouped by project, and the account
+ * footer. [selected] marks the open session. A null [workstreams] leaves the section out; [selectedWorkstream] marks the open one.
  */
 @Composable
 internal fun Sidebar(
@@ -130,23 +142,32 @@ internal fun Sidebar(
     selected: (SessionSummary) -> Boolean = { false },
     refreshing: Boolean = false,
     onRefresh: () -> Unit = {},
+    workstreams: CloudState<List<Workstream>>? = null,
+    onWorkstream: (Workstream) -> Unit = {},
+    selectedWorkstream: String? = null,
 ) {
     val colors = FactoryTheme.colors
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(colors.surface)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)),
-    ) {
-        Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Image(painterResource(R.drawable.ic_factory_mark), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
-            Spacer(Modifier.weight(1f))
-            SidebarToggle(onToggle)
+    var more by rememberSaveable { mutableStateOf(false) }
+    val now by produceState(System.currentTimeMillis() / 1000) {
+        while (true) {
+            delay(AGE_TICK_MILLIS)
+            value = System.currentTimeMillis() / 1000
         }
+    }
+    val collapsed = rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
+    val list = rememberLazyListState()
+    val topProject = (sessions as? SessionsState.Loaded)?.groups?.firstOrNull()?.key
+    // Keyed rows anchor on the old first row, so a project that moves to the top would land offscreen above a list at its top.
+    // A drag at the top is left alone, since the request stops it.
+    DisposableEffect(topProject) {
+        if (!list.isScrollInProgress && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
+        onDispose {}
+    }
+    val navRows = @Composable {
         Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
             NavRow(R.drawable.ic_plus, stringResource(R.string.sidebar_new_session), onNewSession)
             NavRow(R.drawable.ic_search, stringResource(R.string.sidebar_search), onSearch)
-            var more by rememberSaveable { mutableStateOf(false) }
             NavRow(
                 R.drawable.ic_ellipsis,
                 stringResource(R.string.sidebar_more),
@@ -174,6 +195,8 @@ internal fun Sidebar(
                 )
             }
         }
+    }
+    val projectsHeader = @Composable {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             SectionLabel(stringResource(R.string.home_projects), Modifier.weight(1f))
             val filter = stringResource(R.string.sidebar_filter)
@@ -184,43 +207,71 @@ internal fun Sidebar(
                 Image(painterResource(R.drawable.ic_list_filter), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
             }
         }
-        val collapsed = rememberSaveable { mutableStateOf(emptyList<String>()) }
-        val expanded = rememberSaveable { mutableStateOf(emptyList<String>()) }
-        val now by produceState(System.currentTimeMillis() / 1000) {
-            while (true) {
-                delay(AGE_TICK_MILLIS)
-                value = System.currentTimeMillis() / 1000
+    }
+    val projectRows = buildList {
+        when (sessions) {
+            SessionsState.NoMachine -> add(keyed("sessions empty") { Note(stringResource(R.string.home_sessions_no_machine)) })
+            SessionsState.Loading -> add(keyed("sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) })
+            is SessionsState.Loaded -> if (sessions.groups.isEmpty()) {
+                add(keyed("sessions empty") { Note(stringResource(R.string.home_empty_body)) })
+            } else {
+                for (group in sessions.groups) {
+                    val open = group.key !in collapsed.value
+                    add(
+                        keyed("project ${group.key}") {
+                            ProjectRow(group, open) { collapsed.value = if (open) collapsed.value + group.key else collapsed.value - group.key }
+                        },
+                    )
+                    if (!open) continue
+                    val all = group.key in expanded.value
+                    val shown = if (all) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
+                    for (session in shown) {
+                        add(keyed(sessionRowKey(session.machineId, session.id)) { SidebarSessionRow(session, now, selected(session)) { onSession(session) } })
+                    }
+                    if (!all && group.sessions.size > SESSIONS_PER_PROJECT) {
+                        add(keyed("more ${group.key}") { ShowMoreRow { expanded.value = expanded.value + group.key } })
+                    }
+                }
             }
         }
-        val list = rememberLazyListState()
-        val topProject = (sessions as? SessionsState.Loaded)?.groups?.firstOrNull()?.key
-        // Keyed rows anchor on the old first row, so a project that moves to the top would land offscreen above a list at its top.
-        // A drag at the top is left alone, since the request stops it.
-        DisposableEffect(topProject) {
-            if (!list.isScrollInProgress && list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0) list.requestScrollToItem(0)
-            onDispose {}
+    }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(colors.surface)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)),
+    ) {
+        Row(Modifier.fillMaxWidth().height(48.dp).padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_factory_mark), null, Modifier.size(18.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+            Spacer(Modifier.weight(1f))
+            SidebarToggle(onToggle)
         }
-        PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
-            LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp), state = list) {
-                when (sessions) {
-                    SessionsState.NoMachine -> item(key = "sessions empty") { Note(stringResource(R.string.home_sessions_no_machine)) }
-                    SessionsState.Loading -> item(key = "sessions loading") { LoadingRow(stringResource(R.string.home_sessions_loading)) }
-                    is SessionsState.Loaded -> if (sessions.groups.isEmpty()) {
-                        item(key = "sessions empty") { Note(stringResource(R.string.home_empty_body)) }
-                    } else {
-                        for (group in sessions.groups) {
-                            val open = group.key !in collapsed.value
-                            item(key = "project ${group.key}") {
-                                ProjectRow(group, open) { collapsed.value = if (open) collapsed.value + group.key else collapsed.value - group.key }
-                            }
-                            if (!open) continue
-                            val all = group.key in expanded.value
-                            val shown = if (all) group.sessions else group.sessions.take(SESSIONS_PER_PROJECT)
-                            items(shown, key = { sessionRowKey(it.machineId, it.id) }) { session ->
-                                SidebarSessionRow(session, now, selected(session)) { onSession(session) }
-                            }
-                            if (!all && group.sessions.size > SESSIONS_PER_PROJECT) {
-                                item(key = "more ${group.key}") { ShowMoreRow { expanded.value = expanded.value + group.key } }
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            if (maxHeight < SHORT_BODY_HEIGHT) {
+                // Too short to split: the nav rows and both lists scroll as one, under the footer, with no list scrolling inside it.
+                PullToRefresh(refreshing, onRefresh, Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
+                        navRows()
+                        if (workstreams != null) WorkstreamsSection(workstreams, now, selectedWorkstream, onWorkstream, rowsHeight = null)
+                        projectsHeader()
+                        Column(Modifier.padding(horizontal = 6.dp)) {
+                            for ((key, row) in projectRows) key(key) { row() }
+                        }
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    navRows()
+                    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                        // The workstream rows and the Projects list split what their headers leave.
+                        val rowsHeight = ((maxHeight - SECTION_HEADERS_HEIGHT) / 2).coerceIn(0.dp, WORKSTREAMS_MAX_HEIGHT)
+                        Column(Modifier.fillMaxSize()) {
+                            if (workstreams != null) WorkstreamsSection(workstreams, now, selectedWorkstream, onWorkstream, rowsHeight)
+                            projectsHeader()
+                            PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
+                                LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(horizontal = 6.dp), state = list) {
+                                    for ((key, row) in projectRows) item(key = key) { row() }
+                                }
                             }
                         }
                     }
@@ -228,6 +279,93 @@ internal fun Sidebar(
             }
         }
         AccountFooter(account, connection, onAccount, onSettings)
+    }
+}
+
+private fun keyed(key: String, row: @Composable () -> Unit) = key to row
+
+/**
+ * The Workstreams (Beta) header and its rows, above Projects. The rows scroll on their own past [rowsHeight], so a long list
+ * leaves Projects room and the Projects list keeps its own scroll. A null [rowsHeight] shows every row, for a sidebar that
+ * scrolls as one.
+ */
+@Composable
+private fun WorkstreamsSection(
+    workstreams: CloudState<List<Workstream>>,
+    nowSeconds: Long,
+    selected: String?,
+    onWorkstream: (Workstream) -> Unit,
+    rowsHeight: Dp?,
+) {
+    val colors = FactoryTheme.colors
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, top = 12.dp).testTag(WORKSTREAMS_SECTION_TAG),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SectionLabel(stringResource(R.string.workstreams_title))
+        Spacer(Modifier.width(8.dp))
+        BasicText(
+            stringResource(R.string.workstreams_beta),
+            Modifier.border(1.dp, colors.borderInner, FactoryTheme.shapes.surface).padding(horizontal = 5.dp),
+            style = FactoryTheme.type.label.copy(color = colors.textSecondary, fontSize = 10.sp),
+        )
+    }
+    val scroll = rememberScrollState()
+    Column(Modifier.fillMaxWidth().then(if (rowsHeight != null) Modifier.heightIn(max = rowsHeight).verticalScroll(scroll) else Modifier).padding(horizontal = 6.dp)) {
+        when (workstreams) {
+            CloudState.Loading -> LoadingRow(stringResource(R.string.workstreams_loading))
+            CloudState.Failed -> Note(stringResource(R.string.workstreams_failed))
+            is CloudState.Loaded -> if (workstreams.value.isEmpty()) {
+                Note(stringResource(R.string.workstreams_empty))
+            } else {
+                for (workstream in workstreams.value) {
+                    key(workstream.id) { WorkstreamRow(workstream, nowSeconds, workstream.id == selected) { onWorkstream(workstream) } }
+                }
+            }
+        }
+    }
+}
+
+/** 40dp: the symbol, the title, a spinner while the orchestrator works, the agent count, then the age. */
+@Composable
+private fun WorkstreamRow(workstream: Workstream, nowSeconds: Long, selected: Boolean, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val orchestrator = workstream.orchestrator
+    val working = orchestrator.working
+    val workingLabel = stringResource(R.string.session_status_working)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .then(if (selected) Modifier.background(colors.selected, FactoryTheme.shapes.surface).semantics { this.selected = true } else Modifier)
+            .clickable(role = Role.Button, onClick = onClick)
+            .then(if (working) Modifier.semantics { stateDescription = workingLabel } else Modifier)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(symbolIcon(workstream.settings.symbol)), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textTertiary))
+        Spacer(Modifier.width(10.dp))
+        BasicText(
+            workstream.title ?: stringResource(R.string.workstream_untitled),
+            Modifier.weight(1f),
+            style = FactoryTheme.type.ui.copy(color = if (selected) colors.textPrimary else colors.textSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (working) Spinner(Modifier.padding(start = 8.dp))
+        val agents = workstream.agents.size
+        BasicText(
+            pluralStringResource(R.plurals.workstream_agents, agents, agents),
+            Modifier.padding(start = 8.dp),
+            style = FactoryTheme.type.label.copy(color = colors.textTertiary),
+        )
+        orchestrator.updatedAt?.let {
+            BasicText(
+                relativeAge(nowSeconds, it / 1000),
+                Modifier.padding(start = 8.dp).widthIn(min = 20.dp),
+                style = FactoryTheme.type.label.copy(color = colors.textTertiary, textAlign = TextAlign.End),
+            )
+        }
     }
 }
 
@@ -416,3 +554,12 @@ private fun AccountFooter(account: Account, connection: Connection, onAccount: (
 /** Desktop's sidebar shows five sessions per project before "Show more". */
 private const val SESSIONS_PER_PROJECT = 5
 private const val AGE_TICK_MILLIS = 30_000L
+
+/** Five rows. */
+private val WORKSTREAMS_MAX_HEIGHT = 200.dp
+
+/** The Workstreams header's 40dp and the Projects header's 52dp. */
+private val SECTION_HEADERS_HEIGHT = 92.dp
+
+/** Below this, the space between the mark and the footer is too short to split between the nav rows and two lists. */
+private val SHORT_BODY_HEIGHT = 480.dp

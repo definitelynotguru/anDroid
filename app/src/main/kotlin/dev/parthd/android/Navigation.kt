@@ -61,12 +61,16 @@ internal sealed interface Screen {
     data object Missions : Screen
     data class Mission(val open: OpenSession) : Screen
     data class Session(val open: OpenSession) : Screen
+
+    /** A workstream by its orchestrator's id. [machineId] is the listed machine the orchestrator runs on, found when it opened. */
+    data class Workstream(val id: String, val title: String, val machineId: String?) : Screen
 }
 
 /** The same screen, whatever title it has learned since it opened. */
 private fun Screen.sameAs(other: Screen): Boolean = when (this) {
     is Screen.Session -> other is Screen.Session && open.sameSession(other.open)
     is Screen.Mission -> other is Screen.Mission && open.sameSession(other.open)
+    is Screen.Workstream -> other is Screen.Workstream && id == other.id
     else -> this == other
 }
 
@@ -98,6 +102,9 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
     fun push(screen: Screen): NavStack = NavStack(screens + screen)
 
     fun pop(): NavStack = NavStack(screens.dropLast(1))
+
+    /** [screen] in place of the same screen, once it learned what it did not know when it opened. */
+    fun learned(screen: Screen): NavStack = NavStack(screens.map { if (it.sameAs(screen)) screen else it })
 
     /** Back or a close from [screen]. A callback can land after its screen left the top, and must not close what replaced it. */
     fun close(screen: Screen): NavStack = if (top?.sameAs(screen) == true) pop() else this
@@ -133,6 +140,7 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
             Screen.Missions -> listOf(MISSIONS)
             is Screen.Mission -> listOf(MISSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
             is Screen.Session -> listOf(SESSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
+            is Screen.Workstream -> listOf(WORKSTREAM, screen.id, screen.title, screen.machineId.orEmpty())
         }
 
         private fun restored(saved: List<String>): List<Screen> {
@@ -143,6 +151,9 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
                 if (kind == MISSION || kind == SESSION) {
                     val open = OpenSession(saved[at + 1], saved[at + 2], saved[at + 3])
                     screens += if (kind == MISSION) Screen.Mission(open) else Screen.Session(open)
+                    at += 4
+                } else if (kind == WORKSTREAM) {
+                    screens += Screen.Workstream(saved[at + 1], saved[at + 2], saved[at + 3].ifEmpty { null })
                     at += 4
                 } else {
                     screens += when (kind) {
@@ -163,6 +174,7 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
         private const val MISSIONS = "missions"
         private const val MISSION = "mission"
         private const val SESSION = "session"
+        private const val WORKSTREAM = "workstream"
     }
 }
 
@@ -181,6 +193,7 @@ internal fun NavStack.moveTo(next: NavStack, closeChat: (machineId: String, sess
 private val Screen.chat: OpenSession? get() = when (this) {
     is Screen.Session -> open.copy(title = "")
     is Screen.Mission -> open.copy(title = "")
+    is Screen.Workstream -> machineId?.let { OpenSession(it, id, "") }
     else -> null
 }
 

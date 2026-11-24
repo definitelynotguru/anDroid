@@ -78,7 +78,7 @@ Status legend.
 | ID | Artboard | Node | Status | Notes and code |
 |---|---|---|---|---|
 | A | New session (home) | T3-0 | Built | `chat/NewSessionScreen.kt` is the start screen: mark, "What should we work on?", composer, machine and folder chips. Send starts the session with the message as its first turn. The composer footer and the wallpaper art are still open. |
-| B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Search, More (Mission Control, Inbox). Projects grouped by project, then the account footer. Automations and Workstreams are not built yet. |
+| B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Search, More (Mission Control, Inbox). Workstreams (Beta) above Projects, then Projects grouped by project, then the account footer. Automations is not built yet. |
 | C | Active session | YA-0 | Restyle | `chat/ChatScreen.kt`. The tab row goes away. A changes chip under the reply opens R. |
 | D | Approval (permission) | 1L1-0 | Restyle | `chat/Approvals.kt`. |
 | E | Question (AskUser) | 1N7-0 | Restyle | `chat/Approvals.kt`. |
@@ -103,15 +103,15 @@ Status legend.
 | X | Settings Appearance | 41J-0 | Restyle | `ui/theme/AppearancePresets.kt`. |
 | Y | Offline (reconnecting) | 45W-0 | Restyle | Offline handling exists in `sessions/` and `machines/`. The banner gets the new look. |
 | Z | Can't reach computer | 48I-0 | Restyle | Error screen. |
-| AA | Workstream (orchestrator) | 4C1-0 | New UI | Session tabs (Orchestrator plus one per agent), orchestrator transcript, agent cards with Open. Uses `daemon.sf.get_workstream`. |
-| AB | This workstream sheet | 4E7-0 | New UI | Environment, Models and PRs, Sharing, usage share per session. Phone version of desktop's "This Workstream" pane. |
+| AA | Workstream (orchestrator) | 4C1-0 | Built | Session tabs (Orchestrator plus one per agent), orchestrator transcript, agent cards with Open. The workstream comes from the REST mission list (decision 2). A tab's live chat is `daemon.load_session` on the session's own machine. The CLI daemon has no `daemon.sf.get_workstream`. `workstreams/WorkstreamScreen.kt`. Agent cards sit in the Orchestrator tab and each agent's tab rather than inline at the spawn call. A session on an unlisted mission computer shows a can't-reach card. |
+| AB | This workstream sheet | 4E7-0 | Built | Environment, Models and PRs, Sharing, usage share per session. Phone version of desktop's "This Workstream" pane. Every row comes from the orchestrator's `mission-v2` tag metadata and each session's `factoryCredits` in the REST mission list. `ThisWorkstreamSheet` in `workstreams/WorkstreamScreen.kt`. The orchestrator's model, PR auto-fix, Edit and Manage have no source and are left out. |
 
 ### Tablet (1280 x 800, light theme)
 
 | ID | Artboard | Node | Status | Notes |
 |---|---|---|---|---|
 | Tablet A | New session | 10N-0 | Built | Docked sidebar, collapsible from its toggle, hero centered in the content. |
-| Tablet B | Sidebar open | 12F-0 | Built | Docked at 300. Workstreams (Beta) are not built yet. |
+| Tablet B | Sidebar open | 12F-0 | Built | Docked at 300, Workstreams (Beta) above Projects. |
 | Tablet C | Active session | 15X-0 | Built | Sidebar plus chat, the open session marked. The chat restyle is tracked under C. |
 | Tablet D | Session plus Changes panel | 3MJ-0 | Restyle | Large class. Sidebar 300, chat 520, panel 460. |
 
@@ -134,7 +134,7 @@ Add an artboard here before building any of these.
 - Browser, Side chat, Subagents and Artifacts panels on phones. Desktop shots exist at 1440 wide.
 - The other 17 settings sections: Identity, Connectors, Session Management, Droid Computers, Secrets, Environments, Session Defaults, Missions, Workstream Defaults, BYOK, Worktrees, Usage, Support, Organization, Members, Fleet, Delegations, Billing. Desktop shots for all of them are in the capture folder.
 - Tablet and fold versions of the sheets (F to I, N to Q, U). Plan: anchored popovers at Expanded and Large, sheets below that.
-- Workstream view on tablet and fold. Plan: AB's content becomes the docked panel at Expanded and Large.
+- Workstream view on tablet and fold. Plan: AB's content becomes the docked panel at Expanded and Large. Until then AB is a sheet at every size.
 - New workstream flow, and the Software Factory signals, changes and goals views.
 - Automation detail and create forms.
 - Onboarding and sign-in in the new style.
@@ -147,7 +147,7 @@ Each phase ends in something usable, so daily driving can start after phase 1.
 2. **Restyle what exists.** C to J, L, M, P to T, X to Z, and the tablet and fold layouts.
 3. **Settings.** Index with the three groups, General, This device. Read-only versions of the desktop sections where the daemon has data.
 4. **Small new pieces.** Account menu, Group by and Sort by, new panel types as their protocol is confirmed.
-5. **Workstreams (Beta) and Automations.** AA, AB, K. Probe `daemon.sf.*` and the automation methods on a live daemon first.
+5. **Workstreams (Beta) and Automations.** AA, AB, K. Both lists come from REST (decision 2, `SPEC.md` "Workstreams and Automations data").
 
 ## Answered questions
 
@@ -155,7 +155,4 @@ Each phase ends in something usable, so daily driving can start after phase 1.
 - **Share.** No daemon method found. Deferred until one turns up.
 - **Relay.** anDroid already sends every `daemon.*` call through `wss://relay.factory.ai/v0/computer/{id}/client`, so any method the daemon serves works remotely too.
 - **Settings scope.** Bring in as many sections as the daemon or the REST API can serve. A section is editable when a write method exists and read-only otherwise. Sections with no data source link out to the web app.
-
-## Open questions
-
-- Where does desktop 1.10 get workstream data, given the CLI daemon has no `daemon.sf.*` handler?
+- **Workstream data.** Desktop 1.10 reads it from REST, not from the daemon. The list is `GET /api/sessions/v2` with `missionSessions=true&missionVersion=v2`, the transcripts are ordinary sessions, and a live tab is `daemon.load_session` on the session's machine. `daemon.sf.*` came from the 0.195.0 bundle, and the CLI daemon answers it with -32601. Source: `anDroid-ref/trails/redesign/r0-workstreams.md`.
