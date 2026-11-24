@@ -575,7 +575,7 @@ private fun PendingToolRow(tool: ToolConfirmation) {
 @Composable
 internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onCancel: () -> Unit, onAnswer: (AskUserAnswer) -> Unit) {
     // Keyed, not passed as rememberSaveable inputs, since a SaveableStateHolder restores by position and ignores
-    // inputs, so a request that replaced this one while the chat sat under a page would come back with its picks.
+    // inputs, so a request that replaced this one while its chat was saved away would come back with its picks.
     key(request.requestId) { AskUserQuestions(request, online, onCancel, onAnswer) }
 }
 

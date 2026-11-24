@@ -30,9 +30,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -120,12 +120,17 @@ internal fun panelWidth(window: WindowClass, available: Dp): Dp = when (window.p
  * start of its header; an overlay or a column beside the chat gets a close button at the end.
  */
 @Composable
-internal fun SessionPanel(panel: PanelState, placement: PanelPlacement, modifier: Modifier = Modifier, content: @Composable (PanelTab) -> Unit) {
+internal fun SessionPanel(
+    panel: PanelState,
+    /** Keyed by tab, so each pane finds its scroll again when its pill is picked after another or the panel opens again. */
+    panes: SaveableStateHolder,
+    placement: PanelPlacement,
+    modifier: Modifier = Modifier,
+    content: @Composable (PanelTab) -> Unit,
+) {
     val shown = panel.shown ?: return
     val colors = FactoryTheme.colors
     var adding by rememberSaveable { mutableStateOf(false) }
-    // Keyed by tab, so each pane finds its scroll again when its pill is picked after another.
-    val panes = rememberSaveableStateHolder()
     val insets = if (placement == PanelPlacement.Page) WindowInsets.safeDrawing else WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical)
     // An empty pointerInput makes blank panel space a hit target, so a tap there never reaches the scrim under an overlay.
     Box(modifier.background(colors.page).pointerInput(Unit) {}.testTag(PANEL_TAG)) {
