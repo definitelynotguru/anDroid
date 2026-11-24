@@ -42,6 +42,7 @@ import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
+import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.debug.export.ExportIntents
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.AccountSheet
@@ -66,6 +67,11 @@ import dev.parthd.android.sessions.recentCwds
 import dev.parthd.android.settings.AppTheme
 import dev.parthd.android.settings.SettingsScreen
 import dev.parthd.android.signin.SignInScreen
+import dev.parthd.android.workstreams.WorkstreamScreen
+import dev.parthd.android.workstreams.collectShown
+import dev.parthd.android.workstreams.machineOf
+import dev.parthd.android.workstreams.reachOf
+import dev.parthd.android.workstreams.sidebarWorkstreams
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
@@ -227,7 +233,11 @@ class MainActivity : ComponentActivity() {
                                 onRefresh = {
                                     app.machines.refresh()
                                     app.sessions.refresh()
+                                    app.workstreams.refresh()
                                 },
+                                workstreams = sidebarWorkstreams(app.auth.state, app.workstreams),
+                                onWorkstream = { fromHome(Screen.Workstream(it.id, it.title.orEmpty(), machineOf(it.orchestrator, machines)?.machine?.id)) },
+                                selectedWorkstream = (stack.top as? Screen.Workstream)?.id,
                             )
                         },
                         home = {
@@ -365,6 +375,35 @@ class MainActivity : ComponentActivity() {
                                         },
                                         onAnswerPermission = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
                                         onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
+                                    )
+                                }
+                                // Saved by id, so an agent's session opened over the workstream comes back to its tab and draft.
+                                is Screen.Workstream -> saved.SaveableStateProvider("workstream ${screen.id}") {
+                                    val workstreams = app.workstreams.collectShown()
+                                    // Opened before the machine list answered, the route learns the orchestrator's machine later, so its chat opens and ends with it.
+                                    val found = (workstreams as? CloudState.Loaded)?.value?.firstOrNull { it.id == screen.id }?.let { machineOf(it.orchestrator, machines)?.machine?.id }
+                                    if (screen.machineId == null && found != null) LaunchedEffect(found) { navigate(stack.learned(screen.copy(machineId = found))) }
+                                    WorkstreamScreen(
+                                        state = workstreams,
+                                        id = screen.id,
+                                        fallbackTitle = screen.title,
+                                        reachOf = { reachOf(it, machines) },
+                                        chatMachine = screen.machineId,
+                                        onBack = { close(screen) },
+                                        onOpen = { navigate(stack.push(Screen.Session(it))) },
+                                        orchestratorChat = { machineId ->
+                                            LifecycleStartEffect(machineId) {
+                                                val stop = app.machines.keepAwake(machineId)
+                                                onStopOrDispose { stop() }
+                                            }
+                                            ChatScreen(
+                                                app.chats.open(machineId, screen.id),
+                                                screen.title.ifEmpty { null },
+                                                onBack = { close(screen) },
+                                                embedded = true,
+                                                onOpenSession = { forked -> navigate(stack.push(Screen.Session(OpenSession(machineId, forked, "")))) },
+                                            )
+                                        },
                                     )
                                 }
                                 Screen.Settings -> saved.SaveableStateProvider("settings") {
