@@ -356,6 +356,19 @@ class PanelHostTest {
         }
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun atMediumAPermissionFocusedBeforeTheOverlayOpensTakesNoEnterUnderIt() {
+        show()
+        askPermission()
+        awaitUntil("the prompt to take focus") { compose.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        openChanges()
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter answered the permission under the overlay", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
     @Test
     @Config(qualifiers = "w900dp-h600dp")
     fun besideTheChatAnArrivingPermissionLeavesTheFocusedFilesSearchAlone() {
