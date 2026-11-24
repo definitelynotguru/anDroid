@@ -749,4 +749,45 @@
         <item>Room to deliberate…</item>
         <item>Time to weigh options…</item>
     </string-array>
+    <string name="workstreams_title">Workstreams</string>
+    <string name="workstreams_beta">Beta</string>
+    <string name="workstreams_loading">Loading workstreams</string>
+    <string name="workstreams_failed">Couldn\'t load workstreams</string>
+    <string name="workstreams_empty">No workstreams yet</string>
+    <string name="workstream_untitled">Untitled workstream</string>
+    <plurals name="workstream_agents">
+        <item quantity="one">%d agent</item>
+        <item quantity="other">%d agents</item>
+    </plurals>
+    <plurals name="workstream_sessions">
+        <item quantity="one">%d session</item>
+        <item quantity="other">%d sessions</item>
+    </plurals>
+    <string name="workstream_label">Workstream</string>
+    <string name="workstream_subtitle">Workstream · %s</string>
+    <string name="workstream_orchestrator">Orchestrator</string>
+    <string name="workstream_open">Open</string>
+    <string name="workstream_loading">Loading workstream</string>
+    <string name="workstream_failed">Couldn\'t load this workstream</string>
+    <string name="workstream_gone">This workstream is no longer listed.</string>
+    <string name="workstream_connecting">Connecting to %s</string>
+    <string name="workstream_cant_reach">Can\'t reach %s. It is asleep or offline.</string>
+    <string name="workstream_not_listed">Can\'t reach the computer this runs on. It is not one of your machines.</string>
+    <string name="workstream_sheet_title">This workstream</string>
+    <string name="workstream_sheet_started">%1$s · started %2$s ago</string>
+    <string name="workstream_environment">Environment</string>
+    <string name="workstream_orchestrator_machine">Orchestrator machine</string>
+    <string name="workstream_agent_machines">Agent machines</string>
+    <string name="workstream_models">Models</string>
+    <string name="workstream_agents_model">Agents</string>
+    <string name="workstream_model_effort">%1$s · %2$s</string>
+    <string name="workstream_sharing">Sharing</string>
+    <string name="workstream_who_can_view">Who can view</string>
+    <string name="workstream_only_you">Only you</string>
+    <string name="workstream_organization">Your organization</string>
+    <string name="workstream_cloud_sync">Cloud sync</string>
+    <string name="workstream_on">On</string>
+    <string name="workstream_off">Off</string>
+    <string name="workstream_usage_share">Usage share · %1$s, %2$s</string>
+    <string name="workstream_percent">%d%%</string>
 </resources>

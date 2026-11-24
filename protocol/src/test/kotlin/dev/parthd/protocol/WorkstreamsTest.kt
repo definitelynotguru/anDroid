@@ -77,6 +77,8 @@ class WorkstreamsTest {
         assertEquals("deepseek-v4.1-flash-1017", lantern.settings.agentModel)
         assertEquals("max", lantern.settings.agentReasoningEffort)
         assertTrue(lantern.agents.all { it.computerId == null && it.machineConnectionType == "tui" })
+        assertEquals(213979.0, harbor.orchestrator.factoryCredits)
+        assertEquals(listOf(536388.0, 861186.0, 462038.0), lantern.agents.map { it.factoryCredits })
     }
 
     @Test

@@ -26,6 +26,8 @@ data class SessionRef(
     /** Unix epoch milliseconds. */
     val updatedAt: Long? = null,
     val messagesCount: Int? = null,
+    /** The usage the list reports for this session. */
+    val factoryCredits: Double? = null,
 )
 
 /** Where a workstream's agents can run. */
@@ -125,12 +127,13 @@ internal data class MissionSessionWire(
     val createdAt: Long? = null,
     val updatedAt: Long? = null,
     val messagesCount: Int? = null,
+    val factoryCredits: Double? = null,
     val callingSessionId: String? = null,
     val archivedAt: JsonElement? = null,
     val tags: JsonElement? = null,
 ) {
     fun parse() = MissionSession(
-        session = SessionRef(id, title, droidStatus, computerId, hostId, machineConnectionType, privacyLevel, createdAt, updatedAt, messagesCount),
+        session = SessionRef(id, title, droidStatus, computerId, hostId, machineConnectionType, privacyLevel, createdAt, updatedAt, messagesCount, factoryCredits),
         tag = (tags as? JsonArray)?.firstNotNullOfOrNull { tag ->
             (tag as? JsonObject)?.takeIf { it.textAt("name") == MISSION_TAG }?.let { it["metadata"] as? JsonObject }?.missionTag()
         },
