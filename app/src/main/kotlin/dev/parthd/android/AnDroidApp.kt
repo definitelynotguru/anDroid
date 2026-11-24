@@ -206,7 +206,7 @@ class AnDroidApp : Application() {
         }
         appScope.launch { chats.observeAuth(auth.state, auth.signOuts) }
         appScope.launch { newMission.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }.distinctUntilChanged()) }
-        sessionDefaults = SessionDefaultsEditor(CoroutineScope(SupervisorJob() + Dispatchers.Default), machines.readyConnections, debug)
+        sessionDefaults = SessionDefaultsEditor(CoroutineScope(SupervisorJob() + Dispatchers.Default), machines.readyConnections, auth, debug)
         appScope.launch { sessionDefaults.clearWhenSignedOut(auth.state.map { it is AuthState.SignedIn }) }
         workstreams = WorkstreamsRepository(appScope, auth, client, debug = debug)
         automations = AutomationsRepository(appScope, auth, client, debug = debug)

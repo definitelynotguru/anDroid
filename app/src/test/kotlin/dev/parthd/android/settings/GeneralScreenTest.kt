@@ -14,9 +14,17 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import dev.parthd.android.auth.AuthController
+import dev.parthd.android.auth.AuthState
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialSource
+import dev.parthd.android.auth.CredentialVault
+import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.home.Account
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -46,6 +54,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertNull
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -68,24 +78,43 @@ class GeneralScreenTest {
     private val boxA = machine("a", "Box A")
     private val boxB = machine("b", "Box B")
 
-    private fun showEditor(connections: Map<String, DaemonConnection>, machines: List<MachineUi> = listOf(boxA, boxB)): SessionDefaultsEditor {
-        val editor = SessionDefaultsEditor(scope, MutableStateFlow(connections))
+    private fun showEditor(connections: Map<String, DaemonConnection>, machines: List<MachineUi> = listOf(boxA, boxB)): SessionDefaultsEditor =
+        showEditor(MutableStateFlow(connections), machines)
+
+    /** The screen shows a computer online while [connections] has it, as MainActivity passes the ready connections' keys. */
+    private fun showEditor(
+        connections: MutableStateFlow<Map<String, DaemonConnection>>,
+        machines: List<MachineUi> = listOf(boxA, boxB),
+        credentials: CredentialSource = syntheticCredentials,
+        beforeWrite: () -> Unit = {},
+    ): SessionDefaultsEditor {
+        val editor = SessionDefaultsEditor(scope, connections, credentials)
         compose.setContent {
             val defaults by editor.state.collectAsState()
+            val ready by connections.collectAsState()
             FactoryTheme(dark = true) {
                 GeneralScreen(
                     account = Account("ada@example.com"),
                     machines = machines,
-                    online = connections.keys,
+                    online = ready.keys,
                     defaults = defaults,
                     onLoad = editor::load,
-                    onWrite = editor::write,
+                    onWrite = { machine, write ->
+                        beforeWrite()
+                        editor.write(machine, write)
+                    },
                     onBack = {},
                 )
             }
         }
         return editor
     }
+
+    private fun updates(daemon: ScriptedDaemon) = daemon.calls.filter { it.first == "daemon.update_session_defaults" }.map { it.second.toString() }
+
+    private fun waitForNoText(text: String) = compose.waitUntil(5_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isEmpty() }
+
+    private val offDefaults = """{"modelId":"m3","reasoningEffort":"none","autonomyLevel":"off","availableAutonomyLevels":["off","low","medium","high"]}"""
 
     /** One default's row, which reads its label and its value. */
     private fun row(label: String, value: String): SemanticsNodeInteraction = compose.onNode(hasText(label) and hasText(value))
@@ -350,5 +379,115 @@ class GeneralScreenTest {
         restoration.emulateSavedInstanceStateRestore()
         compose.onAllNodesWithText("Low").assertCountEquals(0)
         assertEquals(emptyList<Pair<String, DefaultsWrite>>(), writes)
+    }
+    private class MemoryVault(var saved: Credential?) : CredentialVault {
+        override fun save(credential: Credential) {
+            saved = credential
+        }
+
+        override fun load() = saved
+
+        override fun clear() {
+            saved = null
+        }
+    }
+
+    @Test
+    fun aPickQueuedBehindAReadIsNotSentOnceTheAccountSignsOut() {
+        val a = ScriptedDaemon("[]")
+        val b = ScriptedDaemon("[]", defaultSettings = offDefaults)
+        val auth = AuthController(MemoryVault(Credential.ApiKey("old-key")), WorkOsAuth(OkHttpClient()), validate = {}, scope = scope)
+        val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(a) }, "b" to runBlocking { daemons.connect(b) }))
+        val editor = showEditor(connections, credentials = auth)
+        waitForRow("Default autonomy level", "High")
+        compose.onNodeWithText("Box B").performClick()
+        waitForRow("Default autonomy level", "Off")
+
+        // Box A's refresh holds the editor's calls, so Box B's refresh and the pick after it wait their turn.
+        val asked = CountDownLatch(1)
+        val held = CountDownLatch(1)
+        a.deferUntil = { method, _ -> if (method == "daemon.get_default_settings") held.also { asked.countDown() } else null }
+        compose.onNodeWithText("Box A").performClick()
+        // The click's load starts on the next frame, which a wait on the latch alone would not run.
+        compose.waitForIdle()
+        compose.waitUntil(5_000) { asked.count == 0L }
+        compose.onNodeWithText("Box B").performClick()
+        row("Default autonomy level", "Off").performClick()
+        compose.onNodeWithText("Low").performClick()
+        waitForRow("Default autonomy level", "Low")
+
+        auth.signOut()
+        compose.waitForIdle()
+        compose.onAllNodes(hasText("Default autonomy level") and hasText("Low")).assertCountEquals(0)
+        held.countDown()
+
+        // A read by the next account queues behind everything the old one left, so once it answers they have all run.
+        auth.signInWithApiKey("new-key")
+        runBlocking { auth.state.await { it is AuthState.SignedIn } }
+        editor.load("b")
+        compose.waitUntil(5_000) { (editor.state.value["b"] as? MachineDefaults.Loaded)?.saving == null && editor.state.value["b"] is MachineDefaults.Loaded }
+        assertEquals(emptyList<String>(), updates(b))
+        assertNull("the old account's late read must not show", editor.state.value["a"])
+        waitForRow("Default autonomy level", "Off")
+    }
+
+    @Test
+    fun aPickerClosesWhenAnotherDaemonTakesOverItsComputerAndTheRowsWaitForThatDaemonsDefaults() {
+        val first = ScriptedDaemon("[]")
+        val second = ScriptedDaemon("[]", defaultSettings = offDefaults)
+        val secondRead = CountDownLatch(1)
+        second.deferUntil = { method, _ -> secondRead.takeIf { method == "daemon.get_default_settings" } }
+        val replacement = runBlocking { daemons.connect(second) }
+        val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(first) }))
+        showEditor(connections, listOf(boxA))
+        waitForRow("Default autonomy level", "High")
+        row("Default autonomy level", "High").performClick()
+        compose.onNodeWithText("Low").assertIsDisplayed()
+
+        connections.value = mapOf("a" to replacement)
+        waitForNoText("Low")
+        compose.waitUntil(5_000) { second.calls.any { it.first == "daemon.get_default_settings" } }
+        row("Default autonomy level", "High").assertHasNoClickAction()
+
+        secondRead.countDown()
+        waitForRow("Default autonomy level", "Off")
+        row("Default autonomy level", "Off").performClick()
+        compose.onNodeWithText("Low").performClick()
+        compose.waitUntil(5_000) { updates(second).isNotEmpty() }
+        assertEquals(listOf("""{"autonomyLevel":"low"}"""), updates(second))
+        assertEquals(emptyList<String>(), updates(first))
+    }
+
+    @Test
+    fun aPickMadeAfterItsComputerDisconnectedIsNotSentAndSaysSo() {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(daemon) }))
+        // The connection goes between the frame that showed the sheet and the tap's handler.
+        showEditor(connections, listOf(boxA), beforeWrite = { connections.value = emptyMap() })
+        waitForRow("Default autonomy level", "High")
+        row("Default autonomy level", "High").performClick()
+        compose.onNodeWithText("Low").performClick()
+
+        waitForText("Couldn't save the default autonomy level. Box A disconnected before the change was sent.")
+        row("Default autonomy level", "High").assertIsDisplayed()
+        assertEquals(emptyList<String>(), updates(daemon))
+    }
+
+    @Test
+    fun aRefreshThatFailsKeepsTheDefaultsItCouldNotReplaceAndSaysWhy() {
+        val daemon = ScriptedDaemon("[]")
+        val editor = showEditor(mapOf("a" to runBlocking { daemons.connect(daemon) }), listOf(boxA))
+        waitForRow("Default model", "Model One")
+
+        daemon.failing = setOf("daemon.list_models")
+        editor.load("a")
+        waitForText("daemon.list_models refused")
+        row("Default model", "Model One").assertIsDisplayed()
+        row("Default autonomy level", "High").assertIsDisplayed()
+
+        daemon.failing = emptySet()
+        compose.onNodeWithText("Retry").performClick()
+        waitForNoText("daemon.list_models refused")
+        row("Default model", "Model One").assertIsDisplayed()
     }
 }

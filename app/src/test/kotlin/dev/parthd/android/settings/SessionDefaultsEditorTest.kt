@@ -4,6 +4,7 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,7 +30,7 @@ class SessionDefaultsEditorTest {
     @Test
     fun signingOutForgetsEveryComputersDefaults() = runBlocking {
         val connection = daemons.connect(ScriptedDaemon("[]"))
-        val editor = SessionDefaultsEditor(scope, MutableStateFlow(mapOf("a" to connection)))
+        val editor = SessionDefaultsEditor(scope, MutableStateFlow(mapOf("a" to connection)), syntheticCredentials)
         val signedIn = MutableStateFlow(true)
         scope.launch { editor.clearWhenSignedOut(signedIn) }
         editor.load("a")
@@ -46,7 +47,7 @@ class SessionDefaultsEditorTest {
     fun aWriteForAComputerWithNoConnectionSendsNothing() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("a" to daemons.connect(daemon)))
-        val editor = SessionDefaultsEditor(scope, connections)
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
         editor.load("a")
         editor.state.await { it["a"] is MachineDefaults.Loaded }
         connections.value = emptyMap()

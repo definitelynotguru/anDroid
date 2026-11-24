@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.home.Account
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -73,7 +74,7 @@ class SettingsLiveTest {
     }
 
     private fun show(live: LiveDaemon, name: String, prepare: ComposeContentTestRule.() -> Unit = {}): SessionDefaultsEditor {
-        val editor = SessionDefaultsEditor(scope, live.connections)
+        val editor = SessionDefaultsEditor(scope, live.connections, syntheticCredentials)
         live.screenshot(compose, name, prepare = {
             waitUntil(LOAD_MS) { editor.state.value[LIVE_MACHINE] is MachineDefaults.Loaded }
             waitForIdle()

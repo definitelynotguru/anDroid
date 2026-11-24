@@ -1,5 +1,6 @@
 package dev.parthd.android.settings
 
+import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -64,6 +65,7 @@ sealed interface MachineDefaults {
 class SessionDefaultsEditor(
     private val scope: CoroutineScope,
     private val connections: StateFlow<Map<String, DaemonConnection>>,
+    credentials: CredentialSource,
     private val debug: DebugLog = DebugLog.None,
 ) {
     private val _state = MutableStateFlow<Map<String, MachineDefaults>>(emptyMap())
