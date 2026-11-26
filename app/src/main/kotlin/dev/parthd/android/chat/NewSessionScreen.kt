@@ -66,6 +66,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import kotlinx.serialization.Serializable
 
 internal const val NEW_SESSION_MACHINE_TAG = "new session machine"
 internal const val NEW_SESSION_FOLDER_TAG = "new session folder"
@@ -113,10 +114,12 @@ fun NewSessionScreen(
         }
     }
     val loaded = machineId?.let(defaults)
-    // The user's picks over each machine's defaults, kept per machine across switches and rotation.
-    var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<String, SessionSettings>()) }
-    val chosen = machineId?.let(picks::get) ?: loaded?.settings
-    val pick = { settings: SessionSettings -> machineId?.let { picks = picks + (it to settings) } }
+    // Only the fields the user picked per machine, kept across switches and rotation, so unpicked fields follow fresh defaults.
+    var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<String, SettingPicks>()) }
+    val chosen = loaded?.let { (machineId?.let(picks::get) ?: SettingPicks()).applyTo(it) }
+    val pick = { update: SettingPicks.() -> SettingPicks ->
+        machineId?.let { id -> picks = picks + (id to (picks[id] ?: SettingPicks()).update()) }
+    }
     val draft = rememberTextFieldState()
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
@@ -277,9 +280,12 @@ fun NewSessionScreen(
                                     onOpen = { picker = StartPicker.Setting(it) },
                                     onCycleEffort = {
                                         val model = loaded.models.firstOrNull { it.id == settings.modelId }
-                                        nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { pick(settings.copy(reasoningEffort = it)) }
+                                        nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { pick { copy(reasoningEffort = it) } }
                                     },
-                                    onCycleAutonomy = { pick(settings.copy(autonomyLevel = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels))) },
+                                    onCycleAutonomy = {
+                                        val next = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels)
+                                        if (next != settings.autonomyLevel) pick { copy(autonomyLevel = next) }
+                                    },
                                 )
                             } else if (machine != null) {
                                 LoadingChips()
@@ -440,7 +446,10 @@ fun NewSessionScreen(
             }
             is StartPicker.Setting -> if (loaded != null && settings != null) {
                 val pickModel = { model: ModelInfo ->
-                    pick(settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort))
+                    if (model.id != settings.modelId) {
+                        val forced = modelChange(settings, model)
+                        pick { copy(modelId = model.id, reasoningEffort = forced ?: reasoningEffort) }
+                    }
                     picker = null
                 }
                 PickerContent(
@@ -451,11 +460,12 @@ fun NewSessionScreen(
                     mcpServers = emptyList(),
                     onModel = pickModel,
                     onAutonomy = {
-                        pick(settings.copy(autonomyLevel = it))
+                        if (it != settings.autonomyLevel) pick { copy(autonomyLevel = it) }
                         picker = null
                     },
                     onMode = {
-                        pick(settings.copy(interactionMode = it))
+                        val current = if (isSpec(settings)) MODE_SPEC else MODE_NORMAL
+                        if (it != current) pick { copy(interactionMode = it) }
                         picker = null
                     },
                     legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
@@ -490,9 +500,28 @@ private fun PlaceChip(icon: Int, label: String, description: String, modifier: M
     }
 }
 
-private val picksSaver = Saver<Map<String, SessionSettings>, ArrayList<String>>(
-    save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id, FrameCodec.json.encodeToString(SessionSettings.serializer(), settings)) }) },
-    restore = { saved -> saved.chunked(2).associate { (id, json) -> id to FrameCodec.json.decodeFromString(SessionSettings.serializer(), json) } },
+@Serializable
+private data class SettingPicks(
+    val modelId: String? = null,
+    val reasoningEffort: String? = null,
+    val autonomyLevel: String? = null,
+    val interactionMode: String? = null,
+) {
+    fun applyTo(defaults: SessionDefaults): SessionSettings {
+        val merged = defaults.settings.copy(
+            modelId = modelId ?: defaults.settings.modelId,
+            reasoningEffort = reasoningEffort ?: defaults.settings.reasoningEffort,
+            autonomyLevel = autonomyLevel ?: defaults.settings.autonomyLevel,
+            interactionMode = interactionMode ?: defaults.settings.interactionMode,
+        )
+        val clamped = defaults.models.firstOrNull { it.id == merged.modelId }?.let { modelChange(merged, it) }
+        return if (clamped != null) merged.copy(reasoningEffort = clamped) else merged
+    }
+}
+
+private val picksSaver = Saver<Map<String, SettingPicks>, ArrayList<String>>(
+    save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id, FrameCodec.json.encodeToString(SettingPicks.serializer(), settings)) }) },
+    restore = { saved -> saved.chunked(2).associate { (id, json) -> id to FrameCodec.json.decodeFromString(SettingPicks.serializer(), json) } },
 )
 
 internal class MachineFolder(
