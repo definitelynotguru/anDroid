@@ -276,16 +276,7 @@ class PanelHostTest {
     @Config(qualifiers = "w1280dp-h900dp")
     fun aResizeWithoutARecreationKeepsTheTabsTheOneShownEachScrollAndTheTerminal() {
         var width by mutableStateOf(412)
-        openChat()
-        compose.setContent {
-            val density = LocalDensity.current
-            val window = object : WindowInfo {
-                override val isWindowFocused = true
-                override val containerSize get() = with(density) { IntSize(width.dp.roundToPx(), 900.dp.roundToPx()) }
-            }
-            CompositionLocalProvider(LocalWindowInfo provides window) { FactoryTheme { Box(Modifier.width(width.dp)) { Nav() } } }
-        }
-        compose.waitForIdle()
+        showResizable { width }
         openTabs()
 
         for (next in listOf(673, 900, 1280, 412)) {
@@ -464,6 +455,37 @@ class PanelHostTest {
         assertUncommitted("the chip after the panel closed")
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w1280dp-h900dp")
+    fun aPermissionThatArrivedUnderTheOverlayTakesNoFocusWhenAResizeDocksThePanel() {
+        var width by mutableStateOf(673)
+        showResizable { width }
+        openChanges()
+        openFiles()
+        askPermission()
+        search().requestFocus()
+        compose.waitForIdle()
+        search().assertIsFocused()
+
+        width = 900
+        compose.waitForIdle()
+        search().assertIsFocused()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter meant for Files answered the permission after the panel docked", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun theReviewChipKeepsTheCommitDraftWhenUncommittedIsAlreadyOpen() {
+        show()
+        openChanges()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput(DRAFT)
+        review()
+        compose.onNodeWithText(DRAFT).assertIsDisplayed()
+    }
+
     /** The file at the top of the Files tree once it is scrolled, which a kept scroll keeps at the top. */
     private var scrolledTo = ""
 
@@ -578,6 +600,20 @@ class PanelHostTest {
         return content
     }
 
+    /** The session in a 1280dp window whose content is [width] wide, so a width change resizes it without a recreation. */
+    private fun showResizable(width: () -> Int) {
+        openChat()
+        compose.setContent {
+            val density = LocalDensity.current
+            val window = object : WindowInfo {
+                override val isWindowFocused = true
+                override val containerSize get() = with(density) { IntSize(width().dp.roundToPx(), 900.dp.roundToPx()) }
+            }
+            CompositionLocalProvider(LocalWindowInfo provides window) { FactoryTheme { Box(Modifier.width(width().dp)) { Nav() } } }
+        }
+        compose.waitForIdle()
+    }
+
     /** MainActivity's wiring in small: the session in AdaptiveNav beside a stand-in sidebar. */
     @Composable
     private fun Nav() {
@@ -675,6 +711,7 @@ class PanelHostTest {
         const val LAST_FILE = "f59.txt"
         const val QUIET_MS = 300L
         const val NO_COMMITTED = "No committed changes detected."
+        const val DRAFT = "Document the retry behavior"
         const val PERMISSION = """{"sessionId":"$SESSION","toolUses":[{"toolUse":{"id":"t1","name":"Execute","input":{"command":"ls"}},"confirmationType":"exec"}],""" +
             """"options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}"""
         const val TRANSCRIPT = "transcript"
