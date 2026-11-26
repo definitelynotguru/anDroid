@@ -214,6 +214,7 @@
     <string name="session_rename">Rename</string>
     <string name="session_fork">Fork</string>
     <string name="session_archive">Archive</string>
+    <string name="session_open_terminal">Open Machine Terminal</string>
     <string name="session_copy_id">Copy Session ID</string>
     <string name="session_copy_directory">Copy Working Directory</string>
     <string name="session_details">Session details</string>
@@ -454,10 +455,22 @@
     <string name="machine_unreachable_body">Could not reach the daemon. It may still be starting.</string>
     <string name="save">Save</string>
 
-    <string name="chat_tab_chat">Chat</string>
-    <string name="chat_tab_changes">Changes</string>
-    <string name="chat_tab_files">Files</string>
-    <string name="chat_tab_terminal">Terminal</string>
+    <string name="panel_changes">Changes</string>
+    <string name="panel_files">Files</string>
+    <string name="panel_terminal">Terminal</string>
+    <string name="panel_changes_description">Review the session\'s code changes</string>
+    <string name="panel_files_description">Browse the session\'s workspace</string>
+    <string name="panel_terminal_description">A shell on the session computer</string>
+    <string name="panel_sheet_title">Open panel</string>
+    <string name="panel_is_open">Open</string>
+    <string name="panel_add">Add panel</string>
+    <string name="panel_close">Close panel</string>
+    <plurals name="panel_files_changed">
+        <item quantity="one">%d file changed</item>
+        <item quantity="other">%d files changed</item>
+    </plurals>
+    <string name="panel_review">Review</string>
+    <string name="panel_review_changes">Review changes</string>
     <string name="files_search">Search files…</string>
     <string name="files_list_failed">Could not load workspace files.</string>
     <string name="files_empty">No files in this workspace.</string>

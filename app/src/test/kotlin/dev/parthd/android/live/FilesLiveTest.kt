@@ -24,8 +24,10 @@ import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.closePanel
 import dev.parthd.android.chat.files.FILE_EDITOR_TAG
 import dev.parthd.android.chat.files.FILE_SEARCH_TAG
+import dev.parthd.android.chat.showPanel
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
@@ -187,7 +189,7 @@ class FilesLiveTest {
         val file = File(live.folder, UTIL)
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("saved on the way out\n")
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         awaitText("Save changes before leaving this session?")
         awaitText("Your edits to $UTIL are not saved.")
@@ -216,7 +218,7 @@ class FilesLiveTest {
             }
         }
         compose.waitUntil(LOAD_MS) { chat.status.value == ChatStatus.Ready }
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitUntil("the first listing", LOAD_MS) { chat.files.state.value.let { it.tree != null || it.listFailed } }
         assertEquals(false, chat.files.state.value.listFailed)
         return live to sessionId

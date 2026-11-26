@@ -11,6 +11,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
+import dev.parthd.android.chat.closePanel
+import dev.parthd.android.chat.showPanel
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 import dev.parthd.android.screens.saveShot
@@ -76,15 +78,12 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
-import dev.parthd.android.chat.ChatTab
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.RewindGate
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.SessionExit
-import dev.parthd.android.chat.Tabs
 import dev.parthd.android.chat.await
-import dev.parthd.android.chat.changes.ChangesState
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -153,42 +152,16 @@ class FilesTabTest {
     }
 
     @Test
-    fun theTabRowNamesFourTabsInTheSpecOrder() {
-        compose.setContent { FactoryTheme { Column(Modifier.width(360.dp)) { Tabs(ChatTab.Chat, ChangesState()) {} } } }
-        assertEquals(listOf(ChatTab.Chat, ChatTab.Changes, ChatTab.Files, ChatTab.Terminal), ChatTab.entries)
-        for (tab in ChatTab.entries) compose.onNodeWithText(label(tab)).assertIsDisplayed()
-        val lefts = ChatTab.entries.map { compose.onNodeWithText(label(it)).fetchSemanticsNode().boundsInRoot.left }
-        assertEquals(lefts.sorted(), lefts)
-    }
-
-    @Test
-    fun at320dpWithDoubleTextEveryTabCanBeReachedAndSelected() {
-        var selected by mutableStateOf(ChatTab.Chat)
-        compose.setContent {
-            FactoryTheme {
-                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
-                    Column(Modifier.width(320.dp)) { Tabs(selected, ChangesState()) { selected = it } }
-                }
-            }
-        }
-        for (tab in listOf(ChatTab.Terminal, ChatTab.Files, ChatTab.Chat)) {
-            compose.onNodeWithText(label(tab)).performScrollTo().assertIsDisplayed().performClick()
-            compose.waitForIdle()
-            assertEquals(tab, selected)
-        }
-    }
-
-    @Test
     fun nothingIsListedUntilTheTabOpensAndEachOpeningListsAgain() {
         val daemon = openChat()
         Thread.sleep(QUIET_MS)
         assertEquals(0, calls(daemon, "daemon.list_files").size)
 
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitCalls(daemon, "daemon.list_files", 1)
         awaitText("README.md")
-        compose.onNodeWithText("Chat").performClick()
-        compose.onNodeWithText("Files").performClick()
+        compose.closePanel()
+        compose.showPanel("Files")
         awaitCalls(daemon, "daemon.list_files", 2)
         Thread.sleep(QUIET_MS)
         assertEquals(2, calls(daemon, "daemon.list_files").size)
@@ -211,20 +184,20 @@ class FilesTabTest {
     @Test
     fun aFailedListingAndAnEmptyWorkspaceUseDesktopsCopy() {
         val daemon = openChat(daemon = scripted().apply { failing = setOf("daemon.list_files") })
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitText("Could not load workspace files.")
 
         daemon.failing = emptySet()
         listing = """{"files":[],"totalFiles":0,"truncated":false}"""
-        compose.onNodeWithText("Chat").performClick()
-        compose.onNodeWithText("Files").performClick()
+        compose.closePanel()
+        compose.showPanel("Files")
         awaitText("No files in this workspace.")
     }
 
     @Test
     fun aFailedListingOffersRetryThatListsAgain() {
         val daemon = openChat(daemon = scripted().apply { failing = setOf("daemon.list_files") })
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitText("Could not load workspace files.")
         daemon.failing = emptySet()
         compose.onNodeWithText("Retry").performClick()
@@ -259,8 +232,8 @@ class FilesTabTest {
         val daemon = openFiles()
         awaitText("README.md")
         daemon.failing = setOf("daemon.list_files")
-        compose.onNodeWithText("Chat").performClick()
-        compose.onNodeWithText("Files").performClick()
+        compose.closePanel()
+        compose.showPanel("Files")
         awaitText("Could not load workspace files.")
         disconnect()
         awaitText("Offline. Reconnect to see files.")
@@ -273,7 +246,7 @@ class FilesTabTest {
     fun theTabOpenedOfflineSaysSoInPlaceOfTheSpinnerAndListsOnceConnected() {
         val daemon = openChat()
         disconnect()
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitText("Offline. Reconnect to see files.")
         reconnect(daemon)
         awaitText("README.md")
@@ -312,8 +285,8 @@ class FilesTabTest {
         awaitText("big")
         compose.onNodeWithText("big").performClick()
         awaitText("more")
-        compose.onNodeWithText("Chat").performClick()
-        compose.onNodeWithText("Files").performClick()
+        compose.closePanel()
+        compose.showPanel("Files")
         awaitCalls(daemon, "daemon.list_files", 4)
         assertEquals(listOf(null, "big", null, "big"), calls(daemon, "daemon.list_files").map { it["path"]?.jsonPrimitive?.content })
         awaitText("more")
@@ -644,7 +617,7 @@ class FilesTabTest {
             {"path":"README.md","additions":2,"deletions":1,"status":"modified"},
             {"path":"src/deep/deeper/x.py","additions":1,"deletions":0,"status":"added"}]}}"""
         openChat(daemon)
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitUntil("README.md to read as modified") {
             compose.onAllNodes(hasText("README.md") and hasText("M") and hasContentDescription("Modified")).fetchSemanticsNodes().isNotEmpty()
         }
@@ -822,7 +795,7 @@ class FilesTabTest {
         listing = """{"files":["src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt"],"totalFiles":1,"truncated":false}"""
         searchAnswer = """{"files":["src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt"],"totalFiles":1}"""
         openChat(width = 320, fontScale = 2f)
-        compose.onNodeWithText("Files").performScrollTo().performClick()
+        compose.showPanel("Files")
         compose.onNodeWithTag(FILE_SEARCH_TAG).performTextInput("fits")
         awaitText("src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt")
         compose.onNodeWithText("src/a-very-long-folder-name/with-a-longer-file-name-than-fits.kt").performClick()
@@ -835,7 +808,7 @@ class FilesTabTest {
     @Test
     fun at360dpWith13TextTheConflictPromptKeepsReloadAndOverwrite() {
         val daemon = openChat(fontScale = 1.3f)
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitCalls(daemon, "daemon.list_files", 1)
         awaitText("src")
         compose.onNodeWithText("src").performClick()
@@ -864,7 +837,7 @@ class FilesTabTest {
     @Test
     fun leavingFromAnotherTabWithAnUnsavedEditAsksAndCancelStaysOnTheEdit() {
         editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Your edits to src/hello.kt are not saved.").assertIsDisplayed()
@@ -874,7 +847,7 @@ class FilesTabTest {
         assertTrue(compose.onAllNodesWithText(HOME).fetchSemanticsNodes().isEmpty())
         compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
 
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Cancel").performClick()
@@ -889,6 +862,7 @@ class FilesTabTest {
     @Test
     fun theHeaderBackWithAnUnsavedEditAsksAndDiscardLeavesWithoutWriting() {
         val daemon = editInSessionRoute()
+        compose.closePanel()
         compose.onNode(androidx.compose.ui.test.hasContentDescription("Back")).performClick()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Discard").performClick()
@@ -900,7 +874,7 @@ class FilesTabTest {
     @Test
     fun saveInTheLeavePromptWritesTheEditThenLeaves() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Save").performClick()
@@ -914,7 +888,7 @@ class FilesTabTest {
     @Test
     fun aFailedSaveInTheLeavePromptStaysAndLeavesTheConflictOnTheFilesTab() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         daemon.errors = mapOf("daemon.write_workspace_file_content" to CONFLICT)
         pressBack()
         awaitText(LEAVE_TITLE)
@@ -929,7 +903,7 @@ class FilesTabTest {
     @Test
     fun aNotificationForAnotherSessionAsksAndCancelKeepsTheSessionAndTheEdit() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         notifyFor("s2")
         awaitText(LEAVE_TITLE)
         assertEquals(SESSION, routed?.sessionId)
@@ -945,7 +919,7 @@ class FilesTabTest {
     @Test
     fun saveInANotificationsPromptWritesFirstThenOpensThatSession() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         notifyFor("s2")
         awaitText(LEAVE_TITLE)
         val held = holdWrites(daemon)
@@ -976,7 +950,7 @@ class FilesTabTest {
         lateinit var content: @Composable () -> Unit
         val daemon = editInSessionRoute(capture = { content = it })
         keepOnRecreate { content }
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         notifyFor("s2")
         awaitText(LEAVE_TITLE)
         compose.activityRule.scenario.recreate()
@@ -994,7 +968,7 @@ class FilesTabTest {
     @Test
     fun forkFromTheMenuAsksBeforeTheDaemonForksAndCancelForksNothing() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         openMenu("Fork")
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Cancel").performClick()
@@ -1003,7 +977,7 @@ class FilesTabTest {
         assertEquals(0, calls(daemon, "daemon.fork_session").size)
         assertEquals(SESSION, routed?.sessionId)
 
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         openMenu("Fork")
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Save").performClick()
@@ -1016,7 +990,7 @@ class FilesTabTest {
     @Test
     fun archiveFromTheMenuAsksBeforeTheDaemonArchives() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         openMenu("Archive")
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Cancel").performClick()
@@ -1025,7 +999,7 @@ class FilesTabTest {
         assertEquals(0, calls(daemon, "daemon.archive_session").size)
         assertEquals("mine\n", chat.files.editor.text.toString())
 
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         openMenu("Archive")
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Discard").performClick()
@@ -1085,7 +1059,7 @@ class FilesTabTest {
     @Test
     fun aSlashForkAsksOnceTheForkExists() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.runOnUiThread { chat.submit("/fork") }
         awaitCalls(daemon, "daemon.fork_session", 1)
         awaitText(LEAVE_TITLE)
@@ -1099,7 +1073,7 @@ class FilesTabTest {
     fun aSpecApprovedInANewChatAsksOnceTheNewSessionExistsAndSaveOpensIt() {
         val daemon = editInSessionRoute()
         cleanups += { chats.close("box", "s-new") }
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         daemon.request(
             "req-1",
             "daemon.request_permission",
@@ -1122,7 +1096,7 @@ class FilesTabTest {
     @Test
     fun aMissionStartedFromTheSessionAsksAndSaveHandsTheMissionBack() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         val now = mutableListOf<Boolean>()
         compose.runOnUiThread { now += chats.mayLeave(routed!!, SessionExit.Open("box", "m1", mission = true)) }
         assertEquals(listOf(false), now)
@@ -1141,7 +1115,7 @@ class FilesTabTest {
         cleanups += { held.countDown() }
         compose.onNodeWithText("Save").performClick()
         awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         held.countDown()
@@ -1156,7 +1130,7 @@ class FilesTabTest {
         lateinit var content: @Composable () -> Unit
         val daemon = editInSessionRoute(capture = { content = it })
         keepOnRecreate { content }
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         compose.activityRule.scenario.recreate()
@@ -1189,7 +1163,7 @@ class FilesTabTest {
         val reads = calls(daemon, "daemon.get_workspace_file_content").size
         compose.onNodeWithText("Reload").performClick()
         awaitCalls(daemon, "daemon.get_workspace_file_content", reads + 1)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Save").assertIsNotEnabled()
@@ -1204,16 +1178,16 @@ class FilesTabTest {
     fun anEditStartedWhileArchiveWaitsAsksAgainOnceTheSessionIsArchived() {
         val daemon = editInSessionRoute()
         val held = holdArchives(daemon)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         openMenu("Archive")
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Save").performClick()
         awaitCalls(daemon, "daemon.archive_session", 1)
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitText("Edit")
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("again\n")
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         held.countDown()
         awaitText(LEAVE_TITLE)
         assertEquals(0, closes)
@@ -1227,15 +1201,17 @@ class FilesTabTest {
     @Test
     fun anEditStartedAfterArchiveFromACleanViewerAsksAndCancelKeepsIt() {
         val daemon = openSessionRoute()
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         openHello()
+        compose.closePanel()
         val held = holdArchives(daemon)
         openMenu("Archive")
         awaitCalls(daemon, "daemon.archive_session", 1)
         assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
+        compose.showPanel("Files")
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         held.countDown()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Cancel").performClick()
@@ -1254,7 +1230,7 @@ class FilesTabTest {
         val held = holdWrites(daemon)
         compose.onNodeWithText("Save").performClick()
         awaitCalls(daemon, "daemon.write_workspace_file_content", 1)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         held.countDown()
@@ -1267,7 +1243,7 @@ class FilesTabTest {
     @Test
     fun aDiscardQueuedBehindThePromptsSaveLeavesOnlyOnceTheSaveLands() {
         val daemon = editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         val held = holdWrites(daemon)
@@ -1302,7 +1278,7 @@ class FilesTabTest {
     @Test
     fun aNewSessionThatLandsOverAnUnsavedEditAsksAndSaveOpensIt() {
         editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         var listed = 0
         compose.runOnUiThread { chats.landNewSession(startShown = true, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { navigate(stack.showSession(it)) } }
         awaitText(LEAVE_TITLE)
@@ -1318,7 +1294,7 @@ class FilesTabTest {
     @Test
     fun at320dpWithDoubleTextTheLeavePromptKeepsItsThreeButtons() {
         editInSessionRoute(width = 320, fontScale = 2f)
-        compose.onNodeWithText("Chat").performScrollTo().performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         for (label in listOf("Cancel", "Discard", "Save")) compose.onNodeWithText(label).assertIsDisplayed()
@@ -1328,7 +1304,7 @@ class FilesTabTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun inTwoPanesBackWithAnUnsavedEditAsksAndDiscardClosesTheSession() {
         val daemon = editInSessionRoute(width = 1280)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(LEAVE_TITLE)
         assertEquals(SESSION, routed?.sessionId)
@@ -1343,7 +1319,7 @@ class FilesTabTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun aTapInHomeBesideAnUnsavedEditAsksAndCancelKeepsTheEditThenDiscardOpensTheTap() {
         val daemon = editInSessionRoute(width = 1280)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.onNodeWithText(TAP_SETTINGS).performClick()
         awaitText(LEAVE_TITLE)
         assertEquals(SESSION, routed?.sessionId)
@@ -1367,7 +1343,7 @@ class FilesTabTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun aSessionTappedInHomeBesideAnUnsavedEditOpensOnceSaveWritesTheEdit() {
         val daemon = editInSessionRoute(width = 1280)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.onNodeWithText(TAP_S2).performClick()
         awaitText(LEAVE_TITLE)
         val held = holdWrites(daemon)
@@ -1387,7 +1363,7 @@ class FilesTabTest {
     fun tappingTheOpenSessionInHomeOverAnotherScreenKeepsTheEditWithoutAsking() {
         val daemon = editInSessionRoute(width = 1280)
         compose.runOnUiThread { stack = NavStack(listOf(Screen.Inbox) + stack.screens) }
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.onNodeWithText(TAP_ROUTED).performClick()
         idleFor(QUIET_MS)
         assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
@@ -1400,7 +1376,7 @@ class FilesTabTest {
     @Test
     fun onAPhoneLogOutInTheDrawerClosesItSoTheUnsavedEditPromptIsNotCovered() {
         editInSessionRoute()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.runOnUiThread { sidebar.toggle(WindowClass.Compact) }
         compose.waitForIdle()
         compose.onNodeWithText(TAP_LOG_OUT).performClick()
@@ -1415,7 +1391,7 @@ class FilesTabTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun inTwoPanesLogOutBesideAnUnsavedEditAsksAndCancelKeepsTheSessionSignedIn() {
         val daemon = editInSessionRoute(width = 1280)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.onNodeWithText(TAP_LOG_OUT).performClick()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Cancel").performClick()
@@ -1431,7 +1407,7 @@ class FilesTabTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun inTwoPanesLogOutBesideAnUnsavedEditSignsOutOnceSaveWritesTheEdit() {
         val daemon = editInSessionRoute(width = 1280)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.onNodeWithText(TAP_LOG_OUT).performClick()
         awaitText(LEAVE_TITLE)
         val held = holdWrites(daemon)
@@ -1450,7 +1426,7 @@ class FilesTabTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun inTwoPanesLogOutBesideAnUnsavedEditSignsOutOnDiscardWithoutWriting() {
         val daemon = editInSessionRoute(width = 1280)
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         compose.onNodeWithText(TAP_LOG_OUT).performClick()
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Discard").performClick()
@@ -1544,11 +1520,11 @@ class FilesTabTest {
     @Test
     fun anEditThatChangesNothingLeavesWithoutAsking() {
         openSessionRoute()
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         openHello()
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         pressBack()
         awaitText(HOME)
     }
@@ -1556,7 +1532,7 @@ class FilesTabTest {
     @Test
     fun backInAnEditorThatChangedNothingReturnsToTheViewerWithoutAsking() {
         openSessionRoute()
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         openHello()
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
@@ -1626,8 +1602,8 @@ class FilesTabTest {
         daemon.deferUntil = { _, _ -> null }
         listing = """{"files":["foo","top.txt"],"totalFiles":30000,"truncated":true}"""
         folderListing = { """{"files":[]}""" }
-        compose.onNodeWithText("Chat").performClick()
-        compose.onNodeWithText("Files").performClick()
+        compose.closePanel()
+        compose.showPanel("Files")
         awaitCalls(daemon, "daemon.list_files", 4)
         awaitText("top.txt")
         folderListing = { old }
@@ -1729,13 +1705,6 @@ class FilesTabTest {
     private lateinit var chat: ChatController
     private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
 
-    private fun label(tab: ChatTab) = when (tab) {
-        ChatTab.Chat -> "Chat"
-        ChatTab.Changes -> "Changes"
-        ChatTab.Files -> "Files"
-        ChatTab.Terminal -> "Terminal"
-    }
-
     /** The messages load_session answers with. */
     private var transcript = "[]"
 
@@ -1798,7 +1767,7 @@ class FilesTabTest {
 
     private fun openFiles(capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
         val daemon = openChat(capture = capture)
-        compose.onNodeWithText("Files").performClick()
+        compose.showPanel("Files")
         awaitCalls(daemon, "daemon.list_files", 1)
         return daemon
     }
@@ -1983,7 +1952,7 @@ class FilesTabTest {
         capture: (@Composable () -> Unit) -> Unit = {},
     ): ScriptedDaemon {
         val daemon = openSessionRoute(width, fontScale, openedAfterHome, capture)
-        compose.onNodeWithText("Files").performScrollTo().performClick()
+        compose.showPanel("Files")
         openHello()
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
@@ -2006,7 +1975,7 @@ class FilesTabTest {
 
     /** The rewind sheet for [ASKED], opened from the Chat tab. */
     private fun openRewind() {
-        compose.onNodeWithText("Chat").performClick()
+        compose.closePanel()
         awaitText(ASKED)
         compose.onNodeWithText(ASKED).performTouchInput { longClick() }
         awaitText(REWIND_ITEM)

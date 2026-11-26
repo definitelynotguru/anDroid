@@ -24,9 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -183,9 +185,13 @@ fun ChangesPane(
     onAction: (GitAction) -> Unit,
     onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The scope the user picked, null for the default one. */
+    pickedScope: MutableState<DiffScope?> = rememberSaveable { mutableStateOf(null) },
 ) {
     val colors = FactoryTheme.colors
-    var picked by rememberSaveable { mutableStateOf<DiffScope?>(null) }
+    var picked by pickedScope
+    // Above the lazy list, so the draft outlives the commit row while another scope is shown.
+    val commitMessage = rememberTextFieldState()
     val scope = picked ?: if ((state.diff?.unstagedFiles?.size ?: 0) > 0 || state.diff == null) DiffScope.Uncommitted else DiffScope.Branch
     Column(modifier.fillMaxSize()) {
         ScopeBar(state, scope, onSelect = { picked = it }, onRefresh = onRefresh)
@@ -204,7 +210,7 @@ fun ChangesPane(
                     Spinner()
                     BasicText(stringResource(R.string.diff_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 }
-                else -> ScopeBody(state, scope, working, onCommit)
+                else -> ScopeBody(state, scope, working, commitMessage, onCommit)
             }
         }
         if (state.diff != null) ActionBar(availabilityOf(state.diff), working, onAction, onOpenMenu)
@@ -290,7 +296,7 @@ private fun rememberHighlights(files: List<FileDiff>): Map<String, List<Annotate
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, onCommit: (String, () -> Unit) -> Unit) {
+private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, commitMessage: TextFieldState, onCommit: (String, () -> Unit) -> Unit) {
     val colors = FactoryTheme.colors
     val diff = state.diff ?: return
     val changes = state.scopes[scope]
@@ -340,7 +346,7 @@ private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, o
             }
         }
         if (scope == DiffScope.Uncommitted && stats.first > 0) {
-            item(key = "commit") { CommitBox(state, working, onCommit) }
+            item(key = "commit") { CommitBox(state, working, commitMessage, onCommit) }
         }
         if (stats.first == 0) {
             item(key = "empty") {
@@ -422,9 +428,8 @@ private fun FileHeader(file: FileDiff, open: Boolean, onToggle: () -> Unit) {
 }
 
 @Composable
-private fun CommitBox(state: ChangesState, working: Boolean, onCommit: (String, () -> Unit) -> Unit) {
+private fun CommitBox(state: ChangesState, working: Boolean, message: TextFieldState, onCommit: (String, () -> Unit) -> Unit) {
     val colors = FactoryTheme.colors
-    val message = rememberTextFieldState()
     val canCommit = message.text.isNotBlank() && !state.committing && !working
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

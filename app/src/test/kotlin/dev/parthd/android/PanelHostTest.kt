@@ -1,0 +1,737 @@
+package dev.parthd.android
+
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.isSelected
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.ChatController
+import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.TranscriptItem
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.android.ui.theme.FactoryTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.TimeUnit
+
+/**
+ * The session panel at each window class: a page on phones, an overlay at Medium, a column beside the chat from 840dp. Native
+ * graphics give the terminal's font real metrics, so its view can size the PTY.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PanelHostTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val broker = ApprovalsBroker()
+    private val daemons = DaemonHarness(broker)
+    private val cleanups = mutableListOf<() -> Unit>()
+    private var stack by mutableStateOf(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, TITLE)))))
+    private val sidebar = SidebarState()
+
+    /** A sheet of the sidebar's, such as the account sheet, open over the content. */
+    private var sheetOpen by mutableStateOf(false)
+    private lateinit var daemon: ScriptedDaemon
+    private lateinit var chat: ChatController
+    private lateinit var inputMode: InputModeManager
+
+    @After
+    fun tearDown() {
+        cleanups.asReversed().forEach { it() }
+        scope.cancel()
+        daemons.close()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun onAPhoneTheChipOpensChangesAsAPageInPlaceOfTheChatAndBackClosesItBeforeTheSession() {
+        show()
+        openChanges()
+        panel().assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(412.dp)
+        assertTrue("the page replaces the chat", compose.onAllNodes(hasContentDescription(MENU)).fetchSemanticsNodes().isEmpty())
+
+        back()
+        assertPanelClosed("Back")
+        chatShows()
+        assertEquals("Back closes the page, not the session", 1, stack.screens.size)
+        back()
+        assertTrue("the next Back leaves the session", stack.screens.isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun onAPhoneThePagesBackArrowClosesIt() {
+        show()
+        openChanges()
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the back arrow")
+        chatShows()
+    }
+
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun atMediumThePanelCoversTheRightOfTheMountedChatAndTheScrimClosesIt() {
+        show()
+        compose.onNode(hasSetTextAction()).performTextInput("half a thought")
+        openChanges()
+        panel().assertLeftPositionInRootIsEqualTo(213.dp).assertWidthIsEqualTo(460.dp)
+        chatShows()
+        compose.onNodeWithText("half a thought").assertIsDisplayed()
+
+        compose.onRoot().performTouchInput { click(Offset(40f, centerY)) }
+        compose.waitForIdle()
+        assertPanelClosed("the scrim")
+        compose.onNodeWithText("half a thought").assertIsDisplayed()
+        assertEquals(1, stack.screens.size)
+    }
+
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun atMediumBackClosesTheOverlayBeforeTheSession() {
+        show()
+        openChanges()
+        back()
+        assertPanelClosed("Back")
+        assertEquals("Back closes the overlay, not the session", 1, stack.screens.size)
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun atExpandedThePanelTakesTheDockedSidebarsPlaceAndGivesItBackWhenItCloses() {
+        show()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertWidthIsEqualTo(260.dp)
+        openChanges()
+        assertTrue("the sidebar steps aside", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+        panel().assertLeftPositionInRootIsEqualTo(440.dp).assertWidthIsEqualTo(460.dp)
+        chatShows()
+        assertTrue("no toggle while the panel holds the sidebar's place", compose.onAllNodes(hasContentDescription("Toggle sidebar")).fetchSemanticsNodes().isEmpty())
+
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the close button")
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertWidthIsEqualTo(260.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun atExpandedACollapsedSidebarStaysCollapsedAfterThePanelAndBackClosesThePanelFirst() {
+        sidebar.toggle(WindowClass.Expanded)
+        show()
+        openChanges()
+        back()
+        assertPanelClosed("Back")
+        assertEquals(1, stack.screens.size)
+        assertTrue("the sidebar comes back as it was left", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
+        compose.onNode(hasContentDescription("Toggle sidebar")).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun atLargeTheSidebarTheChatAndThePanelAllShow() {
+        show()
+        openChanges()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertWidthIsEqualTo(300.dp)
+        panel().assertLeftPositionInRootIsEqualTo(820.dp).assertWidthIsEqualTo(460.dp)
+        chatShows()
+    }
+
+    @Test
+    @Config(qualifiers = "w1200dp-h800dp")
+    fun atLargeThePanelNarrowsSoTheChatKeeps480dp() {
+        show()
+        openChanges()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertWidthIsEqualTo(300.dp)
+        panel().assertLeftPositionInRootIsEqualTo(782.dp).assertWidthIsEqualTo(418.dp)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun thePlusListsChangesFilesAndTerminalAndAPickAddsItsTab() {
+        show()
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Open panel").assertIsDisplayed()
+        compose.onNodeWithText("Review the session's code changes").assertIsDisplayed()
+        compose.onNodeWithText("Browse the session's workspace").assertIsDisplayed()
+        compose.onNodeWithText("A shell on the session computer").assertIsDisplayed()
+        compose.onAllNodesWithText("Open").assertCountEquals(1)
+        assertTrue("panels not built yet stay out", compose.onAllNodesWithText("Browser").fetchSemanticsNodes().isEmpty())
+
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        compose.waitForIdle()
+        awaitText("f00.txt")
+        pill("Files").assert(isSelected())
+        pill("Changes").assert(!isSelected())
+        assertTrue("the sheet closes on a pick", compose.onAllNodesWithText("Open panel").fetchSemanticsNodes().isEmpty())
+
+        pill("Changes").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Uncommitted").assertIsDisplayed()
+        pill("Changes").assert(isSelected())
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun theSessionMenuOpensTheTerminal() {
+        show()
+        compose.onNode(hasContentDescription(MENU)).performClick()
+        compose.onNodeWithText("Open Machine Terminal").performClick()
+        awaitText("Create new terminal")
+        compose.onNodeWithText("Create new terminal").assertIsDisplayed()
+        pill("Terminal").assert(isSelected())
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun aRotationToLargeKeepsTheTabsTheOneShownEachScrollAndTheTerminal() {
+        val content = show()
+        openTabs()
+
+        cross("w1280dp-h800dp", content)
+
+        assertTabsKept()
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h900dp")
+    fun aResizeWithoutARecreationKeepsTheTabsTheOneShownEachScrollAndTheTerminal() {
+        var width by mutableStateOf(412)
+        showResizable { width }
+        openTabs()
+
+        for (next in listOf(673, 900, 1280, 412)) {
+            width = next
+            compose.waitForIdle()
+            assertTabsKept()
+            pill("Terminal").performClick()
+            compose.waitForIdle()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun theChatThePageCoveredKeepsItsScrollWhenThePanelCloses() {
+        show(transcript = MESSAGES)
+        compose.onNodeWithTag(TRANSCRIPT).performScrollToNode(hasText("Message 0"))
+        compose.onNodeWithText("Message 0").assertIsDisplayed()
+        openChanges()
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Message 0").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun atMediumATapOnBlankPanelSpaceKeepsTheOverlayOpen() {
+        show(listing = EMPTY_LISTING)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("No files in this workspace.")
+        compose.onRoot().performTouchInput { click(Offset(600f, 700f)) }
+        compose.waitForIdle()
+        panel()
+        pill("Files").assert(isSelected())
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun afterARecreationBackClosesTheSidebarsSheetBeforeTheFilesViewer() {
+        val content = show()
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("f00.txt")
+        compose.onNodeWithText("f00.txt").performClick()
+        awaitUntil("the viewer to open") { chat.files.state.value.open != null }
+        sheetOpen = true
+        compose.waitForIdle()
+
+        cross("w412dp-h915dp", content)
+        back()
+
+        assertTrue("Back closes the sheet over the content first", !sheetOpen)
+        assertTrue("the viewer stays open", chat.files.state.value.open != null)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun atMediumAPermissionUnderTheOverlayLeavesFilesSearchItsFocusAndItsEnter() {
+        focusFilesSearch()
+        askPermission()
+        search().assertIsFocused()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter meant for Files answered the hidden permission", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+        search().assertIsFocused()
+        repeat(12) {
+            compose.onNode(isFocused()).performKeyInput { pressKey(Key.Tab) }
+            compose.waitForIdle()
+            assertTrue("Tab moved focus into the covered chat", compose.onAllNodes(isFocused() and !inPanel).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w673dp-h841dp")
+    fun atMediumAPermissionFocusedBeforeTheOverlayOpensTakesNoEnterUnderIt() {
+        show()
+        askPermission()
+        awaitUntil("the prompt to take focus") { compose.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        openChanges()
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter answered the permission under the overlay", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun besideTheChatAnArrivingPermissionLeavesTheFocusedFilesSearchAlone() {
+        focusFilesSearch()
+        askPermission()
+        search().assertIsFocused()
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun aPaneKeepsItsScrollWhenThePanelClosesAndOpensAgain() {
+        show()
+        openChanges()
+        openFiles()
+        compose.onNode(hasScrollToIndexAction() and inPanel).performScrollToNode(hasText(LAST_FILE))
+        val scrolled = topFile()
+        assertTrue("the tree scrolled", scrolled != "f00.txt")
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the back arrow")
+
+        openChanges()
+        pill("Files").performClick()
+        awaitText(scrolled)
+        assertEquals("the tree keeps its scroll", scrolled, topFile())
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun theMessageTheReaderLeftStaysInPlaceWhileRowsArriveUnderThePage() {
+        show(transcript = MESSAGES)
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"streaming_assistant_message"}""")
+        awaitUntil("the turn to start") { chat.state.value.working }
+        compose.onNodeWithTag(TRANSCRIPT).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        val message = compose.onAllNodes(hasText("Message ", substring = true) and hasAnyAncestor(hasTestTag(TRANSCRIPT)))
+            .fetchSemanticsNodes()
+            .sortedBy { it.boundsInRoot.top }
+            .let { it[it.size / 2] }
+        val read = message.config[SemanticsProperties.Text].single().text
+        val top = message.boundsInRoot.top
+        assertTrue("the reader scrolled back", read != "Message 39")
+        openChanges()
+        for (i in 0 until 5) daemon.notify("""{"type":"assistant_text_delta","messageId":"a$i","blockIndex":0,"textDelta":"Reply $i"}""")
+        awaitUntil("the new rows") { chat.state.value.transcript.count { it is TranscriptItem.AssistantText } == 5 }
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(read).assertIsDisplayed()
+        assertEquals("$read stays where the reader left it", top, compose.onNodeWithText(read).fetchSemanticsNode().boundsInRoot.top)
+    }
+
+    @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun besideTheChatLeavingThePanelForAChatControlLeavesAPendingPermissionUnfocused() {
+        show()
+        askPermission()
+        openChanges()
+        openFiles()
+        search().requestFocus()
+        compose.waitForIdle()
+        search().assertIsFocused()
+        // Keyboard mode, where the chat's buttons can take focus as they do for a hardware keyboard.
+        compose.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+        val menu = compose.onNode(hasContentDescription(MENU))
+        menu.requestFocus()
+        compose.waitForIdle()
+        menu.assertIsFocused()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter meant for the session menu answered the permission", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun theReviewChipOpensUncommittedAfterAnotherScopeWasPicked() {
+        show()
+        openChanges()
+        pickCommitted()
+        review()
+        assertUncommitted("the chip beside the open panel")
+
+        pickCommitted()
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the close button")
+        review()
+        assertUncommitted("the chip after the panel closed")
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w1280dp-h900dp")
+    fun aPermissionThatArrivedUnderTheOverlayTakesNoFocusWhenAResizeDocksThePanel() {
+        var width by mutableStateOf(673)
+        showResizable { width }
+        openChanges()
+        openFiles()
+        askPermission()
+        search().requestFocus()
+        compose.waitForIdle()
+        search().assertIsFocused()
+
+        width = 900
+        compose.waitForIdle()
+        search().assertIsFocused()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter meant for Files answered the permission after the panel docked", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun theReviewChipKeepsTheCommitDraftOpenOrAfterThePanelCloses() {
+        show()
+        openChanges()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput(DRAFT)
+        review()
+        compose.onNodeWithText(DRAFT).assertIsDisplayed()
+
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the close button")
+        review()
+        compose.onNodeWithText(DRAFT).assertIsDisplayed()
+
+        pickCommitted()
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the close button on another scope")
+        review()
+        compose.onNodeWithText(DRAFT).assertIsDisplayed()
+    }
+
+    /** The file at the top of the Files tree once it is scrolled, which a kept scroll keeps at the top. */
+    private var scrolledTo = ""
+
+    /** Changes, then Files scrolled to its last file, then Terminal with one terminal running, shown. */
+    private fun openTabs() {
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("f00.txt")
+        compose.onNode(hasScrollToIndexAction() and inPanel).performScrollToNode(hasText(LAST_FILE))
+        compose.onNodeWithText(LAST_FILE).assertIsDisplayed()
+        scrolledTo = topFile()
+        assertTrue("the tree scrolled", scrolledTo != "f00.txt")
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("A shell on the session computer").performClick()
+        awaitText("Create new terminal")
+        compose.onNodeWithText("Create new terminal").performClick()
+        awaitUntil("a terminal to start") { creates() == 1 }
+        awaitText("Terminal 1")
+    }
+
+    private fun assertTabsKept() {
+        for (tab in listOf("Changes", "Files", "Terminal")) pill(tab).assertIsDisplayed()
+        pill("Terminal").assert(isSelected())
+        awaitText("Terminal 1")
+        assertEquals("the terminal is the one already running", 1, creates())
+        pill("Files").performClick()
+        compose.waitForIdle()
+        awaitText(scrolledTo)
+        assertEquals("the tree keeps its scroll", scrolledTo, topFile())
+    }
+
+    private fun topFile(): String = compose.onAllNodes(hasText(".txt", substring = true) and inPanel, useUnmergedTree = true)
+        .fetchSemanticsNodes()
+        .minBy { it.boundsInRoot.top }
+        .config[SemanticsProperties.Text]
+        .single()
+        .text
+
+    private fun openFiles() {
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("f00.txt")
+    }
+
+    private fun search() = compose.onNode(hasSetTextAction() and inPanel)
+
+    private fun focusFilesSearch() {
+        show()
+        openChanges()
+        openFiles()
+        search().requestFocus()
+        compose.waitForIdle()
+        search().assertIsFocused()
+    }
+
+    private fun askPermission() {
+        daemon.request("req-1", "daemon.request_permission", PERMISSION)
+        runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
+        compose.waitForIdle()
+    }
+
+    private fun pickCommitted() {
+        compose.onNode(hasText("Committed") and inPanel).performClick()
+        awaitText(NO_COMMITTED)
+    }
+
+    private fun review() {
+        compose.onNode(hasText("Review") and !inPanel).performClick()
+        compose.waitForIdle()
+        awaitText("Uncommitted")
+    }
+
+    private fun assertUncommitted(by: String) {
+        assertTrue("$by must show Uncommitted", compose.onAllNodesWithText(NO_COMMITTED).fetchSemanticsNodes().isEmpty())
+    }
+
+    private fun creates() = daemon.calls.count { it.first == "daemon.create_terminal" }
+
+    private val inPanel = hasAnyAncestor(hasTestTag(PANEL))
+
+    /** The chat's header, the session menu at its end, is on screen. */
+    private fun chatShows() {
+        compose.onNode(hasContentDescription(MENU)).assertIsDisplayed()
+    }
+
+    private fun panel(): SemanticsNodeInteraction = compose.onNodeWithTag(PANEL).assertIsDisplayed()
+
+    private fun pill(label: String) = compose.onNode(hasText(label) and inPanel and hasAnyAncestor(hasTestTag(PANEL_TABS)))
+
+    private fun openChanges() {
+        awaitText("Review")
+        compose.onNodeWithText("Review").performClick()
+        compose.waitForIdle()
+        awaitText("Uncommitted")
+        panel()
+    }
+
+    private fun assertPanelClosed(by: String) {
+        assertTrue("$by must close the panel", compose.onAllNodesWithTag(PANEL).fetchSemanticsNodes().isEmpty())
+        assertTrue("$by must close Changes", compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isEmpty())
+    }
+
+    private fun show(transcript: String = "[]", listing: String = LISTING): @Composable () -> Unit {
+        openChat(transcript, listing)
+        val content: @Composable () -> Unit = {
+            inputMode = LocalInputModeManager.current
+            FactoryTheme { Nav() }
+        }
+        compose.setContent(content)
+        compose.waitForIdle()
+        return content
+    }
+
+    /** The session in a 1280dp window whose content is [width] wide, so a width change resizes it without a recreation. */
+    private fun showResizable(width: () -> Int) {
+        openChat()
+        compose.setContent {
+            val density = LocalDensity.current
+            val window = object : WindowInfo {
+                override val isWindowFocused = true
+                override val containerSize get() = with(density) { IntSize(width().dp.roundToPx(), 900.dp.roundToPx()) }
+            }
+            CompositionLocalProvider(LocalWindowInfo provides window) { FactoryTheme { Box(Modifier.width(width().dp)) { Nav() } } }
+        }
+        compose.waitForIdle()
+    }
+
+    /** MainActivity's wiring in small: the session in AdaptiveNav beside a stand-in sidebar. */
+    @Composable
+    private fun Nav() {
+        AdaptiveNav(
+            stack = stack,
+            sidebarState = sidebar,
+            onBack = { stack = stack.pop() },
+            sidebar = { toggle ->
+                Column {
+                    SidebarToggle(toggle)
+                    BasicText("Sidebar list")
+                }
+            },
+            home = { BasicText("New session screen", Modifier.testTag("home")) },
+            screen = { screen ->
+                if (screen is Screen.Session) key(screen.open.sessionId) { ChatScreen(chat, TITLE, onBack = { stack = stack.close(screen) }) }
+            },
+            overlay = {
+                if (sheetOpen) {
+                    BackHandler { sheetOpen = false }
+                    BasicText("Account sheet")
+                }
+            },
+            overlayShown = sheetOpen,
+        )
+    }
+
+    private fun openChat(transcript: String = "[]", listing: String = LISTING) {
+        daemon = ScriptedDaemon(
+            transcript,
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to listing,
+                "daemon.list_terminals" to """{"terminals":[]}""",
+                "daemon.create_terminal" to """{"success":true}""",
+            ),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
+        cleanups += { chat.close() }
+        runBlocking {
+            chat.status.await { it == ChatStatus.Ready }
+            // The chip waits on the stats-only diff the settled session asks for.
+            chat.changes.state.await { it.diff != null }
+        }
+    }
+
+    /** A window class change the way Android makes one: a configuration change that recreates the activity. */
+    private fun cross(qualifiers: String, content: @Composable () -> Unit) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val recreated = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (savedInstanceState != null) (activity as ComponentActivity).setContent(content = content)
+            }
+
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        app.registerActivityLifecycleCallbacks(recreated)
+        cleanups += { app.unregisterActivityLifecycleCallbacks(recreated) }
+        RuntimeEnvironment.setQualifiers(qualifiers)
+        compose.activityRule.scenario.recreate()
+        compose.waitForIdle()
+    }
+
+    private fun back() {
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+    }
+
+    private fun awaitText(text: String) = awaitUntil("\"$text\" to show") { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+
+    /** Idles the UI on each pass: Robolectric runs a click's effects only when the main looper idles. */
+    private fun awaitUntil(what: String, done: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            compose.waitForIdle()
+            if (done()) return
+            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
+            Thread.sleep(10)
+        }
+    }
+
+    private companion object {
+        const val TITLE = "Fix queued discard"
+        const val PANEL = "session panel"
+        const val PANEL_TABS = "session panel tabs"
+        const val CLOSE = "Close panel"
+        const val ADD = "Add panel"
+        const val MENU = "Session menu"
+        const val LAST_FILE = "f59.txt"
+        const val QUIET_MS = 300L
+        const val NO_COMMITTED = "No committed changes detected."
+        const val DRAFT = "Document the retry behavior"
+        const val PERMISSION = """{"sessionId":"$SESSION","toolUses":[{"toolUse":{"id":"t1","name":"Execute","input":{"command":"ls"}},"confirmationType":"exec"}],""" +
+            """"options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}"""
+        const val TRANSCRIPT = "transcript"
+        const val EMPTY_LISTING = """{"files":[],"totalFiles":0,"truncated":false}"""
+        val MESSAGES = (0 until 40).joinToString(",", "[", "]") { """{"id":"u$it","role":"user","content":[{"type":"text","text":"Message $it"}]}""" }
+        const val DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main",""" +
+            """"unstagedFiles":[{"path":"app/Queue.kt","additions":41,"deletions":9,"status":"modified"}],"unstagedTotalAdditions":41,"unstagedTotalDeletions":9}}"""
+        val LISTING = (0 until 60).joinToString(",", """{"files":[""", """],"totalFiles":60,"truncated":false}""") { "\"f%02d.txt\"".format(it) }
+    }
+}

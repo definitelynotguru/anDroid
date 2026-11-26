@@ -50,7 +50,7 @@ class BackgroundDiffsBenchmarkTest {
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         awaitDiffs(daemon, 1)
         compose.setContent { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }
-        compose.onNodeWithText("Changes").performClick()
+        compose.showPanel("Changes")
         awaitDiffs(daemon, 2)
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
 

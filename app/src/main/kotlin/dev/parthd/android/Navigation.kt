@@ -263,12 +263,18 @@ internal class HomeSheets(open: HomeSheet? = null) {
     }
 }
 
-/** Material 3's window width classes, each with the sidebar it gets. */
-internal enum class WindowClass(val sidebarWidth: Dp, val docksSidebar: Boolean) {
-    Compact(332.dp, docksSidebar = false),
-    Medium(280.dp, docksSidebar = false),
-    Expanded(260.dp, docksSidebar = true),
-    Large(300.dp, docksSidebar = true),
+/** Where a session's panel goes: in place of the chat, over its right side, or beside it. */
+internal enum class PanelPlacement { Page, Overlay, Beside }
+
+/**
+ * Material 3's window width classes, each with the sidebar it gets and where a session's panel goes. [panelTakesSidebar] puts
+ * a docked sidebar aside while a panel is open, so the chat keeps its room.
+ */
+internal enum class WindowClass(val sidebarWidth: Dp, val docksSidebar: Boolean, val panel: PanelPlacement, val panelTakesSidebar: Boolean = false) {
+    Compact(332.dp, docksSidebar = false, PanelPlacement.Page),
+    Medium(280.dp, docksSidebar = false, PanelPlacement.Overlay),
+    Expanded(260.dp, docksSidebar = true, PanelPlacement.Beside, panelTakesSidebar = true),
+    Large(300.dp, docksSidebar = true, PanelPlacement.Beside),
     ;
 
     companion object {
@@ -310,8 +316,15 @@ internal class SidebarState(drawerOpen: Boolean = false, collapsed: Boolean = fa
     }
 }
 
+/** The class of the app window, which decides where the sidebar and a session's panel go. */
+@Composable
+internal fun currentWindowClass(): WindowClass = WindowClass.of(with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() })
+
 /** Opens or collapses the sidebar while it is hidden, for a screen's top bar to offer. Null while the sidebar shows. */
 internal val LocalSidebarToggle = compositionLocalOf<(() -> Unit)?> { null }
+
+/** Tells [AdaptiveNav] whether the screen on top has a session panel open, which takes a docked sidebar's place on Expanded. */
+internal val LocalPanelOpen = compositionLocalOf<(Boolean) -> Unit> { {} }
 
 internal const val SIDEBAR_TAG = "sidebar"
 internal const val CONTENT_TAG = "content"
@@ -320,7 +333,8 @@ internal const val CONTENT_TAG = "content"
  * The sidebar beside or over the content: [home], the New session screen, with nothing open, else the [stack]'s top screen.
  * Expanded and Large windows dock it, Compact and Medium draw it as a drawer over a scrim. [overlay] holds the sidebar's sheets,
  * which [overlayShown] says are open, over the content alone. Back closes the drawer, then pops the stack; with nothing open it
- * leaves the app.
+ * leaves the app. A session panel the content reports through [LocalPanelOpen] puts the docked sidebar aside where the window
+ * class says, and the sidebar comes back as it was when the panel closes.
  */
 @Composable
 internal fun AdaptiveNav(
@@ -336,8 +350,12 @@ internal fun AdaptiveNav(
     val top = stack.top
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
     val window = WindowClass.of(width)
+    // Not saved: the screen reports its panel again as it composes after a recreation.
+    var panelOpen by remember { mutableStateOf(false) }
+    val reportPanel = remember { { open: Boolean -> panelOpen = open } }
+    val sidebarAside = panelOpen && window.panelTakesSidebar
     val shown = sidebarState.shown(window)
-    val docked = shown && window.docksSidebar
+    val docked = shown && window.docksSidebar && !sidebarAside
     val drawer = shown && !window.docksSidebar
     val toggle = { sidebarState.toggle(window) }
     BackHandler(enabled = top != null, onBack = onBack)
@@ -354,18 +372,17 @@ internal fun AdaptiveNav(
             }
             // The content is called from one place at every size, so its saved state (draft, tab, scroll) is found again after a resize.
             Box(Modifier.weight(1f).fillMaxHeight().then(if (docked) Modifier.consumeWindowInsets(startInsets) else Modifier).testTag(CONTENT_TAG)) {
-                CompositionLocalProvider(LocalCovered provides overlayShown, LocalSidebarToggle provides toggle.takeIf { !docked }) {
+                CompositionLocalProvider(
+                    LocalCovered provides overlayShown,
+                    LocalSidebarToggle provides toggle.takeIf { !docked && !sidebarAside },
+                    LocalPanelOpen provides reportPanel,
+                ) {
                     if (top != null) screen(top) else home()
                 }
             }
         }
         AnimatedVisibility(drawer, enter = fadeIn(tween(DRAWER_MILLIS)), exit = fadeOut(tween(DRAWER_MILLIS))) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (FactoryTheme.colors.isDark) 0.6f else 0.32f))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = sidebarState::closeDrawer),
-            )
+            Scrim(onClick = sidebarState::closeDrawer)
         }
         AnimatedVisibility(
             drawer,
@@ -390,7 +407,18 @@ internal fun AdaptiveNav(
     }
 }
 
-private val PaneBorder = 1.dp
+/** Dims what is under a drawer or an overlay, and closes it on a tap. */
+@Composable
+internal fun Scrim(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = if (FactoryTheme.colors.isDark) 0.6f else 0.32f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick),
+    )
+}
+
+internal val PaneBorder = 1.dp
 
 /** Material's drawer leaves at least this much of the content showing beside it. */
 private val DRAWER_GAP = 56.dp
