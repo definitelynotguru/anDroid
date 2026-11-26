@@ -16,10 +16,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
@@ -108,6 +112,7 @@ class PanelHostTest {
     private var sheetOpen by mutableStateOf(false)
     private lateinit var daemon: ScriptedDaemon
     private lateinit var chat: ChatController
+    private lateinit var inputMode: InputModeManager
 
     @After
     fun tearDown() {
@@ -420,6 +425,45 @@ class PanelHostTest {
         assertEquals("$read stays where the reader left it", top, compose.onNodeWithText(read).fetchSemanticsNode().boundsInRoot.top)
     }
 
+    @OptIn(ExperimentalTestApi::class, ExperimentalComposeUiApi::class)
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun besideTheChatLeavingThePanelForAChatControlLeavesAPendingPermissionUnfocused() {
+        show()
+        askPermission()
+        openChanges()
+        openFiles()
+        search().requestFocus()
+        compose.waitForIdle()
+        search().assertIsFocused()
+        // Keyboard mode, where the chat's buttons can take focus as they do for a hardware keyboard.
+        compose.runOnIdle { inputMode.requestInputMode(InputMode.Keyboard) }
+        val menu = compose.onNode(hasContentDescription(MENU))
+        menu.requestFocus()
+        compose.waitForIdle()
+        menu.assertIsFocused()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter meant for the session menu answered the permission", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @Test
+    @Config(qualifiers = "w900dp-h600dp")
+    fun theReviewChipOpensUncommittedAfterAnotherScopeWasPicked() {
+        show()
+        openChanges()
+        pickCommitted()
+        review()
+        assertUncommitted("the chip beside the open panel")
+
+        pickCommitted()
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the close button")
+        review()
+        assertUncommitted("the chip after the panel closed")
+    }
+
     /** The file at the top of the Files tree once it is scrolled, which a kept scroll keeps at the top. */
     private var scrolledTo = ""
 
@@ -482,6 +526,21 @@ class PanelHostTest {
         compose.waitForIdle()
     }
 
+    private fun pickCommitted() {
+        compose.onNode(hasText("Committed") and inPanel).performClick()
+        awaitText(NO_COMMITTED)
+    }
+
+    private fun review() {
+        compose.onNode(hasText("Review") and !inPanel).performClick()
+        compose.waitForIdle()
+        awaitText("Uncommitted")
+    }
+
+    private fun assertUncommitted(by: String) {
+        assertTrue("$by must show Uncommitted", compose.onAllNodesWithText(NO_COMMITTED).fetchSemanticsNodes().isEmpty())
+    }
+
     private fun creates() = daemon.calls.count { it.first == "daemon.create_terminal" }
 
     private val inPanel = hasAnyAncestor(hasTestTag(PANEL))
@@ -510,7 +569,10 @@ class PanelHostTest {
 
     private fun show(transcript: String = "[]", listing: String = LISTING): @Composable () -> Unit {
         openChat(transcript, listing)
-        val content: @Composable () -> Unit = { FactoryTheme { Nav() } }
+        val content: @Composable () -> Unit = {
+            inputMode = LocalInputModeManager.current
+            FactoryTheme { Nav() }
+        }
         compose.setContent(content)
         compose.waitForIdle()
         return content
@@ -612,6 +674,7 @@ class PanelHostTest {
         const val MENU = "Session menu"
         const val LAST_FILE = "f59.txt"
         const val QUIET_MS = 300L
+        const val NO_COMMITTED = "No committed changes detected."
         const val PERMISSION = """{"sessionId":"$SESSION","toolUses":[{"toolUse":{"id":"t1","name":"Execute","input":{"command":"ls"}},"confirmationType":"exec"}],""" +
             """"options":[{"label":"Yes","value":"proceed_once"},{"label":"No","value":"cancel"}]}"""
         const val TRANSCRIPT = "transcript"
