@@ -14,11 +14,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionDefaultsEditorTest {
@@ -87,5 +91,28 @@ class SessionDefaultsEditorTest {
         editor.state.await { it["c"] is MachineDefaults.Loaded }
         assertEquals(readsBefore, old.calls.count { it.first == "daemon.get_default_settings" })
         assertEquals(setOf("c"), editor.state.value.keys)
+    }
+
+    @Test
+    fun aSocketThatDropsAndComesBackOnTheSameConnectionReadsTheDefaultsAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connection = daemons.connect(daemon, sockets = 2)
+        val connections = MutableStateFlow(mapOf("a" to connection))
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        editor.load("a")
+        val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        val stretch = connection.readyStretch.value
+
+        connections.value = emptyMap()
+        editor.state.await { (it["a"] as? MachineDefaults.Loaded)?.live == false }
+        // Changed on the computer while the phone was away.
+        daemon.defaultSettings = daemon.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"low"""")
+        checkNotNull(daemon.socket).close(1000, null)
+        withTimeout(10_000) { connection.readyStretch.first { it > stretch } }
+        connections.value = mapOf("a" to connection)
+
+        val after = editor.state.await { (it["a"] as? MachineDefaults.Loaded)?.settings?.autonomyLevel == "low" }["a"] as MachineDefaults.Loaded
+        assertNotSame(before.source, after.source)
+        assertTrue(after.live)
     }
 }
