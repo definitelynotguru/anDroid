@@ -490,6 +490,13 @@ class PanelHostTest {
         assertPanelClosed("the close button")
         review()
         compose.onNodeWithText(DRAFT).assertIsDisplayed()
+
+        pickCommitted()
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the close button on another scope")
+        review()
+        compose.onNodeWithText(DRAFT).assertIsDisplayed()
     }
 
     /** The file at the top of the Files tree once it is scrolled, which a kept scroll keeps at the top. */
