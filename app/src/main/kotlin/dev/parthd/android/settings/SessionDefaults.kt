@@ -40,12 +40,13 @@ sealed interface Refusal {
 }
 
 /**
- * One account's one connection to a computer. Only the source that read the values on screen may change them, and only while its
- * account is still signed in and its connection is still the computer's. [id] is new for every source, so a picker restored from
- * saved state never opens over values another source read.
+ * One account's one connection to a computer, for one stretch of that connection being ready. Only the source that read the values
+ * on screen may change them, and only while its account is still signed in and its connection is still the computer's and has not
+ * dropped since. [id] is new for every source, so a picker restored from saved state never opens over values another source read.
  */
 class Source internal constructor(internal val machineId: String, internal val account: Long, internal val connection: DaemonConnection) {
     val id: String = UUID.randomUUID().toString()
+    internal val stretch: Int = connection.readyStretch.value
 }
 
 sealed interface MachineDefaults {
@@ -248,7 +249,8 @@ class SessionDefaultsEditor(
     }
 
     /** Called under [lock]. */
-    private fun holds(source: Source): Boolean = source.account == account && connections.value[source.machineId] === source.connection
+    private fun holds(source: Source): Boolean =
+        source.account == account && connections.value[source.machineId] === source.connection && source.connection.readyStretch.value == source.stretch
 
     /** Goes out only while this source holds, so nothing reaches a daemon for an account that has gone or over a replaced connection. */
     private suspend fun <P, R> Source.call(method: DaemonMethod<P, R>, params: P): R {
