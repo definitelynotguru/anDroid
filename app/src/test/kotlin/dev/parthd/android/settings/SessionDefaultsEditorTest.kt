@@ -1,7 +1,6 @@
 package dev.parthd.android.settings
 
 import dev.parthd.android.auth.AuthController
-import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ApprovalsBroker
@@ -9,6 +8,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,9 +82,12 @@ class SessionDefaultsEditorTest {
         editor.load("a")
         assertEquals(emptyMap<String, MachineDefaults>(), editor.state.value)
 
-        // The next account's own connection reads, and its read queues behind anything the old one sent.
+        // The next account's own connection reads, and its read queues behind anything the old one sent. auth.state shows a sign-in
+        // before listeners hear it, in the order they joined, so this listener hearing it means the editor has too.
+        val signedIn = CompletableDeferred<Unit>()
+        auth.onAccountChanged { if (it) signedIn.complete(Unit) }
         auth.signInWithApiKey("new-key")
-        auth.state.await { it is AuthState.SignedIn }
+        withTimeout(5_000) { signedIn.await() }
         val fresh = ScriptedDaemon("[]")
         connections.value = mapOf("c" to daemons.connect(fresh))
         editor.load("c")
