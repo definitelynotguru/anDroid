@@ -1,5 +1,6 @@
 package dev.parthd.android.settings
 
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -15,6 +16,8 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -65,6 +68,89 @@ class SettingsScreenTest {
         return "#%06x".format(bitmap.getPixel(bitmap.width - 2, bitmap.height - 2) and 0xFFFFFF)
     }
 
+    private class Taps {
+        var general = 0
+        var appearance = 0
+        var notifications = 0
+        val opened = mutableListOf<String>()
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun Index(
+        settings: AppSettings = AppSettings(),
+        dark: Boolean = true,
+        taps: Taps = Taps(),
+        onDisable: (Boolean) -> Unit = {},
+    ) = SettingsScreen(
+        account = Account("ada@example.com"),
+        connection = Connection.One("Box"),
+        settings = settings,
+        dark = dark,
+        onGeneral = { taps.general++ },
+        onAppearance = { taps.appearance++ },
+        onNotifications = { taps.notifications++ },
+        onOpenWeb = { taps.opened += it },
+        onDisableDynamicLoadingStatuses = onDisable,
+        exportRows = { BasicText("export rows here") },
+        onBack = {},
+    )
+
+    @Test
+    fun theIndexShowsTheAccountCardThenThisDeviceAndOrgGroups() {
+        val taps = Taps()
+        compose.setContent { FactoryTheme(dark = true) { Index(taps = taps) } }
+        compose.onNodeWithText("ada@example.com").assertIsDisplayed()
+        compose.onNodeWithText("General · account, session defaults").assertIsDisplayed()
+        compose.onNodeWithText("THIS DEVICE").assertIsDisplayed()
+        compose.onNodeWithText("Connection").assertIsDisplayed()
+        compose.onNodeWithText("Connected · Box").assertIsDisplayed()
+        compose.onNodeWithText("Notifications").assertIsDisplayed()
+        compose.onNodeWithText("Appearance").assertIsDisplayed()
+        compose.onNodeWithText("Midnight").assertIsDisplayed()
+        compose.onNodeWithText("Dynamic loading statuses").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("export rows here").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("ORG").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Manage on the web").performScrollTo().assertIsDisplayed()
+        // The app keeps no haptics setting, so the group shows none.
+        compose.onAllNodesWithText("Haptics", substring = true).assertCountEquals(0)
+
+        compose.onNodeWithText("ada@example.com").performClick()
+        compose.onNodeWithText("Appearance").performScrollTo().performClick()
+        compose.onNodeWithText("Notifications").performScrollTo().performClick()
+        compose.onNodeWithText("Manage on the web").performScrollTo().performClick()
+        assertEquals(1, taps.general)
+        assertEquals(1, taps.appearance)
+        assertEquals(1, taps.notifications)
+        assertEquals(listOf("https://app.factory.ai/settings/organization"), taps.opened)
+    }
+
+    @Test
+    fun theIndexsDynamicStatusesSwitchDrivesTheStoredFlagAsBefore() {
+        val store = SettingsStore.open(scope) { File(folder.root, "settings.preferences_pb") }
+        compose.setContent {
+            val settings by store.state.collectAsState()
+            settings?.let { s -> AppTheme(s, dark = true) { Index(settings = s, onDisable = store::setDisableDynamicLoadingStatuses) } }
+        }
+        compose.waitUntil(5_000) { store.state.value != null }
+        val switch = compose.onNodeWithText("Dynamic loading statuses").performScrollTo()
+        switch.assertIsOn()
+        switch.performClick()
+        compose.waitUntil(5_000) { store.state.value?.disableDynamicLoadingStatuses == true }
+        compose.onNodeWithText("Dynamic loading statuses").assertIsOff()
+    }
+
+    @Test
+    fun theAppearanceRowNamesThePresetInUseForTheModeOnScreen() {
+        compose.setContent { FactoryTheme(dark = true) { Index(settings = AppSettings(Appearance(light = "nord", dark = "dracula"))) } }
+        compose.onNodeWithText("Dracula").assertIsDisplayed()
+        compose.onAllNodesWithText("Nord").assertCountEquals(0)
+    }
+
+    private fun openPresets() = compose.onNodeWithContentDescription("Preset", substring = true).performClick()
+
+    /** A preset's row in the open list, since the field above it names the one in use too. */
+    private fun preset(name: String) = compose.onNode(hasText(name) and isSelectable())
+
     @Test
     fun pickingDraculaRecolorsTheScreenAtOnceAndKeepsIt() {
         val store = SettingsStore.open(scope) { File(folder.root, "settings.preferences_pb") }
@@ -72,7 +158,7 @@ class SettingsScreenTest {
             val settings by store.state.collectAsState()
             settings?.let { s ->
                 AppTheme(s, dark = true) {
-                    SettingsScreen(s, dark = true, onPickPreset = { store.pickPreset(it, dark = true) }, onDisableDynamicLoadingStatuses = store::setDisableDynamicLoadingStatuses, onBack = {})
+                    AppearanceScreen(s, dark = true, onPickPreset = { store.pickPreset(it, dark = true) }, onBack = {})
                 }
             }
         }
@@ -80,30 +166,48 @@ class SettingsScreenTest {
         compose.waitForIdle()
         assertEquals("#060505", cornerPixel())
         compose.onNodeWithText("Dark Theme").assertIsDisplayed()
-        compose.onNodeWithText("Midnight").assertIsSelected()
+        openPresets()
+        preset("Midnight").assertIsSelected()
 
-        compose.onNodeWithText("Dracula").performScrollTo().performClick()
+        preset("Dracula").performScrollTo().performClick()
         compose.waitUntil(5_000) { store.state.value?.appearance?.dark == "dracula" }
         compose.waitForIdle()
 
         assertEquals("#282a36", cornerPixel())
-        compose.onNodeWithText("Dracula").assertIsSelected()
-        compose.onNodeWithText("Midnight").assertIsNotSelected()
+        openPresets()
+        preset("Dracula").assertIsSelected()
+        preset("Midnight").assertIsNotSelected()
         assertEquals(Appearance(light = "midnight", dark = "dracula"), store.state.value?.appearance)
     }
 
     @Test
+    fun appearanceShowsThePresetsValuesForTheModeReadOnly() {
+        compose.setContent { FactoryTheme(dark = true) { AppearanceScreen(AppSettings(Appearance(dark = "factory")), dark = true, onPickPreset = {}, onBack = {}) } }
+        compose.onNodeWithText("Factory").assertIsDisplayed()
+        compose.onNodeWithText("Accent").assertIsDisplayed()
+        compose.onNodeWithText("#FF5A00").assertIsDisplayed()
+        compose.onNodeWithText("Background").assertIsDisplayed()
+        compose.onNodeWithText("#121212").assertIsDisplayed()
+        compose.onNodeWithText("User message bubble").assertIsDisplayed()
+        compose.onNodeWithText("#212121").assertIsDisplayed()
+        compose.onNodeWithText("Contrast").assertIsDisplayed()
+        compose.onNodeWithText("50").assertIsDisplayed()
+    }
+
+    @Test
     fun lightModeListsOnlyThePresetsLightAllowsPlusTheOneInUse() {
-        compose.setContent { FactoryTheme(dark = false) { SettingsScreen(AppSettings(), dark = false, onPickPreset = {}, onDisableDynamicLoadingStatuses = {}, onBack = {}) } }
+        compose.setContent { FactoryTheme(dark = false) { AppearanceScreen(AppSettings(), dark = false, onPickPreset = {}, onBack = {}) } }
         compose.onNodeWithText("Light Theme").assertIsDisplayed()
-        compose.onNodeWithText("Midnight").assertIsSelected()
+        openPresets()
+        preset("Midnight").assertIsSelected()
         for (gone in listOf("Obsidian", "OLED", "Dracula", "Tokyo Night", "Synthwave '84")) compose.onAllNodesWithText(gone).assertCountEquals(0)
         for (shown in listOf("Factory", "Paper", "Ayu", "Gruvbox", "Sorbet", "Catppuccin")) compose.onAllNodesWithText(shown).assertCountEquals(1)
     }
 
     @Test
     fun darkModeLeavesOutTheLightOnlyPresets() {
-        compose.setContent { FactoryTheme(dark = true) { SettingsScreen(AppSettings(), dark = true, onPickPreset = {}, onDisableDynamicLoadingStatuses = {}, onBack = {}) } }
+        compose.setContent { FactoryTheme(dark = true) { AppearanceScreen(AppSettings(), dark = true, onPickPreset = {}, onBack = {}) } }
+        openPresets()
         for (gone in listOf("Paper", "Ayu", "Gruvbox", "Sorbet")) compose.onAllNodesWithText(gone).assertCountEquals(0)
         compose.onAllNodesWithText("Synthwave '84").assertCountEquals(1)
     }
@@ -112,9 +216,7 @@ class SettingsScreenTest {
     fun theDynamicStatusesSwitchIsOnWhileTheyShowAndItsOffThumbStandsOutOnMidnight() {
         var settings by mutableStateOf(AppSettings())
         compose.setContent {
-            FactoryTheme(dark = true) {
-                SettingsScreen(settings, dark = true, onPickPreset = {}, onDisableDynamicLoadingStatuses = { settings = settings.copy(disableDynamicLoadingStatuses = it) }, onBack = {})
-            }
+            FactoryTheme(dark = true) { Index(settings = settings, onDisable = { settings = settings.copy(disableDynamicLoadingStatuses = it) }) }
         }
         val switch = compose.onNodeWithText("Dynamic loading statuses").performScrollTo()
         switch.assertIsOn()
@@ -148,13 +250,28 @@ class SettingsScreenTest {
     fun at320dpAndTwiceTheTextTheSwitchAndPresetsStayOnScreen() {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
-                FactoryTheme(dark = true) { SettingsScreen(AppSettings(), dark = true, onPickPreset = {}, onDisableDynamicLoadingStatuses = {}, onBack = {}) }
+                FactoryTheme(dark = true) { Index() }
             }
         }
         val width = compose.onRoot().getUnclippedBoundsInRoot().right
         val switch = compose.onNodeWithText("Dynamic loading statuses").performScrollTo()
         switch.assertIsDisplayed()
         assertTrue(switch.getUnclippedBoundsInRoot().right <= width)
+        val web = compose.onNodeWithText("Manage on the web").performScrollTo()
+        web.assertIsDisplayed()
+        assertTrue(web.getUnclippedBoundsInRoot().right <= width)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h800dp-xxhdpi")
+    fun at320dpAndTwiceTheTextAppearancesPresetsStayOnScreen() {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                FactoryTheme(dark = true) { AppearanceScreen(AppSettings(), dark = true, onPickPreset = {}, onBack = {}) }
+            }
+        }
+        val width = compose.onRoot().getUnclippedBoundsInRoot().right
+        openPresets()
         val synthwave = compose.onNodeWithText("Synthwave '84").performScrollTo()
         synthwave.assertIsDisplayed()
         assertTrue(synthwave.getUnclippedBoundsInRoot().right <= width)
@@ -168,7 +285,7 @@ class SettingsScreenTest {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                 FactoryTheme(dark = true) {
                     Sidebar(
-                        sessions = SessionsState.Loaded(emptyList()), account = Account("Parth"), connection = Connection.One("cachyos"),
+                        sessions = SessionsState.Loaded(emptyList()), account = Account("Ada"), connection = Connection.One("Workstation"),
                         inboxCount = 0, onToggle = {}, onNewSession = {}, onSearch = {}, onMissions = {}, onInbox = {}, onSession = {},
                         onAccount = {}, onSettings = { opened = true },
                     )
