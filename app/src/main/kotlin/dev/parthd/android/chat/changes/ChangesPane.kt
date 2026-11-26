@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -183,9 +184,11 @@ fun ChangesPane(
     onAction: (GitAction) -> Unit,
     onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The scope the user picked, null for the default one. */
+    pickedScope: MutableState<DiffScope?> = rememberSaveable { mutableStateOf(null) },
 ) {
     val colors = FactoryTheme.colors
-    var picked by rememberSaveable { mutableStateOf<DiffScope?>(null) }
+    var picked by pickedScope
     val scope = picked ?: if ((state.diff?.unstagedFiles?.size ?: 0) > 0 || state.diff == null) DiffScope.Uncommitted else DiffScope.Branch
     Column(modifier.fillMaxSize()) {
         ScopeBar(state, scope, onSelect = { picked = it }, onRefresh = onRefresh)
