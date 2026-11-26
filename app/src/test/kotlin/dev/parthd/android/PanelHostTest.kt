@@ -478,10 +478,16 @@ class PanelHostTest {
 
     @Test
     @Config(qualifiers = "w900dp-h600dp")
-    fun theReviewChipKeepsTheCommitDraftWhenUncommittedIsAlreadyOpen() {
+    fun theReviewChipKeepsTheCommitDraftOpenOrAfterThePanelCloses() {
         show()
         openChanges()
         compose.onNode(hasSetTextAction() and inPanel).performTextInput(DRAFT)
+        review()
+        compose.onNodeWithText(DRAFT).assertIsDisplayed()
+
+        compose.onNode(hasContentDescription(CLOSE) and inPanel).performClick()
+        compose.waitForIdle()
+        assertPanelClosed("the close button")
         review()
         compose.onNodeWithText(DRAFT).assertIsDisplayed()
     }
