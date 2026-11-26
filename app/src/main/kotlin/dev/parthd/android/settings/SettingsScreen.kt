@@ -150,7 +150,7 @@ internal fun GeneralScreen(
     online: Set<String>,
     defaults: Map<String, MachineDefaults>,
     onLoad: (machineId: String) -> Unit,
-    onWrite: (machineId: String, DefaultsWrite) -> Unit,
+    onWrite: (Source, DefaultsWrite) -> Unit,
     onBack: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
@@ -161,9 +161,12 @@ internal fun GeneralScreen(
     LaunchedEffect(machineId, reachable) { if (machineId != null && reachable) onLoad(machineId) }
     val shown = machineId?.let { defaults[it] }
     val loaded = shown as? MachineDefaults.Loaded
-    val editable = reachable && loaded != null && loaded.saving == null
-    // Holds the computer it opened for, so neither another computer showing in its place nor a restore sends a pick there.
-    var open by rememberSaveable(machineId) { mutableStateOf<Pair<String, DefaultField>?>(null) }
+    val live = reachable && loaded?.live == true
+    val editable = live && loaded != null && loaded.saving == null
+    // Holds the id of the source whose values it opened on, so no other computer or connection, restored or not, gets its pick.
+    var open by rememberSaveable { mutableStateOf<Pair<String, DefaultField>?>(null) }
+    // A sheet hidden by a dropped connection stays closed when the connection comes back.
+    LaunchedEffect(live) { if (!live) open = null }
     Box(Modifier.fillMaxSize()) {
         Page(stringResource(R.string.settings_general), onBack) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -188,21 +191,23 @@ internal fun GeneralScreen(
                         Column {
                             for (field in DefaultField.entries) {
                                 val opens = editable && !loaded.managed(field) && hasChoices(field, loaded)
-                                DefaultRow(field, loaded, onClick = if (opens) { { open = machineId?.let { it to field } } } else null)
+                                DefaultRow(field, loaded, onClick = if (opens) { { open = loaded.source.id to field } } else null)
                             }
                         }
                         loaded.refused?.let { refusal ->
+                            val reason = when (refusal) {
+                                is Refusal.Refused -> refusal.message
+                                is Refusal.Disconnected -> stringResource(R.string.settings_default_disconnected, machine?.machine?.name.orEmpty())
+                            }
                             BasicText(
-                                stringResource(R.string.settings_default_refused, fieldName(refusal.field), refusal.message).trim(),
+                                stringResource(R.string.settings_default_refused, fieldName(refusal.field), reason).trim(),
                                 style = FactoryTheme.type.caption.copy(color = colors.errorText),
                             )
                         }
+                        if (reachable) loaded.refreshFailed?.let { FailedRead(it) { machineId?.let(onLoad) } }
                     }
                     !reachable -> {}
-                    shown is MachineDefaults.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        BasicText(shown.message, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
-                        FactoryButton(stringResource(R.string.retry), { machineId?.let(onLoad) }, style = ButtonStyle.Text)
-                    }
+                    shown is MachineDefaults.Failed -> FailedRead(shown.message) { machineId?.let(onLoad) }
                     else -> Row(Modifier.heightIn(min = 48.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Spinner()
                         Caption(stringResource(R.string.settings_defaults_loading))
@@ -210,13 +215,13 @@ internal fun GeneralScreen(
                 }
             }
         }
-        val field = open?.takeIf { it.first == machineId && editable }?.second
+        val field = open?.takeIf { loaded != null && it.first == loaded.source.id && editable }?.second
         // The model list scrolls under its own pinned search, so its sheet must not scroll too.
         BottomSheet(field != null && loaded != null, onDismiss = { open = null }, scrollable = field != DefaultField.Model) {
-            if (field == null || loaded == null || machineId == null) return@BottomSheet
+            if (field == null || loaded == null) return@BottomSheet
             DefaultPicker(field, loaded) { write ->
                 open = null
-                if (write.value != loaded.value(field)) onWrite(machineId, write)
+                if (write.value != loaded.value(field)) onWrite(loaded.source, write)
             }
         }
     }
@@ -293,6 +298,12 @@ private fun Heading(text: String) =
 
 @Composable
 private fun Caption(text: String) = BasicText(text, style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.textSecondary))
+
+@Composable
+private fun FailedRead(message: String, onRetry: () -> Unit) = Row(verticalAlignment = Alignment.CenterVertically) {
+    BasicText(message, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = FactoryTheme.colors.errorText))
+    FactoryButton(stringResource(R.string.retry), onRetry, style = ButtonStyle.Text)
+}
 
 @Composable
 private fun Chevron() = Image(painterResource(R.drawable.ic_chevron_right), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(FactoryTheme.colors.textTertiary))

@@ -367,6 +367,7 @@
     <string name="settings_connection">Connection</string>
     <string name="settings_notifications">Notifications</string>
     <string name="settings_notifications_help">Requests, finished turns, and the background connection</string>
+    <string name="settings_notifications_unavailable">Android\'s notification settings could not be opened.</string>
     <string name="settings_org">Org</string>
     <string name="settings_manage_on_web">Manage on the web</string>
     <string name="settings_general">General</string>
@@ -381,6 +382,7 @@
     <string name="settings_defaults_loading">Loading defaults</string>
     <string name="settings_defaults_offline">%1$s is offline. Its defaults can be changed once it reconnects.</string>
     <string name="settings_default_refused">Couldn\'t save the default %1$s. %2$s</string>
+    <string name="settings_default_disconnected">%1$s disconnected before the change was sent.</string>
     <string name="settings_field_model">model</string>
     <string name="settings_field_reasoning">reasoning level</string>
     <string name="settings_field_autonomy">autonomy level</string>

@@ -8,7 +8,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -71,6 +70,7 @@ import dev.parthd.android.settings.AppTheme
 import dev.parthd.android.settings.AppearanceScreen
 import dev.parthd.android.settings.GeneralScreen
 import dev.parthd.android.settings.SettingsScreen
+import dev.parthd.android.settings.openNotificationSettings
 import dev.parthd.android.signin.SignInScreen
 import dev.parthd.android.workstreams.WorkstreamScreen
 import dev.parthd.android.workstreams.collectShown
@@ -445,7 +445,7 @@ class MainActivity : ComponentActivity() {
                                         dark = dark,
                                         onGeneral = { navigate(stack.push(Screen.SettingsGeneral)) },
                                         onAppearance = { navigate(stack.push(Screen.SettingsAppearance)) },
-                                        onNotifications = ::openNotificationSettings,
+                                        onNotifications = ::showNotificationSettings,
                                         onOpenWeb = { openInCustomTab(it) },
                                         onDisableDynamicLoadingStatuses = app.settings::setDisableDynamicLoadingStatuses,
                                         exportRows = { ExportRows(exportState, exportOpenUnhandled, shown = !sheetOpen, onExport, onShareExport, onOpenExport, onDismissExport) },
@@ -576,8 +576,8 @@ class MainActivity : ComponentActivity() {
         Toast.makeText(this, R.string.share_diagnostics_no_browser, Toast.LENGTH_LONG).show()
     }
 
-    private fun openNotificationSettings() {
-        startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+    private fun showNotificationSettings() {
+        if (!openNotificationSettings()) Toast.makeText(this, R.string.settings_notifications_unavailable, Toast.LENGTH_LONG).show()
     }
 
     private fun openInCustomTab(url: String): Boolean = try {

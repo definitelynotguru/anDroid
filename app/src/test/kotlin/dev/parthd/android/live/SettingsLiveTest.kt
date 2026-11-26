@@ -20,6 +20,7 @@ import dev.parthd.android.settings.DefaultField
 import dev.parthd.android.settings.DefaultsWrite
 import dev.parthd.android.settings.GeneralScreen
 import dev.parthd.android.settings.MachineDefaults
+import dev.parthd.android.settings.Refusal
 import dev.parthd.android.settings.SessionDefaultsEditor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -128,11 +129,11 @@ class SettingsLiveTest {
         val before = daemonDefaults(live)["modelId"]!!.jsonPrimitive.content
         restore(live, "modelId", before)
         val editor = show(live, "settings-general-live-before-refusal")
-        editor.write(LIVE_MACHINE, DefaultsWrite(DefaultField.Model, "anDroid-no-such-model"))
+        editor.write(loaded(editor).source, DefaultsWrite(DefaultField.Model, "anDroid-no-such-model"))
         compose.waitUntil(LOAD_MS) { loaded(editor).refused != null }
         compose.waitForIdle()
         compose.saveShot("settings-general-live-refused", live.shots)
-        val refused = loaded(editor).refused!!
+        val refused = loaded(editor).refused as Refusal.Refused
         println("LIVE settings refusal field=${refused.field} message=${refused.message} shownModel=${loaded(editor).settings.modelId}")
         assertEquals(DefaultField.Model, refused.field)
         assertEquals(before, loaded(editor).settings.modelId)

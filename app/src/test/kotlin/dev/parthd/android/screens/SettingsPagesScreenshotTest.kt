@@ -27,7 +27,7 @@ import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.settings.AppSettings
 import dev.parthd.android.settings.AppearanceScreen
 import dev.parthd.android.settings.GeneralScreen
-import dev.parthd.android.settings.MachineDefaults
+import dev.parthd.android.settings.shownDefaults
 import dev.parthd.android.settings.SettingsScreen
 import dev.parthd.protocol.DefaultSettings
 import dev.parthd.protocol.DefaultsManagement
@@ -57,7 +57,8 @@ class SettingsPagesScreenshotTest {
         ModelInfo("m2", "Model Two"),
     )
     private val defaults = mapOf(
-        "box" to MachineDefaults.Loaded(
+        "box" to shownDefaults(
+            "box",
             DefaultSettings(
                 modelId = "m1",
                 reasoningEffort = "high",

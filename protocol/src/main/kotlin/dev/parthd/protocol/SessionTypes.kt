@@ -82,7 +82,7 @@ data class DefaultsManagement(
 @Serializable
 data class Managed(val disabled: Boolean = false, val source: String? = null)
 
-/** Each field set is written on its own; the rest are left out of the request and keep their values. */
+/** A partial request: only the fields set go out. The daemon decides what follows from them, so the defaults it answers with are the ones to show. */
 @Serializable
 data class UpdateSessionDefaultsParams(
     val acknowledgeLegacyModelId: String? = null,

@@ -18,7 +18,6 @@ import dev.parthd.android.auth.AuthController
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
-import dev.parthd.android.auth.CredentialVault
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
@@ -208,7 +207,7 @@ class GeneralScreenTest {
                     account = Account("ada@example.com"),
                     machines = listOf(machine("a", "Box A", MachineStatus.Offline), machine("b", "Box B", MachineStatus.Offline)),
                     online = emptySet(),
-                    defaults = mapOf("a" to MachineDefaults.Loaded(read, models)),
+                    defaults = mapOf("a" to shownDefaults("a", read, models)),
                     onLoad = { loads += it },
                     onWrite = { _, write -> writes += write },
                     onBack = {},
@@ -236,7 +235,7 @@ class GeneralScreenTest {
                     account = Account("ada@example.com"),
                     machines = listOf(boxA),
                     online = setOf("a"),
-                    defaults = mapOf("a" to MachineDefaults.Loaded(managed, models)),
+                    defaults = mapOf("a" to shownDefaults("a", managed, models)),
                     onLoad = {},
                     onWrite = { _, _ -> },
                     onBack = {},
@@ -259,9 +258,9 @@ class GeneralScreenTest {
                     account = Account("ada@example.com"),
                     machines = listOf(boxA, boxB),
                     online = online,
-                    defaults = mapOf("a" to MachineDefaults.Loaded(read, models), "b" to MachineDefaults.Loaded(read, models)),
+                    defaults = mapOf("a" to shownDefaults("a", read, models), "b" to shownDefaults("b", read, models)),
                     onLoad = {},
-                    onWrite = { id, write -> writes += id to write },
+                    onWrite = { source, write -> writes += source.machineId to write },
                     onBack = {},
                 )
             }
@@ -364,9 +363,9 @@ class GeneralScreenTest {
                     account = Account("ada@example.com"),
                     machines = listOf(boxA, boxB),
                     online = online,
-                    defaults = mapOf("a" to MachineDefaults.Loaded(read, models), "b" to MachineDefaults.Loaded(read, models)),
+                    defaults = mapOf("a" to shownDefaults("a", read, models), "b" to shownDefaults("b", read, models)),
                     onLoad = {},
-                    onWrite = { id, write -> writes += id to write },
+                    onWrite = { source, write -> writes += source.machineId to write },
                     onBack = {},
                 )
             }
@@ -380,18 +379,6 @@ class GeneralScreenTest {
         compose.onAllNodesWithText("Low").assertCountEquals(0)
         assertEquals(emptyList<Pair<String, DefaultsWrite>>(), writes)
     }
-    private class MemoryVault(var saved: Credential?) : CredentialVault {
-        override fun save(credential: Credential) {
-            saved = credential
-        }
-
-        override fun load() = saved
-
-        override fun clear() {
-            saved = null
-        }
-    }
-
     @Test
     fun aPickQueuedBehindAReadIsNotSentOnceTheAccountSignsOut() {
         val a = ScriptedDaemon("[]")
@@ -489,5 +476,25 @@ class GeneralScreenTest {
         compose.onNodeWithText("Retry").performClick()
         waitForNoText("daemon.list_models refused")
         row("Default model", "Model One").assertIsDisplayed()
+    }
+
+    @Test
+    fun aKeptLegacyModelIsNotSentWhenItsComputerDisconnectsDuringTheAcknowledgement() {
+        val daemon = legacyDaemon()
+        val acknowledged = CountDownLatch(1)
+        daemon.deferUntil = { method, params -> acknowledged.takeIf { method == "daemon.update_session_defaults" && "acknowledgeLegacyModelId" in params } }
+        val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(daemon) }))
+        val editor = showEditor(connections, listOf(boxA))
+        waitForSavedModel(editor, "claude-opus-5-5")
+
+        row("Default model", "Opus 5.5").performClick()
+        keepOpus5()
+        compose.waitUntil(5_000) { updates(daemon).isNotEmpty() }
+        connections.value = emptyMap()
+        acknowledged.countDown()
+
+        waitForText("Couldn't save the default model. Box A disconnected before the change was sent.")
+        assertEquals(listOf("""{"acknowledgeLegacyModelId":"claude-opus-5"}"""), updates(daemon))
+        row("Default model", "Opus 5.5").assertIsDisplayed()
     }
 }
