@@ -1,6 +1,7 @@
 package dev.parthd.android.settings
 
 import dev.parthd.android.auth.AuthController
+import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ApprovalsBroker
@@ -59,5 +60,32 @@ class SessionDefaultsEditorTest {
         assertNull(after.saving)
         assertEquals("high", after.settings.autonomyLevel)
         assertEquals(0, daemon.calls.count { it.first == "daemon.update_session_defaults" })
+    }
+
+    @Test
+    fun aRefreshAfterSignOutOverAConnectionStillReadySendsNothingAndKeepsNothing() = runBlocking {
+        val old = ScriptedDaemon("[]")
+        val auth = AuthController(MemoryVault(Credential.ApiKey("old-key")), WorkOsAuth(OkHttpClient()), validate = {}, scope = scope)
+        // The old account's connection stays Ready after sign-out, as MachinesRepository tears it down later.
+        val connections = MutableStateFlow(mapOf("a" to daemons.connect(old)))
+        val editor = SessionDefaultsEditor(scope, connections, auth)
+        editor.load("a")
+        editor.state.await { it["a"] is MachineDefaults.Loaded }
+        val readsBefore = old.calls.count { it.first == "daemon.get_default_settings" }
+
+        auth.signOut()
+        connections.value = connections.value + ("b" to daemons.connect(ScriptedDaemon("[]")))
+        editor.load("a")
+        assertEquals(emptyMap<String, MachineDefaults>(), editor.state.value)
+
+        // The next account's own connection reads, and its read queues behind anything the old one sent.
+        auth.signInWithApiKey("new-key")
+        auth.state.await { it is AuthState.SignedIn }
+        val fresh = ScriptedDaemon("[]")
+        connections.value = mapOf("c" to daemons.connect(fresh))
+        editor.load("c")
+        editor.state.await { it["c"] is MachineDefaults.Loaded }
+        assertEquals(readsBefore, old.calls.count { it.first == "daemon.get_default_settings" })
+        assertEquals(setOf("c"), editor.state.value.keys)
     }
 }
