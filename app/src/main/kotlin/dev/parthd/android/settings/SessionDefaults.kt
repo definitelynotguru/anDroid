@@ -99,19 +99,23 @@ class SessionDefaultsEditor(
     /** Held until the answer is on screen, so a read sent before a write cannot show its old values after the write's. */
     private val calls = Mutex()
 
-    /** Guards [account], [reading], and every change to [_state], so an account change cannot land between a check and what it allows. */
+    /** Guards [account], [signedIn], [reading], and every change to [_state], so an account change cannot land between a check and what it allows. */
     private val lock = Any()
 
     /** Moves on at every sign-in and sign-out. */
     private var account = 0L
 
+    /** True from the start, since a credential source that never changes never calls back. While false, nothing is read. */
+    private var signedIn = true
+
     /** The connection each computer's queued read goes through, so asking again before it answers sends nothing more. */
     private val reading = mutableMapOf<String, DaemonConnection>()
 
     init {
-        credentials.onAccountChanged {
+        credentials.onAccountChanged { signedIn ->
             synchronized(lock) {
                 account++
+                this.signedIn = signedIn
                 reading.clear()
                 _state.value = emptyMap()
             }
@@ -121,6 +125,8 @@ class SessionDefaultsEditor(
 
     fun load(machineId: String) {
         val source = synchronized(lock) {
+            // The old account's connections stay up until the machines list tears them down, so being connected is not enough.
+            if (!signedIn) return
             val connection = connections.value[machineId] ?: return
             val shown = _state.value[machineId]
             // A write that is out answers with the defaults itself.
