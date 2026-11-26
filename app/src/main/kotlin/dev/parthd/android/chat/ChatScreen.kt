@@ -39,6 +39,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -179,6 +181,12 @@ fun ChatScreen(
     val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
     // Above the panel's open branch, so a pane finds its scroll again when the panel closes and opens.
     val panes = rememberSaveableStateHolder()
+    // The chip reviews the uncommitted changes, so it opens Changes afresh rather than on the scope picked last.
+    var reviews by rememberSaveable { mutableIntStateOf(0) }
+    val review = {
+        if (panel.shown == PanelTab.Changes) reviews++ else panes.removeState(PanelTab.Changes.name)
+        panel.open(PanelTab.Changes)
+    }
     val window = currentWindowClass()
     val reportPanel = LocalPanelOpen.current
     val panelOpen = panel.shown != null
@@ -324,7 +332,7 @@ fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val diff = changes.diff
-                if (!embedded && diff != null && diff.unstagedFiles.isNotEmpty()) ChangesChip(diff) { panel.open(PanelTab.Changes) }
+                if (!embedded && diff != null && diff.unstagedFiles.isNotEmpty()) ChangesChip(diff, onReview = review)
                 val pendingPermission = state.pendingPermissions.isNotEmpty()
                 val pendingQuestion = state.pendingQuestions.isNotEmpty()
                 // An open strip and a spec's panel together can push the approval buttons off a short screen.
@@ -511,13 +519,15 @@ fun ChatScreen(
                     answer = when {
                         permission != null -> {
                             {
+                                // Read once per request, so focus leaving the panel later does not hand it to the approval.
+                                val panelHadFocus = remember(permission.requestId) { panelFocused }
                                 PermissionPrompt(
                                     permission,
                                     1,
                                     state.pendingPermissions.size,
                                     ready,
                                     newChatAllowed = onSpecHandoff != null,
-                                    takeFocus = !covered && !panelFocused,
+                                    takeFocus = !covered && !panelHadFocus,
                                 ) {
                                     controller.answer(permission.requestId, it)
                                 }
@@ -558,15 +568,17 @@ fun ChatScreen(
                 if (beside) Box(Modifier.fillMaxHeight().width(PaneBorder).background(colors.borderOuter))
                 SessionPanel(panel, panes, placement, Modifier.weight(1f).fillMaxHeight()) { tab ->
                     when (tab) {
-                        PanelTab.Changes -> ChangesPane(
-                            state = changes,
-                            working = state.working || status != ChatStatus.Ready,
-                            onRefresh = { controller.changes.refresh(manual = true) },
-                            onCommit = controller.changes::commit,
-                            onAction = onGitAction,
-                            onOpenMenu = { gitMenu = true },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        PanelTab.Changes -> key(reviews) {
+                            ChangesPane(
+                                state = changes,
+                                working = state.working || status != ChatStatus.Ready,
+                                onRefresh = { controller.changes.refresh(manual = true) },
+                                onCommit = controller.changes::commit,
+                                onAction = onGitAction,
+                                onOpenMenu = { gitMenu = true },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                         PanelTab.Files -> {
                             val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
                             FilesPane(controller.files, marks, Modifier.fillMaxSize())
