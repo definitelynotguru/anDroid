@@ -9,8 +9,10 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +26,9 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 
 class SessionDefaultsEditorTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -117,5 +122,114 @@ class SessionDefaultsEditorTest {
         val after = editor.state.await { (it["a"] as? MachineDefaults.Loaded)?.settings?.autonomyLevel == "low" }["a"] as MachineDefaults.Loaded
         assertNotSame(before.source, after.source)
         assertTrue(after.live)
+    }
+
+    @Test
+    fun aSameConnectionReconnectWithoutAMapChangeReloadsAndAcceptsTheNextPick() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.answerFor = { method, _ ->
+            """{"success":true,"defaults":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"medium","availableAutonomyLevels":["off","low","medium","high"]}}"""
+                .takeIf { method == "daemon.update_session_defaults" }
+        }
+        val connection = daemons.connect(daemon, sockets = 2)
+        val connections = MutableStateFlow(mapOf("a" to connection))
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        editor.load("a")
+        val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        val stretch = connection.readyStretch.value
+
+        daemon.defaultSettings = daemon.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"low"""")
+        checkNotNull(daemon.socket).close(1000, null)
+        withTimeout(10_000) { connection.readyStretch.first { it > stretch } }
+
+        val reloaded = editor.state.await { (it["a"] as? MachineDefaults.Loaded)?.let { loaded -> loaded.source !== before.source && loaded.live } == true }["a"] as MachineDefaults.Loaded
+        assertEquals("low", reloaded.settings.autonomyLevel)
+
+        editor.write(reloaded.source, DefaultsWrite(DefaultField.Autonomy, "medium"))
+        val saved = editor.state.await { (it["a"] as? MachineDefaults.Loaded)?.let { loaded -> loaded.saving == null && loaded.settings.autonomyLevel == "medium" } == true }["a"] as MachineDefaults.Loaded
+        assertNull(saved.refused)
+    }
+
+    @Test
+    fun aDaemonRejectionStillShowsAfterTheSameConnectionReconnects() = runBlocking {
+        val dispatcher = GatedDispatcher(Dispatchers.Default)
+        val editorScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val daemon = ScriptedDaemon(
+                "[]",
+                errors = mapOf("daemon.update_session_defaults" to """{"code":-32602,"message":"Invalid session defaults request."}"""),
+            )
+            val connection = daemons.connect(daemon, sockets = 2)
+            val connections = MutableStateFlow(mapOf("a" to connection))
+            val editor = SessionDefaultsEditor(editorScope, connections, syntheticCredentials)
+            editor.load("a")
+            val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+            val stretch = connection.readyStretch.value
+
+            val sawWrite = CountDownLatch(1)
+            val sendRejection = CountDownLatch(1)
+            daemon.deferUntil = { method, _ ->
+                if (method == "daemon.update_session_defaults") {
+                    sawWrite.countDown()
+                    sendRejection
+                } else {
+                    null
+                }
+            }
+
+            editor.write(before.source, DefaultsWrite(DefaultField.Autonomy, "low"))
+            assertTrue("daemon never received update_session_defaults", sawWrite.await(5, TimeUnit.SECONDS))
+
+            val resumedWithError = CountDownLatch(1)
+            dispatcher.pause(resumedWithError)
+            sendRejection.countDown()
+            assertTrue("editor never received the daemon's rejection", resumedWithError.await(5, TimeUnit.SECONDS))
+
+            daemon.defaultSettings = daemon.defaultSettings.replace(""""reasoningEffort":"high"""", """"reasoningEffort":"low"""")
+            checkNotNull(daemon.socket).close(1000, null)
+            withTimeout(10_000) { connection.readyStretch.first { it > stretch } }
+            dispatcher.release()
+
+            val after = editor.state.await {
+                (it["a"] as? MachineDefaults.Loaded)?.let { loaded -> loaded.source !== before.source && loaded.live && loaded.saving == null } == true
+            }["a"] as MachineDefaults.Loaded
+            assertEquals("low", after.settings.reasoningEffort)
+            assertEquals("high", after.settings.autonomyLevel)
+            assertEquals(Refusal.Refused(DefaultField.Autonomy, "Invalid session defaults request."), after.refused)
+        } finally {
+            dispatcher.release()
+            editorScope.cancel()
+        }
+    }
+
+    private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
+        private val lock = Any()
+        private var paused = false
+        private var onQueued: CountDownLatch? = null
+        private val queued = ArrayDeque<Pair<CoroutineContext, Runnable>>()
+
+        fun pause(latch: CountDownLatch) = synchronized(lock) {
+            paused = true
+            onQueued = latch
+        }
+
+        fun release() {
+            val pending = synchronized(lock) {
+                paused = false
+                onQueued = null
+                queued.toList().also { queued.clear() }
+            }
+            pending.forEach { (context, block) -> delegate.dispatch(context, block) }
+        }
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val latch = synchronized(lock) {
+                if (!paused) null else {
+                    queued += context to block
+                    onQueued
+                }
+            }
+            if (latch != null) latch.countDown() else delegate.dispatch(context, block)
+        }
     }
 }

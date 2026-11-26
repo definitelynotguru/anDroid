@@ -522,6 +522,82 @@ class NewSessionScreenTest {
     }
 
     @Test
+    fun anUnpickedDefaultFollowsFreshDefaultsAfterAnotherFieldWasPicked() {
+        var current by mutableStateOf(
+            SessionDefaults(
+                SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+                listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+            ),
+        )
+        restoration.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { current },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+
+        compose.onNode(hasContentDescription("Reasoning Level: High")).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Reasoning Level: Low")).assertIsDisplayed()
+
+        current = current.copy(settings = current.settings.copy(autonomyLevel = "off"))
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        send()
+
+        assertEquals("low", started.last()?.reasoningEffort)
+        assertEquals("off", started.last()?.autonomyLevel)
+    }
+
+    @Test
+    fun aReasoningChangeForcedByAModelPickCountsAsAPickWhileUntouchedFieldsFollowDefaults() {
+        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        var current by mutableStateOf(
+            SessionDefaults(
+                SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+                listOf(m1, m2),
+            ),
+        )
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { current },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Model One").performClick()
+        compose.onNodeWithText("Model Two").performClick()
+        compose.waitForIdle()
+
+        current = current.copy(settings = current.settings.copy(reasoningEffort = "low", autonomyLevel = "off"))
+        compose.waitForIdle()
+        send()
+
+        assertEquals("m2", started.last()?.modelId)
+        assertEquals("medium", started.last()?.reasoningEffort)
+        assertEquals("off", started.last()?.autonomyLevel)
+    }
+
+    @Test
     fun theBackdropOverAPickerClosesItWithoutStarting() {
         show()
         compose.onNodeWithText(NORMAL).performClick()
