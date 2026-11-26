@@ -148,6 +148,26 @@ class FrameDecodeTest {
     }
 
     @Test
+    fun aRecordedDefaultsWriteAnswerAndItsParamsKeepOnlyTheFieldSet() {
+        // Trimmed from droid 1.17.2's answer to {"autonomyLevel":"low"}.
+        val answer = FrameCodec.json.decodeFromString(
+            UpdateSessionDefaultsResult.serializer(),
+            """{"success":true,"defaults":{"autonomyMode":"auto-low","interactionMode":"auto","autonomyLevel":"low","availableAutonomyLevels":["off","low","medium","high"],
+               "modelId":"glm-5.3-flash","reasoningEffort":"low","newSessionModelId":"glm-5.3-flash","compactionTokenLimit":300000,
+               "management":{"modelId":{"disabled":false,"source":null},"reasoningEffort":{"disabled":false,"source":"builtin"},"autonomyLevel":{"disabled":true,"source":"org"},"cloudSessionSync":{"disabled":true,"source":"org"}}}}""",
+        )
+        assertEquals("low", answer.defaults?.autonomyLevel)
+        assertEquals("glm-5.3-flash", answer.defaults?.modelId)
+        assertEquals(Managed(disabled = true, source = "org"), answer.defaults?.management?.autonomyLevel)
+        assertEquals(false, answer.defaults?.management?.reasoningEffort?.disabled)
+        assertEquals(null, FrameCodec.json.decodeFromString(UpdateSessionDefaultsResult.serializer(), "{}").defaults)
+        assertEquals(
+            """{"autonomyLevel":"low"}""",
+            FrameCodec.json.encodeToString(UpdateSessionDefaultsParams.serializer(), UpdateSessionDefaultsParams(autonomyLevel = "low")),
+        )
+    }
+
+    @Test
     fun scriptConfirmationDecodesItsCallsAndSkipsAMalformedOne() {
         val decoded = FrameCodec.json.decodeFromString(
             PermissionRequest.serializer(),

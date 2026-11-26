@@ -72,13 +72,6 @@ internal fun AccountSheet(
     val colors = FactoryTheme.colors
     var confirmLogOut by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(visible) { if (!visible) confirmLogOut = false }
-    // The banner's five seconds run only while it is on screen, so a result that lands with the sheet closed waits for it.
-    LaunchedEffect(exportState, exportOpenUnhandled, visible, confirmLogOut) {
-        if ((exportState is ExportState.Done || exportState is ExportState.Failed) && visible && !confirmLogOut) {
-            delay(EXPORT_BANNER_MILLIS)
-            onDismissExport()
-        }
-    }
     BottomSheet(visible, onDismiss = { if (confirmLogOut) confirmLogOut = false else onDismiss() }) {
         if (confirmLogOut) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -139,37 +132,58 @@ internal fun AccountSheet(
             }
         }
         Divider()
-        if (exportState == ExportState.Running) {
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Spinner()
-                Spacer(Modifier.width(12.dp))
-                BasicText(stringResource(R.string.exporting), style = FactoryTheme.type.ui.copy(color = colors.textTertiary))
-            }
-        } else {
-            MenuRow(R.drawable.ic_download, stringResource(R.string.export_logs), onExport)
-        }
-        when (val export = exportState) {
-            is ExportState.Done -> Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                BasicText(
-                    stringResource(if (exportOpenUnhandled) R.string.export_no_handler else R.string.export_saved, export.displayName),
-                    Modifier.weight(1f),
-                    style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-                )
-                FactoryButton(stringResource(R.string.share), { onShareExport(export) }, style = ButtonStyle.Text)
-                FactoryButton(stringResource(R.string.open), { onOpenExport(export) }, style = ButtonStyle.Text)
-                FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
-            }
-            is ExportState.Failed -> Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                BasicText(stringResource(R.string.export_failed, export.message), Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
-                FactoryButton(stringResource(R.string.retry), onExport, style = ButtonStyle.Text)
-                FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
-            }
-            else -> {}
-        }
+        ExportRows(exportState, exportOpenUnhandled, visible, onExport, onShareExport, onOpenExport, onDismissExport)
         MenuRow(R.drawable.ic_external_link, stringResource(R.string.share_diagnostics), onShareDiagnostics)
         Divider()
         MenuRow(R.drawable.ic_log_out, stringResource(R.string.home_log_out), { confirmLogOut = true }, danger = true)
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+internal fun ExportRows(
+    exportState: ExportState,
+    exportOpenUnhandled: Boolean,
+    shown: Boolean,
+    onExport: () -> Unit,
+    onShareExport: (ExportState.Done) -> Unit,
+    onOpenExport: (ExportState.Done) -> Unit,
+    onDismissExport: () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    // The banner's five seconds run only while it is on screen, so a result that lands with it out of sight waits for it.
+    LaunchedEffect(exportState, exportOpenUnhandled, shown) {
+        if ((exportState is ExportState.Done || exportState is ExportState.Failed) && shown) {
+            delay(EXPORT_BANNER_MILLIS)
+            onDismissExport()
+        }
+    }
+    if (exportState == ExportState.Running) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spinner()
+            Spacer(Modifier.width(12.dp))
+            BasicText(stringResource(R.string.exporting), style = FactoryTheme.type.ui.copy(color = colors.textTertiary))
+        }
+    } else {
+        MenuRow(R.drawable.ic_download, stringResource(R.string.export_logs), onExport)
+    }
+    when (exportState) {
+        is ExportState.Done -> Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(
+                stringResource(if (exportOpenUnhandled) R.string.export_no_handler else R.string.export_saved, exportState.displayName),
+                Modifier.weight(1f),
+                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+            )
+            FactoryButton(stringResource(R.string.share), { onShareExport(exportState) }, style = ButtonStyle.Text)
+            FactoryButton(stringResource(R.string.open), { onOpenExport(exportState) }, style = ButtonStyle.Text)
+            FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
+        }
+        is ExportState.Failed -> Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            BasicText(stringResource(R.string.export_failed, exportState.message), Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
+            FactoryButton(stringResource(R.string.retry), onExport, style = ButtonStyle.Text)
+            FactoryButton(stringResource(R.string.export_dismiss), onDismissExport, style = ButtonStyle.Text)
+        }
+        else -> {}
     }
 }
 

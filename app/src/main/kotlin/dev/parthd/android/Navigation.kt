@@ -56,6 +56,8 @@ import dev.parthd.android.ui.theme.FactoryTheme
 /** A screen over the New session screen. The sidebar's sheets are not screens; they draw over whatever is open. */
 internal sealed interface Screen {
     data object Settings : Screen
+    data object SettingsGeneral : Screen
+    data object SettingsAppearance : Screen
     data object Inbox : Screen
     data object AllSessions : Screen
     data object Missions : Screen
@@ -135,6 +137,8 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
 
         private fun saved(screen: Screen): List<String> = when (screen) {
             Screen.Settings -> listOf(SETTINGS)
+            Screen.SettingsGeneral -> listOf(SETTINGS_GENERAL)
+            Screen.SettingsAppearance -> listOf(SETTINGS_APPEARANCE)
             Screen.Inbox -> listOf(INBOX)
             Screen.AllSessions -> listOf(ALL_SESSIONS)
             Screen.Missions -> listOf(MISSIONS)
@@ -158,6 +162,8 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
                 } else {
                     screens += when (kind) {
                         SETTINGS -> Screen.Settings
+                        SETTINGS_GENERAL -> Screen.SettingsGeneral
+                        SETTINGS_APPEARANCE -> Screen.SettingsAppearance
                         INBOX -> Screen.Inbox
                         ALL_SESSIONS -> Screen.AllSessions
                         else -> Screen.Missions
@@ -169,6 +175,8 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
         }
 
         private const val SETTINGS = "settings"
+        private const val SETTINGS_GENERAL = "settings general"
+        private const val SETTINGS_APPEARANCE = "settings appearance"
         private const val INBOX = "inbox"
         private const val ALL_SESSIONS = "all sessions"
         private const val MISSIONS = "missions"

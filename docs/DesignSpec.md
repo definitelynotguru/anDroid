@@ -98,9 +98,9 @@ Status legend.
 | S | Files panel | 303-0 | Restyle | `chat/files/FilesPane.kt`. |
 | T | Terminal panel | 34Q-0 | Restyle | `chat/terminal/TerminalPane.kt`. |
 | U | New panel menu sheet | 3F3-0 | Restyle | Changes, Files and Terminal exist. Browser, Side chat, Subagents and Artifacts are New. |
-| V | Settings index | 3W6-0 | Restyle | `settings/SettingsScreen.kt` has Appearance and loading status only. Adds Account, This device and Org groups. |
-| W | Settings General | 3Z6-0 | New UI | Session defaults via `daemon.get_default_settings` and `daemon.update_session_defaults`. |
-| X | Settings Appearance | 41J-0 | Restyle | `ui/theme/AppearancePresets.kt`. |
+| V | Settings index | 3W6-0 | Built | `settings/SettingsScreen.kt` `SettingsScreen`: the account card opens General, then This device (Connection, Notifications in system settings, Appearance, Dynamic loading statuses, Export logs) and Org (Manage on the web). Desktop's settings search and its other account pages are not built, since the app has no data for them. |
+| W | Settings General | 3Z6-0 | Built | `GeneralScreen` over `settings/SessionDefaults.kt`: the account, then each computer's default model, reasoning level and autonomy level through `daemon.get_default_settings` and `daemon.update_session_defaults`. A default the organization sets is read-only. Organization and code providers are on the web. |
+| X | Settings Appearance | 41J-0 | Built | `AppearanceScreen`: the preset for the mode on screen as a field that opens its list, then its accent, background, bubble and contrast, read-only. Theme mode, import and copy, the contrast slider and the UI font are not built. |
 | Y | Offline (reconnecting) | 45W-0 | Restyle | Offline handling exists in `sessions/` and `machines/`. The banner gets the new look. |
 | Z | Can't reach computer | 48I-0 | Restyle | Error screen. |
 | AA | Workstream (orchestrator) | 4C1-0 | Built | Session tabs (Orchestrator plus one per agent), orchestrator transcript, agent cards with Open. The workstream comes from the REST mission list (decision 2). A tab's live chat is `daemon.load_session` on the session's own machine. The CLI daemon has no `daemon.sf.get_workstream`. `workstreams/WorkstreamScreen.kt`. Agent cards sit in the Orchestrator tab and each agent's tab rather than inline at the spawn call. A session on an unlisted mission computer shows a can't-reach card. |
