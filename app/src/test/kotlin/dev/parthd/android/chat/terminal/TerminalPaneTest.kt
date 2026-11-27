@@ -41,6 +41,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /** The Terminal tab drawn, so its view sizes the PTY and its extra keys reach the daemon. Native graphics give the font real metrics. */
@@ -261,6 +262,119 @@ class TerminalPaneTest {
         val viewAfterTyping = findTerminalView()!!
         assertEquals("typing returns to bottom", 0, viewAfterTyping.topRow)
         assertTrue("bottom prompt is visible again after typing", visibleText(viewAfterTyping).contains("prompt$"))
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h900dp")
+    fun wrappedContinuationAtTopStaysAnchoredOnHalfWidthReflow() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        var paneWidth by mutableStateOf(640.dp)
+        compose.setContent { FactoryTheme { Column(Modifier.size(paneWidth, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+        val tab = terminals.state.value.tabs.single()
+        awaitUntil("emulator initialized") { findTerminalView()?.currentSession?.emulator != null }
+        var viewBefore = findTerminalView()!!
+        while (viewBefore.currentSession!!.emulator!!.mColumns % 2 != 0) {
+            paneWidth -= 8.dp
+            compose.waitForIdle()
+            viewBefore = findTerminalView()!!
+        }
+        val oldCols = viewBefore.currentSession!!.emulator!!.mColumns
+        assertEquals("precondition: even column count", 0, oldCols % 2)
+
+        val payload = buildString {
+            repeat(40) { append("pad-%03d\\r\\n".format(it)) }
+            append("A".repeat(oldCols))
+            append("CONT-MARKER\\r\\n")
+            repeat(60) { append("tail-%03d\\r\\n".format(it)) }
+        }
+        daemon.notify("""{"type":"daemon.terminal_data","terminalId":"${tab.id}","data":"$payload"}""")
+        awaitUntil("wrapped continuation in transcript") {
+            val emu = findTerminalView()?.currentSession?.emulator ?: return@awaitUntil false
+            emu.screen.activeTranscriptRows >= 60 && emu.screen.transcriptText.contains("CONT-MARKER")
+        }
+
+        val emuBefore = viewBefore.currentSession!!.emulator!!
+        val targetRow = (-emuBefore.screen.activeTranscriptRows..0).first { r ->
+            emuBefore.screen.getSelectedText(0, r, emuBefore.mColumns, r).trim() == "CONT-MARKER"
+        }
+        compose.runOnUiThread {
+            viewBefore.topRow = targetRow
+            viewBefore.invalidate()
+        }
+        compose.waitForIdle()
+        assertEquals("CONT-MARKER", firstVisibleLine(viewBefore))
+
+        val density = compose.activity.resources.displayMetrics.density
+        val paddingDp = paneWidth - (viewBefore.width / density).dp
+        paneWidth = paddingDp + (((viewBefore.width + 1) / 2f) / density).dp
+        compose.waitForIdle()
+        val viewAfter = findTerminalView()!!
+        val newCols = viewAfter.currentSession!!.emulator!!.mColumns
+        assertEquals("precondition: half-width reflow divides old columns exactly", oldCols / 2, newCols)
+        assertEquals("wrapped continuation at top must stay anchored across half-width reflow", "CONT-MARKER", firstVisibleLine(viewAfter))
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h900dp")
+    fun inactiveTabOutputBeforeResizeStaysAnchored() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        var paneWidth by mutableStateOf(640.dp)
+        var paneHeight by mutableStateOf(640.dp)
+        compose.setContent { FactoryTheme { Column(Modifier.size(paneWidth, paneHeight)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+        val firstTab = terminals.state.value.tabs.single()
+        awaitUntil("emulator initialized") { findTerminalView()?.currentSession?.emulator != null }
+        val oldCols = findTerminalView()!!.currentSession!!.emulator!!.mColumns
+        val initialLines = (0 until 100).joinToString("\\r\\n") { "line-%03d-".format(it) + "x".repeat(oldCols - 11) } + "\\r\\n"
+        daemon.notify("""{"type":"daemon.terminal_data","terminalId":"${firstTab.id}","data":"$initialLines"}""")
+        awaitUntil("initial scrollback") {
+            val emu = findTerminalView()?.currentSession?.emulator
+            emu != null && emu.screen.activeTranscriptRows >= 50
+        }
+
+        val viewBefore = findTerminalView()!!
+        compose.runOnUiThread {
+            viewBefore.topRow = -40
+            viewBefore.invalidate()
+        }
+        compose.waitForIdle()
+        val topLineBefore = firstVisibleLine(viewBefore)
+        val topPrefix = topLineBefore.take(9)
+        assertTrue("top line is in history ($topLineBefore)", topPrefix.startsWith("line-"))
+
+        compose.onNodeWithContentDescription("Create new terminal").performClick()
+        awaitUntil("second tab active") { terminals.state.value.tabs.size == 2 && terminals.state.value.selected != firstTab.id }
+
+        val bgLines = (0 until 20).joinToString("\\r\\n") { "bg-%02d-".format(it) + "w".repeat(oldCols - 8) } + "\\r\\n"
+        daemon.notify("""{"type":"daemon.terminal_data","terminalId":"${firstTab.id}","data":"$bgLines"}""")
+        awaitUntil("inactive tab processed output") {
+            (firstTab.session.emulator?.scrollCounter ?: 0) >= 20
+        }
+
+        paneWidth = 300.dp
+        paneHeight = 360.dp
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Terminal 1").performClick()
+        compose.waitForIdle()
+        val viewAfter = findTerminalView()!!
+        val topAfter = firstVisibleLine(viewAfter)
+        assertEquals("inactive tab must apply pending output shifts before resize reflow", topPrefix, topAfter.take(9))
     }
 
     private fun firstVisibleLine(view: TerminalView): String =

@@ -83,8 +83,10 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.ToolStatus
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.await
+import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.files.SavedOpenFile
 import dev.parthd.android.chat.syntheticCredentials
+import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.DaemonConnection
 import java.io.File
@@ -765,6 +767,121 @@ class PanelHostTest {
         SessionPanelSaved.clearStaleSpills(spillDir, nowMs = now)
         assertTrue("fresh active-task spill survives external launch", fresh.exists())
         assertFalse("expired orphan spill is reaped", stale.exists())
+    }
+
+    @Test
+    fun savedPanelStateNeverPutsFileContentsInTheBundle() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-bundle-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val saver = SessionPanelSaved.saver(spillDir, "sess-bundle")
+        val smallEdit = SavedOpenFile(
+            path = "app/Main.kt",
+            editing = true,
+            originalContent = "val x = 1\n",
+            fingerprint = "fp-1",
+            draft = "SECRET_DRAFT_LINE\nval x = 1\n",
+        )
+        val savedSmall = with(saver) { SaverScope { true }.save(SessionPanelSaved(smallEdit, "term-1")) }!!
+        assertTrue("small edit must not put original content in the Bundle", savedSmall.none { it.contains("val x = 1") })
+        assertTrue("small edit must not put draft text in the Bundle", savedSmall.none { it.contains("SECRET_DRAFT_LINE") })
+
+        val mediumEdit = SavedOpenFile(
+            path = "app/Medium.kt",
+            editing = true,
+            originalContent = "a".repeat(60_000),
+            fingerprint = "fp-med",
+            draft = "b".repeat(65_000),
+        )
+        val savedMedium = with(saver) { SaverScope { true }.save(SessionPanelSaved(mediumEdit, "term-2")) }!!
+        val bundleChars = savedMedium.sumOf { it.length }
+        assertTrue("Bundle must hold only path, flag, and spill ref (chars=$bundleChars)", bundleChars < 512)
+        val restored = saver.restore(savedMedium)!!
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(files, terminals)
+        assertEquals("app/Medium.kt", files.state.value.open?.path)
+        assertEquals("b".repeat(65_000), files.editor.text.toString())
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun saveAfterBackgroundStateKeepsSpillAndMissingSpillKeepsOpenFilePath() {
+        val original = "a".repeat(80_000) + "\n"
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Big.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Big.kt","content":"${"a".repeat(80_000)}\\n","byteLength":${original.length},"isBinary":false,"fingerprint":"fp-big"}""",
+                "daemon.write_workspace_file_content" to """{"path":"app/Big.kt","byteLength":${original.length + 13},"fingerprint":"fp-big-2"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Big.kt")
+        compose.onNodeWithText("Big.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.runOnUiThread { chat.files.editor.edit { replace(0, 0, "PENDING_EDIT\n") } }
+        compose.waitForIdle()
+
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        assertEquals("spill file exists after background save", 1, spillDir.listFiles().orEmpty().size)
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+        awaitText("Save")
+        compose.onNodeWithText("Save").performClick()
+        awaitUntil("save call completes") { fileDaemon.calls.any { it.first == "daemon.write_workspace_file_content" } && !chat.files.hasUnsavedEdit() }
+        compose.waitForIdle()
+        assertEquals("Save must not delete the spill still referenced by Android saved state", 1, spillDir.listFiles().orEmpty().size)
+
+        val spillTestDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-missing-test").apply { mkdirs() }
+        cleanups += { spillTestDir.deleteRecursively() }
+        val saver = SessionPanelSaved.saver(spillTestDir, "sess-missing")
+        val saved = with(saver) {
+            SaverScope { true }.save(
+                SessionPanelSaved(
+                    SavedOpenFile("app/Big.kt", editing = true, originalContent = original, fingerprint = "fp-big", draft = "PENDING_EDIT\n$original"),
+                    "term-1",
+                ),
+            )
+        }!!
+        spillTestDir.listFiles()?.forEach { it.delete() }
+        val restored = saver.restore(saved)!!
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(files, terminals)
+        assertEquals("missing spill must still preserve open file path", "app/Big.kt", files.state.value.open?.path)
+        assertFalse("missing spill reopens viewer without editing", files.state.value.open?.editing == true)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w1280dp-h900dp")
+    fun aPermissionThatArrivedUnderTheCompactPageTakesNoFocusWhenAResizeDocksThePanel() {
+        var width by mutableStateOf(412)
+        showResizable { width }
+        openChanges()
+        askPermission()
+
+        width = 900
+        compose.waitForIdle()
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter must not answer a permission that arrived under the Compact page", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
     }
 
     @Test
