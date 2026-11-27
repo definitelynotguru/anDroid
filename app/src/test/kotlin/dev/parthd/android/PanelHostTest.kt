@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import com.termux.view.TerminalView
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
@@ -82,9 +83,11 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.ToolStatus
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.await
+import dev.parthd.android.chat.files.SavedOpenFile
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.DaemonConnection
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -699,10 +702,9 @@ class PanelHostTest {
         assertEquals("fp-big", write["baseFingerprint"]?.jsonPrimitive?.content)
         assertTrue("saved text contains restored prefix", write["content"]?.jsonPrimitive?.content?.startsWith("EXTRA_LINE\n") == true)
 
-        val spillDir = java.io.File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
         assertTrue("spill file is deleted after restore and save", spillDir.listFiles().orEmpty().isEmpty())
 
-        // Backgrounding a large edit via real Activity lifecycle then resuming and canceling removes the spill file too.
         awaitText("Edit")
         compose.onNodeWithText("Edit").performClick()
         compose.waitForIdle()
@@ -710,7 +712,7 @@ class PanelHostTest {
         compose.waitForIdle()
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         compose.activityRule.scenario.onActivity { activity ->
-            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
         }
         assertEquals("spill file written on Activity background save", 1, spillDir.listFiles().orEmpty().size)
 
@@ -724,13 +726,12 @@ class PanelHostTest {
 
     @Test
     fun sessionPanelSavedHandlesSpillFailureCorruptAndStaleSpills() {
-        val base = java.io.File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-test")
+        val base = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-test")
         base.mkdirs()
         cleanups += { base.deleteRecursively() }
 
-        // 1. Unwritable spill dir degrades to path-only marker 1 without crashing.
-        val blocker = java.io.File(base, "not-a-dir").apply { writeText("x") }
-        val bigFile = dev.parthd.android.chat.files.SavedOpenFile(
+        val blocker = File(base, "not-a-dir").apply { writeText("x") }
+        val bigFile = SavedOpenFile(
             path = "app/Big.kt",
             editing = true,
             originalContent = "a".repeat(80_000),
@@ -744,9 +745,8 @@ class PanelHostTest {
         assertEquals("app/Big.kt", savedFallback[2])
         assertEquals("0", savedFallback[3])
 
-        // 2. Corrupt JSON spill and truncated marker-1 restore safely and delete the corrupt spill.
-        val spillDir = java.io.File(base, "spills").apply { mkdirs() }
-        val corrupt = java.io.File(spillDir, "corrupt.json").apply { writeText("{bad json") }
+        val spillDir = File(base, "spills").apply { mkdirs() }
+        val corrupt = File(spillDir, "corrupt.json").apply { writeText("{bad json") }
         val okSaver = SessionPanelSaved.saver(spillDir, "sess-1")
         val restoredCorrupt = okSaver.restore(ArrayList(listOf("term-9", "2", "corrupt.json")))!!
         assertFalse("corrupt spill file deleted on restore", corrupt.exists())
@@ -759,10 +759,9 @@ class PanelHostTest {
         assertEquals("term-9", reSavedTruncated[0])
         assertEquals("0", reSavedTruncated[1])
 
-        // 3. Stale spill sweep preserves recent active-task spills and deletes expired ones.
         val now = 1_000_000_000L
-        val fresh = java.io.File(spillDir, "fresh.json").apply { writeText("{}"); setLastModified(now - 60_000L) }
-        val stale = java.io.File(spillDir, "stale.json").apply { writeText("{}"); setLastModified(now - SessionPanelSaved.STALE_SPILL_MS - 1_000L) }
+        val fresh = File(spillDir, "fresh.json").apply { writeText("{}"); setLastModified(now - 60_000L) }
+        val stale = File(spillDir, "stale.json").apply { writeText("{}"); setLastModified(now - SessionPanelSaved.STALE_SPILL_MS - 1_000L) }
         SessionPanelSaved.clearStaleSpills(spillDir, nowMs = now)
         assertTrue("fresh active-task spill survives external launch", fresh.exists())
         assertFalse("expired orphan spill is reaped", stale.exists())

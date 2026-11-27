@@ -212,13 +212,11 @@ class TerminalPaneTest {
         assertTrue("top line is a history line ($topLineBefore)", topLineBefore.startsWith("line-"))
         assertFalse("bottom line is off screen when scrolled back", visibleBefore.contains("line-119"))
 
-        // Height-only shrink at the same width keeps the exact top history line anchored.
         paneHeight = 360.dp
         compose.waitForIdle()
         val viewAfterHeight = findTerminalView()!!
         assertEquals("height-only resize must keep the exact top line", topLineBefore, firstVisibleLine(viewAfterHeight))
 
-        // Width + height resize and incoming output keep the exact top history line anchored.
         paneWidth = 500.dp
         paneHeight = 420.dp
         compose.waitForIdle()
@@ -242,7 +240,6 @@ class TerminalPaneTest {
         assertEquals("tab switch must keep the exact top line", topLineBefore, firstVisibleLine(viewAfterTabSwitch))
         assertFalse("history stays visible after tab switch", visibleAfterSwitch.contains("prompt$"))
 
-        // Pasting while scrolled back snaps back to row 0.
         compose.runOnUiThread {
             compose.activity.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText("terminal", "pasted"))
@@ -253,7 +250,6 @@ class TerminalPaneTest {
         assertEquals("paste returns to bottom", 0, viewAfterPaste.topRow)
         assertTrue("bottom prompt is visible again after paste", visibleText(viewAfterPaste).contains("prompt$"))
 
-        // Scroll back again and verify typing also returns to row 0.
         compose.runOnUiThread {
             viewAfterPaste.topRow = -40
             viewAfterPaste.invalidate()

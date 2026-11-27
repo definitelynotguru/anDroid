@@ -161,23 +161,20 @@ internal class SessionPanelSaved(
             save = { state ->
                 val terminal = state.terminals?.savedSelection() ?: state.pendingTerminal
                 val file = state.files?.snapshot() ?: state.pendingFile
+                val targetDir = spillDir?.takeIf { sessionId.isNotEmpty() }
                 ArrayList<String>().apply {
                     add(terminal.orEmpty())
-                    if (file == null) {
-                        if (spillDir != null && sessionId.isNotEmpty()) deleteSpill(spillDir, sessionId)
-                        add("0")
-                    } else if (needsSpill(file)) {
-                        val spilled = if (spillDir != null && sessionId.isNotEmpty()) writeSpill(spillDir, sessionId, file) else null
-                        if (spilled != null) {
-                            add("2")
-                            add(spilled.name)
-                        } else {
-                            if (spillDir != null && sessionId.isNotEmpty()) deleteSpill(spillDir, sessionId)
-                            appendInline(file.copy(editing = false, originalContent = null, fingerprint = null, draft = null))
-                        }
+                    val spilled = if (file != null && needsSpill(file) && targetDir != null) writeSpill(targetDir, sessionId, file) else null
+                    if (spilled != null) {
+                        add("2")
+                        add(spilled.name)
                     } else {
-                        if (spillDir != null && sessionId.isNotEmpty()) deleteSpill(spillDir, sessionId)
-                        appendInline(file)
+                        if (targetDir != null) deleteSpill(targetDir, sessionId)
+                        when {
+                            file == null -> add("0")
+                            needsSpill(file) -> appendInline(file.copy(editing = false, originalContent = null, fingerprint = null, draft = null))
+                            else -> appendInline(file)
+                        }
                     }
                 }
             },

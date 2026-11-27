@@ -784,7 +784,6 @@ class TerminalControllerTest {
 
     @Test
     fun restoreSelectionDropsUnknownIdAfterSyncAndSurvivesInFlightSync() {
-        // 1. Unknown restored id does not leak past a completed sync.
         val daemon1 = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t1", "one$ ")))
         val conn1 = runBlocking { daemons.connect(daemon1) }
         val flow1 = MutableStateFlow<DaemonConnection?>(conn1)
@@ -797,7 +796,6 @@ class TerminalControllerTest {
         runBlocking { c1.state.awaitValue { it.tabs.size == 2 } }
         assertEquals("stale restored id must not hijack selection after sync", "t1", c1.state.value.selected)
 
-        // 2. restoreSelection landing while list_terminals is in flight is not wiped by that sync.
         val release = CountDownLatch(1)
         val daemon2 = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t1", "one$ ")))
         daemon2.deferUntil = { method, _ -> release.takeIf { method == LIST } }
@@ -813,7 +811,6 @@ class TerminalControllerTest {
         runBlocking { c2.state.awaitValue { it.tabs.size == 2 } }
         assertEquals("selection restored during in-flight sync must survive until discovered", "t2", c2.state.value.selected)
 
-        // 3. Explicit select overrides a pending restore.
         val daemon3 = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
         val (c3, _) = open(daemon3)
         c3.restoreSelection("t2")
@@ -822,7 +819,6 @@ class TerminalControllerTest {
         runBlocking { c3.state.awaitValue { it.tabs.size == 1 } }
         assertEquals("explicit select clears pending restore", "t1", c3.state.value.selected)
 
-        // 4. Closing an unrelated tab keeps a pending restore for another id intact.
         val daemon4 = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CLOSE to """{"success":true}"""))
         val (c4, _) = open(daemon4)
         c4.restoreSelection("t2")
