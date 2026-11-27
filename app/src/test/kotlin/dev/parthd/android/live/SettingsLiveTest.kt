@@ -187,8 +187,8 @@ class SettingsLiveTest {
                                         InitializeSessionParams(
                                             cwd = cwd,
                                             token = token,
-                                            autonomyLevel = settings?.autonomyLevel,
-                                            interactionMode = settings?.interactionMode,
+                                            autonomyLevel = settings?.autonomyLevel?.ifEmpty { null },
+                                            interactionMode = settings?.interactionMode?.ifEmpty { null },
                                             modelId = settings?.modelId?.ifEmpty { null },
                                             reasoningEffort = settings?.reasoningEffort?.ifEmpty { null },
                                         ),
@@ -227,8 +227,6 @@ class SettingsLiveTest {
         compose.waitUntil(LOAD_MS) { loaded(editor).let { it.saving == null && it.settings.autonomyLevel == target } }
 
         inSettings = false
-        compose.waitForIdle()
-        compose.waitUntil(LOAD_MS) { chats.defaults.value[LIVE_MACHINE]?.settings?.autonomyLevel == target }
         compose.waitForIdle()
         compose.saveShot("settings-new-session-live", live.shots)
         compose.onAllNodes(hasSetTextAction())[0].performTextInput("Check changed default")

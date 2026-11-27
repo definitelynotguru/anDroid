@@ -168,7 +168,7 @@ fun NewSessionScreen(
             val text = draft.text.toString()
             // Only the try's own text retires it. An edit can replace the whole text without the composer ever being seen empty.
             val retiring = composerTurn?.takeIf { turn -> turn.text == text }?.attempt
-            if (onStart(it.machine.id, folder.text.toString(), chosen ?: machinePicks?.asSettings(), text, retiring)) {
+            if (onStart(it.machine.id, folder.text.toString(), machinePicks?.forStart(loaded), text, retiring)) {
                 saveFailed = false
                 attempted = "${it.machine.id}\n${folder.text}"
                 intended = null
@@ -514,26 +514,38 @@ private data class SettingPicks(
     val autonomyLevel: String? = null,
     val interactionMode: String? = null,
 ) {
-    fun asSettings(): SessionSettings? =
-        if (modelId == null && reasoningEffort == null && autonomyLevel == null && interactionMode == null) null
-        else SessionSettings(modelId.orEmpty(), reasoningEffort.orEmpty(), interactionMode, autonomyLevel)
+    fun forStart(defaults: SessionDefaults?): SessionSettings? {
+        val keptModel = modelId?.takeIf { id ->
+            defaults == null || defaults.models.isEmpty() || defaults.models.any { it.id == id }
+        }
+        val modelDropped = modelId != null && keptModel == null
+        val candidateEffort = if (modelDropped && reasoningFromModel) null else reasoningEffort
+        val keptEffort = candidateEffort?.let { effort ->
+            val targetId = keptModel ?: defaults?.settings?.modelId
+            val model = defaults?.models?.firstOrNull { it.id == targetId }
+            val supported = model?.supportedReasoningEfforts.orEmpty()
+            when {
+                supported.isEmpty() || effort in supported -> effort
+                keptModel != null && keptModel != defaults?.settings?.modelId -> model?.defaultReasoningEffort
+                else -> null
+            }
+        }
+        if (keptModel == null && keptEffort == null && autonomyLevel == null && interactionMode == null) return null
+        return SessionSettings(keptModel.orEmpty(), keptEffort.orEmpty(), interactionMode, autonomyLevel)
+    }
 
     fun applyTo(defaults: SessionDefaults): SessionSettings {
-        val keptModel = modelId?.takeIf { id -> defaults.models.isEmpty() || defaults.models.any { it.id == id } }
-        val modelDropped = modelId != null && keptModel == null
+        val sent = forStart(defaults)
         val merged = defaults.settings.copy(
-            modelId = keptModel ?: defaults.settings.modelId,
-            reasoningEffort = if (modelDropped && reasoningFromModel) defaults.settings.reasoningEffort else reasoningEffort ?: defaults.settings.reasoningEffort,
-            autonomyLevel = autonomyLevel ?: defaults.settings.autonomyLevel,
-            interactionMode = interactionMode ?: defaults.settings.interactionMode,
+            modelId = sent?.modelId?.ifEmpty { null } ?: defaults.settings.modelId,
+            reasoningEffort = sent?.reasoningEffort?.ifEmpty { null } ?: defaults.settings.reasoningEffort,
+            autonomyLevel = sent?.autonomyLevel ?: defaults.settings.autonomyLevel,
+            interactionMode = sent?.interactionMode ?: defaults.settings.interactionMode,
         )
         val model = defaults.models.firstOrNull { it.id == merged.modelId } ?: return merged
         val supported = model.supportedReasoningEfforts
         if (supported.isEmpty() || merged.reasoningEffort in supported) return merged
-        val fallback = defaults.settings.reasoningEffort.takeIf {
-            merged.modelId == defaults.settings.modelId && it in supported
-        } ?: model.defaultReasoningEffort ?: return merged
-        return merged.copy(reasoningEffort = fallback)
+        return merged.copy(reasoningEffort = model.defaultReasoningEffort ?: return merged)
     }
 }
 

@@ -553,10 +553,15 @@ class NewSessionScreenTest {
         current = current.copy(settings = current.settings.copy(autonomyLevel = "off"))
         restoration.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
+        compose.onNode(hasContentDescription("Reasoning Level: Low")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Autonomy: Off", substring = true)).assertIsDisplayed()
         send()
 
-        assertEquals("low", started.last()?.reasoningEffort)
-        assertEquals("off", started.last()?.autonomyLevel)
+        val sent = started.last()
+        assertEquals("", sent?.modelId)
+        assertEquals("low", sent?.reasoningEffort)
+        assertNull(sent?.autonomyLevel)
+        assertNull(sent?.interactionMode)
     }
 
     @Test
@@ -591,11 +596,16 @@ class NewSessionScreenTest {
 
         current = current.copy(settings = current.settings.copy(reasoningEffort = "low", autonomyLevel = "off"))
         compose.waitForIdle()
+        compose.onNodeWithText("Model Two").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Reasoning Level: Medium")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Autonomy: Off", substring = true)).assertIsDisplayed()
         send()
 
-        assertEquals("m2", started.last()?.modelId)
-        assertEquals("medium", started.last()?.reasoningEffort)
-        assertEquals("off", started.last()?.autonomyLevel)
+        val sent = started.last()
+        assertEquals("m2", sent?.modelId)
+        assertEquals("medium", sent?.reasoningEffort)
+        assertNull(sent?.autonomyLevel)
+        assertNull(sent?.interactionMode)
     }
 
     @Test
@@ -671,11 +681,12 @@ class NewSessionScreenTest {
             listOf(m1, m3),
         )
         compose.waitForIdle()
+        compose.onNodeWithText("Model Three").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Reasoning Level: Low")).assertIsDisplayed()
+        compose.onNode(hasContentDescription("Autonomy: Off", substring = true)).assertIsDisplayed()
         send()
 
-        assertEquals("m3", started.last()?.modelId)
-        assertEquals("low", started.last()?.reasoningEffort)
-        assertEquals("off", started.last()?.autonomyLevel)
+        assertNull(started.last())
     }
 
     @Test
@@ -709,10 +720,11 @@ class NewSessionScreenTest {
 
         current = current.copy(settings = current.settings.copy(modelId = "m2", reasoningEffort = "xhigh"))
         compose.waitForIdle()
+        compose.onNodeWithText("Model Two").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Reasoning Level: Extra High")).assertIsDisplayed()
         send()
 
-        assertEquals("m2", started.last()?.modelId)
-        assertEquals("xhigh", started.last()?.reasoningEffort)
+        assertNull(started.last())
     }
 
     @Test
@@ -754,10 +766,14 @@ class NewSessionScreenTest {
             listOf(m1, m3),
         )
         compose.waitForIdle()
+        compose.onNodeWithText("Model Three").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Reasoning Level: Low")).assertIsDisplayed()
         send()
 
-        assertEquals("m3", started.last()?.modelId)
-        assertEquals("low", started.last()?.reasoningEffort)
+        val sent = started.last()
+        assertEquals("", sent?.modelId)
+        assertEquals("low", sent?.reasoningEffort)
+        assertNull(sent?.autonomyLevel)
     }
 
     @Test
@@ -801,10 +817,11 @@ class NewSessionScreenTest {
             listOf(m1, m3),
         )
         compose.waitForIdle()
+        compose.onNodeWithText("Model Three").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Reasoning Level: High")).assertIsDisplayed()
         send()
 
-        assertEquals("m3", started.last()?.modelId)
-        assertEquals("high", started.last()?.reasoningEffort)
+        assertNull(started.last())
     }
 
     @Test
@@ -844,8 +861,10 @@ class NewSessionScreenTest {
         compose.waitForIdle()
         send()
 
-        assertEquals("m1", started.last()?.modelId)
-        assertEquals("low", started.last()?.reasoningEffort)
+        val sent = started.last()
+        assertEquals("m1", sent?.modelId)
+        assertEquals("low", sent?.reasoningEffort)
+        assertNull(sent?.autonomyLevel)
     }
 
     @Test
@@ -879,10 +898,11 @@ class NewSessionScreenTest {
 
         current = current.copy(settings = current.settings.copy(modelId = "m2", reasoningEffort = "low"))
         compose.waitForIdle()
+        compose.onNodeWithText("Model Two").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Reasoning Level: Medium")).assertIsDisplayed()
         send()
 
-        assertEquals("m2", started.last()?.modelId)
-        assertEquals("medium", started.last()?.reasoningEffort)
+        assertNull(started.last())
     }
 
     @Test
@@ -926,9 +946,10 @@ class NewSessionScreenTest {
         )
         restoration.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
+        compose.onNode(hasContentDescription("Autonomy: Off", substring = true)).assertIsDisplayed()
         send()
 
-        assertEquals("off", started.last()?.autonomyLevel)
+        assertNull(started.last())
     }
 
     @Test
