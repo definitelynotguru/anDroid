@@ -217,6 +217,7 @@ class SettingsLiveTest {
         compose.waitForIdle()
 
         inSettings = true
+        compose.waitForIdle()
         compose.waitUntil(LOAD_MS) { editor.state.value[LIVE_MACHINE] is MachineDefaults.Loaded }
         compose.waitForIdle()
         val target = LEVELS.keys.first { it != before && compose.onAllNodesWithText(LEVELS.getValue(it)).fetchSemanticsNodes().isEmpty() }
@@ -226,6 +227,7 @@ class SettingsLiveTest {
         compose.waitUntil(LOAD_MS) { loaded(editor).let { it.saving == null && it.settings.autonomyLevel == target } }
 
         inSettings = false
+        compose.waitForIdle()
         compose.waitUntil(LOAD_MS) { chats.defaults.value[LIVE_MACHINE]?.settings?.autonomyLevel == target }
         compose.waitForIdle()
         compose.saveShot("settings-new-session-live", live.shots)
