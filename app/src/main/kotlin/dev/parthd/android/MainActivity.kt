@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
         // A recreated Activity already shows what its first intent asked for.
         if (savedInstanceState == null) {
             requestedSession.value = sessionFrom(intent)
-            SessionPanelSaved.clearSpills(File(noBackupFilesDir, PANEL_DRAFTS_DIR))
+            SessionPanelSaved.clearStaleSpills(File(noBackupFilesDir, PANEL_DRAFTS_DIR))
         }
         val app = application as AnDroidApp
         val exporter = app.exporter

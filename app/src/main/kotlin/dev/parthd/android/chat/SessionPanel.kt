@@ -146,13 +146,15 @@ internal class SessionPanelSaved(
 
     companion object {
         private const val MAX_INLINE_CHARS = 128_000
+        internal const val STALE_SPILL_MS = 24L * 60 * 60 * 1000
 
         fun deleteSpill(dir: File, sessionId: String) {
             spillFile(dir, sessionId).delete()
         }
 
-        fun clearSpills(dir: File) {
-            dir.listFiles()?.forEach { it.delete() }
+        fun clearStaleSpills(dir: File, nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = STALE_SPILL_MS) {
+            val cutoff = nowMs - maxAgeMs
+            dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
         }
 
         fun saver(spillDir: File? = null, sessionId: String = "") = Saver<SessionPanelSaved, ArrayList<String>>(
