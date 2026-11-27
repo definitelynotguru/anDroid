@@ -22,8 +22,11 @@ import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -200,6 +203,61 @@ class SessionDefaultsEditorTest {
             dispatcher.release()
             editorScope.cancel()
         }
+    }
+
+    @Test
+    fun aSingleMachineReconnectLeavesOtherLoadedMachinesUntouched() = runBlocking {
+        val daemonA = ScriptedDaemon("[]")
+        val daemonB = ScriptedDaemon("[]")
+        val connA = daemons.connect(daemonA, sockets = 2)
+        val connB = daemons.connect(daemonB, sockets = 2)
+        val connections = MutableStateFlow(mapOf("a" to connA, "b" to connB))
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        editor.load("a")
+        editor.load("b")
+        val beforeA = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        val beforeB = editor.state.await { it["b"] is MachineDefaults.Loaded }["b"] as MachineDefaults.Loaded
+        val readsB = daemonB.calls.count { it.first == "daemon.get_default_settings" }
+        val stretchA = connA.readyStretch.value
+
+        daemonA.defaultSettings = daemonA.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"low"""")
+        checkNotNull(daemonA.socket).close(1000, null)
+        withTimeout(10_000) { connA.readyStretch.first { it > stretchA } }
+
+        val reloadedA = editor.state.await { (it["a"] as? MachineDefaults.Loaded)?.let { loaded -> loaded.source !== beforeA.source && loaded.live } == true }["a"] as MachineDefaults.Loaded
+        assertEquals("low", reloadedA.settings.autonomyLevel)
+        val afterB = editor.state.value["b"] as MachineDefaults.Loaded
+        assertSame(beforeB.source, afterB.source)
+        assertTrue(afterB.live)
+        assertEquals(readsB, daemonB.calls.count { it.first == "daemon.get_default_settings" })
+    }
+
+    @Test
+    fun aFailedReloadAfterSameConnectionReconnectKeepsOldValuesAndRecoversOnRetry() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connection = daemons.connect(daemon, sockets = 2)
+        val connections = MutableStateFlow(mapOf("a" to connection))
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        editor.load("a")
+        val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        val stretch = connection.readyStretch.value
+
+        daemon.failing = setOf("daemon.get_default_settings")
+        checkNotNull(daemon.socket).close(1000, null)
+        withTimeout(10_000) { connection.readyStretch.first { it > stretch } }
+
+        val failed = editor.state.await { (it["a"] as? MachineDefaults.Loaded)?.refreshFailed != null }["a"] as MachineDefaults.Loaded
+        assertSame(before.source, failed.source)
+        assertFalse(failed.live)
+        assertEquals("high", failed.settings.autonomyLevel)
+        assertNotNull(failed.refreshFailed)
+
+        daemon.failing = emptySet()
+        daemon.defaultSettings = daemon.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"low"""")
+        editor.load("a")
+        val recovered = editor.state.await { (it["a"] as? MachineDefaults.Loaded)?.let { loaded -> loaded.source !== before.source && loaded.live } == true }["a"] as MachineDefaults.Loaded
+        assertEquals("low", recovered.settings.autonomyLevel)
+        assertNull(recovered.refreshFailed)
     }
 
     private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {

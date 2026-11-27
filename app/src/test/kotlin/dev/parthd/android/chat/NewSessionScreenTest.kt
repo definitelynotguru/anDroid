@@ -31,6 +31,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -595,6 +596,123 @@ class NewSessionScreenTest {
         assertEquals("m2", started.last()?.modelId)
         assertEquals("medium", started.last()?.reasoningEffort)
         assertEquals("off", started.last()?.autonomyLevel)
+    }
+
+    @Test
+    fun restoredPicksStillGoWithStartBeforeDefaultsLoad() {
+        var current by mutableStateOf<SessionDefaults?>(
+            SessionDefaults(
+                SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+                listOf(ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"))),
+            ),
+        )
+        restoration.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { current },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+
+        pickSpecMode()
+        current = null
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        send()
+
+        val sent = started.last()
+        assertEquals(MODE_SPEC, sent?.interactionMode)
+        assertEquals("", sent?.modelId)
+        assertEquals("", sent?.reasoningEffort)
+        assertNull(sent?.autonomyLevel)
+    }
+
+    @Test
+    fun aPickedModelRemovedFromFreshDefaultsFallsBackToFreshDefaults() {
+        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        val m3 = ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        var current by mutableStateOf(
+            SessionDefaults(
+                SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+                listOf(m1, m2),
+            ),
+        )
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { current },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Model One").performClick()
+        compose.onNodeWithText("Model Two").performClick()
+        compose.waitForIdle()
+
+        current = SessionDefaults(
+            SessionSettings("m3", "low", interactionMode = MODE_NORMAL, autonomyLevel = "off"),
+            listOf(m1, m3),
+        )
+        compose.waitForIdle()
+        send()
+
+        assertEquals("m3", started.last()?.modelId)
+        assertEquals("low", started.last()?.reasoningEffort)
+        assertEquals("off", started.last()?.autonomyLevel)
+    }
+
+    @Test
+    fun anIncompatibleReasoningPickFallsBackToTheMachineDefaultForANewDefaultModel() {
+        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
+        var current by mutableStateOf(
+            SessionDefaults(
+                SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+                listOf(m1, m2),
+            ),
+        )
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { current },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+
+        compose.onNode(hasContentDescription("Reasoning Level: High")).performClick()
+        compose.waitForIdle()
+
+        current = current.copy(settings = current.settings.copy(modelId = "m2", reasoningEffort = "xhigh"))
+        compose.waitForIdle()
+        send()
+
+        assertEquals("m2", started.last()?.modelId)
+        assertEquals("xhigh", started.last()?.reasoningEffort)
     }
 
     @Test
