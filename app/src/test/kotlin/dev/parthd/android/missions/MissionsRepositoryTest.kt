@@ -14,10 +14,13 @@ import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.ServerRequestHandlers
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -492,5 +495,47 @@ class MissionsRepositoryTest {
         connections.value = emptyMap()
         repo.state.await { it == MissionsState.NoMachine }
         Unit
+    }
+
+    @Test
+    fun openingMissionControlPollsPageOneOnceEvenWhenFollowWakesImmediately() = runBlocking {
+        val holdFirstPage = CountDownLatch(1)
+        val askedFirstPage = CountDownLatch(1)
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> {
+                    askedFirstPage.countDown()
+                    holdFirstPage.await(5, TimeUnit.SECONDS)
+                    """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}}],"hasMore":true}"""
+                }
+                else -> """{"sessions":[]}"""
+            }
+        }
+        val inline = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = block.run()
+        }
+        val immediateScope = CoroutineScope(SupervisorJob() + inline)
+        try {
+            val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+            val repo = MissionsRepository(immediateScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+            // Arm owing while hidden so refreshing turns false once the open poll has settled.
+            repo.refresh()
+            assertTrue(repo.refreshing.value)
+
+            repo.show()
+            assertTrue(askedFirstPage.await(5, TimeUnit.SECONDS))
+            holdFirstPage.countDown()
+
+            repo.refreshing.await { !it }
+            val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+            assertEquals(listOf("o1"), rows.map { it.sessionId })
+            assertEquals(
+                listOf(null),
+                daemon.calls.filter { it.first == "daemon.list_available_sessions" }.map { it.second["endBefore"] },
+            )
+        } finally {
+            holdFirstPage.countDown()
+            immediateScope.cancel()
+        }
     }
 }

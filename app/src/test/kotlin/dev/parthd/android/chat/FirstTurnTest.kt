@@ -64,6 +64,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1330,6 +1332,80 @@ class FirstTurnTest {
         val (durable, again) = after.messageIds()
         assertEquals("a1", durable)
         assertTrue("the same text after another send is a new message, not the lost one's retry", again != lost)
+    }
+
+    @Test
+    fun aRefusedFirstPromptReplacedWithOnlyAFileKeepsTheFileAfterBack(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val runScope = process()
+        val live = sessions(runScope)
+
+        live.create("box", "/repo", firstMessage = REFUSED)
+        val created = checkNotNull(live.created.await { it != null })
+        live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        val firstAttempt = live.turns.value.single().attempt
+
+        var shown by mutableStateOf(true)
+        var currentChat: ChatController? = null
+        compose.setContent {
+            FactoryTheme {
+                if (shown) {
+                    key(created.machineId, created.sessionId) {
+                        val chat = remember(created.machineId, created.sessionId) { live.open(created.machineId, created.sessionId) }
+                            .also { currentChat = it }
+                        ChatScreen(
+                            controller = chat,
+                            fallbackTitle = "Session",
+                            onBack = {
+                                live.close(created.machineId, created.sessionId)
+                                shown = false
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitUntil(5_000) { currentChat?.status?.value == ChatStatus.Ready }
+        assertComposer(REFUSED, "a refusal fills the empty chat composer")
+        val firstChat = checkNotNull(currentChat)
+        val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(firstChat) as CoroutineScope
+
+        val holdAdd = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> holdAdd.takeIf { method == "daemon.add_user_message" } }
+        try {
+            compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+            compose.waitForIdle()
+            firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            firstChat.draft.await { it.items.size == 1 }
+            compose.waitForIdle()
+
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            daemon.awaitCalls("daemon.add_user_message", 2)
+
+            compose.onNode(hasContentDescription("Back")).performClick()
+            compose.waitForIdle()
+            assertTrue("Back closes the chat screen", !shown)
+        } finally {
+            holdAdd.countDown()
+        }
+        withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+
+        compose.runOnUiThread { shown = true }
+        compose.waitForIdle()
+        val reopened = checkNotNull(currentChat)
+        assertNotSame("reopening creates a fresh controller after Back", firstChat, reopened)
+        reopened.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+        assertEquals("the refused file replacement waits for its session", listOf("notes.txt"), reopened.draft.value.items.map { it.name })
+        compose.onNode(hasContentDescription("Remove file notes.txt")).assertIsDisplayed()
+        assertEquals("the original first prompt stays unretired", listOf(REFUSED), live.turns.value.map { it.text })
+        assertComposer(REFUSED, "the original prompt returns to the composer")
+        val sentIds = daemon.messageIds()
+        assertEquals(2, sentIds.size)
+        assertEquals(firstAttempt, sentIds[0])
+        assertNotEquals("the replacement uses its own message id", firstAttempt, sentIds[1])
     }
 
     private fun ScriptedDaemon.messageIds() =

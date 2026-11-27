@@ -319,4 +319,34 @@ class SpecHandoffTest {
         assertEquals("s-new", sent.getValue("sessionId").jsonPrimitive.content)
         assertEquals("Implement the approved spec", sent.getValue("text").jsonPrimitive.content)
     }
+
+    @Test
+    fun anIdleSnapshotFinishingAfterApprovalStillOpensTheHandoff() = runBlocking {
+        val holdLoad = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> holdLoad.takeIf { method == "daemon.load_session" } }
+        val connection = daemons.connect(daemon)
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope)
+        try {
+            withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.load_session" }) delay(10) }
+            askSpec(daemon, chat)
+
+            assertTrue(chat.answer("req-1", PermissionAnswer("proceed_new_session_medium", clientStartsHandoffSession = true)))
+            val handoffId = reply(daemon).getValue("specHandoffId").jsonPrimitive.content
+            assertTrue(chat.startingNewChat.await { it })
+
+            holdLoad.countDown()
+            chat.status.await { it == ChatStatus.Ready }
+            daemon.notify("""{"type":"session_title_updated","title":"After idle snapshot"}""")
+            chat.state.await { it.title == "After idle snapshot" }
+
+            assertTrue("idle snapshot must not clear a handoff asked after load started", chat.startingNewChat.value)
+            daemon.notify(created("s-new", handoffId))
+            val handoff = withTimeoutOrNull(2_000) { chat.handoffs.first() }
+            assertEquals(SpecHandoff("s-new", "Implement the approved spec"), handoff)
+            assertFalse(chat.startingNewChat.await { !it })
+        } finally {
+            holdLoad.countDown()
+        }
+    }
 }
