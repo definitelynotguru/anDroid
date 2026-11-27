@@ -281,7 +281,9 @@ fun NewSessionScreen(
                                     onOpen = { picker = StartPicker.Setting(it) },
                                     onCycleEffort = {
                                         val model = loaded.models.firstOrNull { it.id == settings.modelId }
-                                        nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { pick { copy(reasoningEffort = it) } }
+                                        nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let {
+                                            pick { copy(reasoningEffort = it, reasoningFromModel = false) }
+                                        }
                                     },
                                     onCycleAutonomy = {
                                         val next = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels)
@@ -449,7 +451,7 @@ fun NewSessionScreen(
                 val pickModel = { model: ModelInfo ->
                     if (model.id != settings.modelId) {
                         val forced = modelChange(settings, model)
-                        pick { copy(modelId = model.id, reasoningEffort = forced ?: reasoningEffort) }
+                        pick { copy(modelId = model.id, reasoningEffort = forced ?: reasoningEffort, reasoningFromModel = if (forced != null) true else reasoningFromModel) }
                     }
                     picker = null
                 }
@@ -505,6 +507,7 @@ private fun PlaceChip(icon: Int, label: String, description: String, modifier: M
 private data class SettingPicks(
     val modelId: String? = null,
     val reasoningEffort: String? = null,
+    val reasoningFromModel: Boolean = false,
     val autonomyLevel: String? = null,
     val interactionMode: String? = null,
 ) {
@@ -517,7 +520,7 @@ private data class SettingPicks(
         val modelDropped = modelId != null && keptModel == null
         val merged = defaults.settings.copy(
             modelId = keptModel ?: defaults.settings.modelId,
-            reasoningEffort = if (modelDropped) defaults.settings.reasoningEffort else reasoningEffort ?: defaults.settings.reasoningEffort,
+            reasoningEffort = if (modelDropped && reasoningFromModel) defaults.settings.reasoningEffort else reasoningEffort ?: defaults.settings.reasoningEffort,
             autonomyLevel = autonomyLevel ?: defaults.settings.autonomyLevel,
             interactionMode = interactionMode ?: defaults.settings.interactionMode,
         )
