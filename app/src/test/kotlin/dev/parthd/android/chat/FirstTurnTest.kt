@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.saveable.SaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
@@ -64,6 +65,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -1330,6 +1332,75 @@ class FirstTurnTest {
         val (durable, again) = after.messageIds()
         assertEquals("a1", durable)
         assertTrue("the same text after another send is a new message, not the lost one's retry", again != lost)
+    }
+
+    @Test
+    fun sendingWhileADefaultsRefreshIsPendingOmitsUnpickedFieldsFromInitialize() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker)
+        val sawRefresh = CountDownLatch(1)
+        val releaseRefresh = CountDownLatch(1)
+        val gateRefresh = AtomicBoolean(false)
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.get_default_settings" && gateRefresh.get()) {
+                sawRefresh.countDown()
+                releaseRefresh
+            } else {
+                null
+            }
+        }
+        var onNewSession by mutableStateOf(true)
+        try {
+            compose.setContent {
+                val saved = rememberSaveableStateHolder()
+                val loaded by sessions.defaults.collectAsState()
+                val turns by sessions.turns.collectAsState()
+                FactoryTheme {
+                    if (onNewSession) {
+                        saved.SaveableStateProvider("new session") {
+                            NewSessionScreen(
+                                machines = listOf(box),
+                                folders = { it.machine.repoDirs },
+                                defaults = { loaded[it] },
+                                onLoadDefaults = sessions::loadDefaults,
+                                turn = turns.onNewSession(),
+                                onStart = sessions::create,
+                                turns = turns,
+                                onDiscardTurn = sessions::discardTurn,
+                            )
+                        }
+                    }
+                }
+            }
+            compose.waitUntil(5_000) { sessions.defaults.value["box"] != null }
+            compose.waitForIdle()
+            compose.onNode(hasContentDescription("Reasoning Level: High")).performClick()
+            compose.waitForIdle()
+            compose.onNode(hasContentDescription("Reasoning Level: Low")).assertIsDisplayed()
+
+            onNewSession = false
+            compose.waitForIdle()
+            daemon.defaultSettings = daemon.defaultSettings.replace(""""autonomyLevel":"high"""", """"autonomyLevel":"off"""")
+            gateRefresh.set(true)
+
+            onNewSession = true
+            compose.waitForIdle()
+            assertTrue("returning to New session never started the defaults refresh", sawRefresh.await(5, TimeUnit.SECONDS))
+
+            compose.onAllNodes(hasSetTextAction())[0].performTextInput(PROMPT)
+            compose.onNode(hasContentDescription("Send")).performClick()
+            compose.waitForIdle()
+            daemon.awaitCalls("daemon.initialize_session", 1)
+
+            val params = daemon.calls.first { it.first == "daemon.initialize_session" }.second
+            assertEquals("low", params["reasoningEffort"]?.jsonPrimitive?.content)
+            assertNull("unpicked autonomyLevel must be omitted while defaults refresh is pending", params["autonomyLevel"])
+            assertNull("unpicked modelId must be omitted", params["modelId"])
+            assertNull("unpicked interactionMode must be omitted", params["interactionMode"])
+        } finally {
+            releaseRefresh.countDown()
+        }
     }
 
     private fun ScriptedDaemon.messageIds() =

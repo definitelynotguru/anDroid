@@ -2153,9 +2153,9 @@ class ChatSessions(
                 cwd = cwd,
                 token = credential.bearer,
                 sessionId = sessionId,
-                autonomyLevel = settings?.autonomyLevel,
-                interactionMode = settings?.interactionMode,
-                modelId = settings?.modelId,
+                autonomyLevel = settings?.autonomyLevel?.ifEmpty { null },
+                interactionMode = settings?.interactionMode?.ifEmpty { null },
+                modelId = settings?.modelId?.ifEmpty { null },
                 reasoningEffort = settings?.reasoningEffort?.ifEmpty { null },
             ),
         )

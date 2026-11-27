@@ -66,6 +66,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
+import kotlinx.serialization.Serializable
 
 internal const val NEW_SESSION_MACHINE_TAG = "new session machine"
 internal const val NEW_SESSION_FOLDER_TAG = "new session folder"
@@ -113,10 +114,13 @@ fun NewSessionScreen(
         }
     }
     val loaded = machineId?.let(defaults)
-    // The user's picks over each machine's defaults, kept per machine across switches and rotation.
-    var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<String, SessionSettings>()) }
-    val chosen = machineId?.let(picks::get) ?: loaded?.settings
-    val pick = { settings: SessionSettings -> machineId?.let { picks = picks + (it to settings) } }
+    // Only the fields the user picked per machine, kept across switches and rotation, so unpicked fields follow fresh defaults.
+    var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<String, SettingPicks>()) }
+    val machinePicks = machineId?.let(picks::get)
+    val chosen = loaded?.let { (machinePicks ?: SettingPicks()).applyTo(it) }
+    val pick = { update: SettingPicks.() -> SettingPicks ->
+        machineId?.let { id -> picks = picks + (id to (picks[id] ?: SettingPicks()).update()) }
+    }
     val draft = rememberTextFieldState()
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
@@ -164,7 +168,7 @@ fun NewSessionScreen(
             val text = draft.text.toString()
             // Only the try's own text retires it. An edit can replace the whole text without the composer ever being seen empty.
             val retiring = composerTurn?.takeIf { turn -> turn.text == text }?.attempt
-            if (onStart(it.machine.id, folder.text.toString(), chosen, text, retiring)) {
+            if (onStart(it.machine.id, folder.text.toString(), machinePicks?.forStart(loaded), text, retiring)) {
                 saveFailed = false
                 attempted = "${it.machine.id}\n${folder.text}"
                 intended = null
@@ -277,9 +281,14 @@ fun NewSessionScreen(
                                     onOpen = { picker = StartPicker.Setting(it) },
                                     onCycleEffort = {
                                         val model = loaded.models.firstOrNull { it.id == settings.modelId }
-                                        nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let { pick(settings.copy(reasoningEffort = it)) }
+                                        nextEffort(settings.reasoningEffort, model?.supportedReasoningEfforts.orEmpty())?.let {
+                                            pick { copy(reasoningEffort = it, reasoningFromModel = false) }
+                                        }
                                     },
-                                    onCycleAutonomy = { pick(settings.copy(autonomyLevel = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels))) },
+                                    onCycleAutonomy = {
+                                        val next = nextAutonomy(settings.autonomyLevel, settings.availableAutonomyLevels)
+                                        if (next != settings.autonomyLevel) pick { copy(autonomyLevel = next) }
+                                    },
                                 )
                             } else if (machine != null) {
                                 LoadingChips()
@@ -440,7 +449,13 @@ fun NewSessionScreen(
             }
             is StartPicker.Setting -> if (loaded != null && settings != null) {
                 val pickModel = { model: ModelInfo ->
-                    pick(settings.copy(modelId = model.id, reasoningEffort = modelChange(settings, model) ?: settings.reasoningEffort))
+                    if (model.id != settings.modelId) {
+                        pick {
+                            val current = if (!reasoningFromModel && reasoningEffort != null) settings.copy(reasoningEffort = reasoningEffort) else settings
+                            val forced = modelChange(current, model)
+                            copy(modelId = model.id, reasoningEffort = forced ?: reasoningEffort, reasoningFromModel = if (forced != null) true else reasoningFromModel)
+                        }
+                    }
                     picker = null
                 }
                 PickerContent(
@@ -451,11 +466,12 @@ fun NewSessionScreen(
                     mcpServers = emptyList(),
                     onModel = pickModel,
                     onAutonomy = {
-                        pick(settings.copy(autonomyLevel = it))
+                        if (it != settings.autonomyLevel) pick { copy(autonomyLevel = it) }
                         picker = null
                     },
                     onMode = {
-                        pick(settings.copy(interactionMode = it))
+                        val current = if (isSpec(settings)) MODE_SPEC else MODE_NORMAL
+                        if (it != current) pick { copy(interactionMode = it) }
                         picker = null
                     },
                     legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
@@ -490,9 +506,52 @@ private fun PlaceChip(icon: Int, label: String, description: String, modifier: M
     }
 }
 
-private val picksSaver = Saver<Map<String, SessionSettings>, ArrayList<String>>(
-    save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id, FrameCodec.json.encodeToString(SessionSettings.serializer(), settings)) }) },
-    restore = { saved -> saved.chunked(2).associate { (id, json) -> id to FrameCodec.json.decodeFromString(SessionSettings.serializer(), json) } },
+@Serializable
+private data class SettingPicks(
+    val modelId: String? = null,
+    val reasoningEffort: String? = null,
+    val reasoningFromModel: Boolean = false,
+    val autonomyLevel: String? = null,
+    val interactionMode: String? = null,
+) {
+    fun forStart(defaults: SessionDefaults?): SessionSettings? {
+        val keptModel = modelId?.takeIf { id ->
+            defaults == null || defaults.models.isEmpty() || defaults.models.any { it.id == id }
+        }
+        val modelDropped = modelId != null && keptModel == null
+        val candidateEffort = if (modelDropped && reasoningFromModel) null else reasoningEffort
+        val keptEffort = candidateEffort?.let { effort ->
+            val targetId = keptModel ?: defaults?.settings?.modelId
+            val model = defaults?.models?.firstOrNull { it.id == targetId }
+            val supported = model?.supportedReasoningEfforts.orEmpty()
+            when {
+                supported.isEmpty() || effort in supported -> effort
+                keptModel != null && keptModel != defaults?.settings?.modelId -> model?.defaultReasoningEffort
+                else -> null
+            }
+        }
+        if (keptModel == null && keptEffort == null && autonomyLevel == null && interactionMode == null) return null
+        return SessionSettings(keptModel.orEmpty(), keptEffort.orEmpty(), interactionMode, autonomyLevel)
+    }
+
+    fun applyTo(defaults: SessionDefaults): SessionSettings {
+        val sent = forStart(defaults)
+        val merged = defaults.settings.copy(
+            modelId = sent?.modelId?.ifEmpty { null } ?: defaults.settings.modelId,
+            reasoningEffort = sent?.reasoningEffort?.ifEmpty { null } ?: defaults.settings.reasoningEffort,
+            autonomyLevel = sent?.autonomyLevel ?: defaults.settings.autonomyLevel,
+            interactionMode = sent?.interactionMode ?: defaults.settings.interactionMode,
+        )
+        val model = defaults.models.firstOrNull { it.id == merged.modelId } ?: return merged
+        val supported = model.supportedReasoningEfforts
+        if (supported.isEmpty() || merged.reasoningEffort in supported) return merged
+        return merged.copy(reasoningEffort = model.defaultReasoningEffort ?: return merged)
+    }
+}
+
+private val picksSaver = Saver<Map<String, SettingPicks>, ArrayList<String>>(
+    save = { picks -> ArrayList(picks.flatMap { (id, settings) -> listOf(id, FrameCodec.json.encodeToString(SettingPicks.serializer(), settings)) }) },
+    restore = { saved -> saved.chunked(2).associate { (id, json) -> id to FrameCodec.json.decodeFromString(SettingPicks.serializer(), json) } },
 )
 
 internal class MachineFolder(

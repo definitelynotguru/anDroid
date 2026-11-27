@@ -14,9 +14,13 @@ import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.UpdateSessionDefaultsParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,6 +92,7 @@ sealed interface MachineDefaults {
  * offline computer still shows its last defaults. Each call goes out through the [Source] it was made for, and neither a call nor
  * an answer gets past a source that no longer holds.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class SessionDefaultsEditor(
     private val scope: CoroutineScope,
     private val connections: StateFlow<Map<String, DaemonConnection>>,
@@ -109,8 +114,8 @@ class SessionDefaultsEditor(
     /** True from the start, since a credential source that never changes never calls back. While false, nothing is read. */
     private var signedIn = true
 
-    /** The connection each computer's queued read goes through, so asking again before it answers sends nothing more. */
-    private val reading = mutableMapOf<String, DaemonConnection>()
+    /** The source each computer's queued read goes through, so asking again on the same stretch sends nothing more. */
+    private val reading = mutableMapOf<String, Source>()
 
     init {
         credentials.onAccountChanged { signedIn ->
@@ -121,7 +126,11 @@ class SessionDefaultsEditor(
                 _state.value = emptyMap()
             }
         }
-        scope.launch { connections.collect { reconnected() } }
+        scope.launch {
+            connections.flatMapLatest { ready ->
+                if (ready.isEmpty()) flowOf(Unit) else combine(ready.values.map { it.readyStretch }) {}
+            }.collect { reconnected() }
+        }
     }
 
     fun load(machineId: String) {
@@ -132,10 +141,11 @@ class SessionDefaultsEditor(
             val shown = _state.value[machineId]
             // A write that is out answers with the defaults itself.
             if (shown is MachineDefaults.Loaded && shown.saving != null) return
-            if (reading[machineId] === connection) return
-            reading[machineId] = connection
+            if (reading[machineId]?.let(::holds) == true) return
+            val next = (shown as? MachineDefaults.Loaded)?.source?.takeIf(::holds) ?: Source(machineId, account, connection)
+            reading[machineId] = next
             if (shown !is MachineDefaults.Loaded) _state.value += machineId to MachineDefaults.Loading
-            (shown as? MachineDefaults.Loaded)?.source?.takeIf(::holds) ?: Source(machineId, account, connection)
+            next
         }
         scope.launch {
             calls.withLock {
@@ -150,7 +160,7 @@ class SessionDefaultsEditor(
                 } catch (e: Exception) {
                     MachineDefaults.Failed(failure("get_default_settings", e))
                 }
-                synchronized(lock) { if (reading[machineId] === source.connection) reading.remove(machineId) }
+                synchronized(lock) { if (reading[machineId] === source) reading.remove(machineId) }
                 finish(source) { shown ->
                     when {
                         read is MachineDefaults.Loaded && shown is MachineDefaults.Loaded -> read.copy(saving = shown.saving, refused = shown.refused)
@@ -198,8 +208,15 @@ class SessionDefaultsEditor(
                 }
                 val saved = defaults
                 val why = refusal
-                // An answer from a replaced connection is not shown, since the read through its replacement follows.
-                finish(source, gone = { shown -> (shown as? MachineDefaults.Loaded)?.copy(saving = null, refused = why as? Refusal.Disconnected) ?: shown }) { shown ->
+                // Stale values from a replaced stretch are dropped for the reload, while a failed write's refusal stays on this source.
+                finish(
+                    source,
+                    gone = { shown ->
+                        (shown as? MachineDefaults.Loaded)?.takeIf { it.source === source }
+                            ?.copy(live = false, saving = null, refused = why)
+                            ?: shown
+                    },
+                ) { shown ->
                     val loaded = shown as? MachineDefaults.Loaded ?: return@finish shown
                     if (saved != null) loaded.copy(settings = saved, saving = null) else loaded.copy(saving = null, refused = why)
                 }
