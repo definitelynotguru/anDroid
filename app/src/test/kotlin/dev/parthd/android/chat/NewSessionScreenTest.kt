@@ -761,6 +761,94 @@ class NewSessionScreenTest {
     }
 
     @Test
+    fun anIncompatibleExplicitReasoningPickFallsBackToSavedDefaultWhenFallbackModelHasNoCatalogDefault() {
+        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("low", "medium"), defaultReasoningEffort = "medium")
+        val m3 = ModelInfo("m3", "Model Three", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = null)
+        var current by mutableStateOf(
+            SessionDefaults(
+                SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+                listOf(m1, m2),
+            ),
+        )
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { current },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+
+        compose.onNodeWithText("Model One").performClick()
+        compose.onNodeWithText("Model Two").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Reasoning Level: Medium")).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Reasoning Level: Low")).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Reasoning Level: Medium")).assertIsDisplayed()
+
+        current = SessionDefaults(
+            SessionSettings("m3", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+            listOf(m1, m3),
+        )
+        compose.waitForIdle()
+        send()
+
+        assertEquals("m3", started.last()?.modelId)
+        assertEquals("high", started.last()?.reasoningEffort)
+    }
+
+    @Test
+    fun pickingAModelThatSupportsAnEarlierExplicitReasoningPickKeepsThatPick() {
+        val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
+        val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
+        var current by mutableStateOf(
+            SessionDefaults(
+                SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+                listOf(m1, m2),
+            ),
+        )
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(box),
+                    folders = { it.machine.repoDirs },
+                    defaults = { current },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { _, _, settings, _, _ ->
+                        started += settings
+                        true
+                    },
+                )
+            }
+        }
+
+        compose.onNode(hasContentDescription("Reasoning Level: High")).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasContentDescription("Reasoning Level: Low")).assertIsDisplayed()
+
+        current = current.copy(settings = current.settings.copy(modelId = "m2", reasoningEffort = "xhigh"))
+        compose.waitForIdle()
+        compose.onNodeWithText("Model Two").performClick()
+        compose.onNodeWithText("Model One").performClick()
+        compose.waitForIdle()
+        send()
+
+        assertEquals("m1", started.last()?.modelId)
+        assertEquals("low", started.last()?.reasoningEffort)
+    }
+
+    @Test
     fun anIncompatibleReasoningPickFallsBackToTheModelDefaultWhenTheFreshDefaultEffortIsUnsupported() {
         val m1 = ModelInfo("m1", "Model One", supportedReasoningEfforts = listOf("low", "high"), defaultReasoningEffort = "high")
         val m2 = ModelInfo("m2", "Model Two", supportedReasoningEfforts = listOf("medium", "xhigh"), defaultReasoningEffort = "medium")
