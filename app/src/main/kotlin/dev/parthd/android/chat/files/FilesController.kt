@@ -47,6 +47,14 @@ sealed interface FileView {
     data object Unreadable : FileView
 }
 
+data class SavedOpenFile(
+    val path: String,
+    val editing: Boolean,
+    val originalContent: String? = null,
+    val fingerprint: String? = null,
+    val draft: String? = null,
+)
+
 data class OpenFile(
     val path: String,
     val view: FileView = FileView.Loading,
@@ -267,6 +275,36 @@ class FilesController(
         read(path, keepEditing = false)
     }
 
+    /** Captures the open file and any unsaved edit for process-death state saving, capped to keep the Bundle within Binder limits. */
+    fun snapshot(): SavedOpenFile? {
+        val open = _state.value.open ?: return null
+        val view = open.view as? FileView.Text
+        if (open.editing && view != null) {
+            val text = editor.text.toString()
+            val draft = text.takeIf { it != view.content }
+            if (view.content.length + (draft?.length ?: 0) <= MAX_SAVED_CHARS) {
+                return SavedOpenFile(open.path, editing = true, originalContent = view.content, fingerprint = view.fingerprint, draft = draft)
+            }
+        }
+        return SavedOpenFile(open.path, editing = false)
+    }
+
+    /** Restores a file saved before process death when this controller has none open yet. */
+    fun restore(saved: SavedOpenFile) {
+        if (_state.value.open != null) return
+        if (saved.editing && saved.originalContent != null) {
+            editor.replaceWith(saved.draft ?: saved.originalContent)
+            _state.update {
+                if (it.open != null) it
+                else it.copy(open = OpenFile(saved.path, view = FileView.Text(saved.originalContent, saved.fingerprint), editing = true))
+            }
+        } else if (_state.value.offline) {
+            _state.update { if (it.open != null) it else it.copy(open = OpenFile(saved.path)) }
+        } else {
+            open(saved.path)
+        }
+    }
+
     fun close() {
         reading?.cancel()
         _state.update { it.copy(open = null) }
@@ -470,5 +508,8 @@ class FilesController(
 
         /** Larger files read "This file is too large to preview" instead of loading into the phone. */
         const val MAX_PREVIEW_BYTES = 1_000_000L
+
+        /** Keeps saved editor text well under Android's Binder transaction limit. */
+        const val MAX_SAVED_CHARS = 128_000
     }
 }

@@ -84,6 +84,7 @@ import dev.parthd.android.settings.LocalRotatePhrases
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
+import dev.parthd.android.ui.components.LocalAnimate
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -224,9 +225,10 @@ private fun StatusLine(mode: StatusMode, queued: Int, rotate: Boolean) {
         StatusMode.Waiting -> stringArrayResource(R.array.status_waits)
         else -> emptyArray()
     }
+    val animate = LocalAnimate.current
     var index by remember(mode) { mutableIntStateOf(-1) }
-    LaunchedEffect(mode, rotate) {
-        if (!rotate || phrases.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(mode, rotate, animate) {
+        if (!animate || !rotate || phrases.isEmpty()) return@LaunchedEffect
         while (true) {
             delay(PHRASE_MILLIS)
             index = nextPhrase(phrases.size, index, Random)

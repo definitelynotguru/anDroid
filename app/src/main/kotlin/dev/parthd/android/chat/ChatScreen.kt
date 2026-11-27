@@ -36,8 +36,10 @@ import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.input.setTextAndSelectAll
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,11 +89,16 @@ import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.components.LocalAnimate
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -99,6 +106,7 @@ import kotlinx.coroutines.launch
 private val ColumnWidth = 768.dp
 
 /** [embedded] leaves out the top bar and the tabs, for a screen that brings its own. */
+@OptIn(ExperimentalCoroutinesApi::class)
 @Composable
 fun ChatScreen(
     controller: ChatController,
@@ -124,7 +132,28 @@ fun ChatScreen(
     rewindGate: RewindGate = RewindGate.On,
 ) {
     val colors = FactoryTheme.colors
-    val state by controller.state.collectAsStateWithLifecycle()
+    val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
+    val savedPanel = rememberSaveable(saver = SessionPanelSaved.Saver) { SessionPanelSaved() }
+    SideEffect { savedPanel.attach(controller.files, controller.terminals) }
+    var openPanelSheet by rememberSaveable { mutableStateOf(false) }
+    val window = currentWindowClass()
+    val openTab = panel.shown
+    val placement = window.panel
+    val beside = openTab != null && placement == PanelPlacement.Beside
+    // A page or an overlay covers the chat. It stays mounted, so its rows keep their place, but takes no focus or keys,
+    // so a hidden approval cannot answer Enter meant for the panel.
+    val covered = openTab != null && !beside
+    // Only the Compact full-screen page hides the chat completely; Overlay leaves it peeking out.
+    val occluded = openTab != null && placement == PanelPlacement.Page
+    val occludedState = remember { mutableStateOf(occluded) }
+    SideEffect { occludedState.value = occluded }
+    val initial = remember(controller) { currentSnapshot(controller.state) }
+    val state by remember(controller) {
+        snapshotFlow { occludedState.value }.flatMapLatest { hidden -> if (hidden) emptyFlow() else controller.state }
+    }.collectAsStateWithLifecycle(initial)
+    val liveWorking by remember(controller) {
+        controller.state.map { it.working }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initial.working)
     val status by controller.status.collectAsStateWithLifecycle()
     val models by controller.models.collectAsStateWithLifecycle()
     val skills by controller.skills.collectAsStateWithLifecycle()
@@ -177,14 +206,12 @@ fun ChatScreen(
             firstTurnInComposer = null
         }
     }
-    val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
     // Above the panel's open branch, so a pane finds its scroll again when the panel closes and opens.
     val panes = rememberSaveableStateHolder()
     // Held here, so the Review chip can put Changes back on its uncommitted scope and leave the rest of the pane alone.
     val changesScope = rememberSaveable { mutableStateOf<DiffScope?>(null) }
-    val window = currentWindowClass()
     val reportPanel = LocalPanelOpen.current
-    val panelOpen = panel.shown != null
+    val panelOpen = openTab != null
     DisposableEffect(panelOpen) {
         reportPanel(panelOpen)
         onDispose { reportPanel(false) }
@@ -287,25 +314,28 @@ fun ChatScreen(
     var panelFocused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     Box(Modifier.fillMaxSize().background(colors.page)) {
-        val openTab = panel.shown
-        val placement = window.panel
-        val beside = openTab != null && placement == PanelPlacement.Beside
-        // A page or an overlay covers the chat. It stays mounted, so its rows keep their place, but takes no focus or keys,
-        // so a hidden approval cannot answer Enter meant for the panel.
-        val covered = openTab != null && !beside
         LaunchedEffect(covered) { if (covered && chatFocused) focusManager.clearFocus() }
         Column(
             Modifier
                 .fillMaxHeight()
                 .widthOf { if (beside) it - panelWidth(window, it) - PaneBorder else it }
-                .then(if (covered && placement == PanelPlacement.Page) Modifier.clearAndSetSemantics {} else Modifier)
+                .then(if (occluded) Modifier.clearAndSetSemantics {} else Modifier)
                 .onFocusChanged { chatFocused = it.hasFocus }
                 .focusProperties { onEnter = { if (covered) cancelFocusChange() } }
                 .focusGroup()
                 .safeDrawingPadding(),
         ) {
+            CompositionLocalProvider(LocalAnimate provides !occluded) {
             val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
-            if (!embedded) TopBar(title, state.workingState, leave, onMenu = { sessionSheet = SessionSheet.Menu })
+            if (!embedded) {
+                TopBar(
+                    title,
+                    state.workingState,
+                    leave,
+                    onOpenPanel = if (panelOpen) null else ({ if (!panel.reopen()) openPanelSheet = true }),
+                    onMenu = { sessionSheet = SessionSheet.Menu },
+                )
+            }
             StatusBanner(status, onRetry = controller::retry)
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 val transcript = state.transcript
@@ -553,6 +583,7 @@ fun ChatScreen(
                 )
                 Spacer(Modifier.height(4.dp))
             }
+            }
         }
         if (openTab != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
         if (openTab != null) {
@@ -569,7 +600,7 @@ fun ChatScreen(
                     when (tab) {
                         PanelTab.Changes -> ChangesPane(
                             state = changes,
-                            working = state.working || status != ChatStatus.Ready,
+                            working = liveWorking || status != ChatStatus.Ready,
                             onRefresh = { controller.changes.refresh(manual = true) },
                             onCommit = controller.changes::commit,
                             onAction = onGitAction,
@@ -727,9 +758,18 @@ fun ChatScreen(
         GitActionSheet(
             visible = gitMenu && panel.shown == PanelTab.Changes,
             state = changes,
-            working = state.working || status != ChatStatus.Ready,
+            working = liveWorking || status != ChatStatus.Ready,
             onAction = onGitAction,
             onDismiss = { gitMenu = false },
+        )
+        NewPanelSheet(
+            visible = openPanelSheet,
+            panel = panel,
+            onPick = {
+                openPanelSheet = false
+                panel.open(it)
+            },
+            onDismiss = { openPanelSheet = false },
         )
         val exiting = state.pendingQuestions.firstOrNull()?.takeIf { it.requestId == exitingQuestion }
         AskUserExitSheet(
@@ -774,6 +814,8 @@ private fun workingLabel(state: String): String? = when (state) {
     else -> stringResource(R.string.session_status_working)
 }
 
+private fun <T> currentSnapshot(flow: StateFlow<T>): T = flow.value
+
 /** Placeholders the daemon and the session list use before a session has a real title. */
 internal val PLACEHOLDER_TITLES = setOf("new session", "untitled")
 
@@ -793,7 +835,7 @@ internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<
 }
 
 @Composable
-private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onMenu: () -> Unit) {
+private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onOpenPanel: (() -> Unit)?, onMenu: () -> Unit) {
     val colors = FactoryTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
@@ -823,6 +865,9 @@ private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onM
                 Spinner()
                 BasicText(label, style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
             }
+        }
+        onOpenPanel?.let { openPanel ->
+            PanelButton(R.drawable.ic_panel_left, stringResource(R.string.panel_show), openPanel, mirrored = true)
         }
         val menu = stringResource(R.string.session_menu)
         Box(

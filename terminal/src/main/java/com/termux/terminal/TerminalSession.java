@@ -44,6 +44,7 @@ public final class TerminalSession extends TerminalOutput {
     private boolean mStarted;
     private boolean mClosed;
     private int mExitStatus;
+    private int mTopRow;
 
     final Handler mMainThreadHandler = new MainThreadHandler();
 
@@ -51,6 +52,14 @@ public final class TerminalSession extends TerminalOutput {
         this.mRemote = remote;
         this.mTranscriptRows = transcriptRows;
         this.mClient = client;
+    }
+
+    public int getTopRow() {
+        return mTopRow;
+    }
+
+    public void setTopRow(int topRow) {
+        mTopRow = Math.min(0, topRow);
     }
 
     /** Resizes the remote terminal and reflows the emulator, or starts emulation on the first call. */

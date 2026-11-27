@@ -5,6 +5,8 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
@@ -29,6 +31,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.termux.terminal.TerminalSession
+import com.termux.view.TerminalView
 import dev.parthd.android.AdaptiveNav
 import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
@@ -43,6 +46,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -111,6 +115,45 @@ class PanelsLiveTest {
         compose.waitForIdle()
         compose.onNode(hasContentDescription(MENU)).assertExists()
         shot(live, "panels-expanded-to-compact-closed")
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun terminalScrollbackSurvivesAClassChangeOnARealDaemon() {
+        val (live, _, content) = openSession("anDroid live terminal scrollback")
+        compose.onNode(hasContentDescription("Show panel")).performClick()
+        compose.onNodeWithText("A shell on the session computer").performClick()
+        waitForText("Create new terminal")
+        compose.onNodeWithText("Create new terminal").performClick()
+        waitForText("Terminal 1")
+
+        compose.waitUntil(LOAD_MS) { findTerminalView()?.currentSession?.emulator != null }
+        val before = checkNotNull(findTerminalView())
+        val session = checkNotNull(before.currentSession)
+        awaitScreen(session) { it.isNotBlank() }
+        "seq -f 'hist-%03g' 1 120; echo done-scroll\r".codePoints().forEach { session.writeCodePoint(false, it) }
+        awaitScreen(session) { screen -> screen.lines().any { it.trim() == "done-scroll" } && (session.emulator?.screen?.activeTranscriptRows ?: 0) >= 60 }
+
+        compose.runOnUiThread { before.topRow = -40 }
+        compose.waitForIdle()
+        assertTrue("scrolled up into history before crossing (topRow=${before.topRow})", before.topRow < 0)
+        val beforeVisible = visibleText(before)
+        assertTrue("earlier history is visible before crossing: $beforeVisible", beforeVisible.contains("hist-0"))
+        assertFalse("bottom marker is off-screen while scrolled back", beforeVisible.contains("done-scroll"))
+
+        cross("w900dp-h600dp", content)
+
+        compose.waitUntil(LOAD_MS) {
+            val view = findTerminalView()
+            view != null && view.width > 0 && view.currentSession?.emulator != null
+        }
+        val after = checkNotNull(findTerminalView())
+        assertTrue("same terminal session survives crossing", after.currentSession === session)
+        assertTrue("crossing keeps scrollback (topRow=${after.topRow})", after.topRow < 0)
+        val afterVisible = visibleText(after)
+        assertTrue("earlier history stays visible after crossing: $afterVisible", afterVisible.contains("hist-0"))
+        assertFalse("crossing does not snap back to the bottom marker", afterVisible.contains("done-scroll"))
+        shot(live, "panels-terminal-scrollback-after-cross")
     }
 
     /** A real session in a git folder with one uncommitted file, shown in AdaptiveNav as the app does, once it has loaded. */
@@ -218,6 +261,23 @@ class PanelsLiveTest {
         RuntimeEnvironment.setQualifiers(qualifiers)
         compose.activityRule.scenario.recreate()
         compose.waitForIdle()
+    }
+
+    private fun findTerminalView(): TerminalView? {
+        fun search(view: View): TerminalView? {
+            if (view is TerminalView) return view
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) search(view.getChildAt(i))?.let { return it }
+            }
+            return null
+        }
+        return search(compose.activity.window.decorView)
+    }
+
+    private fun visibleText(view: TerminalView): String {
+        val emulator = checkNotNull(view.currentSession?.emulator)
+        val top = view.topRow
+        return emulator.screen.getSelectedText(0, top, emulator.mColumns - 1, top + emulator.mRows - 1)
     }
 
     private fun waitForText(text: String) = compose.waitUntil(LOAD_MS) {

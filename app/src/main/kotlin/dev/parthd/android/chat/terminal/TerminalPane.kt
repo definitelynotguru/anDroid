@@ -239,7 +239,13 @@ private fun TerminalSurface(
         client.onPaste = {
             val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
             val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-            if (!text.isNullOrEmpty()) session.emulator?.paste(text)
+            if (!text.isNullOrEmpty()) {
+                session.emulator?.paste(text)
+                ref[0]?.takeIf { it.currentSession === session && it.topRow != 0 }?.let {
+                    it.topRow = 0
+                    it.invalidate()
+                }
+            }
         }
         onDispose {
             client.onChanged = null
