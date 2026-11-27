@@ -116,7 +116,8 @@ fun NewSessionScreen(
     val loaded = machineId?.let(defaults)
     // Only the fields the user picked per machine, kept across switches and rotation, so unpicked fields follow fresh defaults.
     var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<String, SettingPicks>()) }
-    val chosen = loaded?.let { (machineId?.let(picks::get) ?: SettingPicks()).applyTo(it) }
+    val machinePicks = machineId?.let(picks::get)
+    val chosen = loaded?.let { (machinePicks ?: SettingPicks()).applyTo(it) }
     val pick = { update: SettingPicks.() -> SettingPicks ->
         machineId?.let { id -> picks = picks + (id to (picks[id] ?: SettingPicks()).update()) }
     }
@@ -167,7 +168,7 @@ fun NewSessionScreen(
             val text = draft.text.toString()
             // Only the try's own text retires it. An edit can replace the whole text without the composer ever being seen empty.
             val retiring = composerTurn?.takeIf { turn -> turn.text == text }?.attempt
-            if (onStart(it.machine.id, folder.text.toString(), chosen, text, retiring)) {
+            if (onStart(it.machine.id, folder.text.toString(), chosen ?: machinePicks?.asSettings(), text, retiring)) {
                 saveFailed = false
                 attempted = "${it.machine.id}\n${folder.text}"
                 intended = null
@@ -507,15 +508,25 @@ private data class SettingPicks(
     val autonomyLevel: String? = null,
     val interactionMode: String? = null,
 ) {
+    fun asSettings(): SessionSettings? =
+        if (modelId == null && reasoningEffort == null && autonomyLevel == null && interactionMode == null) null
+        else SessionSettings(modelId.orEmpty(), reasoningEffort.orEmpty(), interactionMode, autonomyLevel)
+
     fun applyTo(defaults: SessionDefaults): SessionSettings {
+        val keptModel = modelId?.takeIf { id -> defaults.models.isEmpty() || defaults.models.any { it.id == id } }
+        val modelDropped = modelId != null && keptModel == null
         val merged = defaults.settings.copy(
-            modelId = modelId ?: defaults.settings.modelId,
-            reasoningEffort = reasoningEffort ?: defaults.settings.reasoningEffort,
+            modelId = keptModel ?: defaults.settings.modelId,
+            reasoningEffort = if (modelDropped) defaults.settings.reasoningEffort else reasoningEffort ?: defaults.settings.reasoningEffort,
             autonomyLevel = autonomyLevel ?: defaults.settings.autonomyLevel,
             interactionMode = interactionMode ?: defaults.settings.interactionMode,
         )
-        val clamped = defaults.models.firstOrNull { it.id == merged.modelId }?.let { modelChange(merged, it) }
-        return if (clamped != null) merged.copy(reasoningEffort = clamped) else merged
+        val model = defaults.models.firstOrNull { it.id == merged.modelId } ?: return merged
+        val clamped = modelChange(merged, model) ?: return merged
+        val fallback = defaults.settings.reasoningEffort.takeIf {
+            merged.modelId == defaults.settings.modelId && it in model.supportedReasoningEfforts
+        } ?: clamped
+        return merged.copy(reasoningEffort = fallback)
     }
 }
 

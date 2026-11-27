@@ -189,7 +189,7 @@ class SettingsLiveTest {
                                             token = token,
                                             autonomyLevel = settings?.autonomyLevel,
                                             interactionMode = settings?.interactionMode,
-                                            modelId = settings?.modelId,
+                                            modelId = settings?.modelId?.ifEmpty { null },
                                             reasoningEffort = settings?.reasoningEffort?.ifEmpty { null },
                                         ),
                                         LiveDaemon.CALL_TIMEOUT,
