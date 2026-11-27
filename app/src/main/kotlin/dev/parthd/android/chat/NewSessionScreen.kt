@@ -450,8 +450,11 @@ fun NewSessionScreen(
             is StartPicker.Setting -> if (loaded != null && settings != null) {
                 val pickModel = { model: ModelInfo ->
                     if (model.id != settings.modelId) {
-                        val forced = modelChange(settings, model)
-                        pick { copy(modelId = model.id, reasoningEffort = forced ?: reasoningEffort, reasoningFromModel = if (forced != null) true else reasoningFromModel) }
+                        pick {
+                            val current = if (!reasoningFromModel && reasoningEffort != null) settings.copy(reasoningEffort = reasoningEffort) else settings
+                            val forced = modelChange(current, model)
+                            copy(modelId = model.id, reasoningEffort = forced ?: reasoningEffort, reasoningFromModel = if (forced != null) true else reasoningFromModel)
+                        }
                     }
                     picker = null
                 }
@@ -525,10 +528,11 @@ private data class SettingPicks(
             interactionMode = interactionMode ?: defaults.settings.interactionMode,
         )
         val model = defaults.models.firstOrNull { it.id == merged.modelId } ?: return merged
-        val clamped = modelChange(merged, model) ?: return merged
+        val supported = model.supportedReasoningEfforts
+        if (supported.isEmpty() || merged.reasoningEffort in supported) return merged
         val fallback = defaults.settings.reasoningEffort.takeIf {
-            merged.modelId == defaults.settings.modelId && it in model.supportedReasoningEfforts
-        } ?: clamped
+            merged.modelId == defaults.settings.modelId && it in supported
+        } ?: model.defaultReasoningEffort ?: return merged
         return merged.copy(reasoningEffort = fallback)
     }
 }
