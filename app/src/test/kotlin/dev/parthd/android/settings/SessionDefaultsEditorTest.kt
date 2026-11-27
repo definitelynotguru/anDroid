@@ -260,6 +260,61 @@ class SessionDefaultsEditorTest {
         assertNull(recovered.refreshFailed)
     }
 
+    @Test
+    fun aSuccessfulWriteAcrossASameConnectionReconnectReloadsFromTheNewStretch() = runBlocking {
+        val dispatcher = GatedDispatcher(Dispatchers.Default)
+        val editorScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val daemon = ScriptedDaemon("[]")
+            daemon.answerFor = { method, _ ->
+                """{"success":true,"defaults":{"modelId":"m1","reasoningEffort":"high","autonomyLevel":"low","availableAutonomyLevels":["off","low","medium","high"]}}"""
+                    .takeIf { method == "daemon.update_session_defaults" }
+            }
+            val connection = daemons.connect(daemon, sockets = 2)
+            val connections = MutableStateFlow(mapOf("a" to connection))
+            val editor = SessionDefaultsEditor(editorScope, connections, syntheticCredentials)
+            editor.load("a")
+            val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+            val stretch = connection.readyStretch.value
+
+            val sawWrite = CountDownLatch(1)
+            val sendSuccess = CountDownLatch(1)
+            daemon.deferUntil = { method, _ ->
+                if (method == "daemon.update_session_defaults") {
+                    sawWrite.countDown()
+                    sendSuccess
+                } else {
+                    null
+                }
+            }
+
+            editor.write(before.source, DefaultsWrite(DefaultField.Autonomy, "low"))
+            assertTrue("daemon never received update_session_defaults", sawWrite.await(5, TimeUnit.SECONDS))
+
+            val resumedWithAnswer = CountDownLatch(1)
+            dispatcher.pause(resumedWithAnswer)
+            sendSuccess.countDown()
+            assertTrue("editor never received the write answer", resumedWithAnswer.await(5, TimeUnit.SECONDS))
+
+            daemon.defaultSettings = daemon.defaultSettings
+                .replace(""""autonomyLevel":"high"""", """"autonomyLevel":"low"""")
+                .replace(""""reasoningEffort":"high"""", """"reasoningEffort":"medium"""")
+            checkNotNull(daemon.socket).close(1000, null)
+            withTimeout(10_000) { connection.readyStretch.first { it > stretch } }
+            dispatcher.release()
+
+            val after = editor.state.await {
+                (it["a"] as? MachineDefaults.Loaded)?.let { loaded -> loaded.source !== before.source && loaded.live && loaded.saving == null } == true
+            }["a"] as MachineDefaults.Loaded
+            assertEquals("low", after.settings.autonomyLevel)
+            assertEquals("medium", after.settings.reasoningEffort)
+            assertNull(after.refused)
+        } finally {
+            dispatcher.release()
+            editorScope.cancel()
+        }
+    }
+
     private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
         private val lock = Any()
         private var paused = false
