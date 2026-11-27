@@ -218,7 +218,7 @@ class TerminalController(
     fun close(id: String) {
         val tab = _state.value.tabs.firstOrNull { it.id == id } ?: return
         val remote = synchronized(lock) {
-            pendingSelected = null
+            if (pendingSelected == id) pendingSelected = null
             dismissed += id
             remotes.remove(id)
         }

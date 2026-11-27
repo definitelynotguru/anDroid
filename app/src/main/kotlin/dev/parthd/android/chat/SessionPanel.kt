@@ -60,7 +60,7 @@ import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
 import java.io.File
-import java.util.UUID
+import java.security.MessageDigest
 import kotlinx.serialization.json.Json
 
 /** A tab of the session panel, in the order the Open panel sheet lists them. */
@@ -121,6 +121,8 @@ internal class PanelState(
     }
 }
 
+internal const val PANEL_DRAFTS_DIR = "panel-drafts"
+
 /** Saves the open file edit and selected remote shell across process death. */
 internal class SessionPanelSaved(
     private var pendingFile: SavedOpenFile? = null,
@@ -128,7 +130,6 @@ internal class SessionPanelSaved(
 ) {
     private var files: FilesController? = null
     private var terminals: TerminalController? = null
-    private var lastSpill: File? = null
 
     fun attach(files: FilesController, terminals: TerminalController) {
         this.files = files
@@ -146,26 +147,34 @@ internal class SessionPanelSaved(
     companion object {
         private const val MAX_INLINE_CHARS = 128_000
 
-        fun saver(spillDir: File? = null) = Saver<SessionPanelSaved, ArrayList<String>>(
+        fun deleteSpill(dir: File, sessionId: String) {
+            spillFile(dir, sessionId).delete()
+        }
+
+        fun clearSpills(dir: File) {
+            dir.listFiles()?.forEach { it.delete() }
+        }
+
+        fun saver(spillDir: File? = null, sessionId: String = "") = Saver<SessionPanelSaved, ArrayList<String>>(
             save = { state ->
-                state.lastSpill?.delete()
-                state.lastSpill = null
                 val terminal = state.terminals?.savedSelection() ?: state.pendingTerminal
                 val file = state.files?.snapshot() ?: state.pendingFile
                 ArrayList<String>().apply {
                     add(terminal.orEmpty())
                     if (file == null) {
+                        if (spillDir != null && sessionId.isNotEmpty()) deleteSpill(spillDir, sessionId)
                         add("0")
                     } else if (needsSpill(file)) {
-                        val spilled = spillDir?.let { writeSpill(it, file) }
+                        val spilled = if (spillDir != null && sessionId.isNotEmpty()) writeSpill(spillDir, sessionId, file) else null
                         if (spilled != null) {
-                            state.lastSpill = spilled
                             add("2")
                             add(spilled.name)
                         } else {
+                            if (spillDir != null && sessionId.isNotEmpty()) deleteSpill(spillDir, sessionId)
                             appendInline(file.copy(editing = false, originalContent = null, fingerprint = null, draft = null))
                         }
                     } else {
+                        if (spillDir != null && sessionId.isNotEmpty()) deleteSpill(spillDir, sessionId)
                         appendInline(file)
                     }
                 }
@@ -206,9 +215,15 @@ internal class SessionPanelSaved(
             add(file.draft.orEmpty())
         }
 
-        private fun writeSpill(dir: File, file: SavedOpenFile): File? = runCatching {
+        private fun spillFile(dir: File, sessionId: String): File {
+            val digest = MessageDigest.getInstance("SHA-256").digest(sessionId.toByteArray())
+            val hex = digest.joinToString("") { "%02x".format(it) }
+            return File(dir, "$hex.json")
+        }
+
+        private fun writeSpill(dir: File, sessionId: String, file: SavedOpenFile): File? = runCatching {
             dir.mkdirs()
-            val target = File(dir, "${UUID.randomUUID()}.json")
+            val target = spillFile(dir, sessionId)
             target.writeText(Json.encodeToString(SavedOpenFile.serializer(), file))
             target
         }.getOrNull()

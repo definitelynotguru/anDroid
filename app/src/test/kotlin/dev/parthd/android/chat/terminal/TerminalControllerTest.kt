@@ -821,6 +821,20 @@ class TerminalControllerTest {
         daemon3.notify(data("t2", "two$ "))
         runBlocking { c3.state.awaitValue { it.tabs.size == 1 } }
         assertEquals("explicit select clears pending restore", "t1", c3.state.value.selected)
+
+        // 4. Closing an unrelated tab keeps a pending restore for another id intact.
+        val daemon4 = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CLOSE to """{"success":true}"""))
+        val (c4, _) = open(daemon4)
+        c4.restoreSelection("t2")
+        daemon4.notify(data("t0", "zero$ "))
+        daemon4.notify(data("t1", "one$ "))
+        runBlocking { c4.state.awaitValue { it.tabs.size == 2 } }
+        assertEquals("t0", c4.state.value.selected)
+        c4.close("t1")
+        runBlocking { c4.state.awaitValue { it.tabs.size == 1 } }
+        daemon4.notify(data("t2", "two$ "))
+        runBlocking { c4.state.awaitValue { it.tabs.size == 2 } }
+        assertEquals("closing unrelated tab keeps pending restore", "t2", c4.state.value.selected)
     }
 
     private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<DaemonConnection?>> {

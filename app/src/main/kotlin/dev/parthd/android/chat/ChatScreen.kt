@@ -134,9 +134,16 @@ fun ChatScreen(
 ) {
     val colors = FactoryTheme.colors
     val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
-    val spillDir = LocalContext.current.let { ctx -> remember(ctx) { File(ctx.noBackupFilesDir, "panel-drafts") } }
-    val savedPanel = rememberSaveable(saver = remember(spillDir) { SessionPanelSaved.saver(spillDir) }) { SessionPanelSaved() }
+    val spillDir = LocalContext.current.let { ctx -> remember(ctx) { File(ctx.noBackupFilesDir, PANEL_DRAFTS_DIR) } }
+    val savedPanel = rememberSaveable(saver = remember(spillDir, controller.sessionId) { SessionPanelSaved.saver(spillDir, controller.sessionId) }) {
+        SessionPanelSaved()
+    }
     SideEffect { savedPanel.attach(controller.files, controller.terminals) }
+    LaunchedEffect(controller.files, spillDir, controller.sessionId) {
+        controller.files.state.collect { filesState ->
+            if (filesState.open?.editing != true) SessionPanelSaved.deleteSpill(spillDir, controller.sessionId)
+        }
+    }
     var openPanelSheet by rememberSaveable { mutableStateOf(false) }
     val window = currentWindowClass()
     val openTab = panel.shown

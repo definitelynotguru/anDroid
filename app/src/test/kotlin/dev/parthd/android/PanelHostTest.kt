@@ -72,9 +72,11 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.PANEL_DRAFTS_DIR
 import dev.parthd.android.chat.PanelState
 import dev.parthd.android.chat.PanelTab
 import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.SessionPanelSaved
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.ToolStatus
 import dev.parthd.android.chat.TranscriptItem
@@ -695,6 +697,30 @@ class PanelHostTest {
         val write = fileDaemon.calls.last { it.first == "daemon.write_workspace_file_content" }.second
         assertEquals("fp-big", write["baseFingerprint"]?.jsonPrimitive?.content)
         assertTrue("saved text contains restored prefix", write["content"]?.jsonPrimitive?.content?.startsWith("EXTRA_LINE\n") == true)
+
+        val spillDir = java.io.File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        assertTrue("spill file is deleted after restore and save", spillDir.listFiles().orEmpty().isEmpty())
+
+        // Backgrounding a large edit then resuming without process death and canceling removes the spill file too.
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.runOnUiThread { chat.files.editor.edit { replace(0, 0, "SECOND_EDIT\n") } }
+        compose.waitForIdle()
+        val saver = SessionPanelSaved.saver(spillDir, SESSION)
+        val probe = SessionPanelSaved().apply { attach(chat.files, chat.terminals) }
+        val saved = with(saver) { SaverScope { true }.save(probe) }!!
+        assertEquals("2", saved[1])
+        assertEquals("spill file written on background save", 1, spillDir.listFiles().orEmpty().size)
+
+        compose.onNodeWithText("Cancel").performClick()
+        compose.waitForIdle()
+        awaitUntil("spill file cleaned up after cancel") { spillDir.listFiles().orEmpty().isEmpty() }
+
+        // Cold-start sweep removes any leftover spill files when no savedInstanceState exists.
+        java.io.File(spillDir, "orphan.json").writeText("{}")
+        SessionPanelSaved.clearSpills(spillDir)
+        assertTrue("cold-start sweep removes orphaned spills", spillDir.listFiles().orEmpty().isEmpty())
     }
 
     @Test
