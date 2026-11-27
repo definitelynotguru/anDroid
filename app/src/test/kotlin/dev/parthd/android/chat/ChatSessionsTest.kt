@@ -20,6 +20,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -405,6 +406,20 @@ class ChatSessionsTest {
         } finally {
             listScope.cancel()
         }
+    }
+
+    @Test
+    fun partialSettingsOmitUnpickedModelIdOnInitialize() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        sessions.create("box", "/a", SessionSettings("", "", interactionMode = MODE_SPEC), firstMessage = PROMPT)
+        created()
+        val params = daemon.initializeCalls().single()
+        assertEquals(MODE_SPEC, params.getValue("interactionMode").jsonPrimitive.content)
+        assertNull(params["modelId"])
+        assertNull(params["reasoningEffort"])
+        assertNull(params["autonomyLevel"])
     }
 
     private companion object {
