@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -71,6 +72,8 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.PanelState
+import dev.parthd.android.chat.PanelTab
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.ToolStatus
@@ -655,6 +658,122 @@ class PanelHostTest {
 
     @Test
     @Config(qualifiers = "w412dp-h915dp")
+    fun processDeathKeepsALargeUnsavedFileEdit() {
+        val original = "a".repeat(80_000) + "\n"
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Big.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Big.kt","content":"${"a".repeat(80_000)}\\n","byteLength":${original.length},"isBinary":false,"fingerprint":"fp-big"}""",
+                "daemon.write_workspace_file_content" to """{"path":"app/Big.kt","byteLength":${original.length + 12},"fingerprint":"fp-big-2"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        val content = showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Big.kt")
+        compose.onNodeWithText("Big.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.runOnUiThread { chat.files.editor.edit { replace(0, 0, "EXTRA_LINE\n") } }
+        compose.waitForIdle()
+        assertTrue("large unsaved edit exists before process death", chat.files.hasUnsavedEdit())
+
+        simulateProcessDeath(fileDaemon, content)
+        awaitText("Save")
+        assertTrue("large unsaved edit survives process death", chat.files.hasUnsavedEdit())
+        assertTrue("restored draft contains typed prefix", chat.files.editor.text.toString().startsWith("EXTRA_LINE\n"))
+
+        compose.onNodeWithText("Save").performClick()
+        awaitUntil("save call for large edit") { fileDaemon.calls.any { it.first == "daemon.write_workspace_file_content" } }
+        val write = fileDaemon.calls.last { it.first == "daemon.write_workspace_file_content" }.second
+        assertEquals("fp-big", write["baseFingerprint"]?.jsonPrimitive?.content)
+        assertTrue("saved text contains restored prefix", write["content"]?.jsonPrimitive?.content?.startsWith("EXTRA_LINE\n") == true)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun processDeathWhileOfflineRestoresEditAndSelectedShellOnReconnect() {
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[{"id":"term-1","cols":80,"rows":24,"state":{"serialized":"one$ ","plainText":"one$ ","cols":80,"rows":24}},{"id":"term-2","cols":80,"rows":24,"state":{"serialized":"two$ ","plainText":"two$ ","cols":80,"rows":24}}]}""",
+            ),
+        )
+        val content = showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("val offline = true\n")
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("A shell on the session computer").performClick()
+        awaitText("Terminal 2")
+        compose.onNodeWithText("Terminal 2").performClick()
+        compose.waitForIdle()
+        pill("Files").performClick()
+        compose.waitForIdle()
+
+        val connections = simulateProcessDeathOffline(content)
+        awaitText("Save")
+        assertTrue("edit restored even before reconnect", chat.files.hasUnsavedEdit())
+        assertTrue("draft present while offline", chat.files.editor.text.toString().contains("val offline = true"))
+
+        pill("Terminal").performClick()
+        compose.waitForIdle()
+        val reconnected = runBlocking { daemons.connect(fileDaemon) }
+        connections.value = mapOf("box" to reconnected)
+        awaitUntil("terminals rediscovered after reconnect") { chat.terminals.state.value.tabs.size == 2 }
+        assertEquals("selected shell restored on cold reconnect", "term-2", chat.terminals.state.value.selected)
+    }
+
+    @Test
+    fun panelStateSaverAndReopenHandleRoundTripAndMalformedSavedLists() {
+        val scope = SaverScope { true }
+        val fresh = PanelState()
+        assertFalse("reopen returns false with no open tabs", fresh.reopen())
+
+        fresh.open(PanelTab.Changes)
+        fresh.open(PanelTab.Files)
+        fresh.close()
+        val saved = with(PanelState.Saver) { scope.save(fresh) }!!
+        val restored = PanelState.Saver.restore(saved)!!
+        assertNull("panel stays closed after restore", restored.shown)
+        assertEquals(listOf(PanelTab.Changes, PanelTab.Files), restored.tabs)
+        assertTrue("reopen returns true once tabs exist", restored.reopen())
+        assertEquals("reopen restores lastShown", PanelTab.Files, restored.shown)
+
+        val empty = PanelState.Saver.restore(ArrayList())!!
+        assertNull(empty.shown)
+        assertEquals(emptyList<PanelTab>(), empty.tabs)
+        assertFalse(empty.reopen())
+
+        val unknown = PanelState.Saver.restore(ArrayList(listOf("Unknown", "AlsoUnknown", "Changes", "Nope")))!!
+        assertNull(unknown.shown)
+        assertEquals(listOf(PanelTab.Changes), unknown.tabs)
+        assertTrue(unknown.reopen())
+        assertEquals(PanelTab.Changes, unknown.shown)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
     fun coveredChatStopsAnimatingAndRenderingUnderTheCompactPage() {
         show()
         daemon.notify("""{"type":"droid_working_state_changed","newState":"executing_tool"}""")
@@ -846,6 +965,34 @@ class PanelHostTest {
         cleanups += { app.unregisterActivityLifecycleCallbacks(recreated) }
         compose.activityRule.scenario.recreate()
         compose.waitForIdle()
+    }
+
+    /** Process death where the recreated Activity mounts before the WebSocket reconnects. */
+    private fun simulateProcessDeathOffline(content: @Composable () -> Unit): MutableStateFlow<Map<String, DaemonConnection>> {
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val recreated = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (savedInstanceState != null) {
+                    chat.close()
+                    chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+                    cleanups += { chat.close() }
+                    (activity as ComponentActivity).setContent(content = content)
+                }
+            }
+
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
+        }
+        app.registerActivityLifecycleCallbacks(recreated)
+        cleanups += { app.unregisterActivityLifecycleCallbacks(recreated) }
+        compose.activityRule.scenario.recreate()
+        compose.waitForIdle()
+        return connections
     }
 
     private fun findTerminalView(): TerminalView? {

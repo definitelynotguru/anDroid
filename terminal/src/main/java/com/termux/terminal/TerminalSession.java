@@ -68,7 +68,9 @@ public final class TerminalSession extends TerminalOutput {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
             if (isRunning()) mRemote.resize(columns, rows);
-            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
+            int[] topRow = {mTopRow};
+            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels, topRow);
+            mTopRow = Math.min(0, topRow[0]);
         }
     }
 

@@ -201,6 +201,10 @@ public final class TerminalBuffer {
      * @param cursor     An int[2] containing the (column, row) cursor location.
      */
     public void resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle, boolean altScreen) {
+        resize(newColumns, newRows, newTotalRows, cursor, currentStyle, altScreen, null);
+    }
+
+    public void resize(int newColumns, int newRows, int newTotalRows, int[] cursor, long currentStyle, boolean altScreen, int[] anchorRow) {
         // newRows > mTotalRows should not normally happen since mTotalRows is TRANSCRIPT_ROWS (10000):
         if (newColumns == mColumns && newRows <= mTotalRows) {
             // Fast resize where just the rows changed.
@@ -230,6 +234,9 @@ public final class TerminalBuffer {
             mActiveTranscriptRows = altScreen ? 0 : Math.max(0, mActiveTranscriptRows + shiftDownOfTopRow);
             cursor[1] -= shiftDownOfTopRow;
             mScreenRows = newRows;
+            if (anchorRow != null && anchorRow[0] < 0) {
+                anchorRow[0] = altScreen ? 0 : Math.min(0, Math.max(-mActiveTranscriptRows, anchorRow[0] - shiftDownOfTopRow));
+            }
         } else {
             // Copy away old state and update new:
             TerminalRow[] oldLines = mLines;
@@ -251,6 +258,9 @@ public final class TerminalBuffer {
             int oldCursorRow = cursor[1];
             int oldCursorColumn = cursor[0];
             boolean newCursorPlaced = false;
+            int oldAnchorRow = (anchorRow != null && anchorRow[0] < 0) ? anchorRow[0] : 0;
+            int newAnchorRow = 0;
+            boolean anchorPlaced = false;
 
             int currentOutputExternalRow = 0;
             int currentOutputExternalColumn = 0;
@@ -273,7 +283,12 @@ public final class TerminalBuffer {
                 } else if (skippedBlankLines > 0) {
                     // After skipping some blank lines we encounter a non-blank line. Insert the skipped blank lines.
                     for (int i = 0; i < skippedBlankLines; i++) {
+                        if (!anchorPlaced && oldAnchorRow < 0 && externalOldRow - skippedBlankLines + i == oldAnchorRow) {
+                            newAnchorRow = currentOutputExternalRow;
+                            anchorPlaced = true;
+                        }
                         if (currentOutputExternalRow == mScreenRows - 1) {
+                            if (anchorPlaced) newAnchorRow--;
                             scrollDownOneLine(0, mScreenRows, currentStyle);
                         } else {
                             currentOutputExternalRow++;
@@ -281,6 +296,11 @@ public final class TerminalBuffer {
                         currentOutputExternalColumn = 0;
                     }
                     skippedBlankLines = 0;
+                }
+
+                if (!anchorPlaced && oldAnchorRow < 0 && externalOldRow >= oldAnchorRow) {
+                    newAnchorRow = currentOutputExternalRow;
+                    anchorPlaced = true;
                 }
 
                 int lastNonSpaceIndex = 0;
@@ -311,6 +331,7 @@ public final class TerminalBuffer {
                         setLineWrap(currentOutputExternalRow);
                         if (currentOutputExternalRow == mScreenRows - 1) {
                             if (newCursorPlaced) newCursorRow--;
+                            if (anchorPlaced) newAnchorRow--;
                             scrollDownOneLine(0, mScreenRows, currentStyle);
                         } else {
                             currentOutputExternalRow++;
@@ -337,6 +358,7 @@ public final class TerminalBuffer {
                 if (externalOldRow != (oldScreenRows - 1) && !oldLine.mLineWrap) {
                     if (currentOutputExternalRow == mScreenRows - 1) {
                         if (newCursorPlaced) newCursorRow--;
+                        if (anchorPlaced) newAnchorRow--;
                         scrollDownOneLine(0, mScreenRows, currentStyle);
                     } else {
                         currentOutputExternalRow++;
@@ -347,6 +369,9 @@ public final class TerminalBuffer {
 
             cursor[0] = newCursorColumn;
             cursor[1] = newCursorRow;
+            if (anchorRow != null && oldAnchorRow < 0) {
+                anchorRow[0] = (altScreen || !anchorPlaced) ? 0 : Math.min(0, Math.max(-mActiveTranscriptRows, newAnchorRow));
+            }
         }
 
         // Handle cursor scrolling off screen:

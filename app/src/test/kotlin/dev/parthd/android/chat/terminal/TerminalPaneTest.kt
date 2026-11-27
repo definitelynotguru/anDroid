@@ -1,5 +1,7 @@
 package dev.parthd.android.chat.terminal
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -204,12 +206,21 @@ class TerminalPaneTest {
             viewBefore.invalidate()
         }
         compose.waitForIdle()
+        val topLineBefore = firstVisibleLine(viewBefore)
         val visibleBefore = visibleText(viewBefore)
         assertTrue("scrolled into history (topRow=${viewBefore.topRow})", viewBefore.topRow < 0)
+        assertTrue("top line is a history line ($topLineBefore)", topLineBefore.startsWith("line-"))
         assertFalse("bottom line is off screen when scrolled back", visibleBefore.contains("line-119"))
 
-        paneWidth = 500.dp
+        // Height-only shrink at the same width keeps the exact top history line anchored.
         paneHeight = 360.dp
+        compose.waitForIdle()
+        val viewAfterHeight = findTerminalView()!!
+        assertEquals("height-only resize must keep the exact top line", topLineBefore, firstVisibleLine(viewAfterHeight))
+
+        // Width + height resize and incoming output keep the exact top history line anchored.
+        paneWidth = 500.dp
+        paneHeight = 420.dp
         compose.waitForIdle()
         daemon.notify("""{"type":"daemon.terminal_data","terminalId":"${firstTab.id}","data":"prompt$ "}""")
         awaitUntil("prompt redraw to arrive") {
@@ -218,7 +229,7 @@ class TerminalPaneTest {
         val viewAfterResize = findTerminalView()!!
         val visibleAfterResize = visibleText(viewAfterResize)
         assertTrue("resize and redraw must keep scrollback (topRow=${viewAfterResize.topRow})", viewAfterResize.topRow < 0)
-        assertTrue("history lines stay visible after resize", visibleAfterResize.contains("line-0"))
+        assertEquals("width+height resize must keep the exact top line", topLineBefore, firstVisibleLine(viewAfterResize))
         assertFalse("bottom prompt stays off screen while reading history", visibleAfterResize.contains("prompt$"))
 
         compose.onNodeWithContentDescription("Create new terminal").performClick()
@@ -228,15 +239,36 @@ class TerminalPaneTest {
         val viewAfterTabSwitch = findTerminalView()!!
         val visibleAfterSwitch = visibleText(viewAfterTabSwitch)
         assertTrue("tab switch must restore scrollback (topRow=${viewAfterTabSwitch.topRow})", viewAfterTabSwitch.topRow < 0)
-        assertTrue("history lines stay visible after tab switch", visibleAfterSwitch.contains("line-0"))
+        assertEquals("tab switch must keep the exact top line", topLineBefore, firstVisibleLine(viewAfterTabSwitch))
         assertFalse("history stays visible after tab switch", visibleAfterSwitch.contains("prompt$"))
 
+        // Pasting while scrolled back snaps back to row 0.
+        compose.runOnUiThread {
+            compose.activity.getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("terminal", "pasted"))
+            firstTab.session.onPasteTextFromClipboard()
+        }
+        compose.waitForIdle()
+        val viewAfterPaste = findTerminalView()!!
+        assertEquals("paste returns to bottom", 0, viewAfterPaste.topRow)
+        assertTrue("bottom prompt is visible again after paste", visibleText(viewAfterPaste).contains("prompt$"))
+
+        // Scroll back again and verify typing also returns to row 0.
+        compose.runOnUiThread {
+            viewAfterPaste.topRow = -40
+            viewAfterPaste.invalidate()
+        }
+        compose.waitForIdle()
+        assertTrue("scrolled back before typing", viewAfterPaste.topRow < 0)
         compose.onNodeWithContentDescription("Esc").performClick()
         compose.waitForIdle()
         val viewAfterTyping = findTerminalView()!!
         assertEquals("typing returns to bottom", 0, viewAfterTyping.topRow)
         assertTrue("bottom prompt is visible again after typing", visibleText(viewAfterTyping).contains("prompt$"))
     }
+
+    private fun firstVisibleLine(view: TerminalView): String =
+        visibleText(view).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
     private fun findTerminalView(): TerminalView? {
         var found: TerminalView? = null

@@ -259,11 +259,12 @@ class TerminalController(
 
     private suspend fun sync(connection: DaemonConnection, reconnected: Boolean, before: List<DaemonTerminal>) {
         try {
+            val targetBeforeSync = synchronized(lock) { pendingSelected }
             listInOrder(connection) { listed ->
                 val byId = listed.associateBy { it.id }
                 for (info in listed) discover(info.id)
                 val (known, leftover) = synchronized(lock) {
-                    pendingSelected = null
+                    if (pendingSelected == targetBeforeSync) pendingSelected = null
                     remotes.values.toList() to listed.map { it.id }.filter { it in dismissed }
                 }
                 // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.

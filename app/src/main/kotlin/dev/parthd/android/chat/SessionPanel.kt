@@ -59,6 +59,9 @@ import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
+import java.io.File
+import java.util.UUID
+import kotlinx.serialization.json.Json
 
 /** A tab of the session panel, in the order the Open panel sheet lists them. */
 internal enum class PanelTab(@StringRes val label: Int, @StringRes val description: Int, @DrawableRes val icon: Int) {
@@ -102,15 +105,17 @@ internal class PanelState(
     }
 
     companion object {
+        private fun tabOrNull(name: String): PanelTab? = PanelTab.entries.firstOrNull { it.name == name }
+
         /** The tab shown, the last tab shown, then the open tabs. */
         val Saver = Saver<PanelState, ArrayList<String>>(
             save = { panel ->
                 ArrayList(listOf(panel.shown?.name.orEmpty(), panel.lastShown?.name.orEmpty()) + panel.tabs.map { it.name })
             },
             restore = { saved ->
-                val shown = saved.getOrNull(0)?.takeIf { it.isNotEmpty() }?.let(PanelTab::valueOf)
-                val last = saved.getOrNull(1)?.takeIf { it.isNotEmpty() }?.let(PanelTab::valueOf)
-                PanelState(saved.drop(2).map(PanelTab::valueOf), shown, last)
+                val shown = saved.getOrNull(0)?.let(::tabOrNull)
+                val last = saved.getOrNull(1)?.let(::tabOrNull)
+                PanelState(saved.drop(2).mapNotNull(::tabOrNull), shown, last)
             },
         )
     }
@@ -123,6 +128,7 @@ internal class SessionPanelSaved(
 ) {
     private var files: FilesController? = null
     private var terminals: TerminalController? = null
+    private var lastSpill: File? = null
 
     fun attach(files: FilesController, terminals: TerminalController) {
         this.files = files
@@ -138,43 +144,85 @@ internal class SessionPanelSaved(
     }
 
     companion object {
-        val Saver = Saver<SessionPanelSaved, ArrayList<String>>(
+        private const val MAX_INLINE_CHARS = 128_000
+
+        fun saver(spillDir: File? = null) = Saver<SessionPanelSaved, ArrayList<String>>(
             save = { state ->
+                state.lastSpill?.delete()
+                state.lastSpill = null
                 val terminal = state.terminals?.savedSelection() ?: state.pendingTerminal
                 val file = state.files?.snapshot() ?: state.pendingFile
                 ArrayList<String>().apply {
                     add(terminal.orEmpty())
                     if (file == null) {
                         add("0")
+                    } else if (needsSpill(file)) {
+                        val spilled = spillDir?.let { writeSpill(it, file) }
+                        if (spilled != null) {
+                            state.lastSpill = spilled
+                            add("2")
+                            add(spilled.name)
+                        } else {
+                            appendInline(file.copy(editing = false, originalContent = null, fingerprint = null, draft = null))
+                        }
                     } else {
-                        add("1")
-                        add(file.path)
-                        add(if (file.editing) "1" else "0")
-                        add(if (file.originalContent != null) "1" else "0")
-                        add(file.originalContent.orEmpty())
-                        add(if (file.fingerprint != null) "1" else "0")
-                        add(file.fingerprint.orEmpty())
-                        add(if (file.draft != null) "1" else "0")
-                        add(file.draft.orEmpty())
+                        appendInline(file)
                     }
                 }
             },
             restore = { saved ->
                 val terminal = saved.getOrNull(0)?.takeIf { it.isNotEmpty() }
-                val file = if (saved.getOrNull(1) == "1" && saved.size >= 10) {
-                    SavedOpenFile(
-                        path = saved[2],
-                        editing = saved[3] == "1",
-                        originalContent = saved[5].takeIf { saved[4] == "1" },
-                        fingerprint = saved[7].takeIf { saved[6] == "1" },
-                        draft = saved[9].takeIf { saved[8] == "1" },
-                    )
-                } else {
-                    null
+                val file = when (saved.getOrNull(1)) {
+                    "1" -> if (saved.size >= 10) {
+                        SavedOpenFile(
+                            path = saved[2],
+                            editing = saved[3] == "1",
+                            originalContent = saved[5].takeIf { saved[4] == "1" },
+                            fingerprint = saved[7].takeIf { saved[6] == "1" },
+                            draft = saved[9].takeIf { saved[8] == "1" },
+                        )
+                    } else {
+                        null
+                    }
+                    "2" -> if (spillDir != null) saved.getOrNull(2)?.let { readAndDeleteSpill(spillDir, it) } else null
+                    else -> null
                 }
                 SessionPanelSaved(file, terminal)
             },
         )
+
+        private fun needsSpill(file: SavedOpenFile): Boolean =
+            (file.originalContent?.length ?: 0) + (file.draft?.length ?: 0) > MAX_INLINE_CHARS
+
+        private fun ArrayList<String>.appendInline(file: SavedOpenFile) {
+            add("1")
+            add(file.path)
+            add(if (file.editing) "1" else "0")
+            add(if (file.originalContent != null) "1" else "0")
+            add(file.originalContent.orEmpty())
+            add(if (file.fingerprint != null) "1" else "0")
+            add(file.fingerprint.orEmpty())
+            add(if (file.draft != null) "1" else "0")
+            add(file.draft.orEmpty())
+        }
+
+        private fun writeSpill(dir: File, file: SavedOpenFile): File? = runCatching {
+            dir.mkdirs()
+            val target = File(dir, "${UUID.randomUUID()}.json")
+            target.writeText(Json.encodeToString(SavedOpenFile.serializer(), file))
+            target
+        }.getOrNull()
+
+        private fun readAndDeleteSpill(dir: File, name: String): SavedOpenFile? {
+            val file = File(dir, File(name).name)
+            return try {
+                if (!file.isFile) null else Json.decodeFromString(SavedOpenFile.serializer(), file.readText())
+            } catch (_: Throwable) {
+                null
+            } finally {
+                file.delete()
+            }
+        }
     }
 }
 

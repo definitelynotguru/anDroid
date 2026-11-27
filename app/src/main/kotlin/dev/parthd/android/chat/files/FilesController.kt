@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.Serializable
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -47,6 +48,7 @@ sealed interface FileView {
     data object Unreadable : FileView
 }
 
+@Serializable
 data class SavedOpenFile(
     val path: String,
     val editing: Boolean,
@@ -275,16 +277,14 @@ class FilesController(
         read(path, keepEditing = false)
     }
 
-    /** Captures the open file and any unsaved edit for process-death state saving, capped to keep the Bundle within Binder limits. */
+    /** Captures the open file and any unsaved edit for process-death state saving. */
     fun snapshot(): SavedOpenFile? {
         val open = _state.value.open ?: return null
         val view = open.view as? FileView.Text
         if (open.editing && view != null) {
             val text = editor.text.toString()
             val draft = text.takeIf { it != view.content }
-            if (view.content.length + (draft?.length ?: 0) <= MAX_SAVED_CHARS) {
-                return SavedOpenFile(open.path, editing = true, originalContent = view.content, fingerprint = view.fingerprint, draft = draft)
-            }
+            return SavedOpenFile(open.path, editing = true, originalContent = view.content, fingerprint = view.fingerprint, draft = draft)
         }
         return SavedOpenFile(open.path, editing = false)
     }
@@ -508,8 +508,5 @@ class FilesController(
 
         /** Larger files read "This file is too large to preview" instead of loading into the phone. */
         const val MAX_PREVIEW_BYTES = 1_000_000L
-
-        /** Keeps saved editor text well under Android's Binder transaction limit. */
-        const val MAX_SAVED_CHARS = 128_000
     }
 }

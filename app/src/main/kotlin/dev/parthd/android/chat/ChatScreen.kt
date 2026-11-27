@@ -93,6 +93,7 @@ import dev.parthd.android.ui.components.LocalAnimate
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
+import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -133,7 +134,8 @@ fun ChatScreen(
 ) {
     val colors = FactoryTheme.colors
     val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
-    val savedPanel = rememberSaveable(saver = SessionPanelSaved.Saver) { SessionPanelSaved() }
+    val spillDir = LocalContext.current.let { ctx -> remember(ctx) { File(ctx.noBackupFilesDir, "panel-drafts") } }
+    val savedPanel = rememberSaveable(saver = remember(spillDir) { SessionPanelSaved.saver(spillDir) }) { SessionPanelSaved() }
     SideEffect { savedPanel.attach(controller.files, controller.terminals) }
     var openPanelSheet by rememberSaveable { mutableStateOf(false) }
     val window = currentWindowClass()
