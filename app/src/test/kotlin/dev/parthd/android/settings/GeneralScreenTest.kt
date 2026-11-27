@@ -15,14 +15,12 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import dev.parthd.android.auth.AuthController
-import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
-import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.home.Account
 import dev.parthd.android.machines.ConnectionMode
@@ -36,12 +34,14 @@ import dev.parthd.protocol.DefaultSettings
 import dev.parthd.protocol.DefaultsManagement
 import dev.parthd.protocol.Managed
 import dev.parthd.protocol.ModelInfo
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -409,8 +409,10 @@ class GeneralScreenTest {
         held.countDown()
 
         // A read by the next account queues behind everything the old one left, so once it answers they have all run.
+        val signedIn = CompletableDeferred<Unit>()
+        auth.onAccountChanged { if (it) signedIn.complete(Unit) }
         auth.signInWithApiKey("new-key")
-        runBlocking { auth.state.await { it is AuthState.SignedIn } }
+        runBlocking { withTimeout(5_000) { signedIn.await() } }
         editor.load("b")
         compose.waitUntil(5_000) { (editor.state.value["b"] as? MachineDefaults.Loaded)?.saving == null && editor.state.value["b"] is MachineDefaults.Loaded }
         assertEquals(emptyList<String>(), updates(b))
