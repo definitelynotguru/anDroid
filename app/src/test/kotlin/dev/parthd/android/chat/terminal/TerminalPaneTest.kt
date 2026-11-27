@@ -1,8 +1,13 @@
 package dev.parthd.android.chat.terminal
 
+import android.view.View
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -11,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import com.termux.view.TerminalView
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
@@ -27,6 +33,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -165,6 +173,104 @@ class TerminalPaneTest {
         compose.mainClock.advanceTimeBy(100)
         assertEquals(sent, writes(first))
         assertEquals("", writes(second))
+    }
+
+    @Test
+    fun scrollingBackSurvivesResizeTabSwitchAndOutput() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        var paneWidth by mutableStateOf(360.dp)
+        var paneHeight by mutableStateOf(640.dp)
+        compose.setContent { FactoryTheme { Column(Modifier.size(paneWidth, paneHeight)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+        val firstTab = terminals.state.value.tabs.single()
+        val lines = (0 until 120).joinToString("\\r\\n") { "line-%03d".format(it) } + "\\r\\n"
+        daemon.notify("""{"type":"daemon.terminal_data","terminalId":"${firstTab.id}","data":"$lines"}""")
+        awaitUntil("scrollback to fill") {
+            val view = findTerminalView()
+            val emu = view?.currentSession?.emulator
+            emu != null && emu.screen.activeTranscriptRows >= 60
+        }
+
+        val viewBefore = findTerminalView()!!
+        compose.runOnUiThread {
+            viewBefore.topRow = -40
+            viewBefore.invalidate()
+        }
+        compose.waitForIdle()
+        val visibleBefore = visibleText(viewBefore)
+        assertTrue("scrolled into history (topRow=${viewBefore.topRow})", viewBefore.topRow < 0)
+        assertFalse("bottom line is off screen when scrolled back", visibleBefore.contains("line-119"))
+
+        paneWidth = 500.dp
+        paneHeight = 360.dp
+        compose.waitForIdle()
+        daemon.notify("""{"type":"daemon.terminal_data","terminalId":"${firstTab.id}","data":"prompt$ "}""")
+        awaitUntil("prompt redraw to arrive") {
+            firstTab.session.emulator?.screen?.getSelectedText(0, 0, firstTab.session.emulator.mColumns, firstTab.session.emulator.mRows)?.contains("prompt$") == true
+        }
+        val viewAfterResize = findTerminalView()!!
+        val visibleAfterResize = visibleText(viewAfterResize)
+        assertTrue("resize and redraw must keep scrollback (topRow=${viewAfterResize.topRow})", viewAfterResize.topRow < 0)
+        assertTrue("history lines stay visible after resize", visibleAfterResize.contains("line-0"))
+        assertFalse("bottom prompt stays off screen while reading history", visibleAfterResize.contains("prompt$"))
+
+        compose.onNodeWithContentDescription("Create new terminal").performClick()
+        awaitUntil("second tab") { terminals.state.value.tabs.size == 2 }
+        compose.onNodeWithText("Terminal 1").performClick()
+        compose.waitForIdle()
+        val viewAfterTabSwitch = findTerminalView()!!
+        val visibleAfterSwitch = visibleText(viewAfterTabSwitch)
+        assertTrue("tab switch must restore scrollback (topRow=${viewAfterTabSwitch.topRow})", viewAfterTabSwitch.topRow < 0)
+        assertTrue("history lines stay visible after tab switch", visibleAfterSwitch.contains("line-0"))
+        assertFalse("history stays visible after tab switch", visibleAfterSwitch.contains("prompt$"))
+
+        compose.onNodeWithContentDescription("Esc").performClick()
+        compose.waitForIdle()
+        val viewAfterTyping = findTerminalView()!!
+        assertEquals("typing returns to bottom", 0, viewAfterTyping.topRow)
+        assertTrue("bottom prompt is visible again after typing", visibleText(viewAfterTyping).contains("prompt$"))
+    }
+
+    private fun findTerminalView(): TerminalView? {
+        var found: TerminalView? = null
+        compose.runOnUiThread {
+            fun walk(v: View) {
+                if (found != null) return
+                if (v is TerminalView) {
+                    found = v
+                    return
+                }
+                if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+            }
+            walk(compose.activity.window.decorView)
+        }
+        return found
+    }
+
+    private fun visibleText(view: TerminalView): String {
+        var text = ""
+        compose.runOnUiThread {
+            val emu = view.currentSession?.emulator ?: return@runOnUiThread
+            text = emu.screen.getSelectedText(0, view.topRow, emu.mColumns, view.topRow + emu.mRows - 1)
+        }
+        return text
+    }
+
+    private fun awaitUntil(what: String, done: () -> Boolean) {
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (true) {
+            compose.waitForIdle()
+            if (done()) return
+            check(System.nanoTime() < deadline) { "timed out waiting for $what" }
+            Thread.sleep(10)
+        }
     }
 
     private fun reconnect(connections: MutableStateFlow<DaemonConnection?>, ready: MutableStateFlow<DaemonConnection?>, daemon: ScriptedDaemon) {
