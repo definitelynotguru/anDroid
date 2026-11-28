@@ -1965,7 +1965,6 @@ class FirstTurnTest {
         dropping.awaitCalls("daemon.add_user_message", 1)
         val lostId = dropping.messageIds().single()
         live.close("box", "s1")
-        // Machine disappears and never reconnects while the lookup runs.
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()

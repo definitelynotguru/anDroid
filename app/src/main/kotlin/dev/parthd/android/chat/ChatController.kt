@@ -2035,22 +2035,23 @@ class ChatSessions(
             }
             return
         }
-        openAndDeliver(turn, made, mine)
+        openAndHold(turn, made, mine)?.let { deliverHeld(turn, made, it, mine) }
     }
 
-    private suspend fun openAndDeliver(
+    private fun openAndHold(
         turn: FirstTurn,
         sessionId: String,
         mine: Int,
         stillEligible: (FirstTurn) -> Boolean = { true },
-    ) {
+    ): ChatController? = synchronized(open) {
+        if (epoch != mine || allTurns.none { it.attempt == turn.attempt && stillEligible(it) }) return null
+        settleTurnLocked(turn.attempt, mine) { FirstTurnPhase.Created(sessionId) }
+        _created.value = SessionKey(turn.machineId, sessionId)
+        hold(turn.machineId to sessionId)
+    }
+
+    private suspend fun deliverHeld(turn: FirstTurn, sessionId: String, chat: ChatController, mine: Int) {
         val key = turn.machineId to sessionId
-        val chat = synchronized(open) {
-            if (epoch != mine || allTurns.none { it.attempt == turn.attempt && stillEligible(it) }) return
-            settleTurnLocked(turn.attempt, mine) { FirstTurnPhase.Created(sessionId) }
-            _created.value = SessionKey(turn.machineId, sessionId)
-            hold(key)
-        }
         try {
             val outcome = chat.deliverFirst(
                 text = turn.text,
@@ -2238,20 +2239,19 @@ class ChatSessions(
     }
 
     /**
-     * Asks [unknown]'s session whether the daemon has [turn]'s message, once its machine connects, and never sends it.
-     * Delivered only when the exact attempt id is found in the transcript, queue, or older history pages. Transient
-     * errors stay Unknown and retry later; a missing session returns the prompt to New session with its machine and folder.
+     * Asks [unknown]'s session whether the daemon has [turn]'s message once its machine connects.
+     * Delivered only when the exact attempt id is found in the transcript, queue, or older history pages.
+     * When [unknown.resume] is true (live `initialize_session` cutoff) and the session exists without the message,
+     * opens that session and delivers once; otherwise never resends. Transient errors stay Unknown and retry later;
+     * a missing session returns the prompt to New session with its machine and folder.
      */
     private fun reconcile(turn: FirstTurn, unknown: FirstTurnPhase.Unknown, mine: Int) = launchWork(mine) {
-        var resumeIn: String? = null
+        var resumed: ChatController? = null
         try {
             val check = pollDelivery(turn.machineId, unknown.sessionId, turn.attempt) { stillUnknown(turn.attempt, mine) }
             if (check != null) {
                 if (check == DeliveryCheck.NotFound && unknown.resume) {
-                    val still = synchronized(open) {
-                        epoch == mine && allTurns.any { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }
-                    }
-                    if (still) resumeIn = unknown.sessionId
+                    resumed = openAndHold(turn, unknown.sessionId, mine) { it.phase is FirstTurnPhase.Unknown }
                 } else {
                     val next: FirstTurnPhase? = when (check) {
                         DeliveryCheck.Delivered -> null
@@ -2279,7 +2279,7 @@ class ChatSessions(
                 if (epoch == mine) reconciling.remove(turn.attempt)
             }
         }
-        resumeIn?.let { openAndDeliver(turn, it, mine, stillEligible = { candidate -> candidate.phase is FirstTurnPhase.Unknown }) }
+        resumed?.let { deliverHeld(turn, unknown.sessionId, it, mine) }
     }
 
     /**

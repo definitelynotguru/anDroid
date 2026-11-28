@@ -22,6 +22,7 @@ import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
@@ -98,7 +99,7 @@ class SessionMenuLiveTest {
         return id
     }
 
-    private fun show(chat: ChatController, onArchived: () -> Unit = {}, onOpenSession: (dev.parthd.android.chat.Forked) -> Unit = {}) {
+    private fun show(chat: ChatController, onArchived: () -> Unit = {}, onOpenSession: (Forked) -> Unit = {}) {
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
         compose.setContent {
             FactoryTheme {

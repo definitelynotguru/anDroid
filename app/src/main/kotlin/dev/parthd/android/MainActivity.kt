@@ -38,6 +38,7 @@ import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
 import dev.parthd.android.chat.SessionExit
@@ -317,7 +318,7 @@ class MainActivity : ComponentActivity() {
                                                 missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
                                                 showSheet(HomeSheet.NewMission)
                                             },
-                                            onOpenSession = { forked -> navigate(stack.showSession(current.onSameMachine(forked.sessionId, forked.title))) },
+                                            onOpenSession = { forked -> navigate(stack.showSession(current.onSameMachine(forked))) },
                                             machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
                                             onArchived = {
                                                 close(screen)
@@ -364,7 +365,7 @@ class MainActivity : ComponentActivity() {
                                             onBack = { close(screen) },
                                             onOpenWorker = { navigate(stack.push(Screen.Session(OpenSession(mission.machineId, it.sessionId, it.name)))) },
                                             controls = remember { app.missions.controls(mission.machineId, mission.sessionId) },
-                                            onOpenSession = { forked -> navigate(stack.push(Screen.Session(mission.onSameMachine(forked.sessionId, forked.title)))) },
+                                            onOpenSession = { navigate(stack.push(Screen.Session(mission.onSameMachine(it)))) },
                                         )
                                     }
                                 }
@@ -631,9 +632,9 @@ internal data class OpenSession(val machineId: String, val sessionId: String, va
     }
 }
 
-internal fun OpenSession.onSameMachine(sessionId: String, title: String = "") = OpenSession(machineId, sessionId, title)
+internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
 
-internal fun OpenSession.onSameMachine(forked: dev.parthd.android.chat.Forked) = OpenSession(machineId, forked.sessionId, forked.title)
+internal fun OpenSession.onSameMachine(forked: Forked) = OpenSession(machineId, forked.sessionId, forked.title)
 
 /** Whether [session] may give way to [exit] now. If not, its unsaved-edit prompt holds [exit] and the screen takes it later. */
 internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = open(session.machineId, session.sessionId).files.requestLeave(exit)
