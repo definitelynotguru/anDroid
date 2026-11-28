@@ -90,6 +90,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.security.MessageDigest
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -117,7 +118,7 @@ sealed interface ChatStatus {
  * It lives in the app, not the Activity, so a rotation keeps the transcript.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ChatController(
+class ChatController internal constructor(
     val machineId: String,
     val sessionId: String,
     private val connections: StateFlow<Map<String, DaemonConnection>>,
@@ -137,6 +138,9 @@ class ChatController(
     firstTurns: StateFlow<List<FirstTurn>> = MutableStateFlow(emptyList()),
     private val onRetryFirstTurn: (attempt: String, text: String, attachments: List<Attachment>) -> RetryStart = { _, _, _ -> RetryStart.NotReady },
     private val onDiscardFirstTurn: (attempt: String) -> Boolean = { true },
+    private val onSendReplacement: ((text: String, attachments: List<Attachment>, skipped: Skipped?) -> Boolean)? = null,
+    /** The last send that got no answer, shared with [ChatSessions] so retries and late lookups agree on one id. */
+    private val unanswered: AtomicReference<UnansweredSend?> = AtomicReference(null),
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
 
@@ -506,16 +510,21 @@ class ChatController(
      * A message too long for one frame stays, as the daemon would drop the connection with it.
      */
     private fun sendDraft(text: String): Submitted {
+        val message = text.trim()
         var held = false
         val taken = _draft.getAndUpdate {
-            held = it.pending > 0 || !fitsFrame(text, it.items)
+            held = it.pending > 0 || !fitsFrame(text, it.items) || (message.isEmpty() && it.items.isEmpty())
             if (held) it else AttachmentDraft()
         }
         if (held) return Submitted.NotSent
         val attachments = taken.items
-        val sent = send(text, attachments) { message, _ ->
-            _unsentTexts.trySend(message)
-            restore(attachments, taken.skipped)
+        val sent = if (firstTurn.value != null && onSendReplacement != null) {
+            onSendReplacement(message, attachments, taken.skipped)
+        } else {
+            send(text, attachments) { unsent, _ ->
+                _unsentTexts.trySend(unsent)
+                restore(attachments, taken.skipped)
+            }
         }
         if (sent) return Submitted.Sent
         restore(attachments, taken.skipped)
@@ -667,11 +676,11 @@ class ChatController(
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return null
         val images = imageSources(attachments)
         val files = fileSources(attachments)
-        val content = SendContent(message, images, files)
+        val fingerprint = sendFingerprint(message, images, files)
         val durable = messageId != null
         // Every send ends the unanswered retry. Only an ordinary send with the same content reuses its id; a durable attempt never does.
         val cached = unanswered.getAndSet(null)
-        val earlier = if (durable) null else cached?.takeIf { it.first == content }?.second
+        val earlier = if (durable) null else cached?.takeIf { it.fingerprint == fingerprint }?.messageId
         val id = messageId ?: earlier ?: UUID.randomUUID().toString()
         if (durable || earlier != null) {
             failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
@@ -706,6 +715,7 @@ class ChatController(
             }
             var reason = ""
             var answered = true
+            var pending: UnansweredSend? = null
             val delivered = failInto(id, keep = true) {
                 try {
                     connection().call(DaemonMethods.AddUserMessage, params, requestId = requestId)
@@ -716,7 +726,7 @@ class ChatController(
                     // Without an answer the daemon may have taken it, and it admits a messageId only once.
                     if (e !is DaemonError) {
                         answered = false
-                        if (!durable) unanswered.set(content to id)
+                        if (!durable) pending = UnansweredSend(fingerprint, id).also { unanswered.set(it) }
                     }
                     throw e
                 }
@@ -724,7 +734,7 @@ class ChatController(
             if (delivered) return@async SendOutcome.Delivered
             ownSends.remove(requestId)
             onRefused(message, reason)
-            if (answered) SendOutcome.Refused(reason) else SendOutcome.Unanswered(reason)
+            if (answered) SendOutcome.Refused(reason) else SendOutcome.Unanswered(reason, pending)
         }
     }
 
@@ -781,12 +791,6 @@ class ChatController(
      * pending bubble, since the turn's working state may not have arrived yet.
      */
     private val ownSends = ConcurrentHashMap<String, OwnSend>()
-
-    /** What a send carries, compared by its encoded bytes, so a file picked again still matches. */
-    private data class SendContent(val text: String, val images: List<ImageSource>, val files: List<FileSource>)
-
-    /** The last send that got no answer, by what it carried, and its messageId, so sending it again unchanged cannot post it twice. */
-    private val unanswered = AtomicReference<Pair<SendContent, String>?>(null)
 
     /**
      * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
@@ -894,7 +898,13 @@ class ChatController(
         beforeSend: () -> Boolean,
     ): Deferred<SendOutcome>? = post(text, attachments, messageId, beforeSend) { _, _ -> }
 
-    internal fun restoreAttachments(attachments: List<Attachment>) = restore(attachments)
+    internal fun postOrdinary(
+        text: String,
+        attachments: List<Attachment>,
+        beforeSend: () -> Boolean,
+    ): Deferred<SendOutcome>? = post(text, attachments, beforeSend = beforeSend) { _, _ -> }
+
+    internal fun restoreAttachments(attachments: List<Attachment>, skipped: Skipped? = null) = restore(attachments, skipped)
 
     fun answer(requestId: String, answer: AskUserAnswer) = broker.answer(machineId, requestId, answer)
 
@@ -1011,9 +1021,10 @@ class ChatController(
         }
         turnTaken.await()
         val started = System.nanoTime()
-        val marked = try {
+        val (handoffBeforeLoad, marked) = try {
             val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
-            connection.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId, LOAD_TIMEOUT)
+            specHandoffs.pending.value[machineId to sessionId] to
+                connection.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId, LOAD_TIMEOUT)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1079,8 +1090,8 @@ class ChatController(
             if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
         }
         ownSends.keys.removeAll(settled)
-        // The daemon names the new session before its turn ends, so a turn already over lost the handoff with a socket.
-        if (!fresh.working) specHandoffs.ended(machineId, sessionId)
+        // Only a handoff already pending when this load started can have been lost with the old socket.
+        if (!fresh.working && handoffBeforeLoad != null) specHandoffs.forget(machineId, sessionId, handoffBeforeLoad)
         mcp?.let { status -> session.update { reduce(it, status) } }
         // Before a mission's proposal is accepted, load_session echoes its settings, answers without
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
@@ -1296,7 +1307,7 @@ internal sealed interface SendOutcome {
     data class Refused(val reason: String) : SendOutcome
 
     /** No answer came, so the daemon may have the message. */
-    data class Unanswered(val reason: String) : SendOutcome
+    data class Unanswered(val reason: String, val pending: UnansweredSend? = null) : SendOutcome
 
     /** Stopped by sign-out or account switch before the RPC went out. */
     data object Cancelled : SendOutcome
@@ -1372,6 +1383,51 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
         state.value = State(clearedAt = mark())
     }
 }
+
+/** SHA-256 fingerprint of what a send carries, so retries match without retaining base64 payloads. */
+private fun sendFingerprint(text: String, images: List<ImageSource>, files: List<FileSource>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    fun put(value: String) {
+        val bytes = value.toByteArray()
+        digest.update(
+            byteArrayOf(
+                (bytes.size ushr 24).toByte(),
+                (bytes.size ushr 16).toByte(),
+                (bytes.size ushr 8).toByte(),
+                bytes.size.toByte(),
+            ),
+        )
+        digest.update(bytes)
+    }
+    put(text)
+    put("img:${images.size}")
+    images.forEach {
+        put(it.type)
+        put(it.mediaType)
+        put(it.data)
+    }
+    put("file:${files.size}")
+    files.forEach { file ->
+        when (file) {
+            is FileSource.Pdf -> {
+                put("pdf")
+                put(if (file.name == null) "0" else "1:${file.name}")
+                put(file.mediaType)
+                put(file.data)
+            }
+            is FileSource.Text -> {
+                put("text")
+                put(if (file.name == null) "0" else "1:${file.name}")
+                put(file.mediaType)
+                put(file.data)
+            }
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+/** One unanswered send attempt, compared by identity so a late check cannot touch a later send's retry state. */
+internal class UnansweredSend(val fingerprint: String, val messageId: String)
 
 /**
  * A session the daemon made for a spec approved in a new chat. [firstMessage] is the prompt the
@@ -1466,6 +1522,8 @@ class ChatSessions(
     private var allTurns: List<FirstTurn> = firstTurns.load().map { it.afterRestart() }
     private val reconciling = mutableSetOf<String>()
     private val retryAttachments = mutableMapOf<String, List<Attachment>>()
+    private val refusedDrafts = mutableMapOf<Pair<String, String>, MutableList<RefusedDraft>>()
+    private val unanswered = mutableMapOf<Pair<String, String>, AtomicReference<UnansweredSend?>>()
     private var flushJob: Job? = null
 
     private val _turns = MutableStateFlow<List<FirstTurn>>(emptyList())
@@ -1643,6 +1701,8 @@ class ChatSessions(
         flushJob = null
         reconciling.clear()
         retryAttachments.clear()
+        refusedDrafts.clear()
+        unanswered.clear()
         handoffs.clear()
         background.clear()
         shown.clear()
@@ -1711,14 +1771,16 @@ class ChatSessions(
     }
 
     fun open(machineId: String, sessionId: String): ChatController {
-        val (chat, held) = synchronized(open) {
-            background -= machineId to sessionId
-            shown += machineId to sessionId
+        val key = machineId to sessionId
+        val (chat, held, refused) = synchronized(open) {
+            background -= key
+            shown += key
             val created = controller(machineId, sessionId)
             val waiting = allTurns.waitingIn(machineId, sessionId)
-            created to waiting?.let { retryAttachments.remove(it.attempt) }
+            Triple(created, waiting?.let { retryAttachments.remove(it.attempt) }, refusedDrafts.remove(key))
         }
         held?.let(chat::restoreAttachments)
+        refused?.asReversed()?.forEach { restoreDraft(chat, it) }
         return chat
     }
 
@@ -1800,6 +1862,8 @@ class ChatSessions(
                 firstTurns = _turns,
                 onRetryFirstTurn = { attempt, text, attachments -> retryFirstTurn(machineId, sessionId, attempt, text, attachments) },
                 onDiscardFirstTurn = ::discardTurn,
+                onSendReplacement = { text, attachments, skipped -> sendReplacement(machineId, sessionId, text, attachments, skipped) },
+                unanswered = unanswered.getOrPut(machineId to sessionId) { AtomicReference(null) },
             )
         }
 
@@ -1954,7 +2018,72 @@ class ChatSessions(
         }
     }
 
-    private enum class DeliveryCheck { Delivered, NotFound, Unverified }
+    private fun sendReplacement(
+        machineId: String,
+        sessionId: String,
+        text: String,
+        attachments: List<Attachment>,
+        skipped: Skipped?,
+    ): Boolean {
+        val key = machineId to sessionId
+        val (chat, mine, slot) = synchronized(open) {
+            if (!signedIn) return false
+            Triple(hold(key), epoch, unanswered.getOrPut(key) { AtomicReference(null) })
+        }
+        val deferred = chat.postOrdinary(
+            text,
+            attachments,
+            beforeSend = { synchronized(open) { epoch == mine } },
+        )
+        if (deferred == null) {
+            unhold(key, mine)
+            return false
+        }
+        val draft = RefusedDraft(text, attachments, skipped)
+        launchWork(mine) {
+            try {
+                when (val outcome = deferred.await()) {
+                    SendOutcome.Delivered, SendOutcome.Cancelled -> Unit
+                    is SendOutcome.Refused -> restoreReplacement(key, draft, mine)
+                    is SendOutcome.Unanswered -> {
+                        val pending = outcome.pending ?: return@launchWork
+                        launchWork(mine) {
+                            val check = pollDelivery(machineId, sessionId, pending.messageId) {
+                                synchronized(open) { epoch == mine } && slot.get() === pending
+                            }
+                            when (check) {
+                                null -> Unit
+                                DeliveryCheck.Delivered -> slot.compareAndSet(pending, null)
+                                DeliveryCheck.Unverified -> if (slot.get() === pending) restoreReplacement(key, draft, mine)
+                                DeliveryCheck.NotFound, DeliveryCheck.SessionGone ->
+                                    if (slot.compareAndSet(pending, null)) restoreReplacement(key, draft, mine)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                unhold(key, mine)
+            }
+        }
+        return true
+    }
+
+    private fun restoreReplacement(key: Pair<String, String>, draft: RefusedDraft, mine: Int) = synchronized(open) {
+        if (epoch != mine) return@synchronized
+        val shownChat = open[key]?.takeIf { key in shown }
+        if (shownChat != null) {
+            restoreDraft(shownChat, draft)
+        } else {
+            refusedDrafts.getOrPut(key) { mutableListOf() }.add(draft)
+        }
+    }
+
+    private fun restoreDraft(chat: ChatController, draft: RefusedDraft) {
+        if (draft.text.isNotEmpty()) chat.prefill(draft.text)
+        chat.restoreAttachments(draft.attachments, draft.skipped)
+    }
+
+    private enum class DeliveryCheck { Delivered, NotFound, Unverified, SessionGone }
 
     private suspend fun checkDelivered(
         connection: DaemonConnection,
@@ -1988,59 +2117,65 @@ class ChatSessions(
         return DeliveryCheck.Unverified
     }
 
+    private suspend fun pollDelivery(
+        machineId: String,
+        sessionId: String,
+        messageId: String,
+        keepChecking: () -> Boolean,
+    ): DeliveryCheck? {
+        var forceRefresh = false
+        while (true) {
+            if (!keepChecking()) return null
+            val connection = connections.first { machineId in it }.getValue(machineId)
+            if (!keepChecking()) return null
+            val credential = credentials.freshCredential(forceRefresh = forceRefresh)
+            if (credential == null) {
+                delay(reconcileRetry)
+                continue
+            }
+            forceRefresh = false
+            try {
+                return checkDelivered(connection, sessionId, credential.bearer, messageId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: DaemonError) {
+                when (e.code) {
+                    DaemonError.ENTITY_NOT_FOUND -> return DeliveryCheck.SessionGone
+                    DaemonError.AUTHENTICATION_ERROR -> {
+                        debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                        forceRefresh = true
+                        delay(reconcileRetry)
+                    }
+                    else -> {
+                        debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("code", e.code); put("message", describe(e)) }, error = e)
+                        delay(reconcileRetry)
+                    }
+                }
+            } catch (e: Exception) {
+                debug.record(Category.Sessions, "first message check failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                delay(reconcileRetry)
+            }
+        }
+    }
+
     /**
      * Asks [unknown]'s session whether the daemon has [turn]'s message, once its machine connects, and never sends it.
      * Delivered only when the exact attempt id is found in the transcript, queue, or older history pages. Transient
      * errors stay Unknown and retry later; a missing session returns the prompt to New session with its machine and folder.
      */
     private fun reconcile(turn: FirstTurn, unknown: FirstTurnPhase.Unknown, mine: Int) = launchWork(mine) {
-        var forceRefresh = false
         try {
-            while (true) {
-                if (!stillUnknown(turn.attempt, mine)) return@launchWork
-                val connection = connections.first { turn.machineId in it }.getValue(turn.machineId)
-                if (!stillUnknown(turn.attempt, mine)) return@launchWork
-                val credential = credentials.freshCredential(forceRefresh = forceRefresh)
-                if (credential == null) {
-                    delay(reconcileRetry)
-                    continue
-                }
-                forceRefresh = false
-                val next: FirstTurnPhase? = try {
-                    when (checkDelivered(connection, unknown.sessionId, credential.bearer, turn.attempt)) {
-                        DeliveryCheck.Delivered -> null
-                        DeliveryCheck.NotFound -> FirstTurnPhase.Refused(unknown.sessionId, NOT_SENT)
-                        DeliveryCheck.Unverified -> FirstTurnPhase.Refused(unknown.sessionId, NOT_VERIFIED)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: DaemonError) {
-                    when (e.code) {
-                        DaemonError.ENTITY_NOT_FOUND ->
-                            FirstTurnPhase.Failed(if (unknown.created) SESSION_GONE else NOT_STARTED)
-                        DaemonError.AUTHENTICATION_ERROR -> {
-                            debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                            forceRefresh = true
-                            delay(reconcileRetry)
-                            continue
-                        }
-                        else -> {
-                            debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("code", e.code); put("message", describe(e)) }, error = e)
-                            delay(reconcileRetry)
-                            continue
-                        }
-                    }
-                } catch (e: Exception) {
-                    debug.record(Category.Sessions, "first message check failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                    delay(reconcileRetry)
-                    continue
-                }
-                synchronized(open) {
-                    if (epoch != mine || allTurns.none { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) return@launchWork
-                    settleTurnLocked(turn.attempt, mine) { next }
-                    if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, turn.machineId to next.sessionId) else retryAttachments.remove(turn.attempt)
-                }
-                return@launchWork
+            val check = pollDelivery(turn.machineId, unknown.sessionId, turn.attempt) { stillUnknown(turn.attempt, mine) } ?: return@launchWork
+            val next: FirstTurnPhase? = when (check) {
+                DeliveryCheck.Delivered -> null
+                DeliveryCheck.NotFound -> FirstTurnPhase.Refused(unknown.sessionId, NOT_SENT)
+                DeliveryCheck.Unverified -> FirstTurnPhase.Refused(unknown.sessionId, NOT_VERIFIED)
+                DeliveryCheck.SessionGone -> FirstTurnPhase.Failed(if (unknown.created) SESSION_GONE else NOT_STARTED)
+            }
+            synchronized(open) {
+                if (epoch != mine || allTurns.none { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) return@launchWork
+                settleTurnLocked(turn.attempt, mine) { next }
+                if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, turn.machineId to next.sessionId) else retryAttachments.remove(turn.attempt)
             }
         } finally {
             synchronized(open) {
@@ -2142,6 +2277,8 @@ class ChatSessions(
     }
 
     private data class RetryContext(val chat: ChatController, val mine: Int, val delivering: FirstTurn, val previous: FirstTurn)
+
+    private data class RefusedDraft(val text: String, val attachments: List<Attachment>, val skipped: Skipped?)
 
     private suspend fun initialize(machineId: String, cwd: String, settings: SessionSettings?, sessionId: String): String {
         val connection = connections.value[machineId] ?: throw IOException("The machine is not connected.")

@@ -152,8 +152,8 @@ class MissionsRepository(
 
     /** Polls only while some caller is shown, asking at once. Call the result when it is hidden again. */
     fun show(): () -> Unit {
-        shown.update { it + 1 }
         ask()
+        shown.update { it + 1 }
         return { shown.update { it - 1 } }
     }
 
