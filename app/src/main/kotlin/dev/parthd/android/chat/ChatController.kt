@@ -788,9 +788,6 @@ class ChatController(
      */
     private val ownSends = ConcurrentHashMap<String, OwnSend>()
 
-    /** What a send carries, compared by its encoded bytes, so a file picked again still matches. */
-    private data class SendContent(val text: String, val images: List<ImageSource>, val files: List<FileSource>)
-
     /** The last send that got no answer, by what it carried, and its messageId, so sending it again unchanged cannot post it twice. */
     private val unanswered = AtomicReference<Pair<SendContent, String>?>(null)
 
@@ -1380,6 +1377,9 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
     }
 }
 
+/** What a send carries, compared by its encoded bytes, so a file picked again still matches. */
+private data class SendContent(val text: String, val images: List<ImageSource>, val files: List<FileSource>)
+
 /**
  * A session the daemon made for a spec approved in a new chat. [firstMessage] is the prompt the
  * phone sends to start it, or null when another client asked for it and starts it.
@@ -1474,6 +1474,7 @@ class ChatSessions(
     private val reconciling = mutableSetOf<String>()
     private val retryAttachments = mutableMapOf<String, List<Attachment>>()
     private val refusedDrafts = mutableMapOf<Pair<String, String>, MutableList<RefusedDraft>>()
+    private val unansweredReplacements = mutableMapOf<Pair<String, String>, Pair<SendContent, String>>()
     private var flushJob: Job? = null
 
     private val _turns = MutableStateFlow<List<FirstTurn>>(emptyList())
@@ -1652,6 +1653,7 @@ class ChatSessions(
         reconciling.clear()
         retryAttachments.clear()
         refusedDrafts.clear()
+        unansweredReplacements.clear()
         handoffs.clear()
         background.clear()
         shown.clear()
@@ -1844,10 +1846,11 @@ class ChatSessions(
 
     /** Explicitly discards a single saved first turn by [attempt] id. Returns false when disk commit fails. */
     fun discardTurn(attempt: String): Boolean = synchronized(open) {
+        val removed = allTurns.firstOrNull { it.attempt == attempt } ?: return@synchronized true
         val next = allTurns.filterNot { it.attempt == attempt }
-        if (next.size == allTurns.size) return@synchronized true
         if (!persistStrictLocked(next)) return@synchronized false
         retryAttachments.remove(attempt)
+        (removed.phase as? FirstTurnPhase.Refused)?.sessionId?.let { unansweredReplacements.remove(removed.machineId to it) }
         true
     }
 
@@ -1895,6 +1898,7 @@ class ChatSessions(
             unhold(key, mine)
             return RetryStart.NotReady
         }
+        synchronized(open) { if (epoch == mine) unansweredReplacements.remove(key) }
         launchWork(mine) {
             try {
                 val outcome = deferred.await()
@@ -1974,11 +1978,12 @@ class ChatSessions(
         skipped: Skipped?,
     ): Boolean {
         val key = machineId to sessionId
-        val (chat, mine) = synchronized(open) {
+        val content = SendContent(text, imageSources(attachments), fileSources(attachments))
+        val (chat, mine, cached) = synchronized(open) {
             if (!signedIn) return false
-            hold(key) to epoch
+            Triple(hold(key), epoch, unansweredReplacements.remove(key))
         }
-        val messageId = UUID.randomUUID().toString()
+        val messageId = cached?.takeIf { it.first == content }?.second ?: UUID.randomUUID().toString()
         val deferred = chat.postDurable(
             text,
             attachments,
@@ -1986,6 +1991,7 @@ class ChatSessions(
             beforeSend = { synchronized(open) { epoch == mine } },
         )
         if (deferred == null) {
+            synchronized(open) { if (epoch == mine && cached != null) unansweredReplacements.putIfAbsent(key, cached) }
             unhold(key, mine)
             return false
         }
@@ -1997,8 +2003,9 @@ class ChatSessions(
                     is SendOutcome.Refused -> restoreReplacement(key, draft, mine)
                     is SendOutcome.Unanswered -> launchWork(mine) {
                         val check = pollDelivery(machineId, sessionId, messageId) { synchronized(open) { epoch == mine } }
-                        if (check == DeliveryCheck.NotFound || check == DeliveryCheck.Unverified) {
-                            restoreReplacement(key, draft, mine)
+                        if (check != null && check != DeliveryCheck.Delivered) {
+                            val retry = (content to messageId).takeIf { check == DeliveryCheck.Unverified }
+                            restoreReplacement(key, draft, mine, retry)
                         }
                     }
                 }
@@ -2009,8 +2016,14 @@ class ChatSessions(
         return true
     }
 
-    private fun restoreReplacement(key: Pair<String, String>, draft: RefusedDraft, mine: Int) = synchronized(open) {
+    private fun restoreReplacement(
+        key: Pair<String, String>,
+        draft: RefusedDraft,
+        mine: Int,
+        retry: Pair<SendContent, String>? = null,
+    ) = synchronized(open) {
         if (epoch != mine) return@synchronized
+        if (retry != null) unansweredReplacements[key] = retry
         val shownChat = open[key]?.takeIf { key in shown }
         if (shownChat != null) {
             restoreDraft(shownChat, draft)
