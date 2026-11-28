@@ -68,6 +68,14 @@ public final class TerminalSession extends TerminalOutput {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
             if (isRunning()) mRemote.resize(columns, rows);
+            int rowShift = mEmulator.getScrollCounter();
+            if (rowShift > 0) {
+                if (mTopRow < 0 || mEmulator.isAutoScrollDisabled()) {
+                    int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
+                    mTopRow = (-mTopRow + rowShift > rowsInHistory) ? -rowsInHistory : mTopRow - rowShift;
+                }
+                mEmulator.clearScrollCounter();
+            }
             int[] topRow = {mTopRow};
             mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels, topRow);
             mTopRow = Math.min(0, topRow[0]);

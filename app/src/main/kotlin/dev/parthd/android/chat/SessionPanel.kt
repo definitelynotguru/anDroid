@@ -145,73 +145,54 @@ internal class SessionPanelSaved(
     }
 
     companion object {
-        private const val MAX_INLINE_CHARS = 128_000
         internal const val STALE_SPILL_MS = 24L * 60 * 60 * 1000
-
-        fun deleteSpill(dir: File, sessionId: String) {
-            spillFile(dir, sessionId).delete()
-        }
 
         fun clearStaleSpills(dir: File, nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = STALE_SPILL_MS) {
             val cutoff = nowMs - maxAgeMs
             dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
         }
 
-        fun saver(spillDir: File? = null, sessionId: String = "") = Saver<SessionPanelSaved, ArrayList<String>>(
+        fun saver(spillDir: File, sessionId: String) = Saver<SessionPanelSaved, ArrayList<String>>(
             save = { state ->
                 val terminal = state.terminals?.savedSelection() ?: state.pendingTerminal
                 val file = state.files?.snapshot() ?: state.pendingFile
-                val targetDir = spillDir?.takeIf { sessionId.isNotEmpty() }
+                val targetDir = spillDir.takeIf { sessionId.isNotEmpty() }
                 ArrayList<String>().apply {
                     add(terminal.orEmpty())
-                    val spilled = if (file != null && needsSpill(file) && targetDir != null) writeSpill(targetDir, sessionId, file) else null
-                    if (spilled != null) {
-                        add("2")
-                        add(spilled.name)
+                    val spilled = if (file != null && file.editing && file.originalContent != null && targetDir != null) {
+                        writeSpill(targetDir, sessionId, file)
                     } else {
-                        if (targetDir != null) deleteSpill(targetDir, sessionId)
-                        when {
-                            file == null -> add("0")
-                            needsSpill(file) -> appendInline(file.copy(editing = false, originalContent = null, fingerprint = null, draft = null))
-                            else -> appendInline(file)
-                        }
+                        null
+                    }
+                    if (spilled == null && targetDir != null) deleteSpill(targetDir, sessionId)
+                    if (file != null) {
+                        add(file.path)
+                        add(if (spilled != null) "1" else "0")
+                        add(spilled?.name.orEmpty())
                     }
                 }
             },
             restore = { saved ->
                 val terminal = saved.getOrNull(0)?.takeIf { it.isNotEmpty() }
-                val file = when (saved.getOrNull(1)) {
-                    "1" -> if (saved.size >= 10) {
-                        SavedOpenFile(
-                            path = saved[2],
-                            editing = saved[3] == "1",
-                            originalContent = saved[5].takeIf { saved[4] == "1" },
-                            fingerprint = saved[7].takeIf { saved[6] == "1" },
-                            draft = saved[9].takeIf { saved[8] == "1" },
-                        )
+                val path = saved.getOrNull(1)?.takeIf { it.isNotEmpty() }
+                val file = if (path == null) {
+                    null
+                } else {
+                    val editing = saved.getOrNull(2) == "1"
+                    val spillName = saved.getOrNull(3)?.takeIf { it.isNotEmpty() }
+                    val spilled = if (editing && spillName != null) {
+                        readAndDeleteSpill(spillDir, spillName)?.takeIf { it.path == path }
                     } else {
                         null
                     }
-                    "2" -> if (spillDir != null) saved.getOrNull(2)?.let { readAndDeleteSpill(spillDir, it) } else null
-                    else -> null
+                    spilled ?: SavedOpenFile(path, editing = false)
                 }
                 SessionPanelSaved(file, terminal)
             },
         )
 
-        private fun needsSpill(file: SavedOpenFile): Boolean =
-            (file.originalContent?.length ?: 0) + (file.draft?.length ?: 0) > MAX_INLINE_CHARS
-
-        private fun ArrayList<String>.appendInline(file: SavedOpenFile) {
-            add("1")
-            add(file.path)
-            add(if (file.editing) "1" else "0")
-            add(if (file.originalContent != null) "1" else "0")
-            add(file.originalContent.orEmpty())
-            add(if (file.fingerprint != null) "1" else "0")
-            add(file.fingerprint.orEmpty())
-            add(if (file.draft != null) "1" else "0")
-            add(file.draft.orEmpty())
+        private fun deleteSpill(dir: File, sessionId: String) {
+            spillFile(dir, sessionId).delete()
         }
 
         private fun spillFile(dir: File, sessionId: String): File {

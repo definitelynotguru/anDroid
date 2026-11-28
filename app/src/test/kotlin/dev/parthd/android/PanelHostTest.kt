@@ -723,7 +723,13 @@ class PanelHostTest {
         awaitText("Save")
         compose.onNodeWithText("Cancel").performClick()
         compose.waitForIdle()
-        awaitUntil("spill file cleaned up after cancel") { spillDir.listFiles().orEmpty().isEmpty() }
+        assertEquals("Cancel keeps spill while prior saved state still references it", 1, spillDir.listFiles().orEmpty().size)
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        assertTrue("spill file is deleted once a newer saved state drops editing", spillDir.listFiles().orEmpty().isEmpty())
     }
 
     @Test
@@ -742,24 +748,19 @@ class PanelHostTest {
         )
         val failSaver = SessionPanelSaved.saver(blocker, "sess-1")
         val savedFallback = with(failSaver) { SaverScope { true }.save(SessionPanelSaved(bigFile, "term-9")) }!!
-        assertEquals("term-9", savedFallback[0])
-        assertEquals("1", savedFallback[1])
-        assertEquals("app/Big.kt", savedFallback[2])
-        assertEquals("0", savedFallback[3])
+        assertEquals(listOf("term-9", "app/Big.kt", "0", ""), savedFallback)
 
         val spillDir = File(base, "spills").apply { mkdirs() }
         val corrupt = File(spillDir, "corrupt.json").apply { writeText("{bad json") }
         val okSaver = SessionPanelSaved.saver(spillDir, "sess-1")
-        val restoredCorrupt = okSaver.restore(ArrayList(listOf("term-9", "2", "corrupt.json")))!!
+        val restoredCorrupt = okSaver.restore(ArrayList(listOf("term-9", "app/Big.kt", "1", "corrupt.json")))!!
         assertFalse("corrupt spill file deleted on restore", corrupt.exists())
         val reSavedCorrupt = with(okSaver) { SaverScope { true }.save(restoredCorrupt) }!!
-        assertEquals("term-9", reSavedCorrupt[0])
-        assertEquals("0", reSavedCorrupt[1])
+        assertEquals(listOf("term-9", "app/Big.kt", "0", ""), reSavedCorrupt)
 
-        val restoredTruncated = okSaver.restore(ArrayList(listOf("term-9", "1", "app/Big.kt")))!!
+        val restoredTruncated = okSaver.restore(ArrayList(listOf("term-9")))!!
         val reSavedTruncated = with(okSaver) { SaverScope { true }.save(restoredTruncated) }!!
-        assertEquals("term-9", reSavedTruncated[0])
-        assertEquals("0", reSavedTruncated[1])
+        assertEquals(listOf("term-9"), reSavedTruncated)
 
         val now = 1_000_000_000L
         val fresh = File(spillDir, "fresh.json").apply { writeText("{}"); setLastModified(now - 60_000L) }

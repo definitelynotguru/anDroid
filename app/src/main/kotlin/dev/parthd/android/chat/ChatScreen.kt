@@ -1,6 +1,7 @@
 package dev.parthd.android.chat
 
 import android.content.ClipData
+import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
@@ -45,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -68,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.savedstate.SavedStateRegistryOwner
 import dev.parthd.android.LocalPanelOpen
 import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.PaneBorder
@@ -133,15 +136,27 @@ fun ChatScreen(
     rewindGate: RewindGate = RewindGate.On,
 ) {
     val colors = FactoryTheme.colors
+    val context = LocalContext.current
+    val activity = LocalActivity.current
     val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
-    val spillDir = LocalContext.current.let { ctx -> remember(ctx) { File(ctx.noBackupFilesDir, PANEL_DRAFTS_DIR) } }
-    val savedPanel = rememberSaveable(saver = remember(spillDir, controller.sessionId) { SessionPanelSaved.saver(spillDir, controller.sessionId) }) {
-        SessionPanelSaved()
+    val spillDir = remember(context) { File(context.noBackupFilesDir, PANEL_DRAFTS_DIR) }
+    val panelSaver = remember(spillDir, controller.sessionId) { SessionPanelSaved.saver(spillDir, controller.sessionId) }
+    val savedStateRegistry = (activity as? SavedStateRegistryOwner)?.savedStateRegistry
+    val panelSaveKey = "session-panel-saved:${controller.sessionId}"
+    // SavedStateRegistry runs saveState only during onSaveInstanceState; rememberSaveable probes save() on mount and would recreate a deleted spill.
+    val savedPanel = remember(savedStateRegistry, panelSaveKey, embedded) {
+        val restored = if (!embedded) savedStateRegistry?.consumeRestoredStateForKey(panelSaveKey)?.getStringArrayList("v") else null
+        restored?.let { panelSaver.restore(it) } ?: SessionPanelSaved()
     }
     SideEffect { savedPanel.attach(controller.files, controller.terminals) }
-    LaunchedEffect(controller.files, spillDir, controller.sessionId) {
-        controller.files.state.collect { filesState ->
-            if (filesState.open?.editing != true) SessionPanelSaved.deleteSpill(spillDir, controller.sessionId)
+    if (!embedded && savedStateRegistry != null) {
+        DisposableEffect(savedStateRegistry, panelSaveKey, savedPanel, panelSaver) {
+            savedStateRegistry.registerSavedStateProvider(panelSaveKey) {
+                Bundle().apply {
+                    with(panelSaver) { SaverScope { true }.save(savedPanel) }?.let { putStringArrayList("v", it) }
+                }
+            }
+            onDispose { savedStateRegistry.unregisterSavedStateProvider(panelSaveKey) }
         }
     }
     var openPanelSheet by rememberSaveable { mutableStateOf(false) }
@@ -154,6 +169,20 @@ fun ChatScreen(
     val covered = openTab != null && !beside
     // Only the Compact full-screen page hides the chat completely; Overlay leaves it peeking out.
     val occluded = openTab != null && placement == PanelPlacement.Page
+    var panelFocused by remember { mutableStateOf(false) }
+    val coveredNow by rememberUpdatedState(covered)
+    // Decided as soon as a permission becomes current, even while the transcript is frozen under a Compact page.
+    val permissionFocus = remember(controller) { HashMap<String, Boolean>() }
+    LaunchedEffect(controller) {
+        controller.state.map { it.pendingPermissions.firstOrNull()?.requestId }.distinctUntilChanged().collect { id ->
+            if (id == null) {
+                permissionFocus.clear()
+            } else if (id !in permissionFocus) {
+                permissionFocus.clear()
+                permissionFocus[id] = !coveredNow && !panelFocused
+            }
+        }
+    }
     val occludedState = remember { mutableStateOf(occluded) }
     SideEffect { occludedState.value = occluded }
     val initial = remember(controller) { currentSnapshot(controller.state) }
@@ -290,8 +319,6 @@ fun ChatScreen(
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     var gitMenu by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
-    val context = LocalContext.current
-    val activity = LocalActivity.current
     // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
     LifecycleStartEffect(panel.shown) {
         controller.showChanges(panel.shown == PanelTab.Changes)
@@ -320,7 +347,6 @@ fun ChatScreen(
     }
 
     var chatFocused by remember { mutableStateOf(false) }
-    var panelFocused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     Box(Modifier.fillMaxSize().background(colors.page)) {
         LaunchedEffect(covered) { if (covered && chatFocused) focusManager.clearFocus() }
@@ -558,7 +584,7 @@ fun ChatScreen(
                             {
                                 // Decided once, as the request arrives, so neither focus leaving the panel nor a resize uncovering
                                 // the chat hands focus to the approval later.
-                                val takeFocus = remember(permission.requestId) { !covered && !panelFocused }
+                                val takeFocus = remember(permission.requestId) { permissionFocus.getOrPut(permission.requestId) { !covered && !panelFocused } }
                                 PermissionPrompt(
                                     permission,
                                     1,

@@ -298,11 +298,6 @@ public final class TerminalBuffer {
                     skippedBlankLines = 0;
                 }
 
-                if (!anchorPlaced && oldAnchorRow < 0 && externalOldRow >= oldAnchorRow) {
-                    newAnchorRow = currentOutputExternalRow;
-                    anchorPlaced = true;
-                }
-
                 int lastNonSpaceIndex = 0;
                 boolean justToCursor = false;
                 if (cursorAtThisRow || oldLine.mLineWrap) {
@@ -339,6 +334,11 @@ public final class TerminalBuffer {
                         currentOutputExternalColumn = 0;
                     }
 
+                    if (!anchorPlaced && oldAnchorRow < 0 && externalOldRow >= oldAnchorRow) {
+                        newAnchorRow = currentOutputExternalRow;
+                        anchorPlaced = true;
+                    }
+
                     int offsetDueToCombiningChar = ((displayWidth <= 0 && currentOutputExternalColumn > 0) ? 1 : 0);
                     int outputColumn = currentOutputExternalColumn - offsetDueToCombiningChar;
                     setChar(outputColumn, currentOutputExternalRow, codePoint, styleAtCol);
@@ -353,6 +353,10 @@ public final class TerminalBuffer {
                         currentOutputExternalColumn += displayWidth;
                         if (justToCursor && newCursorPlaced) break;
                     }
+                }
+                if (!anchorPlaced && oldAnchorRow < 0 && externalOldRow >= oldAnchorRow) {
+                    newAnchorRow = currentOutputExternalRow;
+                    anchorPlaced = true;
                 }
                 // Old row has been copied. Check if we need to insert newline if old line was not wrapping:
                 if (externalOldRow != (oldScreenRows - 1) && !oldLine.mLineWrap) {
