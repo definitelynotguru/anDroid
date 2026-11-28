@@ -90,6 +90,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.security.MessageDigest
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -675,11 +676,11 @@ class ChatController internal constructor(
         if (message.isEmpty() && attachments.isEmpty() || _status.value != ChatStatus.Ready) return null
         val images = imageSources(attachments)
         val files = fileSources(attachments)
-        val content = SendContent(message, images, files)
+        val fingerprint = sendFingerprint(message, images, files)
         val durable = messageId != null
         // Every send ends the unanswered retry. Only an ordinary send with the same content reuses its id; a durable attempt never does.
         val cached = unanswered.getAndSet(null)
-        val earlier = if (durable) null else cached?.takeIf { it.content == content }?.messageId
+        val earlier = if (durable) null else cached?.takeIf { it.fingerprint == fingerprint }?.messageId
         val id = messageId ?: earlier ?: UUID.randomUUID().toString()
         if (durable || earlier != null) {
             failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
@@ -725,7 +726,7 @@ class ChatController internal constructor(
                     // Without an answer the daemon may have taken it, and it admits a messageId only once.
                     if (e !is DaemonError) {
                         answered = false
-                        if (!durable) pending = UnansweredSend(content, id).also { unanswered.set(it) }
+                        if (!durable) pending = UnansweredSend(fingerprint, id).also { unanswered.set(it) }
                     }
                     throw e
                 }
@@ -1383,11 +1384,50 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
     }
 }
 
-/** What a send carries, compared by its encoded bytes, so a file picked again still matches. */
-internal data class SendContent(val text: String, val images: List<ImageSource>, val files: List<FileSource>)
+/** SHA-256 fingerprint of what a send carries, so retries match without retaining base64 payloads. */
+private fun sendFingerprint(text: String, images: List<ImageSource>, files: List<FileSource>): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    fun put(value: String) {
+        val bytes = value.toByteArray()
+        digest.update(
+            byteArrayOf(
+                (bytes.size ushr 24).toByte(),
+                (bytes.size ushr 16).toByte(),
+                (bytes.size ushr 8).toByte(),
+                bytes.size.toByte(),
+            ),
+        )
+        digest.update(bytes)
+    }
+    put(text)
+    put("img:${images.size}")
+    images.forEach {
+        put(it.type)
+        put(it.mediaType)
+        put(it.data)
+    }
+    put("file:${files.size}")
+    files.forEach { file ->
+        when (file) {
+            is FileSource.Pdf -> {
+                put("pdf")
+                put(if (file.name == null) "0" else "1:${file.name}")
+                put(file.mediaType)
+                put(file.data)
+            }
+            is FileSource.Text -> {
+                put("text")
+                put(if (file.name == null) "0" else "1:${file.name}")
+                put(file.mediaType)
+                put(file.data)
+            }
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
 
 /** One unanswered send attempt, compared by identity so a late check cannot touch a later send's retry state. */
-internal class UnansweredSend(val content: SendContent, val messageId: String)
+internal class UnansweredSend(val fingerprint: String, val messageId: String)
 
 /**
  * A session the daemon made for a spec approved in a new chat. [firstMessage] is the prompt the

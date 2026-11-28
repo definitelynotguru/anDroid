@@ -51,6 +51,7 @@ import dev.parthd.protocol.SessionSettings
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -1759,7 +1760,8 @@ class FirstTurnTest {
             pollGate.countDown()
         }
 
-        delay(250)
+        val work = ChatSessions::class.java.getDeclaredField("work").apply { isAccessible = true }.get(live) as Job
+        withTimeout(5_000) { work.children.toList().forEach { it.join() } }
         if (chat.draft.value.items.isEmpty()) {
             chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
             chat.draft.await { it.items.size == 1 }
