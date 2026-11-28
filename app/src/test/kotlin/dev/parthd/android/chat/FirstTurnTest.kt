@@ -1668,6 +1668,112 @@ class FirstTurnTest {
         assertEquals("poll DeliveryCheck.Delivered restores no files", emptyList<String>(), reopened.draft.value.items.map { it.name })
     }
 
+    @Test
+    fun retryingAnUnansweredReplacementWhileItsDeliveryCheckIsHeldReusesItsMessageId(): Unit = runBlocking {
+        val sendGate = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> sendGate.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        assertEquals(Submitted.Sent, chat.submit(FRESH))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+
+        connections.value = emptyMap()
+        firstConn.close()
+        sendGate.countDown()
+        chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
+
+        val pollGate = CountDownLatch(1)
+        val reconnected = ScriptedDaemon(
+            """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
+        )
+        reconnected.deferUntil = { method, _ -> pollGate.takeIf { method == "daemon.get_session_messages" } }
+        try {
+            connections.value = mapOf("box" to daemons.connect(reconnected))
+            chat.status.await { it == ChatStatus.Ready }
+            reconnected.awaitCalls("daemon.get_session_messages", 1)
+
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            chat.draft.await { it.items.size == 1 }
+            assertEquals(Submitted.Sent, chat.submit(FRESH))
+            reconnected.awaitCalls("daemon.add_user_message", 1)
+            val retriedId = reconnected.messageIds().single()
+            assertEquals(
+                "retrying an unchanged replacement while its delivery check is held must reuse its message id",
+                lostId,
+                retriedId,
+            )
+        } finally {
+            pollGate.countDown()
+        }
+    }
+
+    @Test
+    fun aLateReplacementDeliveryCheckAfterADifferentSendDoesNotReinstateTheOldMessageId(): Unit = runBlocking {
+        val sendGate = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> sendGate.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        assertEquals(Submitted.Sent, chat.submit(FRESH))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+
+        connections.value = emptyMap()
+        firstConn.close()
+        sendGate.countDown()
+        chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
+
+        val pollGate = CountDownLatch(1)
+        val reconnected = ScriptedDaemon(
+            """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
+        )
+        reconnected.deferUntil = { method, _ -> pollGate.takeIf { method == "daemon.get_session_messages" } }
+        try {
+            connections.value = mapOf("box" to daemons.connect(reconnected))
+            chat.status.await { it == ChatStatus.Ready }
+            reconnected.awaitCalls("daemon.get_session_messages", 1)
+
+            assertEquals(Submitted.Sent, chat.submit("Different follow-up"))
+            reconnected.awaitCalls("daemon.add_user_message", 1)
+        } finally {
+            pollGate.countDown()
+        }
+
+        delay(250)
+        if (chat.draft.value.items.isEmpty()) {
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            chat.draft.await { it.items.size == 1 }
+        }
+        assertEquals(Submitted.Sent, chat.submit(FRESH))
+        reconnected.awaitCalls("daemon.add_user_message", 2)
+        val laterId = reconnected.messageIds()[1]
+        assertNotEquals(
+            "a late delivery check after a different send must not reinstate the old message id",
+            lostId,
+            laterId,
+        )
+    }
+
     private fun ScriptedDaemon.messageIds() =
         calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 
