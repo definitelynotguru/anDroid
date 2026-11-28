@@ -1589,6 +1589,49 @@ class FirstTurnTest {
         assertEquals("a delivered replacement restores no files on reopen", emptyList<String>(), reopened.draft.value.items.map { it.name })
     }
 
+    @Test
+    fun discardingTheOriginalFirstTurnKeepsAnUnverifiedReplacementDeduplicated(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val firstChat = live.open("box", "s1")
+        firstChat.status.await { it == ChatStatus.Ready }
+        val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(firstChat) as CoroutineScope
+
+        firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        firstChat.draft.await { it.items.size == 1 }
+        assertEquals(Submitted.Sent, firstChat.submit(FRESH))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        live.close("box", "s1")
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+
+        assertTrue(live.discardTurn("a1"))
+        val after = ScriptedDaemon(
+            """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(after))
+        after.awaitCalls("daemon.get_session_messages", 1)
+        val reopened = live.open("box", "s1")
+        assertEquals(FRESH, withTimeout(5_000) { reopened.unsentTexts.first() })
+        assertEquals(listOf("notes.txt"), reopened.draft.await { it.items.isNotEmpty() }.items.mapNotNull { it.name })
+        reopened.status.await { it == ChatStatus.Ready }
+
+        assertEquals(Submitted.Sent, reopened.submit(FRESH))
+        after.awaitCalls("daemon.add_user_message", 1)
+        val lost = dropping.messageIds().single()
+        val retried = after.messageIds().single()
+        assertEquals("discarding the old first prompt keeps the replacement's retry id on the ordinary path", lost, retried)
+    }
+
     private fun ScriptedDaemon.messageIds() =
         calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 
