@@ -2145,4 +2145,23 @@ class ChatControllerTest {
             worker.shutdownNow()
         }
     }
+
+    @Test
+    fun forkNotifiesBeforeEmittingSoImmediateCloseCannotDropIt() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
+        val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+        val order = ConcurrentLinkedQueue<String>()
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope, onForked = { order += "onForked" })
+        chat.status.await { it == ChatStatus.Ready }
+
+        val received = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            val emitted = chat.forks.first()
+            order += "emitted:$emitted"
+            chat.close()
+        }
+        chat.fork("[Fork] Fix the build")
+        withTimeout(5_000) { received.join() }
+
+        assertEquals("onForked must run before forks emits so navigation closing the source cannot cancel it", listOf("onForked", "emitted:s-fork"), order.toList())
+    }
 }
