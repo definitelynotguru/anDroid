@@ -480,6 +480,10 @@
         <item quantity="one">Showing %1$,d of %2$,d file. Search to find the rest.</item>
         <item quantity="other">Showing %1$,d of %2$,d files. Search to find the rest.</item>
     </plurals>
+    <plurals name="files_truncated_unknown_total">
+        <item quantity="one">Showing the first %1$,d file. Search to find the rest.</item>
+        <item quantity="other">Showing the first %1$,d files. Search to find the rest.</item>
+    </plurals>
     <string name="files_back">Back to files</string>
     <string name="files_edit">Edit</string>
     <string name="files_saving">Saving…</string>

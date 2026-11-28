@@ -1,6 +1,7 @@
 package dev.parthd.android
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -36,12 +37,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.chat.ActivitySpillTracker
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
+import dev.parthd.android.chat.PanelDraftSpills
 import dev.parthd.android.chat.SessionExit
-import dev.parthd.android.chat.SessionPanelSaved
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.cloud.CloudState
@@ -97,10 +99,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val spillDir = File(noBackupFilesDir, PANEL_DRAFTS_DIR)
+        ActivitySpillTracker.forActivity(this, spillDir)
+        keepSpillTaskIds(savedInstanceState)?.let { PanelDraftSpills.reapDeadTaskSpillsAsync(spillDir, it) }
         // A recreated Activity already shows what its first intent asked for.
         if (savedInstanceState == null) {
             requestedSession.value = sessionFrom(intent)
-            SessionPanelSaved.clearStaleSpills(File(noBackupFilesDir, PANEL_DRAFTS_DIR))
         }
         val app = application as AnDroidApp
         val exporter = app.exporter
@@ -560,6 +564,24 @@ class MainActivity : ComponentActivity() {
         val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION) ?: return null
         return OpenSession(machineId, sessionId, "")
     }
+
+    private fun keepSpillTaskIds(savedInstanceState: Bundle?): Set<Int>? {
+        val manager = getSystemService(ActivityManager::class.java) ?: return null
+        val appTasks = runCatching { manager.appTasks }.getOrNull() ?: return null
+        val live = appTasks.mapNotNull { it.recentTaskId() }.toMutableSet()
+        val own = taskId.takeIf { it >= 0 }
+        if (savedInstanceState != null || !isTaskRoot) {
+            if (own != null) live += own
+        } else if (own != null) {
+            live -= own
+        }
+        return live
+    }
+
+    @Suppress("DEPRECATION")
+    private fun ActivityManager.AppTask.recentTaskId(): Int? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) taskInfo?.taskId else taskInfo?.id
+    }.getOrNull()?.takeIf { it >= 0 }
 
     /** Once per install, the first time the signed-in app shows. Android shows the prompt at most twice anyway. */
     private fun askForNotifications() {

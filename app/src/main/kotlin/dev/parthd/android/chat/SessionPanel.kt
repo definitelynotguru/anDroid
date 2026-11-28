@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import android.os.Bundle
+import androidx.activity.ComponentActivity
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
@@ -34,6 +36,7 @@ import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
@@ -49,10 +52,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import dev.parthd.android.PanelPlacement
 import dev.parthd.android.R
 import dev.parthd.android.WindowClass
 import dev.parthd.android.chat.diff.diffStat
+import dev.parthd.android.chat.files.FileView
 import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.files.SavedOpenFile
 import dev.parthd.android.chat.terminal.TerminalController
@@ -61,6 +67,23 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
 import java.io.File
 import java.security.MessageDigest
+import java.util.IdentityHashMap
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 
 /** A tab of the session panel, in the order the Open panel sheet lists them. */
@@ -80,11 +103,11 @@ internal class PanelState(
     shown: PanelTab? = null,
     lastShown: PanelTab? = shown,
 ) {
-    var tabs by mutableStateOf(tabs)
+    var tabs by mutableStateOf(tabs.distinct())
         private set
-    var shown by mutableStateOf(shown)
+    var shown by mutableStateOf(shown?.takeIf { it in this.tabs })
         private set
-    private var lastShown: PanelTab? = lastShown ?: shown
+    private var lastShown: PanelTab? = lastShown?.takeIf { it in this.tabs } ?: this.shown
 
     /** Shows [tab], adding its tab first when the panel has none. */
     fun open(tab: PanelTab) {
@@ -123,99 +146,371 @@ internal class PanelState(
 
 internal const val PANEL_DRAFTS_DIR = "panel-drafts"
 
-/** Saves the open file edit and selected remote shell across process death. */
+internal data class SavedPanelEntry(val values: ArrayList<String>, val spillName: String?)
+
+/** Off-main-thread storage for panel file draft spills, keyed by task, machine, session, and snapshot. */
+internal object PanelDraftSpills {
+    internal const val DEBOUNCE_MS = 300L
+    private val SPILL_NAME = Regex("""^t(\d+)-[0-9a-f]{16}-[0-9a-f]{16}-[0-9a-f]{16}\.json$""")
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightWrites = ConcurrentHashMap<String, Deferred<Boolean>>()
+
+    fun spillName(taskId: Int, machineId: String, sessionId: String): String {
+        val snapshot = UUID.randomUUID().toString().replace("-", "").take(16)
+        return "t${taskId.coerceAtLeast(0)}-${hash16(machineId)}-${hash16(sessionId)}-$snapshot.json"
+    }
+
+    fun taskIdOf(name: String): Int? = SPILL_NAME.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
+
+    private fun hash16(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+
+    private fun safeFile(dir: File, name: String): File? =
+        if (name.isEmpty() || File(name).name != name) null else File(dir, name)
+
+    fun writeAsync(dir: File, name: String, file: SavedOpenFile): Deferred<Boolean> {
+        val target = safeFile(dir, name) ?: return CompletableDeferred(false)
+        val key = target.absolutePath
+        val deferred = ioScope.async {
+            runCatching {
+                dir.mkdirs()
+                val tmp = File(dir, "$name.tmp")
+                try {
+                    tmp.writeText(Json.encodeToString(SavedOpenFile.serializer(), file))
+                    if (!tmp.renameTo(target)) {
+                        target.writeText(tmp.readText())
+                        tmp.delete()
+                    }
+                    true
+                } catch (e: Throwable) {
+                    tmp.delete()
+                    throw e
+                }
+            }.getOrDefault(false)
+        }
+        inFlightWrites[key] = deferred
+        deferred.invokeOnCompletion { inFlightWrites.remove(key, deferred) }
+        return deferred
+    }
+
+    suspend fun read(dir: File, name: String): SavedOpenFile? = withContext(Dispatchers.IO) {
+        val target = safeFile(dir, name) ?: return@withContext null
+        inFlightWrites[target.absolutePath]?.let { runCatching { it.await() } }
+        if (!target.isFile) return@withContext null
+        runCatching { Json.decodeFromString(SavedOpenFile.serializer(), target.readText()) }.getOrNull()
+    }
+
+    fun deleteAsync(dir: File, name: String) {
+        val target = safeFile(dir, name) ?: return
+        val key = target.absolutePath
+        ioScope.launch {
+            inFlightWrites[key]?.let { runCatching { it.await() } }
+            target.delete()
+            File(dir, "$name.tmp").delete()
+        }
+    }
+
+    fun reapDeadTaskSpillsAsync(dir: File, keepTaskIds: Set<Int>) {
+        ioScope.launch { reapDeadTaskSpills(dir, keepTaskIds) }
+    }
+
+    internal suspend fun reapDeadTaskSpills(dir: File, keepTaskIds: Set<Int>) = withContext(Dispatchers.IO) {
+        val files = dir.listFiles() ?: return@withContext
+        for (file in files) {
+            val task = taskIdOf(file.name)
+            if (task != null && task in keepTaskIds) continue
+            val activeKey = file.absolutePath.removeSuffix(".tmp")
+            if (inFlightWrites.containsKey(activeKey)) continue
+            file.delete()
+        }
+    }
+}
+
+/** Tracks saved panel spills for one Activity and deletes them once superseded or when the Activity finishes. */
+internal class ActivitySpillTracker private constructor(
+    activity: ComponentActivity,
+    private val spillDir: File,
+) {
+    private val activeProviders = LinkedHashMap<String, () -> SavedPanelEntry>()
+    private val unconsumedRestored = LinkedHashMap<String, ArrayList<String>>()
+    private var lastSavedSpills: Set<String> = emptySet()
+
+    init {
+        val registry = activity.savedStateRegistry
+        val restored = registry.consumeRestoredStateForKey(REGISTRY_KEY)
+        if (restored != null) {
+            for (key in restored.keySet()) {
+                restored.getStringArrayList(key)?.let { unconsumedRestored[key] = it }
+            }
+        }
+        registry.registerSavedStateProvider(REGISTRY_KEY, ::saveAll)
+        activity.lifecycle.addObserver(
+            LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_DESTROY) {
+                    trackers.remove(activity)
+                    if (activity.isFinishing) deleteTrackedSpills()
+                }
+            },
+        )
+    }
+
+    fun consume(key: String): ArrayList<String>? = unconsumedRestored.remove(key)
+
+    fun register(key: String, provider: () -> SavedPanelEntry) {
+        activeProviders[key] = provider
+    }
+
+    fun unregister(key: String) {
+        activeProviders.remove(key)
+    }
+
+    fun isReferencedBySavedState(spillName: String): Boolean = spillName in lastSavedSpills
+
+    private fun saveAll(): Bundle {
+        val out = Bundle()
+        val nextSpills = mutableSetOf<String>()
+        for ((key, provider) in activeProviders) {
+            val entry = provider()
+            out.putStringArrayList(key, entry.values)
+            entry.spillName?.let { nextSpills += it }
+        }
+        for ((key, values) in unconsumedRestored) {
+            if (key !in activeProviders) {
+                out.putStringArrayList(key, values)
+                spillNameFrom(values)?.let { nextSpills += it }
+            }
+        }
+        val obsolete = lastSavedSpills - nextSpills
+        lastSavedSpills = nextSpills
+        for (name in obsolete) PanelDraftSpills.deleteAsync(spillDir, name)
+        return out
+    }
+
+    private fun deleteTrackedSpills() {
+        val toDelete = LinkedHashSet<String>()
+        toDelete += lastSavedSpills
+        for (values in unconsumedRestored.values) {
+            spillNameFrom(values)?.let { toDelete += it }
+        }
+        lastSavedSpills = emptySet()
+        unconsumedRestored.clear()
+        for (name in toDelete) PanelDraftSpills.deleteAsync(spillDir, name)
+    }
+
+    companion object {
+        private const val REGISTRY_KEY = "session-panel-saved-all"
+        private val trackers = IdentityHashMap<ComponentActivity, ActivitySpillTracker>()
+
+        fun forActivity(activity: ComponentActivity, spillDir: File): ActivitySpillTracker =
+            trackers.getOrPut(activity) { ActivitySpillTracker(activity, spillDir) }
+
+        internal fun spillNameFrom(values: List<String>): String? =
+            if (values.getOrNull(2) == "1") values.getOrNull(3)?.takeIf { it.isNotEmpty() } else null
+    }
+}
+
+/** Saves the open file edit and selected remote shell across process death, with draft I/O off the main thread. */
 internal class SessionPanelSaved(
+    private val spillDir: File,
+    private val machineId: String = "",
+    private val sessionId: String = "",
+    private val taskId: Int = 0,
+    private val tracker: ActivitySpillTracker? = null,
     private var pendingFile: SavedOpenFile? = null,
+    private var pendingSpill: PendingSpill? = null,
     private var pendingTerminal: String? = null,
 ) {
+    internal data class PendingSpill(val path: String, val spillName: String)
+    private data class StagedSpill(val name: String, val snapshot: SavedOpenFile)
+
     private var files: FilesController? = null
     private var terminals: TerminalController? = null
+    private var staged: StagedSpill? = null
+    private var lastSaved: StagedSpill? = null
+    private var inFlightRestore: PendingSpill? = null
+    private var reSavedInFlight = false
 
     fun attach(files: FilesController, terminals: TerminalController) {
         this.files = files
         this.terminals = terminals
-        pendingFile?.let {
-            files.restore(it)
-            pendingFile = null
-        }
         pendingTerminal?.let {
             terminals.restoreSelection(it)
             pendingTerminal = null
         }
+        val spill = pendingSpill
+        if (spill != null) {
+            pendingSpill = null
+            if (files.state.value.open != null) {
+                if (tracker?.isReferencedBySavedState(spill.spillName) != true) {
+                    PanelDraftSpills.deleteAsync(spillDir, spill.spillName)
+                }
+            } else {
+                inFlightRestore = spill
+                reSavedInFlight = false
+                files.restoreSpill(
+                    path = spill.path,
+                    load = { PanelDraftSpills.read(spillDir, spill.spillName) },
+                    onFinished = {
+                        inFlightRestore = null
+                        val keep = reSavedInFlight || tracker?.isReferencedBySavedState(spill.spillName) == true
+                        reSavedInFlight = false
+                        if (!keep) PanelDraftSpills.deleteAsync(spillDir, spill.spillName)
+                    },
+                )
+            }
+            return
+        }
+        pendingFile?.let {
+            files.restore(it)
+            pendingFile = null
+        }
+    }
+
+    /** Persists unsaved edits off the main thread after a short debounce so state save only records the filename. */
+    suspend fun persistEdits(files: FilesController) {
+        if (sessionId.isEmpty()) return
+        combine(
+            files.state.map { state ->
+                val open = state.open
+                if (open != null && open.editing && open.view is FileView.Text) open.path to open.view else null
+            }.distinctUntilChanged(),
+            snapshotFlow { files.editor.text.toString() }.distinctUntilChanged(),
+        ) { editing, text -> editing?.let { it to text } }.distinctUntilChanged().collectLatest { current ->
+            if (current == null) {
+                clearStaged()
+                return@collectLatest
+            }
+            delay(PanelDraftSpills.DEBOUNCE_MS)
+            val snap = files.snapshot() ?: return@collectLatest
+            if (!snap.editing || snap.originalContent == null) {
+                clearStaged()
+                return@collectLatest
+            }
+            if (staged?.snapshot == snap) return@collectLatest
+            if (lastSaved?.snapshot == snap) {
+                clearStaged()
+                return@collectLatest
+            }
+            val nextName = PanelDraftSpills.spillName(taskId, machineId, sessionId)
+            val ok = try {
+                PanelDraftSpills.writeAsync(spillDir, nextName, snap).await()
+            } catch (e: CancellationException) {
+                PanelDraftSpills.deleteAsync(spillDir, nextName)
+                throw e
+            }
+            if (!ok) return@collectLatest
+            if (lastSaved?.snapshot == snap || files.snapshot() != snap) {
+                if (tracker?.isReferencedBySavedState(nextName) != true) {
+                    PanelDraftSpills.deleteAsync(spillDir, nextName)
+                }
+                return@collectLatest
+            }
+            val previous = staged
+            staged = StagedSpill(nextName, snap)
+            if (previous != null && previous.name != nextName && tracker?.isReferencedBySavedState(previous.name) != true) {
+                PanelDraftSpills.deleteAsync(spillDir, previous.name)
+            }
+        }
+    }
+
+    fun clearStaged() {
+        val old = staged ?: return
+        staged = null
+        if (tracker?.isReferencedBySavedState(old.name) != true) {
+            PanelDraftSpills.deleteAsync(spillDir, old.name)
+        }
+    }
+
+    fun save(): SavedPanelEntry {
+        val terminal = terminals?.savedSelection() ?: pendingTerminal
+        val activeRestore = pendingSpill ?: inFlightRestore
+        if (activeRestore != null && files?.state?.value?.open?.editing != true) {
+            if (inFlightRestore != null) reSavedInFlight = true
+            val values = ArrayList<String>().apply {
+                add(terminal.orEmpty())
+                add(activeRestore.path)
+                add("1")
+                add(activeRestore.spillName)
+            }
+            return SavedPanelEntry(values, activeRestore.spillName)
+        }
+        val file = files?.snapshot() ?: pendingFile
+        var spillName: String? = null
+        val values = ArrayList<String>().apply {
+            add(terminal.orEmpty())
+            if (file != null && file.editing && file.originalContent != null && sessionId.isNotEmpty()) {
+                val chosen = when {
+                    staged?.snapshot == file -> {
+                        val adopted = staged!!
+                        staged = null
+                        adopted
+                    }
+                    lastSaved?.snapshot == file -> {
+                        clearStaged()
+                        lastSaved!!
+                    }
+                    else -> {
+                        clearStaged()
+                        val name = PanelDraftSpills.spillName(taskId, machineId, sessionId)
+                        PanelDraftSpills.writeAsync(spillDir, name, file)
+                        StagedSpill(name, file)
+                    }
+                }
+                lastSaved = chosen
+                spillName = chosen.name
+                add(file.path)
+                add("1")
+                add(chosen.name)
+            } else {
+                clearStaged()
+                lastSaved = null
+                if (file != null) {
+                    add(file.path)
+                    add("0")
+                    add("")
+                }
+            }
+        }
+        return SavedPanelEntry(values, spillName)
     }
 
     companion object {
-        internal const val STALE_SPILL_MS = 24L * 60 * 60 * 1000
-
-        fun clearStaleSpills(dir: File, nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = STALE_SPILL_MS) {
-            val cutoff = nowMs - maxAgeMs
-            dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
-        }
-
-        fun saver(spillDir: File, sessionId: String) = Saver<SessionPanelSaved, ArrayList<String>>(
-            save = { state ->
-                val terminal = state.terminals?.savedSelection() ?: state.pendingTerminal
-                val file = state.files?.snapshot() ?: state.pendingFile
-                val targetDir = spillDir.takeIf { sessionId.isNotEmpty() }
-                ArrayList<String>().apply {
-                    add(terminal.orEmpty())
-                    val spilled = if (file != null && file.editing && file.originalContent != null && targetDir != null) {
-                        writeSpill(targetDir, sessionId, file)
-                    } else {
-                        null
-                    }
-                    if (spilled == null && targetDir != null) deleteSpill(targetDir, sessionId)
-                    if (file != null) {
-                        add(file.path)
-                        add(if (spilled != null) "1" else "0")
-                        add(spilled?.name.orEmpty())
-                    }
-                }
-            },
-            restore = { saved ->
-                val terminal = saved.getOrNull(0)?.takeIf { it.isNotEmpty() }
-                val path = saved.getOrNull(1)?.takeIf { it.isNotEmpty() }
-                val file = if (path == null) {
-                    null
-                } else {
-                    val editing = saved.getOrNull(2) == "1"
-                    val spillName = saved.getOrNull(3)?.takeIf { it.isNotEmpty() }
-                    val spilled = if (editing && spillName != null) {
-                        readAndDeleteSpill(spillDir, spillName)?.takeIf { it.path == path }
-                    } else {
-                        null
-                    }
-                    spilled ?: SavedOpenFile(path, editing = false)
-                }
-                SessionPanelSaved(file, terminal)
-            },
-        )
-
-        private fun deleteSpill(dir: File, sessionId: String) {
-            spillFile(dir, sessionId).delete()
-        }
-
-        private fun spillFile(dir: File, sessionId: String): File {
-            val digest = MessageDigest.getInstance("SHA-256").digest(sessionId.toByteArray())
-            val hex = digest.joinToString("") { "%02x".format(it) }
-            return File(dir, "$hex.json")
-        }
-
-        private fun writeSpill(dir: File, sessionId: String, file: SavedOpenFile): File? = runCatching {
-            dir.mkdirs()
-            val target = spillFile(dir, sessionId)
-            target.writeText(Json.encodeToString(SavedOpenFile.serializer(), file))
-            target
-        }.getOrNull()
-
-        private fun readAndDeleteSpill(dir: File, name: String): SavedOpenFile? {
-            val file = File(dir, File(name).name)
-            return try {
-                if (!file.isFile) null else Json.decodeFromString(SavedOpenFile.serializer(), file.readText())
-            } catch (_: Throwable) {
-                null
-            } finally {
-                file.delete()
+        fun restore(
+            saved: List<String>,
+            spillDir: File,
+            machineId: String,
+            sessionId: String,
+            taskId: Int = 0,
+            tracker: ActivitySpillTracker? = null,
+        ): SessionPanelSaved {
+            val terminal = saved.getOrNull(0)?.takeIf { it.isNotEmpty() }
+            val path = saved.getOrNull(1)?.takeIf { it.isNotEmpty() }
+            if (path == null) {
+                return SessionPanelSaved(pendingTerminal = terminal, spillDir = spillDir, machineId = machineId, sessionId = sessionId, taskId = taskId, tracker = tracker)
+            }
+            val editing = saved.getOrNull(2) == "1"
+            val spillName = saved.getOrNull(3)?.takeIf { it.isNotEmpty() }
+            return if (editing && spillName != null) {
+                SessionPanelSaved(
+                    pendingSpill = PendingSpill(path, spillName),
+                    pendingTerminal = terminal,
+                    spillDir = spillDir,
+                    machineId = machineId,
+                    sessionId = sessionId,
+                    taskId = taskId,
+                    tracker = tracker,
+                )
+            } else {
+                SessionPanelSaved(
+                    pendingFile = SavedOpenFile(path, editing = false),
+                    pendingTerminal = terminal,
+                    spillDir = spillDir,
+                    machineId = machineId,
+                    sessionId = sessionId,
+                    taskId = taskId,
+                    tracker = tracker,
+                )
             }
         }
     }

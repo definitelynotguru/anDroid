@@ -75,6 +75,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
+import dev.parthd.android.chat.PanelDraftSpills
 import dev.parthd.android.chat.PanelState
 import dev.parthd.android.chat.PanelTab
 import dev.parthd.android.chat.SESSION
@@ -705,7 +706,7 @@ class PanelHostTest {
         assertTrue("saved text contains restored prefix", write["content"]?.jsonPrimitive?.content?.startsWith("EXTRA_LINE\n") == true)
 
         val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
-        assertTrue("spill file is deleted after restore and save", spillDir.listFiles().orEmpty().isEmpty())
+        awaitUntil("spill file is deleted after restore and save") { spillDir.listFiles().orEmpty().isEmpty() }
 
         awaitText("Edit")
         compose.onNodeWithText("Edit").performClick()
@@ -716,20 +717,22 @@ class PanelHostTest {
         compose.activityRule.scenario.onActivity { activity ->
             InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
         }
-        assertEquals("spill file written on Activity background save", 1, spillDir.listFiles().orEmpty().size)
+        awaitUntil("spill file written on Activity background save") { spillDir.listFiles().orEmpty().count { it.name.endsWith(".json") } == 1 }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.waitForIdle()
         awaitText("Save")
         compose.onNodeWithText("Cancel").performClick()
+        awaitText("Save changes before closing the editor?")
+        compose.onNodeWithText("Discard").performClick()
         compose.waitForIdle()
-        assertEquals("Cancel keeps spill while prior saved state still references it", 1, spillDir.listFiles().orEmpty().size)
+        assertEquals("Discard keeps spill while prior saved state still references it", 1, spillDir.listFiles().orEmpty().count { it.name.endsWith(".json") })
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         compose.activityRule.scenario.onActivity { activity ->
             InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
         }
-        assertTrue("spill file is deleted once a newer saved state drops editing", spillDir.listFiles().orEmpty().isEmpty())
+        awaitUntil("spill file is deleted once a newer saved state drops editing") { spillDir.listFiles().orEmpty().isEmpty() }
     }
 
     @Test
@@ -746,28 +749,35 @@ class PanelHostTest {
             fingerprint = "fp-1",
             draft = "b".repeat(80_000),
         )
-        val failSaver = SessionPanelSaved.saver(blocker, "sess-1")
-        val savedFallback = with(failSaver) { SaverScope { true }.save(SessionPanelSaved(bigFile, "term-9")) }!!
-        assertEquals(listOf("term-9", "app/Big.kt", "0", ""), savedFallback)
+        val failSaved = SessionPanelSaved(pendingFile = bigFile, pendingTerminal = "term-9", spillDir = blocker, machineId = "m1", sessionId = "sess-1", taskId = 1).save()
+        val failRestored = SessionPanelSaved.restore(failSaved.values, blocker, "m1", "sess-1", taskId = 1)
+        val failFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val failTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        failRestored.attach(failFiles, failTerminals)
+        awaitUntil("failed spill restore settles without editing") {
+            failFiles.state.value.open?.path == "app/Big.kt" && !failFiles.state.value.open!!.editing && failRestored.save().values == listOf("term-9", "app/Big.kt", "0", "")
+        }
 
         val spillDir = File(base, "spills").apply { mkdirs() }
-        val corrupt = File(spillDir, "corrupt.json").apply { writeText("{bad json") }
-        val okSaver = SessionPanelSaved.saver(spillDir, "sess-1")
-        val restoredCorrupt = okSaver.restore(ArrayList(listOf("term-9", "app/Big.kt", "1", "corrupt.json")))!!
-        assertFalse("corrupt spill file deleted on restore", corrupt.exists())
-        val reSavedCorrupt = with(okSaver) { SaverScope { true }.save(restoredCorrupt) }!!
-        assertEquals(listOf("term-9", "app/Big.kt", "0", ""), reSavedCorrupt)
+        val corruptName = PanelDraftSpills.spillName(1, "m1", "sess-1")
+        val corrupt = File(spillDir, corruptName).apply { writeText("{bad json") }
+        val restoredCorrupt = SessionPanelSaved.restore(listOf("term-9", "app/Big.kt", "1", corruptName), spillDir, "m1", "sess-1", taskId = 1)
+        val corruptFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val corruptTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restoredCorrupt.attach(corruptFiles, corruptTerminals)
+        awaitUntil("corrupt spill file deleted on restore") { !corrupt.exists() }
+        assertEquals(listOf("term-9", "app/Big.kt", "0", ""), restoredCorrupt.save().values)
 
-        val restoredTruncated = okSaver.restore(ArrayList(listOf("term-9")))!!
-        val reSavedTruncated = with(okSaver) { SaverScope { true }.save(restoredTruncated) }!!
-        assertEquals(listOf("term-9"), reSavedTruncated)
+        val restoredTruncated = SessionPanelSaved.restore(listOf("term-9"), spillDir, "m1", "sess-1", taskId = 1)
+        assertEquals(listOf("term-9"), restoredTruncated.save().values)
 
-        val now = 1_000_000_000L
-        val fresh = File(spillDir, "fresh.json").apply { writeText("{}"); setLastModified(now - 60_000L) }
-        val stale = File(spillDir, "stale.json").apply { writeText("{}"); setLastModified(now - SessionPanelSaved.STALE_SPILL_MS - 1_000L) }
-        SessionPanelSaved.clearStaleSpills(spillDir, nowMs = now)
-        assertTrue("fresh active-task spill survives external launch", fresh.exists())
-        assertFalse("expired orphan spill is reaped", stale.exists())
+        val liveTaskSpill = File(spillDir, PanelDraftSpills.spillName(7, "m1", "sess-live")).apply { writeText("{}") }
+        val deadTaskSpill = File(spillDir, PanelDraftSpills.spillName(99, "m1", "sess-dead")).apply { writeText("{}") }
+        val legacySpill = File(spillDir, "legacy.json").apply { writeText("{}") }
+        runBlocking { PanelDraftSpills.reapDeadTaskSpills(spillDir, keepTaskIds = setOf(7)) }
+        assertTrue("live-task spill survives cold-start reap", liveTaskSpill.exists())
+        assertFalse("dead-task spill is reaped immediately", deadTaskSpill.exists())
+        assertFalse("legacy spill without a task id is reaped immediately", legacySpill.exists())
     }
 
     @Test
@@ -776,7 +786,6 @@ class PanelHostTest {
         spillDir.mkdirs()
         cleanups += { spillDir.deleteRecursively() }
 
-        val saver = SessionPanelSaved.saver(spillDir, "sess-bundle")
         val smallEdit = SavedOpenFile(
             path = "app/Main.kt",
             editing = true,
@@ -784,7 +793,7 @@ class PanelHostTest {
             fingerprint = "fp-1",
             draft = "SECRET_DRAFT_LINE\nval x = 1\n",
         )
-        val savedSmall = with(saver) { SaverScope { true }.save(SessionPanelSaved(smallEdit, "term-1")) }!!
+        val savedSmall = SessionPanelSaved(pendingFile = smallEdit, pendingTerminal = "term-1", spillDir = spillDir, machineId = "m1", sessionId = "sess-bundle", taskId = 1).save().values
         assertTrue("small edit must not put original content in the Bundle", savedSmall.none { it.contains("val x = 1") })
         assertTrue("small edit must not put draft text in the Bundle", savedSmall.none { it.contains("SECRET_DRAFT_LINE") })
 
@@ -795,14 +804,16 @@ class PanelHostTest {
             fingerprint = "fp-med",
             draft = "b".repeat(65_000),
         )
-        val savedMedium = with(saver) { SaverScope { true }.save(SessionPanelSaved(mediumEdit, "term-2")) }!!
+        val savedMedium = SessionPanelSaved(pendingFile = mediumEdit, pendingTerminal = "term-2", spillDir = spillDir, machineId = "m1", sessionId = "sess-bundle", taskId = 1).save().values
         val bundleChars = savedMedium.sumOf { it.length }
         assertTrue("Bundle must hold only path, flag, and spill ref (chars=$bundleChars)", bundleChars < 512)
-        val restored = saver.restore(savedMedium)!!
+        val restored = SessionPanelSaved.restore(savedMedium, spillDir, "m1", "sess-bundle", taskId = 1)
         val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
         val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
         restored.attach(files, terminals)
-        assertEquals("app/Medium.kt", files.state.value.open?.path)
+        awaitUntil("medium edit restored asynchronously from spill") {
+            files.state.value.open?.path == "app/Medium.kt" && files.state.value.open?.editing == true
+        }
         assertEquals("b".repeat(65_000), files.editor.text.toString())
     }
 
@@ -839,7 +850,7 @@ class PanelHostTest {
         compose.activityRule.scenario.onActivity { activity ->
             InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
         }
-        assertEquals("spill file exists after background save", 1, spillDir.listFiles().orEmpty().size)
+        awaitUntil("spill file exists after background save") { spillDir.listFiles().orEmpty().count { it.name.endsWith(".json") } == 1 }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.waitForIdle()
@@ -847,25 +858,27 @@ class PanelHostTest {
         compose.onNodeWithText("Save").performClick()
         awaitUntil("save call completes") { fileDaemon.calls.any { it.first == "daemon.write_workspace_file_content" } && !chat.files.hasUnsavedEdit() }
         compose.waitForIdle()
-        assertEquals("Save must not delete the spill still referenced by Android saved state", 1, spillDir.listFiles().orEmpty().size)
+        assertEquals("Save must not delete the spill still referenced by Android saved state", 1, spillDir.listFiles().orEmpty().count { it.name.endsWith(".json") })
 
         val spillTestDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-missing-test").apply { mkdirs() }
         cleanups += { spillTestDir.deleteRecursively() }
-        val saver = SessionPanelSaved.saver(spillTestDir, "sess-missing")
-        val saved = with(saver) {
-            SaverScope { true }.save(
-                SessionPanelSaved(
-                    SavedOpenFile("app/Big.kt", editing = true, originalContent = original, fingerprint = "fp-big", draft = "PENDING_EDIT\n$original"),
-                    "term-1",
-                ),
-            )
-        }!!
+        val saved = SessionPanelSaved(
+            pendingFile = SavedOpenFile("app/Big.kt", editing = true, originalContent = original, fingerprint = "fp-big", draft = "PENDING_EDIT\n$original"),
+            pendingTerminal = "term-1",
+            spillDir = spillTestDir,
+            machineId = "m1",
+            sessionId = "sess-missing",
+            taskId = 1,
+        ).save().values
+        awaitUntil("spill written before deleting it") { spillTestDir.listFiles().orEmpty().any { it.name.endsWith(".json") } }
         spillTestDir.listFiles()?.forEach { it.delete() }
-        val restored = saver.restore(saved)!!
+        val restored = SessionPanelSaved.restore(saved, spillTestDir, "m1", "sess-missing", taskId = 1)
         val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
         val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
         restored.attach(files, terminals)
-        assertEquals("missing spill must still preserve open file path", "app/Big.kt", files.state.value.open?.path)
+        awaitUntil("missing spill restore finishes") {
+            files.state.value.open?.path == "app/Big.kt" && restored.save().values == listOf("term-1", "app/Big.kt", "0", "")
+        }
         assertFalse("missing spill reopens viewer without editing", files.state.value.open?.editing == true)
     }
 
@@ -1057,8 +1070,7 @@ class PanelHostTest {
         val savedA = spillA.readText()
         assertTrue("machine-a spill holds its draft", savedA.contains("DRAFT_MACHINE_A"))
 
-        // Second machine with the exact same sessionId must write a distinct spill file rather than overwriting machine-a's.
-        val copyOfSpillA = File(spillDir, spillA.name)
+        val spillAName = spillA.name
         current = chatB
         compose.waitForIdle()
         compose.runOnUiThread { chatB.files.open("app/Main.kt") }
@@ -1073,7 +1085,7 @@ class PanelHostTest {
         }
         awaitUntil("machine-b spill written") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") && it.readText().contains("DRAFT_MACHINE_B") } }
         val spillB = spillDir.listFiles().orEmpty().single { it.name.endsWith(".json") && it.readText().contains("DRAFT_MACHINE_B") }
-        assertTrue("machine-b uses a distinct filename from machine-a", spillB.name != copyOfSpillA.name)
+        assertTrue("machine-b uses a distinct filename from machine-a", spillB.name != spillAName)
     }
 
     @Test
@@ -1193,10 +1205,18 @@ class PanelHostTest {
         compose.waitForIdle()
         compose.onNode(hasSetTextAction() and inPanel).performTextInput("BG_SPILL\n")
         compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(PanelDraftSpills.DEBOUNCE_MS + 50)
+        compose.waitForIdle()
 
         awaitUntil("debounced background spill written before onSaveInstanceState") {
             spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") && it.readText().contains("BG_SPILL") }
         }
+        val stagedName = spillDir.listFiles().orEmpty().single { it.name.endsWith(".json") }.name
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        compose.waitForIdle()
+        assertEquals("onSaveInstanceState adopts the staged spill without rewriting", listOf(stagedName), spillDir.listFiles().orEmpty().map { it.name })
     }
 
     @Test

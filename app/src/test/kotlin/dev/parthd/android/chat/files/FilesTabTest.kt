@@ -438,7 +438,7 @@ class FilesTabTest {
         compose.onNodeWithText("Saving…").assertIsNotEnabled()
         compose.onNodeWithText("Cancel").assertIsNotEnabled()
         compose.onNodeWithTag(FILE_EDITOR_TAG).assert(SemanticsMatcher.expectValue(SemanticsProperties.IsEditable, false))
-        chat.files.cancelEdit()
+        chat.files.discardAndLeave()
         held.countDown()
         awaitText("File changed since the edit started")
         assertEquals("mine\n", chat.files.editor.text.toString())
@@ -694,6 +694,8 @@ class FilesTabTest {
         compose.onNodeWithText("Edit").performClick()
         compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("thrown away")
         compose.onNodeWithText("Cancel").performClick()
+        awaitText(CLOSE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
         awaitText("fun main() {}")
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
     }

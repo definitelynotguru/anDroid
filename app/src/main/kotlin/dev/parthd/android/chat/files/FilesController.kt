@@ -17,6 +17,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -85,9 +86,9 @@ private data class HiddenAsk(val show: Boolean, val revision: Int)
 data class FilesState(
     val tree: FileTree? = null,
     val listFailed: Boolean = false,
-    /** The daemon stopped the listing short; [totalFiles] is how many there are. */
+    /** The daemon stopped the listing short; [totalFiles] is null when the daemon stopped without a full count. */
     val truncated: Boolean = false,
-    val totalFiles: Int = 0,
+    val totalFiles: Int? = null,
     val shownFiles: Int = 0,
     val expanded: Set<String> = emptySet(),
     val query: String = "",
@@ -143,6 +144,8 @@ class FilesController(
     /** Parent of the folder listings for the current root listing, which [generation] numbers. */
     @Volatile private var folders = SupervisorJob(scope.coroutineContext[Job])
     private val generation = AtomicInteger()
+    private val spillRestoreToken = AtomicInteger()
+    @Volatile private var restoringSpill = false
 
     init {
         val connected = ready.distinctUntilChanged()
@@ -195,7 +198,12 @@ class FilesController(
                 val tree = withContext(Dispatchers.Default) { FileTree(list.files) }
                 restartFolders()
                 _state.update {
-                    it.copy(tree = tree, truncated = list.truncated, totalFiles = list.totalFiles ?: list.files.size, shownFiles = list.files.size)
+                    it.copy(
+                        tree = tree,
+                        truncated = list.truncated,
+                        totalFiles = list.totalFiles?.takeIf { total -> total > list.files.size },
+                        shownFiles = list.files.size,
+                    )
                 }
                 _state.value.expanded.forEach(::listFolder)
             } catch (e: CancellationException) {
@@ -273,6 +281,7 @@ class FilesController(
     }
 
     fun open(path: String) {
+        cancelSpillRestore()
         _state.update { it.copy(open = OpenFile(path)) }
         read(path, keepEditing = false)
     }
@@ -305,7 +314,53 @@ class FilesController(
         }
     }
 
+    /** Restores an edited file from a spill loaded off the main thread when no file is open yet. */
+    internal fun restoreSpill(path: String, load: suspend () -> SavedOpenFile?, onFinished: () -> Unit) {
+        if (_state.value.open != null) {
+            onFinished()
+            return
+        }
+        val token = spillRestoreToken.incrementAndGet()
+        restoringSpill = true
+        _state.update { if (it.open != null) it else it.copy(open = OpenFile(path)) }
+        reading?.cancel()
+        reading = scope.launch {
+            try {
+                val saved = load()
+                if (spillRestoreToken.get() != token) return@launch
+                if (saved != null && saved.editing && saved.originalContent != null && saved.path == path) {
+                    withContext(Dispatchers.Main.immediate) {
+                        if (spillRestoreToken.get() != token) return@withContext
+                        editor.replaceWith(saved.draft ?: saved.originalContent)
+                        restoringSpill = false
+                        _state.update {
+                            if (it.open?.path != path) it
+                            else it.copy(open = OpenFile(saved.path, view = FileView.Text(saved.originalContent, saved.fingerprint), editing = true))
+                        }
+                    }
+                } else {
+                    restoringSpill = false
+                    if (!_state.value.offline && _state.value.open?.path == path) {
+                        reading = null
+                        read(path, keepEditing = false)
+                    }
+                }
+            } finally {
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    if (spillRestoreToken.get() == token) restoringSpill = false
+                    onFinished()
+                }
+            }
+        }
+    }
+
+    private fun cancelSpillRestore() {
+        spillRestoreToken.incrementAndGet()
+        restoringSpill = false
+    }
+
     fun close() {
+        cancelSpillRestore()
         reading?.cancel()
         _state.update { it.copy(open = null) }
         settleLeave()
@@ -313,6 +368,7 @@ class FilesController(
 
     /** After a reconnect, a file shown but not edited is read again when its read never landed. */
     private fun readAgain() {
+        if (restoringSpill) return
         val open = _state.value.open ?: return
         if (!open.editing && (open.view == FileView.Unreadable || open.view == FileView.Loading)) read(open.path, keepEditing = false)
     }
@@ -369,15 +425,6 @@ class FilesController(
         _state.update { it.copy(open = open.copy(editing = true, conflict = false, saveError = null, reloadFound = null)) }
     }
 
-    /** Waits out a save, whose answer may still need the edit. */
-    fun cancelEdit() {
-        _state.update { state ->
-            val open = state.open?.takeUnless { it.saving } ?: return@update state
-            state.copy(open = open.copy(editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null))
-        }
-        settleLeave()
-    }
-
     /** Writes the edit with the fingerprint of the read it started from. */
     fun save() {
         write(withBase = true)
@@ -401,9 +448,9 @@ class FilesController(
      */
     fun requestLeave(exit: SessionExit): Boolean = hold(exit)
 
-    /** Back in the editor: the file's lines again, once the prompt lets an unsaved edit go. */
+    /** Cancel or Back in the editor: returns to the viewer, asking first when the buffer differs from the file. */
     fun closeEditor() {
-        if (hold(null)) cancelEdit()
+        if (hold(null)) discardAndLeave()
     }
 
     private fun hold(exit: SessionExit?): Boolean {
@@ -417,7 +464,13 @@ class FilesController(
     fun stay() = _state.update { it.copy(leave = null) }
 
     /** Drops the edit, which lets the held way out go. While a save waits, the edit stays and so does the prompt. */
-    fun discardAndLeave() = cancelEdit()
+    fun discardAndLeave() {
+        _state.update { state ->
+            val open = state.open?.takeUnless { it.saving } ?: return@update state
+            state.copy(open = open.copy(editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null))
+        }
+        settleLeave()
+    }
 
     /** Writes the edit like [save]; the held way out goes once it lands. */
     fun saveAndLeave() {

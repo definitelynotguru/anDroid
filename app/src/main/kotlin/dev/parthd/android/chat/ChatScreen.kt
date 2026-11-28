@@ -1,7 +1,7 @@
 package dev.parthd.android.chat
 
 import android.content.ClipData
-import android.os.Bundle
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
@@ -46,7 +46,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -70,7 +69,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.savedstate.SavedStateRegistryOwner
 import dev.parthd.android.LocalPanelOpen
 import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.PaneBorder
@@ -140,23 +138,29 @@ fun ChatScreen(
     val activity = LocalActivity.current
     val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
     val spillDir = remember(context) { File(context.noBackupFilesDir, PANEL_DRAFTS_DIR) }
-    val panelSaver = remember(spillDir, controller.sessionId) { SessionPanelSaved.saver(spillDir, controller.sessionId) }
-    val savedStateRegistry = (activity as? SavedStateRegistryOwner)?.savedStateRegistry
-    val panelSaveKey = "session-panel-saved:${controller.sessionId}"
-    // SavedStateRegistry runs saveState only during onSaveInstanceState; rememberSaveable probes save() on mount and would recreate a deleted spill.
-    val savedPanel = remember(savedStateRegistry, panelSaveKey, embedded) {
-        val restored = if (!embedded) savedStateRegistry?.consumeRestoredStateForKey(panelSaveKey)?.getStringArrayList("v") else null
-        restored?.let { panelSaver.restore(it) } ?: SessionPanelSaved()
+    val tracker = remember(activity, spillDir, embedded) {
+        if (!embedded) (activity as? ComponentActivity)?.let { ActivitySpillTracker.forActivity(it, spillDir) } else null
+    }
+    val panelSaveKey = "${controller.machineId}\u0000${controller.sessionId}"
+    val taskId = (activity?.taskId ?: 0).coerceAtLeast(0)
+    // ActivitySpillTracker runs save only during onSaveInstanceState; rememberSaveable probes save() on mount.
+    val savedPanel = remember(tracker, panelSaveKey, spillDir, taskId) {
+        val restored = tracker?.consume(panelSaveKey)
+        if (restored != null) {
+            SessionPanelSaved.restore(restored, spillDir, controller.machineId, controller.sessionId, taskId, tracker)
+        } else {
+            SessionPanelSaved(spillDir = spillDir, machineId = controller.machineId, sessionId = controller.sessionId, taskId = taskId, tracker = tracker)
+        }
     }
     SideEffect { savedPanel.attach(controller.files, controller.terminals) }
-    if (!embedded && savedStateRegistry != null) {
-        DisposableEffect(savedStateRegistry, panelSaveKey, savedPanel, panelSaver) {
-            savedStateRegistry.registerSavedStateProvider(panelSaveKey) {
-                Bundle().apply {
-                    with(panelSaver) { SaverScope { true }.save(savedPanel) }?.let { putStringArrayList("v", it) }
-                }
+    if (tracker != null) {
+        LaunchedEffect(savedPanel, controller.files) { savedPanel.persistEdits(controller.files) }
+        DisposableEffect(tracker, panelSaveKey, savedPanel) {
+            tracker.register(panelSaveKey, savedPanel::save)
+            onDispose {
+                tracker.unregister(panelSaveKey)
+                savedPanel.clearStaged()
             }
-            onDispose { savedStateRegistry.unregisterSavedStateProvider(panelSaveKey) }
         }
     }
     var openPanelSheet by rememberSaveable { mutableStateOf(false) }

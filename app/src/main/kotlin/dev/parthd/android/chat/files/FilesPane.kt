@@ -124,8 +124,11 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState, 
                     if (state.truncated) {
                         // Workspace paths never start with a slash, so this key cannot match a row's.
                         item(key = "/truncated") {
+                            val note = state.totalFiles?.let { total ->
+                                pluralStringResource(R.plurals.files_truncated, total, state.shownFiles, total)
+                            } ?: pluralStringResource(R.plurals.files_truncated_unknown_total, state.shownFiles, state.shownFiles)
                             BasicText(
-                                pluralStringResource(R.plurals.files_truncated, state.totalFiles, state.shownFiles, state.totalFiles),
+                                note,
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                                 style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                             )
@@ -372,7 +375,7 @@ private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boole
         if (open.editing) {
             FactoryButton(
                 stringResource(R.string.cancel),
-                controller::cancelEdit,
+                controller::closeEditor,
                 Modifier.padding(start = 8.dp),
                 style = ButtonStyle.Text,
                 enabled = !open.saving && !open.reloading,
