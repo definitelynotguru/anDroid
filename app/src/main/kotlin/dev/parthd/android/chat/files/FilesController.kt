@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.ConcurrentHashMap
@@ -46,6 +47,15 @@ sealed interface FileView {
 
     data object Unreadable : FileView
 }
+
+@Serializable
+data class SavedOpenFile(
+    val path: String,
+    val editing: Boolean,
+    val originalContent: String? = null,
+    val fingerprint: String? = null,
+    val draft: String? = null,
+)
 
 data class OpenFile(
     val path: String,
@@ -265,6 +275,34 @@ class FilesController(
     fun open(path: String) {
         _state.update { it.copy(open = OpenFile(path)) }
         read(path, keepEditing = false)
+    }
+
+    /** Captures the open file and any unsaved edit for process-death state saving. */
+    fun snapshot(): SavedOpenFile? {
+        val open = _state.value.open ?: return null
+        val view = open.view as? FileView.Text
+        if (open.editing && view != null) {
+            val text = editor.text.toString()
+            val draft = text.takeIf { it != view.content }
+            return SavedOpenFile(open.path, editing = true, originalContent = view.content, fingerprint = view.fingerprint, draft = draft)
+        }
+        return SavedOpenFile(open.path, editing = false)
+    }
+
+    /** Restores a file saved before process death when this controller has none open yet. */
+    fun restore(saved: SavedOpenFile) {
+        if (_state.value.open != null) return
+        if (saved.editing && saved.originalContent != null) {
+            editor.replaceWith(saved.draft ?: saved.originalContent)
+            _state.update {
+                if (it.open != null) it
+                else it.copy(open = OpenFile(saved.path, view = FileView.Text(saved.originalContent, saved.fingerprint), editing = true))
+            }
+        } else if (_state.value.offline) {
+            _state.update { if (it.open != null) it else it.copy(open = OpenFile(saved.path)) }
+        } else {
+            open(saved.path)
+        }
     }
 
     fun close() {

@@ -782,6 +782,57 @@ class TerminalControllerTest {
         assertFalse(settled.offline)
     }
 
+    @Test
+    fun restoreSelectionDropsUnknownIdAfterSyncAndSurvivesInFlightSync() {
+        val daemon1 = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t1", "one$ ")))
+        val conn1 = runBlocking { daemons.connect(daemon1) }
+        val flow1 = MutableStateFlow<DaemonConnection?>(conn1)
+        val c1 = TerminalController(SESSION, flow1, flow1, scope)
+        c1.restoreSelection("ghost")
+        c1.show()
+        runBlocking { c1.state.awaitValue { !it.loading && it.tabs.size == 1 } }
+        assertEquals("t1", c1.state.value.selected)
+        daemon1.notify(data("ghost", "late$ "))
+        runBlocking { c1.state.awaitValue { it.tabs.size == 2 } }
+        assertEquals("stale restored id must not hijack selection after sync", "t1", c1.state.value.selected)
+
+        val release = CountDownLatch(1)
+        val daemon2 = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t1", "one$ ")))
+        daemon2.deferUntil = { method, _ -> release.takeIf { method == LIST } }
+        val conn2 = runBlocking { daemons.connect(daemon2) }
+        val flow2 = MutableStateFlow<DaemonConnection?>(conn2)
+        val c2 = TerminalController(SESSION, flow2, flow2, scope)
+        c2.show()
+        awaitCall(daemon2, LIST)
+        c2.restoreSelection("t2")
+        release.countDown()
+        runBlocking { c2.state.awaitValue { !it.loading && it.tabs.size == 1 } }
+        daemon2.notify(data("t2", "two$ "))
+        runBlocking { c2.state.awaitValue { it.tabs.size == 2 } }
+        assertEquals("selection restored during in-flight sync must survive until discovered", "t2", c2.state.value.selected)
+
+        val daemon3 = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
+        val (c3, _) = open(daemon3)
+        c3.restoreSelection("t2")
+        c3.select("t1")
+        daemon3.notify(data("t2", "two$ "))
+        runBlocking { c3.state.awaitValue { it.tabs.size == 1 } }
+        assertEquals("explicit select clears pending restore", "t1", c3.state.value.selected)
+
+        val daemon4 = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CLOSE to """{"success":true}"""))
+        val (c4, _) = open(daemon4)
+        c4.restoreSelection("t2")
+        daemon4.notify(data("t0", "zero$ "))
+        daemon4.notify(data("t1", "one$ "))
+        runBlocking { c4.state.awaitValue { it.tabs.size == 2 } }
+        assertEquals("t0", c4.state.value.selected)
+        c4.close("t1")
+        runBlocking { c4.state.awaitValue { it.tabs.size == 1 } }
+        daemon4.notify(data("t2", "two$ "))
+        runBlocking { c4.state.awaitValue { it.tabs.size == 2 } }
+        assertEquals("closing unrelated tab keeps pending restore", "t2", c4.state.value.selected)
+    }
+
     private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<DaemonConnection?>> {
         val connection = runBlocking { daemons.connect(daemon) }
         val current = MutableStateFlow<DaemonConnection?>(connection)

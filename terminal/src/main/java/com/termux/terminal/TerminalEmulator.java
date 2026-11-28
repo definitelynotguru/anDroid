@@ -464,6 +464,10 @@ public final class TerminalEmulator {
     }
 
     public void resize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
+        resize(columns, rows, cellWidthPixels, cellHeightPixels, null);
+    }
+
+    public void resize(int columns, int rows, int cellWidthPixels, int cellHeightPixels, int[] anchorRow) {
         this.mCellWidthPixels = cellWidthPixels;
         this.mCellHeightPixels = cellHeightPixels;
 
@@ -490,13 +494,17 @@ public final class TerminalEmulator {
             mRightMargin = mColumns;
         }
 
-        resizeScreen();
+        resizeScreen(anchorRow);
     }
 
     private void resizeScreen() {
+        resizeScreen(null);
+    }
+
+    private void resizeScreen(int[] anchorRow) {
         final int[] cursor = {mCursorCol, mCursorRow};
         int newTotalRows = (mScreen == mAltBuffer) ? mRows : mMainBuffer.mTotalRows;
-        mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(), isAlternateBufferActive());
+        mScreen.resize(mColumns, mRows, newTotalRows, cursor, getStyle(), isAlternateBufferActive(), anchorRow);
         mCursorCol = cursor[0];
         mCursorRow = cursor[1];
     }
