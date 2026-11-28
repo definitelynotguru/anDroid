@@ -349,4 +349,53 @@ class SpecHandoffTest {
             holdLoad.countDown()
         }
     }
+
+    @Test
+    fun aStalePreLoadHandoffDoesNotClearANewerApprovalAskedDuringLoad() = runBlocking {
+        val holdSecondLoad = CountDownLatch(1)
+        val loads = java.util.concurrent.atomic.AtomicInteger()
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.load_session" && loads.incrementAndGet() == 2) holdSecondLoad else null
+        }
+        val connection = daemons.connect(daemon)
+        val connections = MutableStateFlow(mapOf("box" to connection))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
+        try {
+            chat.status.await { it == ChatStatus.Ready }
+            askSpec(daemon, chat)
+            assertTrue(chat.answer("req-1", PermissionAnswer("proceed_new_session_medium", clientStartsHandoffSession = true)))
+            reply(daemon)
+            assertTrue(chat.startingNewChat.await { it })
+
+            connections.value = emptyMap()
+            chat.status.await { it != ChatStatus.Ready }
+            connections.value = mapOf("box" to connection)
+            withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 2) delay(10) }
+
+            daemon.request(
+                "req-2",
+                "daemon.request_permission",
+                """{"sessionId":"$SESSION","toolUses":[{"toolUse":{"id":"t2","name":"ExitSpecMode","input":{}},"confirmationType":"exit_spec_mode",
+                    "details":{"type":"exit_spec_mode","plan":"## Plan 2","supportsClientStartedHandoff":true,"contextSavingsPercent":40}}],
+                    "options":[{"label":"","value":"proceed_once"},{"label":"","value":"proceed_new_session_medium"},{"label":"","value":"cancel"}]}""",
+            )
+            chat.state.await { state -> state.pendingPermissions.any { it.requestId == "req-2" } }
+            assertTrue(chat.answer("req-2", PermissionAnswer("proceed_new_session_medium", clientStartsHandoffSession = true)))
+            val secondId = reply(daemon).getValue("specHandoffId").jsonPrimitive.content
+
+            holdSecondLoad.countDown()
+            chat.status.await { it == ChatStatus.Ready }
+            daemon.notify("""{"type":"session_title_updated","title":"After stale reload"}""")
+            chat.state.await { it.title == "After stale reload" }
+
+            assertTrue("forgetting a stale pre-load handoff must leave a newer approval pending", chat.startingNewChat.value)
+            daemon.notify(created("s-new-2", secondId))
+            val handoff = withTimeoutOrNull(2_000) { chat.handoffs.first() }
+            assertEquals(SpecHandoff("s-new-2", "Implement the approved spec"), handoff)
+            assertFalse(chat.startingNewChat.await { !it })
+        } finally {
+            holdSecondLoad.countDown()
+        }
+    }
 }

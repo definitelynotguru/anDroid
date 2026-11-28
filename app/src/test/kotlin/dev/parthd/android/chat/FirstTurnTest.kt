@@ -1479,6 +1479,116 @@ class FirstTurnTest {
         assertNotEquals("the replacement uses its own message id", firstAttempt, sentIds[1])
     }
 
+    @Test
+    fun anUnverifiedReplacementReusesItsMessageIdAfterBackAndEndsOnAnotherSend(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val firstChat = live.open("box", "s1")
+        firstChat.status.await { it == ChatStatus.Ready }
+        val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(firstChat) as CoroutineScope
+
+        firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        firstChat.draft.await { it.items.size == 1 }
+        assertEquals(Submitted.Sent, firstChat.submit(FRESH))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        live.close("box", "s1")
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+
+        val after = ScriptedDaemon(
+            """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(after))
+        after.awaitCalls("daemon.get_session_messages", 1)
+        val reopened = live.open("box", "s1")
+        val restoredText = withTimeout(5_000) { reopened.unsentTexts.first() }
+        val restoredFiles = reopened.draft.await { it.items.isNotEmpty() }.items.map { it.name }
+        assertEquals(FRESH, restoredText)
+        assertEquals(listOf("notes.txt"), restoredFiles)
+        reopened.status.await { it == ChatStatus.Ready }
+
+        assertEquals(Submitted.Sent, reopened.submit(FRESH))
+        after.awaitCalls("daemon.add_user_message", 1)
+        assertEquals(Submitted.Sent, reopened.submit(ORDINARY))
+        after.awaitCalls("daemon.add_user_message", 2)
+        assertEquals(Submitted.Sent, reopened.submit(FRESH))
+        after.awaitCalls("daemon.add_user_message", 3)
+
+        val lost = dropping.messageIds().single()
+        val (retried, other, freshAgain) = after.messageIds()
+        assertEquals("an unchanged retry of an unverified replacement reuses its message id", lost, retried)
+        assertNotEquals("a different replacement ends the retry identity", lost, other)
+        assertNotEquals("sending the same text after another send uses a new message id", lost, freshAgain)
+    }
+
+    @Test
+    fun anUnansweredReplacementRestoresOnNotFoundAndSessionGoneButNotOnDelivered(): Unit = runBlocking {
+        suspend fun runOutcome(after: ScriptedDaemon, sessionId: String): Pair<String?, List<String>> {
+            val held = CountDownLatch(1)
+            val dropping = ScriptedDaemon("[]")
+            dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+            val conn = daemons.connect(dropping)
+            connections.value = mapOf("box" to conn)
+            stored.save(listOf(turn("a-$sessionId", FirstTurnPhase.Refused(sessionId, "busy"))))
+            val live = sessions(reconcileRetry = 100.milliseconds)
+            val chat = live.open("box", sessionId)
+            chat.status.await { it == ChatStatus.Ready }
+            val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(chat) as CoroutineScope
+
+            chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+            chat.draft.await { it.items.size == 1 }
+            assertEquals(Submitted.Sent, chat.submit(FRESH))
+            dropping.awaitCalls("daemon.add_user_message", 1)
+            live.close("box", sessionId)
+            connections.value = emptyMap()
+            conn.close()
+            held.countDown()
+            withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+
+            connections.value = mapOf("box" to daemons.connect(after))
+            after.awaitCalls("daemon.load_session", 1)
+            val reopened = live.open("box", sessionId)
+            val text = withTimeoutOrNull(1_500) { reopened.unsentTexts.first() }
+            val files = withTimeoutOrNull(1_500) { reopened.draft.first { it.items.isNotEmpty() }.items.mapNotNull { it.name } }.orEmpty()
+            live.close("box", sessionId)
+            return text to files
+        }
+
+        val (notFoundText, notFoundFiles) = runOutcome(ScriptedDaemon("[]"), "s-not-found")
+        assertEquals("NotFound restores replacement text", FRESH, notFoundText)
+        assertEquals("NotFound restores replacement file", listOf("notes.txt"), notFoundFiles)
+
+        val goneDaemon = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
+        val (goneText, goneFiles) = runOutcome(goneDaemon, "s-gone")
+        assertEquals("SessionGone restores replacement text", FRESH, goneText)
+        assertEquals("SessionGone restores replacement file", listOf("notes.txt"), goneFiles)
+
+        val deliveredDaemon = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(deliveredDaemon))
+        stored.save(listOf(turn("a-delivered", FirstTurnPhase.Refused("s-delivered", "busy"))))
+        val live = sessions()
+        val chat = live.open("box", "s-delivered")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        assertEquals(Submitted.Sent, chat.submit(FRESH))
+        deliveredDaemon.awaitCalls("daemon.add_user_message", 1)
+        live.close("box", "s-delivered")
+        val reopened = live.open("box", "s-delivered")
+        reopened.status.await { it == ChatStatus.Ready }
+        assertNull("a delivered replacement restores no text on reopen", withTimeoutOrNull(300) { reopened.unsentTexts.first() })
+        assertEquals("a delivered replacement restores no files on reopen", emptyList<String>(), reopened.draft.value.items.map { it.name })
+    }
+
     private fun ScriptedDaemon.messageIds() =
         calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 

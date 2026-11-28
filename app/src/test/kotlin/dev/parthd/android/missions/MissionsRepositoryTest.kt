@@ -538,4 +538,53 @@ class MissionsRepositoryTest {
             immediateScope.cancel()
         }
     }
+
+    @Test
+    fun aRefreshDuringShowsFirstPagePollTriggersASecondPoll() = runBlocking {
+        val holdFirst = CountDownLatch(1)
+        val firstAsked = CountDownLatch(1)
+        val secondAsked = CountDownLatch(1)
+        val polls = AtomicInteger()
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> {
+                    when (polls.incrementAndGet()) {
+                        1 -> {
+                            firstAsked.countDown()
+                            holdFirst.await(5, TimeUnit.SECONDS)
+                        }
+                        2 -> secondAsked.countDown()
+                    }
+                    """{"sessions":[{"sessionId":"o1","updatedAt":1700001000,"mission":{"state":"running","title":"Checkout"}}],"hasMore":false}"""
+                }
+                else -> """{"sessions":[]}"""
+            }
+        }
+        val inline = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) = block.run()
+        }
+        val immediateScope = CoroutineScope(SupervisorJob() + inline)
+        try {
+            val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
+            val repo = MissionsRepository(immediateScope, connections, flowOf(emptyMap()), interval = 60.seconds)
+
+            repo.show()
+            assertTrue(firstAsked.await(5, TimeUnit.SECONDS))
+            repo.refresh()
+            assertTrue(repo.refreshing.value)
+            holdFirst.countDown()
+
+            assertTrue(secondAsked.await(5, TimeUnit.SECONDS))
+            repo.refreshing.await { !it }
+            val rows = (repo.state.await { it is MissionsState.Loaded } as MissionsState.Loaded).missions
+            assertEquals(listOf("o1"), rows.map { it.sessionId })
+            assertEquals(
+                listOf(null, null),
+                daemon.calls.filter { it.first == "daemon.list_available_sessions" }.map { it.second["endBefore"] },
+            )
+        } finally {
+            holdFirst.countDown()
+            immediateScope.cancel()
+        }
+    }
 }
