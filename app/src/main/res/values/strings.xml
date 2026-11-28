@@ -297,6 +297,7 @@
     <string name="chat_spec_new_chat_description">Start fresh with only the approved spec</string>
     <string name="chat_spec_context_savings">(%1$d%% context savings)</string>
     <string name="chat_spec_starting_new_chat">Starting new chat…</string>
+    <string name="chat_forking">Forking session…</string>
     <string name="chat_spec_autonomy">Autonomy level</string>
     <string name="chat_spec_auto_off">Auto (Off)</string>
     <string name="chat_spec_auto_low">Auto (Low)</string>

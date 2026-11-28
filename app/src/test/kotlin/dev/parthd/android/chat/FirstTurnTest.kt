@@ -1939,6 +1939,85 @@ class FirstTurnTest {
         assertTrue("expected NOT_VERIFIED notice in reopened chat, got $errors", ChatSessions.NOT_VERIFIED in errors)
     }
 
+    @Test
+    fun anUnboundedReplacementDeliveryLookupTimesOutAndRestoresWithNotice(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 50.milliseconds,
+            replacementLookupTimeout = 200.milliseconds,
+        )
+        val firstChat = live.open("box", "s1")
+        firstChat.status.await { it == ChatStatus.Ready }
+        firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        firstChat.draft.await { it.items.size == 1 }
+
+        assertEquals(Submitted.Sent, firstChat.submit(FRESH))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+        live.close("box", "s1")
+        // Machine disappears and never reconnects while the lookup runs.
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+
+        delay(400)
+        val reconnected = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(reconnected))
+        val reopened = live.open("box", "s1")
+        reopened.status.await { it == ChatStatus.Ready }
+        assertEquals(FRESH, withTimeoutOrNull(2_000) { reopened.unsentTexts.first() })
+        assertEquals(listOf("notes.txt"), reopened.draft.await { it.items.size == 1 }.items.map { it.name })
+        val errors = reopened.state.value.items.filterIsInstance<TranscriptItem.Error>().map { it.message }
+        assertTrue("expected NOT_VERIFIED notice after timeout, got $errors", ChatSessions.NOT_VERIFIED in errors)
+
+        assertEquals(Submitted.Sent, reopened.submit(FRESH))
+        reconnected.awaitCalls("daemon.add_user_message", 1)
+        assertEquals("resending unchanged after lookup timeout must reuse messageId", lostId, reconnected.messageIds().single())
+    }
+
+    @Test
+    fun aHungLoadSessionEndsWithTimeoutErrorAndRetry(): Unit = runBlocking {
+        val holdLoad = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> holdLoad.takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+        val chat = ChatController(
+            "box",
+            "s-hung",
+            connections,
+            syntheticCredentials,
+            broker,
+            scope,
+            loadTimeout = 150.milliseconds,
+        )
+        compose.setContent { FactoryTheme { ChatScreen(chat, "Hung session", onBack = {}) } }
+        try {
+            val failed = chat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed
+            assertEquals("The machine did not respond in time.", failed.message)
+            compose.waitForIdle()
+            compose.onNodeWithText("Could not load the session. The machine did not respond in time.").assertIsDisplayed()
+            compose.onNodeWithText("Retry").assertIsDisplayed()
+
+            daemon.deferUntil = { _, _ -> null }
+            holdLoad.countDown()
+            compose.onNodeWithText("Retry").performClick()
+            assertEquals(ChatStatus.Ready, chat.status.await { it == ChatStatus.Ready })
+        } finally {
+            holdLoad.countDown()
+            chat.close()
+        }
+    }
+
     private fun ScriptedDaemon.messageIds() =
         calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 

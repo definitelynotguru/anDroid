@@ -65,6 +65,8 @@ class SessionsRepository(
         data class Rename(override val sessionId: String, val title: String) : Edit
 
         data class Archive(override val sessionId: String, val archivedAt: String?) : Edit
+
+        data class Fork(override val sessionId: String, val title: String, val cwd: String?, val updatedAt: Long) : Edit
     }
 
     /** [edits] holds the renames and archives made during [follow]'s current pass, and every one made since its last failed first listing. */
@@ -167,6 +169,12 @@ class SessionsRepository(
         scope.launch { patch(machineId, Edit.Rename(sessionId, title)) }
     }
 
+    /** Adds a newly forked [sessionId] under [title] on [machineId] now, so the sidebar does not wait for the next poll. */
+    fun markForked(machineId: String, sessionId: String, title: String, cwd: String?) {
+        val now = clock() / 1000
+        scope.launch { patch(machineId, Edit.Fork(sessionId, title, cwd, now)) }
+    }
+
     private suspend fun applyArchiveEvents(id: String, connection: DaemonConnection) {
         connection.events.collect { event ->
             if (event !is SessionEvent.ArchiveStateChanged) return@collect
@@ -193,9 +201,12 @@ class SessionsRepository(
                     when (edit) {
                         is Edit.Rename -> session.copy(title = edit.title)
                         is Edit.Archive -> session.copy(archivedAt = edit.archivedAt)
+                        is Edit.Fork -> session.copy(title = edit.title, cwd = session.cwd ?: edit.cwd)
                     }
                 }
             }
+            edit is Edit.Fork ->
+                listOf(AvailableSession(sessionId = edit.sessionId, updatedAt = edit.updatedAt, title = edit.title, cwd = edit.cwd)) + sessions
             edit is Edit.Archive && edit.archivedAt != null ->
                 sessions + listOfNotNull(opened.firstOrNull { it.sessionId == edit.sessionId }?.archivedAt(edit.archivedAt))
             else -> sessions

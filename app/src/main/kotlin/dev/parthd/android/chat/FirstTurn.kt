@@ -55,10 +55,10 @@ sealed interface FirstTurnPhase {
     @SerialName("failed")
     data class Failed(val reason: String) : FirstTurnPhase
 
-    /** Whether the daemon has it is not known, as after the process died or an answer was lost. [created] when the session surely exists. */
+    /** Whether the daemon has it is not known, as after the process died or an answer was lost. [created] when the session surely exists; [resume] when a live start cutoff should open and deliver if the session was made. */
     @Serializable
     @SerialName("unknown")
-    data class Unknown(val sessionId: String, val created: Boolean) : FirstTurnPhase
+    data class Unknown(val sessionId: String, val created: Boolean, val resume: Boolean = false) : FirstTurnPhase
 }
 
 /** The start currently creating, else the oldest failed start, else the oldest unverified turn on New session. */
@@ -86,6 +86,7 @@ internal fun FirstTurn.afterRestart(): FirstTurn = when (val step = phase) {
     is FirstTurnPhase.Creating -> copy(phase = FirstTurnPhase.Unknown(step.sessionId, created = false))
     is FirstTurnPhase.Created -> copy(phase = FirstTurnPhase.Unknown(step.sessionId, created = true))
     is FirstTurnPhase.Delivering -> copy(phase = FirstTurnPhase.Unknown(step.sessionId, created = true))
+    is FirstTurnPhase.Unknown -> if (step.resume) copy(phase = step.copy(resume = false)) else this
     else -> this
 }
 

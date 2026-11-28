@@ -98,7 +98,7 @@ class SessionMenuLiveTest {
         return id
     }
 
-    private fun show(chat: ChatController, onArchived: () -> Unit = {}, onOpenSession: (String) -> Unit = {}) {
+    private fun show(chat: ChatController, onArchived: () -> Unit = {}, onOpenSession: (dev.parthd.android.chat.Forked) -> Unit = {}) {
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
         compose.setContent {
             FactoryTheme {
@@ -190,7 +190,7 @@ class SessionMenuLiveTest {
         cleanups += {
             runBlocking { forks.forEach { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(it, force = true), LiveDaemon.CALL_TIMEOUT) } }
         }
-        show(chat, onOpenSession = { forks += it })
+        show(chat, onOpenSession = { forks += it.sessionId })
 
         openMenu()
         pick("Fork")

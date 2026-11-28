@@ -10,6 +10,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.Forked
+import dev.parthd.android.chat.headerTitle
 import dev.parthd.android.home.Account
 import dev.parthd.android.home.Connection
 import dev.parthd.android.home.Sidebar
@@ -52,26 +54,46 @@ class ForkLiveTest {
     fun lane01HomeListsTheCopyUnderItsChosenTitleRightAfterAFork() = LiveDaemon().use { live ->
         val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
         val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val forks = ConcurrentLinkedQueue<String>()
+        val forks = ConcurrentLinkedQueue<Forked>()
         try {
             val id = live.newSession("anDroid fork home").sessionId
             runBlocking { live.connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(id, "Kept so the session is listed", skipAgentLoop = true)) }
             val sessions = SessionsRepository(repoScope, live.connections, MutableStateFlow(mapOf(LIVE_MACHINE to "Live daemon")))
-            val chats = ChatSessions(chatScope, live.connections, live.credentials, live.broker, onForked = sessions::refresh)
+            val chats = ChatSessions(
+                chatScope,
+                live.connections,
+                live.credentials,
+                live.broker,
+                onForked = { machineId, sessionId, title, cwd ->
+                    sessions.markForked(machineId, sessionId, title, cwd)
+                    sessions.refresh()
+                },
+            )
             fun listed(sessionId: String) = (sessions.state.value as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }?.firstOrNull { it.id == sessionId }
             runBlocking { withTimeout(60_000) { while (listed(id) == null) delay(200) } }
             val source = chats.open(LIVE_MACHINE, id)
             runBlocking { withTimeout(30_000) { source.status.first { it == ChatStatus.Ready } } }
-            repoScope.launch { source.forks.collect { forks += it } }
+            repoScope.launch {
+                source.forks.collect { forked ->
+                    forks += forked
+                    // Mirrors MainActivity closing the source chat as soon as Fork navigates to the copy.
+                    chats.close(LIVE_MACHINE, id)
+                }
+            }
             source.fork("[Fork] anDroid fork home")
             val started = System.currentTimeMillis()
-            runBlocking {
+            val copy = runBlocking {
                 withTimeout(30_000) { while (forks.isEmpty()) delay(50) }
-                // The app opens the copy at once, and only a loaded session is in the opened list.
-                withTimeout(30_000) { chats.open(LIVE_MACHINE, forks.single()).status.first { it == ChatStatus.Ready } }
-                withTimeout(30_000) { while (listed(forks.single()) == null) delay(100) }
+                val forked = forks.single()
+                assertEquals("[Fork] anDroid fork home", forked.title)
+                val opened = chats.open(LIVE_MACHINE, forked.sessionId)
+                withTimeout(30_000) { opened.status.first { it == ChatStatus.Ready } }
+                withTimeout(30_000) { while (listed(forked.sessionId) == null) delay(50) }
+                opened
             }
-            println("LIVE t+${System.currentTimeMillis() - started}ms copy listed as ${listed(forks.single())?.title}")
+            val forked = forks.single()
+            println("LIVE t+${System.currentTimeMillis() - started}ms copy listed as ${listed(forked.sessionId)?.title}, loaded title=${copy.state.value.title}")
+            assertEquals("[Fork] anDroid fork home", headerTitle(copy.state.value.title, forked.title, copy.state.value.items, copy.state.value.cwd))
             compose.setContent {
                 val state by sessions.state.collectAsState()
                 FactoryTheme {
@@ -86,9 +108,9 @@ class ForkLiveTest {
             }
             compose.waitForIdle()
             compose.saveShot("119-fork-home", live.shots)
-            assertEquals("[Fork] anDroid fork home", listed(forks.single())?.title)
+            assertEquals("[Fork] anDroid fork home", listed(forked.sessionId)?.title)
         } finally {
-            runBlocking { forks.forEach { runCatching { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(it, force = true), LiveDaemon.CALL_TIMEOUT) } } }
+            runBlocking { forks.forEach { runCatching { live.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(it.sessionId, force = true), LiveDaemon.CALL_TIMEOUT) } } }
             chatScope.cancel()
             repoScope.cancel()
         }

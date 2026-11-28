@@ -357,6 +357,12 @@ fun NewSessionScreen(
                                 }
                             }
                             FactoryButton(
+                                stringResource(R.string.retry),
+                                { start() },
+                                style = ButtonStyle.Text,
+                                enabled = !creating && machine != null && folder.text.isNotBlank() && draft.text.isNotBlank(),
+                            )
+                            FactoryButton(
                                 stringResource(R.string.first_turn_discard),
                                 {
                                     if (onDiscardTurn(activeFailed.attempt)) {

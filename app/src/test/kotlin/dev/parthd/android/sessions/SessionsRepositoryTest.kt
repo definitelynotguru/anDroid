@@ -921,4 +921,52 @@ class SessionsRepositoryTest {
         val titles = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.none { it.title.startsWith("Old") } }
         assertEquals(listOf("New stored", "New open"), titles.flatMap { g -> g.sessions.map { it.title } })
     }
+
+    @Test
+    fun markForkedShowsTheCopyAtTheTopImmediatelyAndSurvivesAnInFlightPoll() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val stalePoll = CountDownLatch(1)
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (availableCalls.incrementAndGet()) {
+                    1 -> """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Original","cwd":"/work/alpha"}],"hasMore":false}"""
+                    2 -> {
+                        stalePoll.await(5, TimeUnit.SECONDS)
+                        """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Original","cwd":"/work/alpha"}],"hasMore":false}"""
+                    }
+                    else -> """{"sessions":[
+                        {"sessionId":"s-fork","updatedAt":1700000500,"title":"[Fork] Original","cwd":"/work/alpha"},
+                        {"sessionId":"s1","updatedAt":1700000100,"title":"Original","cwd":"/work/alpha"}
+                        ],"hasMore":false}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            repoScope,
+            connections,
+            MutableStateFlow(emptyMap()),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+            clock = { 1700000400_000L },
+        )
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s1") }
+
+        repository.refresh()
+        withTimeout(5_000) { while (availableCalls.get() < 2) delay(10) }
+
+        repository.markForked("box", "s-fork", "[Fork] Original", "/work/alpha")
+        val optimistic = repository.awaitLoaded { ids(it) == listOf("s-fork", "s1") }
+        assertEquals(listOf("s-fork" to "[Fork] Original", "s1" to "Original"), titles(optimistic))
+
+        stalePoll.countDown()
+        withTimeout(5_000) { repository.refreshing.first { !it } }
+        assertEquals(listOf("s-fork" to "[Fork] Original", "s1" to "Original"), titles(repository.loadedGroups()))
+
+        repository.refreshAndWait()
+        assertEquals(listOf("s-fork" to "[Fork] Original", "s1" to "Original"), titles(repository.loadedGroups()))
+    }
 }

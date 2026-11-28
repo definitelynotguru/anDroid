@@ -1481,7 +1481,7 @@ class ChatControllerTest {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s9"}"""))
         val chat = readyChat(daemon)
         assertEquals(Submitted.Sent, chat.submit("/fork"))
-        assertEquals("s9", withTimeout(5_000) { chat.forks.first() })
+        assertEquals(Forked("s9", "[Fork] Fix the build"), withTimeout(5_000) { chat.forks.first() })
         val params = daemon.call("daemon.fork_session")
         assertEquals(SESSION, params.getValue("sessionId").jsonPrimitive.content)
         assertEquals("[Fork] Fix the build", params.getValue("title").jsonPrimitive.content)
@@ -2148,20 +2148,32 @@ class ChatControllerTest {
 
     @Test
     fun forkNotifiesBeforeEmittingSoImmediateCloseCannotDropIt() = runBlocking {
-        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
+        val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""), loadExtra = ""","cwd":"/repo"""")
         val connections = MutableStateFlow(mapOf("box" to connect(daemon)))
         val order = ConcurrentLinkedQueue<String>()
-        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope, onForked = { order += "onForked" })
+        val chat = ChatController(
+            "box",
+            SESSION,
+            connections,
+            credentials,
+            broker,
+            chatScope,
+            onForked = { id, title, cwd -> order += "onForked:$id:$title:$cwd" },
+        )
         chat.status.await { it == ChatStatus.Ready }
 
         val received = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
             val emitted = chat.forks.first()
-            order += "emitted:$emitted"
+            order += "emitted:${emitted.sessionId}:${emitted.title}"
             chat.close()
         }
         chat.fork("[Fork] Fix the build")
         withTimeout(5_000) { received.join() }
 
-        assertEquals("onForked must run before forks emits so navigation closing the source cannot cancel it", listOf("onForked", "emitted:s-fork"), order.toList())
+        assertEquals(
+            "onForked must run before forks emits so navigation closing the source cannot cancel it",
+            listOf("onForked:s-fork:[Fork] Fix the build:/repo", "emitted:s-fork:[Fork] Fix the build"),
+            order.toList(),
+        )
     }
 }
