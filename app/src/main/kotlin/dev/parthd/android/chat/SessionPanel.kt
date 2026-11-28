@@ -53,9 +53,15 @@ import dev.parthd.android.PanelPlacement
 import dev.parthd.android.R
 import dev.parthd.android.WindowClass
 import dev.parthd.android.chat.diff.diffStat
+import dev.parthd.android.chat.files.FilesController
+import dev.parthd.android.chat.files.SavedOpenFile
+import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.GitDiff
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.serialization.json.Json
 
 /** A tab of the session panel, in the order the Open panel sheet lists them. */
 internal enum class PanelTab(@StringRes val label: Int, @StringRes val description: Int, @DrawableRes val icon: Int) {
@@ -69,16 +75,29 @@ internal enum class PanelTab(@StringRes val label: Int, @StringRes val descripti
  * opening finds them. The chat holds one above its layout, so every window class draws the same panel.
  */
 @Stable
-internal class PanelState(tabs: List<PanelTab> = emptyList(), shown: PanelTab? = null) {
+internal class PanelState(
+    tabs: List<PanelTab> = emptyList(),
+    shown: PanelTab? = null,
+    lastShown: PanelTab? = shown,
+) {
     var tabs by mutableStateOf(tabs)
         private set
     var shown by mutableStateOf(shown)
         private set
+    private var lastShown: PanelTab? = lastShown ?: shown
 
     /** Shows [tab], adding its tab first when the panel has none. */
     fun open(tab: PanelTab) {
         if (tab !in tabs) tabs = tabs + tab
         shown = tab
+        lastShown = tab
+    }
+
+    /** Reopens the last shown tab when the panel already has tabs, returning false when it has none. */
+    fun reopen(): Boolean {
+        val target = lastShown ?: tabs.lastOrNull() ?: return false
+        open(target)
+        return true
     }
 
     fun close() {
@@ -86,11 +105,119 @@ internal class PanelState(tabs: List<PanelTab> = emptyList(), shown: PanelTab? =
     }
 
     companion object {
-        /** The tab shown, empty while closed, then the open tabs. */
+        private fun tabOrNull(name: String): PanelTab? = PanelTab.entries.firstOrNull { it.name == name }
+
+        /** The tab shown, the last tab shown, then the open tabs. */
         val Saver = Saver<PanelState, ArrayList<String>>(
-            save = { panel -> ArrayList(listOf(panel.shown?.name.orEmpty()) + panel.tabs.map { it.name }) },
-            restore = { saved -> PanelState(saved.drop(1).map(PanelTab::valueOf), saved[0].takeIf { it.isNotEmpty() }?.let(PanelTab::valueOf)) },
+            save = { panel ->
+                ArrayList(listOf(panel.shown?.name.orEmpty(), panel.lastShown?.name.orEmpty()) + panel.tabs.map { it.name })
+            },
+            restore = { saved ->
+                val shown = saved.getOrNull(0)?.let(::tabOrNull)
+                val last = saved.getOrNull(1)?.let(::tabOrNull)
+                PanelState(saved.drop(2).mapNotNull(::tabOrNull), shown, last)
+            },
         )
+    }
+}
+
+internal const val PANEL_DRAFTS_DIR = "panel-drafts"
+
+/** Saves the open file edit and selected remote shell across process death. */
+internal class SessionPanelSaved(
+    private var pendingFile: SavedOpenFile? = null,
+    private var pendingTerminal: String? = null,
+) {
+    private var files: FilesController? = null
+    private var terminals: TerminalController? = null
+
+    fun attach(files: FilesController, terminals: TerminalController) {
+        this.files = files
+        this.terminals = terminals
+        pendingFile?.let {
+            files.restore(it)
+            pendingFile = null
+        }
+        pendingTerminal?.let {
+            terminals.restoreSelection(it)
+            pendingTerminal = null
+        }
+    }
+
+    companion object {
+        internal const val STALE_SPILL_MS = 24L * 60 * 60 * 1000
+
+        fun clearStaleSpills(dir: File, nowMs: Long = System.currentTimeMillis(), maxAgeMs: Long = STALE_SPILL_MS) {
+            val cutoff = nowMs - maxAgeMs
+            dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+        }
+
+        fun saver(spillDir: File, sessionId: String) = Saver<SessionPanelSaved, ArrayList<String>>(
+            save = { state ->
+                val terminal = state.terminals?.savedSelection() ?: state.pendingTerminal
+                val file = state.files?.snapshot() ?: state.pendingFile
+                val targetDir = spillDir.takeIf { sessionId.isNotEmpty() }
+                ArrayList<String>().apply {
+                    add(terminal.orEmpty())
+                    val spilled = if (file != null && file.editing && file.originalContent != null && targetDir != null) {
+                        writeSpill(targetDir, sessionId, file)
+                    } else {
+                        null
+                    }
+                    if (spilled == null && targetDir != null) deleteSpill(targetDir, sessionId)
+                    if (file != null) {
+                        add(file.path)
+                        add(if (spilled != null) "1" else "0")
+                        add(spilled?.name.orEmpty())
+                    }
+                }
+            },
+            restore = { saved ->
+                val terminal = saved.getOrNull(0)?.takeIf { it.isNotEmpty() }
+                val path = saved.getOrNull(1)?.takeIf { it.isNotEmpty() }
+                val file = if (path == null) {
+                    null
+                } else {
+                    val editing = saved.getOrNull(2) == "1"
+                    val spillName = saved.getOrNull(3)?.takeIf { it.isNotEmpty() }
+                    val spilled = if (editing && spillName != null) {
+                        readAndDeleteSpill(spillDir, spillName)?.takeIf { it.path == path }
+                    } else {
+                        null
+                    }
+                    spilled ?: SavedOpenFile(path, editing = false)
+                }
+                SessionPanelSaved(file, terminal)
+            },
+        )
+
+        private fun deleteSpill(dir: File, sessionId: String) {
+            spillFile(dir, sessionId).delete()
+        }
+
+        private fun spillFile(dir: File, sessionId: String): File {
+            val digest = MessageDigest.getInstance("SHA-256").digest(sessionId.toByteArray())
+            val hex = digest.joinToString("") { "%02x".format(it) }
+            return File(dir, "$hex.json")
+        }
+
+        private fun writeSpill(dir: File, sessionId: String, file: SavedOpenFile): File? = runCatching {
+            dir.mkdirs()
+            val target = spillFile(dir, sessionId)
+            target.writeText(Json.encodeToString(SavedOpenFile.serializer(), file))
+            target
+        }.getOrNull()
+
+        private fun readAndDeleteSpill(dir: File, name: String): SavedOpenFile? {
+            val file = File(dir, File(name).name)
+            return try {
+                if (!file.isFile) null else Json.decodeFromString(SavedOpenFile.serializer(), file.readText())
+            } catch (_: Throwable) {
+                null
+            } finally {
+                file.delete()
+            }
+        }
     }
 }
 
@@ -182,7 +309,7 @@ private fun PanelPill(tab: PanelTab, active: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PanelButton(@DrawableRes icon: Int, label: String, onClick: () -> Unit, mirrored: Boolean = false) {
+internal fun PanelButton(@DrawableRes icon: Int, label: String, onClick: () -> Unit, mirrored: Boolean = false) {
     Box(
         Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = label, onClick = onClick).semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -198,7 +325,7 @@ private fun PanelButton(@DrawableRes icon: Int, label: String, onClick: () -> Un
 
 /** Sheet U: the panels this session can open, each marked once it has a tab. */
 @Composable
-private fun NewPanelSheet(visible: Boolean, panel: PanelState, onPick: (PanelTab) -> Unit, onDismiss: () -> Unit) {
+internal fun NewPanelSheet(visible: Boolean, panel: PanelState, onPick: (PanelTab) -> Unit, onDismiss: () -> Unit) {
     val colors = FactoryTheme.colors
     BottomSheet(visible, onDismiss) {
         Column(Modifier.padding(vertical = 8.dp)) {

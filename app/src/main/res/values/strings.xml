@@ -464,6 +464,7 @@
     <string name="panel_sheet_title">Open panel</string>
     <string name="panel_is_open">Open</string>
     <string name="panel_add">Add panel</string>
+    <string name="panel_show">Show panel</string>
     <string name="panel_close">Close panel</string>
     <plurals name="panel_files_changed">
         <item quantity="one">%d file changed</item>

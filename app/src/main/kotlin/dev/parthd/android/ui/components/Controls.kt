@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -110,16 +111,22 @@ fun StatusDot(color: Color, modifier: Modifier = Modifier) {
     Box(modifier.size(8.dp).background(animated, CircleShape))
 }
 
+/** False while a full-screen surface covers this subtree, so loops and infinite animations pause. */
+val LocalAnimate = compositionLocalOf { true }
+
 private const val BRAILLE = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 /** Desktop's Braille spinner, 80ms per frame. */
 @Composable
 fun Spinner(modifier: Modifier = Modifier, style: TextStyle = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary)) {
+    val animate = LocalAnimate.current
     var frame by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(80)
-            frame = (frame + 1) % BRAILLE.length
+    if (animate) {
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(80)
+                frame = (frame + 1) % BRAILLE.length
+            }
         }
     }
     BasicText(BRAILLE[frame].toString(), modifier, style)

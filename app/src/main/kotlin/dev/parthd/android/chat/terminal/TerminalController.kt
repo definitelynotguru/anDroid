@@ -128,6 +128,9 @@ class TerminalController(
     /** Closed here. Their output and list entries can trail the close, and must not bring the tab back. */
     private val dismissed = mutableSetOf<String>()
 
+    /** Remote terminal id saved before process death, applied once discovery finds it. Guarded by [lock]. */
+    private var pendingSelected: String? = null
+
     /** The session's events and the list answers, read in one place so a redraw keeps its place among the output. */
     private val inbox = Channel<Any>(Channel.UNLIMITED)
 
@@ -185,10 +188,27 @@ class TerminalController(
         opened.value = true
     }
 
-    fun select(id: String) = _state.update { it.copy(selected = id) }
+    fun select(id: String) {
+        synchronized(lock) { pendingSelected = null }
+        _state.update { it.copy(selected = id) }
+    }
+
+    /** The selected remote terminal id, or the one waiting for discovery after process death. */
+    fun savedSelection(): String? = _state.value.selected ?: synchronized(lock) { pendingSelected }
+
+    /** Selects [id] once discovery finds it, when this controller has no selection yet. */
+    fun restoreSelection(id: String) = synchronized(lock) {
+        if (_state.value.selected != null) return@synchronized
+        if (_state.value.tabs.any { it.id == id }) {
+            _state.update { it.copy(selected = id) }
+        } else {
+            pendingSelected = id
+        }
+    }
 
     /** "Create new terminal": a PTY in the session's folder, sized when its view first lays out. */
     fun create() {
+        synchronized(lock) { pendingSelected = null }
         val id = UUID.randomUUID().toString()
         add(id, existing = false)
         _state.update { it.copy(selected = id, error = null) }
@@ -198,6 +218,7 @@ class TerminalController(
     fun close(id: String) {
         val tab = _state.value.tabs.firstOrNull { it.id == id } ?: return
         val remote = synchronized(lock) {
+            if (pendingSelected == id) pendingSelected = null
             dismissed += id
             remotes.remove(id)
         }
@@ -222,7 +243,13 @@ class TerminalController(
         val remote = DaemonTerminal(id, existing)
         remotes[id] = remote
         val tab = TerminalTab(id, ++counter, TerminalSession(remote, TRANSCRIPT_ROWS, client))
-        _state.update { it.copy(tabs = it.tabs + tab, selected = it.selected ?: id) }
+        val restored = if (pendingSelected == id) {
+            pendingSelected = null
+            id
+        } else {
+            null
+        }
+        _state.update { it.copy(tabs = it.tabs + tab, selected = restored ?: it.selected ?: id) }
         remote
     }
 
@@ -232,10 +259,14 @@ class TerminalController(
 
     private suspend fun sync(connection: DaemonConnection, reconnected: Boolean, before: List<DaemonTerminal>) {
         try {
+            val targetBeforeSync = synchronized(lock) { pendingSelected }
             listInOrder(connection) { listed ->
                 val byId = listed.associateBy { it.id }
                 for (info in listed) discover(info.id)
-                val (known, leftover) = synchronized(lock) { remotes.values.toList() to listed.map { it.id }.filter { it in dismissed } }
+                val (known, leftover) = synchronized(lock) {
+                    if (pendingSelected == targetBeforeSync) pendingSelected = null
+                    remotes.values.toList() to listed.map { it.id }.filter { it in dismissed }
+                }
                 // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.
                 for (id in leftover) scope.launch { closeTerminal(id) { connection } }
                 for (remote in known) {

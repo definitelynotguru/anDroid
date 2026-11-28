@@ -39,7 +39,9 @@ import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.NewSessionScreen
+import dev.parthd.android.chat.PANEL_DRAFTS_DIR
 import dev.parthd.android.chat.SessionExit
+import dev.parthd.android.chat.SessionPanelSaved
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.cloud.CloudState
@@ -77,6 +79,7 @@ import dev.parthd.android.workstreams.collectShown
 import dev.parthd.android.workstreams.machineOf
 import dev.parthd.android.workstreams.reachOf
 import dev.parthd.android.workstreams.sidebarWorkstreams
+import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 
 class MainActivity : ComponentActivity() {
@@ -95,7 +98,10 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         // A recreated Activity already shows what its first intent asked for.
-        if (savedInstanceState == null) requestedSession.value = sessionFrom(intent)
+        if (savedInstanceState == null) {
+            requestedSession.value = sessionFrom(intent)
+            SessionPanelSaved.clearStaleSpills(File(noBackupFilesDir, PANEL_DRAFTS_DIR))
+        }
         val app = application as AnDroidApp
         val exporter = app.exporter
         setContent {

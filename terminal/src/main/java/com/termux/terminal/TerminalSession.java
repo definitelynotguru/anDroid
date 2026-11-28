@@ -44,6 +44,7 @@ public final class TerminalSession extends TerminalOutput {
     private boolean mStarted;
     private boolean mClosed;
     private int mExitStatus;
+    private int mTopRow;
 
     final Handler mMainThreadHandler = new MainThreadHandler();
 
@@ -53,13 +54,31 @@ public final class TerminalSession extends TerminalOutput {
         this.mClient = client;
     }
 
+    public int getTopRow() {
+        return mTopRow;
+    }
+
+    public void setTopRow(int topRow) {
+        mTopRow = Math.min(0, topRow);
+    }
+
     /** Resizes the remote terminal and reflows the emulator, or starts emulation on the first call. */
     public void updateSize(int columns, int rows, int cellWidthPixels, int cellHeightPixels) {
         if (mEmulator == null) {
             initializeEmulator(columns, rows, cellWidthPixels, cellHeightPixels);
         } else {
             if (isRunning()) mRemote.resize(columns, rows);
-            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels);
+            int rowShift = mEmulator.getScrollCounter();
+            if (rowShift > 0) {
+                if (mTopRow < 0 || mEmulator.isAutoScrollDisabled()) {
+                    int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
+                    mTopRow = (-mTopRow + rowShift > rowsInHistory) ? -rowsInHistory : mTopRow - rowShift;
+                }
+                mEmulator.clearScrollCounter();
+            }
+            int[] topRow = {mTopRow};
+            mEmulator.resize(columns, rows, cellWidthPixels, cellHeightPixels, topRow);
+            mTopRow = Math.min(0, topRow[0]);
         }
     }
 

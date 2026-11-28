@@ -254,7 +254,8 @@ public final class TerminalView extends View {
      */
     public boolean attachSession(TerminalSession session) {
         if (session == mTermSession) return false;
-        mTopRow = 0;
+        if (!mScroller.isFinished()) mScroller.abortAnimation();
+        mTopRow = session == null ? 0 : session.getTopRow();
 
         mTermSession = session;
         mEmulator = null;
@@ -426,25 +427,19 @@ public final class TerminalView extends View {
         if (mEmulator == null) return;
 
         int rowsInHistory = mEmulator.getScreen().getActiveTranscriptRows();
-        if (mTopRow < -rowsInHistory) mTopRow = -rowsInHistory;
+        if (mTopRow < -rowsInHistory) setTopRowInternal(-rowsInHistory);
 
-        if (isSelectingText() || mEmulator.isAutoScrollDisabled()) {
-
-            // Do not scroll when selecting text.
+        if (mTopRow < 0 || isSelectingText() || mEmulator.isAutoScrollDisabled()) {
             int rowShift = mEmulator.getScrollCounter();
             if (-mTopRow + rowShift > rowsInHistory) {
-                // .. unless we're hitting the end of history transcript, in which
-                // case we abort text selection and scroll to end.
                 if (isSelectingText())
                     stopTextSelectionMode();
 
-                if (mEmulator.isAutoScrollDisabled()) {
-                    mTopRow = -rowsInHistory;
-                    skipScrolling = true;
-                }
+                setTopRowInternal(-rowsInHistory);
+                skipScrolling = true;
             } else {
                 skipScrolling = true;
-                mTopRow -= rowShift;
+                setTopRowInternal(mTopRow - rowShift);
                 decrementYTextSelectionCursors(rowShift);
             }
         }
@@ -457,7 +452,7 @@ public final class TerminalView extends View {
                 // of one row at a time.
                 awakenScrollBars();
             }
-            mTopRow = 0;
+            setTopRowInternal(0);
         }
 
         mEmulator.clearScrollCounter();
@@ -556,7 +551,7 @@ public final class TerminalView extends View {
                 // e.g. less, which shifts to the alt screen without mouse handling.
                 handleKeyCode(up ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN, 0);
             } else {
-                mTopRow = Math.min(0, Math.max(-(mEmulator.getScreen().getActiveTranscriptRows()), mTopRow + (up ? -1 : 1)));
+                setTopRowInternal(mTopRow + (up ? -1 : 1));
                 if (!awakenScrollBars()) invalidate();
             }
         }
@@ -597,7 +592,10 @@ public final class TerminalView extends View {
                     ClipData.Item clipItem = clipData.getItemAt(0);
                     if (clipItem != null) {
                         CharSequence text = clipItem.coerceToText(getContext());
-                        if (!TextUtils.isEmpty(text)) mEmulator.paste(text.toString());
+                        if (!TextUtils.isEmpty(text)) {
+                            mEmulator.paste(text.toString());
+                            scrollToBottomIfScrolled();
+                        }
                     }
                 }
             } else if (mEmulator.isMouseTrackingActive()) { // BUTTON_PRIMARY.
@@ -852,6 +850,7 @@ public final class TerminalView extends View {
 
             // If left alt, send escape before the code point to make e.g. Alt+B and Alt+F work in readline:
             mTermSession.writeCodePoint(altDown, codePoint);
+            scrollToBottomIfScrolled();
         }
     }
 
@@ -869,6 +868,7 @@ public final class TerminalView extends View {
             return false;
         }
         mTermSession.write(code);
+        scrollToBottomIfScrolled();
         return true;
     }
 
@@ -949,7 +949,7 @@ public final class TerminalView extends View {
             mTermSession.updateSize(newColumns, newRows, fontWidth, fontHeight);
             mEmulator = mTermSession.getEmulator();
 
-            mTopRow = 0;
+            setTopRowInternal(mTermSession.getTopRow());
             scrollTo(0, 0);
             invalidate();
         }
@@ -1020,7 +1020,20 @@ public final class TerminalView extends View {
     }
 
     public void setTopRow(int mTopRow) {
-        this.mTopRow = mTopRow;
+        setTopRowInternal(mTopRow);
+    }
+
+    private void setTopRowInternal(int topRow) {
+        int minTopRow = mEmulator == null ? Integer.MIN_VALUE : -mEmulator.getScreen().getActiveTranscriptRows();
+        mTopRow = Math.min(0, Math.max(minTopRow, topRow));
+        if (mTermSession != null) mTermSession.setTopRow(mTopRow);
+    }
+
+    private void scrollToBottomIfScrolled() {
+        if (mTopRow != 0) {
+            setTopRowInternal(0);
+            invalidate();
+        }
     }
 
     public void requestAutoFill(String autoFillHint) {
@@ -1038,6 +1051,7 @@ public final class TerminalView extends View {
     public void autofill(AutofillValue value) {
         if (value.isText()) {
             mTermSession.write(value.getTextValue() + "\n");
+            scrollToBottomIfScrolled();
         }
         mAutoFillHint = null;
         var autofillManager = getContext().getSystemService(AutofillManager.class);

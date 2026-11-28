@@ -78,6 +78,7 @@ import dev.parthd.android.chat.changes.gitMessageTitle
 import dev.parthd.android.chat.diff.InlineDiff
 import dev.parthd.android.chat.diff.diffStat
 import dev.parthd.android.chat.markdown.Markdown
+import dev.parthd.android.ui.components.LocalAnimate
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.delay
@@ -239,10 +240,11 @@ private fun MenuItem(@DrawableRes icon: Int, label: String, blocked: String? = n
 @Composable
 private fun ThinkingRow(item: TranscriptItem.Thinking) {
     val colors = FactoryTheme.colors
-    var elapsed by remember { mutableLongStateOf(0L) }
-    if (item.streaming) {
+    val animate = LocalAnimate.current
+    val start = remember(item.key) { System.currentTimeMillis() }
+    var elapsed by remember(item.key) { mutableLongStateOf(0L) }
+    if (item.streaming && animate) {
         LaunchedEffect(item.key) {
-            val start = System.currentTimeMillis()
             while (true) {
                 elapsed = System.currentTimeMillis() - start
                 delay(1_000)
@@ -324,7 +326,7 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
 /** Desktop's 2s linear sweep over a running label. */
 @Composable
 private fun shimmer(base: Color, running: Boolean): Brush? {
-    if (!running) return null
+    if (!running || !LocalAnimate.current) return null
     val transition = rememberInfiniteTransition(label = "shimmer")
     val x by transition.animateFloat(
         initialValue = -300f,
