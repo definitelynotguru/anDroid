@@ -1632,6 +1632,42 @@ class FirstTurnTest {
         assertEquals("discarding the old first prompt keeps the replacement's retry id on the ordinary path", lost, retried)
     }
 
+    @Test
+    fun anUnansweredReplacementFoundDeliveredByPollRestoresNothing(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val firstChat = live.open("box", "s1")
+        firstChat.status.await { it == ChatStatus.Ready }
+        val chatScope = ChatController::class.java.getDeclaredField("scope").apply { isAccessible = true }.get(firstChat) as CoroutineScope
+
+        firstChat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        firstChat.draft.await { it.items.size == 1 }
+        assertEquals(Submitted.Sent, firstChat.submit(FRESH))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val sentId = dropping.messageIds().single()
+        live.close("box", "s1")
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        withTimeout(5_000) { chatScope.coroutineContext.job.join() }
+
+        val deliveredOnPoll = ScriptedDaemon(
+            """[{"id":"$sentId","role":"user","content":[{"type":"text","text":"$FRESH"}]}]""",
+        )
+        connections.value = mapOf("box" to daemons.connect(deliveredOnPoll))
+        deliveredOnPoll.awaitCalls("daemon.load_session", 1)
+
+        val reopened = live.open("box", "s1")
+        reopened.status.await { it == ChatStatus.Ready }
+        assertNull("poll DeliveryCheck.Delivered restores no text", withTimeoutOrNull(300) { reopened.unsentTexts.first() })
+        assertEquals("poll DeliveryCheck.Delivered restores no files", emptyList<String>(), reopened.draft.value.items.map { it.name })
+    }
+
     private fun ScriptedDaemon.messageIds() =
         calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 
