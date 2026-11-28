@@ -278,6 +278,22 @@ class FilesTabTest {
     }
 
     @Test
+    fun aTruncatedListingWithoutATotalSaysShowingTheFirstFiles() {
+        listing = """{"files":["big/a.txt","top.txt"],"truncated":true}"""
+        openFiles()
+        awaitText("Showing the first 2 files. Search to find the rest.")
+        assertTrue(compose.onAllNodesWithText("Showing 2 of 2 files. Search to find the rest.").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun aTruncatedListingWhoseTotalMatchesShownSaysShowingTheFirstFiles() {
+        listing = """{"files":["big/a.txt","top.txt"],"totalFiles":2,"truncated":true}"""
+        openFiles()
+        awaitText("Showing the first 2 files. Search to find the rest.")
+        assertTrue(compose.onAllNodesWithText("Showing 2 of 2 files. Search to find the rest.").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun aReloadOfACutShortListingListsTheOpenFoldersAgain() {
         listing = """{"files":["big/a.txt","top.txt"],"totalFiles":30000,"truncated":true}"""
         folderListing = { path -> if (path == "big") """{"files":["big/a.txt","big/more/b.txt"],"totalFiles":2,"truncated":false}""" else """{"files":[]}""" }
@@ -1583,6 +1599,46 @@ class FilesTabTest {
         awaitGone(CLOSE_TITLE)
         compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
         assertEquals("mine\n", chat.files.editor.text.toString())
+    }
+
+    @Test
+    fun cancelInTheEditorAsksWhenDirtyAndClosesDirectlyWhenClean() {
+        val daemon = openSessionRoute()
+        compose.showPanel("Files")
+        openHello()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        awaitText("Edit")
+        assertTrue(compose.onAllNodesWithText(CLOSE_TITLE).fetchSemanticsNodes().isEmpty())
+
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("mine\n")
+        compose.onNodeWithText("Cancel").performClick()
+        awaitText(CLOSE_TITLE)
+        compose.onNodeWithText("Your edits to src/hello.kt are not saved.").assertIsDisplayed()
+        compose.onAllNodesWithText("Cancel").onLast().performClick()
+        awaitGone(CLOSE_TITLE)
+        compose.onNodeWithTag(FILE_EDITOR_TAG).assertIsDisplayed()
+        assertEquals("mine\n", chat.files.editor.text.toString())
+
+        compose.onNodeWithText("Cancel").performClick()
+        awaitText(CLOSE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitGone(CLOSE_TITLE)
+        awaitText("Edit")
+        compose.onNodeWithText("fun main() {}").assertIsDisplayed()
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNodeWithTag(FILE_EDITOR_TAG).performTextReplacement("saved\n")
+        compose.onNodeWithText("Cancel").performClick()
+        awaitText(CLOSE_TITLE)
+        compose.onAllNodesWithText("Save").onLast().performClick()
+        awaitGone(CLOSE_TITLE)
+        awaitText("Edit")
+        compose.onNodeWithText("saved").assertIsDisplayed()
+        assertEquals("saved\n", calls(daemon, "daemon.write_workspace_file_content").single()["content"]?.jsonPrimitive?.content)
     }
 
     @Test

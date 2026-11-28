@@ -958,6 +958,245 @@ class PanelHostTest {
         assertEquals(listOf(PanelTab.Changes), unknown.tabs)
         assertTrue(unknown.reopen())
         assertEquals(PanelTab.Changes, unknown.shown)
+
+        val duplicates = PanelState.Saver.restore(ArrayList(listOf("Files", "Files", "Changes", "Files", "Changes", "Files")))!!
+        assertEquals(listOf(PanelTab.Changes, PanelTab.Files), duplicates.tabs)
+        assertEquals(PanelTab.Files, duplicates.shown)
+
+        val missingShown = PanelState.Saver.restore(ArrayList(listOf("Terminal", "Terminal", "Changes", "Files")))!!
+        assertEquals(listOf(PanelTab.Changes, PanelTab.Files), missingShown.tabs)
+        assertNull("shown tab missing from tabs falls back to closed", missingShown.shown)
+        assertTrue(missingShown.reopen())
+        assertEquals("reopen ignores lastShown missing from tabs", PanelTab.Files, missingShown.shown)
+        assertEquals(listOf(PanelTab.Changes, PanelTab.Files), missingShown.tabs)
+
+        val missingLast = PanelState.Saver.restore(ArrayList(listOf("Files", "Terminal", "Changes", "Files")))!!
+        assertEquals(PanelTab.Files, missingLast.shown)
+        missingLast.close()
+        assertTrue(missingLast.reopen())
+        assertEquals(PanelTab.Files, missingLast.shown)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun cancelAfterProcessDeathRestoreAsksBeforeDroppingTheEdit() {
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        val content = showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("QAEDIT\n")
+        compose.waitForIdle()
+
+        simulateProcessDeath(fileDaemon, content)
+        awaitText("Save")
+        compose.onNodeWithText("Cancel").performClick()
+        awaitText("Save changes before closing the editor?")
+        assertTrue("draft kept when Cancel asks first", chat.files.editor.text.toString().contains("QAEDIT"))
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun spillsForDifferentMachinesWithTheSameSessionIdDoNotOverwriteEachOther() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillDir.deleteRecursively()
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        val connA = runBlocking { daemons.connect(fileDaemon) }
+        val connB = runBlocking { daemons.connect(fileDaemon) }
+        val chatA = ChatController("machine-a", SESSION, MutableStateFlow(mapOf("machine-a" to connA)), syntheticCredentials, broker, scope)
+        val chatB = ChatController("machine-b", SESSION, MutableStateFlow(mapOf("machine-b" to connB)), syntheticCredentials, broker, scope)
+        cleanups += { chatA.close(); chatB.close() }
+        runBlocking {
+            chatA.status.await { it == ChatStatus.Ready }
+            chatB.status.await { it == ChatStatus.Ready }
+        }
+        var current by mutableStateOf(chatA)
+        compose.setContent {
+            FactoryTheme {
+                key(current.machineId, current.sessionId) {
+                    ChatScreen(current, TITLE, onBack = {})
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.runOnUiThread { chatA.files.open("app/Main.kt") }
+        awaitUntil("machine-a file loaded") { chatA.files.state.value.open?.view is dev.parthd.android.chat.files.FileView.Text }
+        compose.runOnUiThread {
+            chatA.files.edit()
+            chatA.files.editor.edit { replace(0, length, "DRAFT_MACHINE_A\n") }
+        }
+        compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("machine-a spill written") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") } }
+        val spillA = spillDir.listFiles().orEmpty().single { it.name.endsWith(".json") }
+        val savedA = spillA.readText()
+        assertTrue("machine-a spill holds its draft", savedA.contains("DRAFT_MACHINE_A"))
+
+        // Second machine with the exact same sessionId must write a distinct spill file rather than overwriting machine-a's.
+        val copyOfSpillA = File(spillDir, spillA.name)
+        current = chatB
+        compose.waitForIdle()
+        compose.runOnUiThread { chatB.files.open("app/Main.kt") }
+        awaitUntil("machine-b file loaded") { chatB.files.state.value.open?.view is dev.parthd.android.chat.files.FileView.Text }
+        compose.runOnUiThread {
+            chatB.files.edit()
+            chatB.files.editor.edit { replace(0, length, "DRAFT_MACHINE_B\n") }
+        }
+        compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("machine-b spill written") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") && it.readText().contains("DRAFT_MACHINE_B") } }
+        val spillB = spillDir.listFiles().orEmpty().single { it.name.endsWith(".json") && it.readText().contains("DRAFT_MACHINE_B") }
+        assertTrue("machine-b uses a distinct filename from machine-a", spillB.name != copyOfSpillA.name)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun leavingASessionAndBackgroundingDeletesItsSavedSpillImmediately() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillDir.deleteRecursively()
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("ABANDONED_EDIT\n")
+        compose.waitForIdle()
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("spill written on background") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") } }
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+        back()
+        awaitText("Save changes before closing the editor?")
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+        stack = NavStack()
+        compose.waitForIdle()
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("abandoned spill deleted once Home saves state") { spillDir.listFiles().orEmpty().isEmpty() }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun finishingTheActivityDeletesItsSavedSpillImmediately() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillDir.deleteRecursively()
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("FINISHING_EDIT\n")
+        compose.waitForIdle()
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("spill written on background") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") } }
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.activityRule.scenario.onActivity { it.finish() }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED)
+        awaitUntil("spill deleted when Activity finishes") { spillDir.listFiles().orEmpty().isEmpty() }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun unsavedEditIsPersistedInTheBackgroundBeforeActivityStateSave() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillDir.deleteRecursively()
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("BG_SPILL\n")
+        compose.waitForIdle()
+
+        awaitUntil("debounced background spill written before onSaveInstanceState") {
+            spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") && it.readText().contains("BG_SPILL") }
+        }
     }
 
     @Test
