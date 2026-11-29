@@ -1401,6 +1401,33 @@ class PanelHostTest {
     }
 
     @Test
+    fun reapDeadTaskSpillsSkipsInFlightWrites() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-reap-inflight-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val spillName = PanelDraftSpills.spillName(999, "m1", "sess-inflight")
+        val spillFile = File(spillDir, spillName)
+        val tmpFile = File(spillDir, "$spillName.tmp")
+        spillFile.writeText("""{"path":"app/InFlight.kt","editing":true,"originalContent":"a\n","fingerprint":"fp","draft":"b\n"}""")
+        tmpFile.writeText("partial")
+
+        val pending = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        PanelDraftSpills.inFlightWrites[spillFile.absolutePath] = pending
+        try {
+            runBlocking { PanelDraftSpills.reapDeadTaskSpills(spillDir, keepTaskIds = emptySet()) }
+            assertTrue("spill file with an in-flight write must survive cold-start reap", spillFile.isFile)
+            assertTrue("tmp file with an in-flight write must survive cold-start reap", tmpFile.isFile)
+        } finally {
+            PanelDraftSpills.inFlightWrites.remove(spillFile.absolutePath, pending)
+        }
+
+        runBlocking { PanelDraftSpills.reapDeadTaskSpills(spillDir, keepTaskIds = emptySet()) }
+        assertFalse("settled dead-task spill is reaped once no write is in flight", spillFile.exists())
+        assertFalse("settled dead-task tmp file is reaped once no write is in flight", tmpFile.exists())
+    }
+
+    @Test
     @Config(qualifiers = "w412dp-h915dp")
     fun coveredChatStopsAnimatingAndRenderingUnderTheCompactPage() {
         show()

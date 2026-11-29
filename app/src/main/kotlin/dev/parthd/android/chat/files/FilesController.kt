@@ -148,6 +148,7 @@ class FilesController(
     @Volatile private var folders = SupervisorJob(scope.coroutineContext[Job])
     private val generation = AtomicInteger()
     private val spillRestoreToken = AtomicInteger()
+    private val spillRestoreListeners = mutableListOf<() -> Unit>()
 
     init {
         val connected = ready.distinctUntilChanged()
@@ -323,6 +324,7 @@ class FilesController(
             return
         }
         val token = spillRestoreToken.incrementAndGet()
+        synchronized(spillRestoreListeners) { spillRestoreListeners += onFinished }
         _state.update { if (it.open != null) it else it.copy(open = OpenFile(path, editing = true)) }
         reading?.cancel()
         reading = scope.launch {
@@ -352,10 +354,25 @@ class FilesController(
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    onFinished()
+                    val listeners = synchronized(spillRestoreListeners) {
+                        spillRestoreListeners.toList().also { spillRestoreListeners.clear() }
+                    }
+                    listeners.forEach { it() }
                 }
             }
         }
+    }
+
+    internal fun onSpillRestoreFinished(listener: () -> Unit) {
+        val runNow = synchronized(spillRestoreListeners) {
+            if (_state.value.open?.restoring == true) {
+                spillRestoreListeners += listener
+                false
+            } else {
+                true
+            }
+        }
+        if (runNow) listener()
     }
 
     private fun cancelSpillRestore() {

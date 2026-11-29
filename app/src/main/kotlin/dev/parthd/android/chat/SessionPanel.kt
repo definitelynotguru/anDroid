@@ -75,6 +75,7 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -156,7 +157,7 @@ internal object PanelDraftSpills {
     private val SPILL_NAME = Regex("""^t(\d+)-[0-9a-f]{16}-[0-9a-f]{16}-[0-9a-f]{16}\.json$""")
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val inFlightWrites = ConcurrentHashMap<String, Deferred<Boolean>>()
+    internal val inFlightWrites = ConcurrentHashMap<String, Deferred<Boolean>>()
 
     fun spillName(taskId: Int, machineId: String, sessionId: String): String {
         val snapshot = UUID.randomUUID().toString().replace("-", "").take(16)
@@ -172,8 +173,11 @@ internal object PanelDraftSpills {
     private fun hash16(value: String): String =
         MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
+    internal fun isSafeName(name: String): Boolean =
+        name.isNotEmpty() && File(name).name == name
+
     private fun safeFile(dir: File, name: String): File? =
-        if (name.isEmpty() || File(name).name != name) null else File(dir, name)
+        if (!isSafeName(name)) null else File(dir, name)
 
     internal fun writeSync(dir: File, name: String, file: SavedOpenFile): Boolean {
         val target = safeFile(dir, name) ?: return false
@@ -197,9 +201,10 @@ internal object PanelDraftSpills {
     fun writeAsync(dir: File, name: String, file: SavedOpenFile): Deferred<Boolean> {
         val target = safeFile(dir, name) ?: return CompletableDeferred(false)
         val key = target.absolutePath
-        val deferred = ioScope.async { writeSync(dir, name, file) }
+        val deferred = ioScope.async(start = CoroutineStart.LAZY) { writeSync(dir, name, file) }
         inFlightWrites[key] = deferred
         deferred.invokeOnCompletion { inFlightWrites.remove(key, deferred) }
+        deferred.start()
         return deferred
     }
 
@@ -350,23 +355,33 @@ internal class SessionPanelSaved(
         val spill = pendingSpill
         if (spill != null) {
             pendingSpill = null
-            if (files.state.value.open != null) {
-                if (tracker?.isReferencedBySavedState(spill.spillName) != true) {
-                    PanelDraftSpills.deleteAsync(spillDir, spill.spillName)
-                }
-            } else {
-                inFlightRestore = spill
+            val open = files.state.value.open
+            val finishRestore = {
+                inFlightRestore = null
+                val keep = reSavedInFlight || tracker?.isReferencedBySavedState(spill.spillName) == true
                 reSavedInFlight = false
-                files.restoreSpill(
-                    path = spill.path,
-                    load = { PanelDraftSpills.read(spillDir, spill.spillName) },
-                    onFinished = {
-                        inFlightRestore = null
-                        val keep = reSavedInFlight || tracker?.isReferencedBySavedState(spill.spillName) == true
-                        reSavedInFlight = false
-                        if (!keep) PanelDraftSpills.deleteAsync(spillDir, spill.spillName)
-                    },
-                )
+                if (!keep) PanelDraftSpills.deleteAsync(spillDir, spill.spillName)
+            }
+            when {
+                open != null && open.restoring && open.path == spill.path -> {
+                    inFlightRestore = spill
+                    reSavedInFlight = false
+                    files.onSpillRestoreFinished(finishRestore)
+                }
+                open != null -> {
+                    if (tracker?.isReferencedBySavedState(spill.spillName) != true) {
+                        PanelDraftSpills.deleteAsync(spillDir, spill.spillName)
+                    }
+                }
+                else -> {
+                    inFlightRestore = spill
+                    reSavedInFlight = false
+                    files.restoreSpill(
+                        path = spill.path,
+                        load = { PanelDraftSpills.read(spillDir, spill.spillName) },
+                        onFinished = finishRestore,
+                    )
+                }
             }
             return
         }
@@ -500,7 +515,7 @@ internal class SessionPanelSaved(
                 return SessionPanelSaved(pendingTerminal = terminal, spillDir = spillDir, machineId = machineId, sessionId = sessionId, taskId = taskId, tracker = tracker)
             }
             val editing = saved.getOrNull(2) == "1"
-            val spillName = saved.getOrNull(3)?.takeIf { it.isNotEmpty() }
+            val spillName = saved.getOrNull(3)?.takeIf { PanelDraftSpills.isSafeName(it) }
             return if (editing && spillName != null) {
                 SessionPanelSaved(
                     pendingSpill = PendingSpill(path, spillName),
