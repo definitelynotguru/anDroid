@@ -171,6 +171,29 @@ class FilesControllerTest {
         assertNotNull("dirty restored draft keeps the confirmation prompt open", files.state.value.leave)
     }
 
+    @Test
+    fun discardDuringSpillRestoreCancelsRestoreAndLoadsTheCleanFile() {
+        daemon.answers = mapOf(
+            "daemon.get_workspace_file_content" to """{"path":"a.kt","content":"val clean = 1\n","byteLength":14,"isBinary":false,"fingerprint":"fp-a"}""",
+        )
+        val files = files()
+        val gate = CompletableDeferred<SavedOpenFile?>()
+        var finished = false
+        files.restoreSpill("a.kt", load = { gate.await() }, onFinished = { finished = true })
+        scheduler.runCurrent()
+
+        files.closeEditor()
+        assertNotNull(files.state.value.leave)
+        files.discardAndLeave()
+        gate.complete(SavedOpenFile("a.kt", editing = true, originalContent = "val a = 1\n", fingerprint = "fp-a", draft = "edited a\n"))
+        runUntil("clean file loaded after discard") {
+            ShadowLooper.idleMainLooper()
+            finished && files.state.value.open?.view == FileView.Text("val clean = 1\n", "fp-a")
+        }
+        assertFalse(files.state.value.open?.editing == true)
+        assertNull(files.state.value.leave)
+    }
+
     private fun files(): FilesController {
         val connection = runBlocking { daemons.connect(daemon) }
         return FilesController(SESSION, { connection }, MutableStateFlow(true), scope)

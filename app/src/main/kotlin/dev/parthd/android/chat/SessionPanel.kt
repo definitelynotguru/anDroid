@@ -1,5 +1,7 @@
 package dev.parthd.android.chat
 
+import android.app.ActivityManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.annotation.DrawableRes
@@ -163,32 +165,39 @@ internal object PanelDraftSpills {
 
     fun taskIdOf(name: String): Int? = SPILL_NAME.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
 
+    @Suppress("DEPRECATION")
+    fun recentTaskId(info: ActivityManager.RecentTaskInfo?): Int? =
+        (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) info?.taskId else info?.persistentId)?.takeIf { it >= 0 }
+
     private fun hash16(value: String): String =
         MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
 
     private fun safeFile(dir: File, name: String): File? =
         if (name.isEmpty() || File(name).name != name) null else File(dir, name)
 
+    internal fun writeSync(dir: File, name: String, file: SavedOpenFile): Boolean {
+        val target = safeFile(dir, name) ?: return false
+        return runCatching {
+            dir.mkdirs()
+            val tmp = File(dir, "$name.tmp")
+            try {
+                tmp.writeText(Json.encodeToString(SavedOpenFile.serializer(), file))
+                if (!tmp.renameTo(target)) {
+                    target.writeText(tmp.readText())
+                    tmp.delete()
+                }
+                true
+            } catch (e: Throwable) {
+                tmp.delete()
+                throw e
+            }
+        }.getOrDefault(false)
+    }
+
     fun writeAsync(dir: File, name: String, file: SavedOpenFile): Deferred<Boolean> {
         val target = safeFile(dir, name) ?: return CompletableDeferred(false)
         val key = target.absolutePath
-        val deferred = ioScope.async {
-            runCatching {
-                dir.mkdirs()
-                val tmp = File(dir, "$name.tmp")
-                try {
-                    tmp.writeText(Json.encodeToString(SavedOpenFile.serializer(), file))
-                    if (!tmp.renameTo(target)) {
-                        target.writeText(tmp.readText())
-                        tmp.delete()
-                    }
-                    true
-                } catch (e: Throwable) {
-                    tmp.delete()
-                    throw e
-                }
-            }.getOrDefault(false)
-        }
+        val deferred = ioScope.async { writeSync(dir, name, file) }
         inFlightWrites[key] = deferred
         deferred.invokeOnCompletion { inFlightWrites.remove(key, deferred) }
         return deferred
@@ -424,9 +433,14 @@ internal class SessionPanelSaved(
 
     fun save(): SavedPanelEntry {
         val terminal = terminals?.savedSelection() ?: pendingTerminal
-        val activeRestore = pendingSpill ?: inFlightRestore
-        if (activeRestore != null && files?.state?.value?.open?.editing != true) {
-            if (inFlightRestore != null) reSavedInFlight = true
+        val open = files?.state?.value?.open
+        val activeRestore = when {
+            pendingSpill != null && open == null -> pendingSpill
+            inFlightRestore != null && open?.restoring == true && open.path == inFlightRestore?.path -> inFlightRestore
+            else -> null
+        }
+        if (activeRestore != null) {
+            if (activeRestore === inFlightRestore) reSavedInFlight = true
             val values = ArrayList<String>().apply {
                 add(terminal.orEmpty())
                 add(activeRestore.path)
@@ -439,8 +453,8 @@ internal class SessionPanelSaved(
         var spillName: String? = null
         val values = ArrayList<String>().apply {
             add(terminal.orEmpty())
-            if (file != null && file.editing && file.originalContent != null && sessionId.isNotEmpty()) {
-                val chosen = when {
+            val chosen = if (file != null && file.editing && file.originalContent != null && sessionId.isNotEmpty()) {
+                when {
                     staged?.snapshot == file -> {
                         val adopted = staged!!
                         staged = null
@@ -453,23 +467,19 @@ internal class SessionPanelSaved(
                     else -> {
                         clearStaged()
                         val name = PanelDraftSpills.spillName(taskId, machineId, sessionId)
-                        PanelDraftSpills.writeAsync(spillDir, name, file)
-                        StagedSpill(name, file)
+                        if (PanelDraftSpills.writeSync(spillDir, name, file)) StagedSpill(name, file) else null
                     }
                 }
-                lastSaved = chosen
-                spillName = chosen.name
-                add(file.path)
-                add("1")
-                add(chosen.name)
             } else {
                 clearStaged()
-                lastSaved = null
-                if (file != null) {
-                    add(file.path)
-                    add("0")
-                    add("")
-                }
+                null
+            }
+            lastSaved = chosen
+            spillName = chosen?.name
+            if (file != null) {
+                add(file.path)
+                add(if (chosen != null) "1" else "0")
+                add(chosen?.name.orEmpty())
             }
         }
         return SavedPanelEntry(values, spillName)

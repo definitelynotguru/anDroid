@@ -568,7 +568,7 @@ class MainActivity : ComponentActivity() {
     private fun keepSpillTaskIds(savedInstanceState: Bundle?): Set<Int>? {
         val manager = getSystemService(ActivityManager::class.java) ?: return null
         val appTasks = runCatching { manager.appTasks }.getOrNull() ?: return null
-        val live = appTasks.mapNotNull { it.recentTaskId() }.toMutableSet()
+        val live = appTasks.mapNotNull { runCatching { PanelDraftSpills.recentTaskId(it.taskInfo) }.getOrNull() }.toMutableSet()
         val own = taskId.takeIf { it >= 0 }
         if (savedInstanceState != null || !isTaskRoot) {
             if (own != null) live += own
@@ -577,11 +577,6 @@ class MainActivity : ComponentActivity() {
         }
         return live
     }
-
-    @Suppress("DEPRECATION")
-    private fun ActivityManager.AppTask.recentTaskId(): Int? = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) taskInfo?.taskId else taskInfo?.id
-    }.getOrNull()?.takeIf { it >= 0 }
 
     /** Once per install, the first time the signed-in app shows. Android shows the prompt at most twice anyway. */
     private fun askForNotifications() {

@@ -212,7 +212,7 @@ fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
                 FactoryButton(
                     stringResource(if (saving) R.string.files_saving else R.string.save),
                     controller::saveAndLeave,
-                    enabled = !saving && state.open?.reloading != true && !state.offline,
+                    enabled = !saving && state.open?.reloading != true && state.open?.restoring != true && !state.offline,
                 )
             }
         }
@@ -324,7 +324,7 @@ private fun Message(text: String) {
 @Composable
 private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, offline: Boolean) {
     val colors = FactoryTheme.colors
-    val locked = offline || open.saving || open.reloading
+    val locked = offline || open.saving || open.reloading || open.restoring
     // Outlives the editor, so Cancel and Save come back to the lines in view.
     val lines = rememberSaveable(open.path, saver = LazyListState.Saver) { LazyListState() }
     ViewerBar(controller, open, locked) { controller.edit(lines.firstVisibleItemIndex) }

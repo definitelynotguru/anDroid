@@ -1,6 +1,7 @@
 package dev.parthd.android
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Application
 import android.os.Bundle
 import android.view.View
@@ -1265,6 +1266,30 @@ class PanelHostTest {
         val reSaved = restored.save()
         assertEquals("save must record the newly opened file, not the superseded spill path", listOf("term-1", "app/New.kt", "0", ""), reSaved.values)
         assertNull("superseded spill must not be re-advertised", reSaved.spillName)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    @Suppress("DEPRECATION")
+    fun recentTaskIdPreservesStoppedBackgroundTasksOnApi28() {
+        val stoppedLegacy = ActivityManager.RecentTaskInfo().apply {
+            id = -1
+            persistentId = 42
+        }
+        assertEquals(42, PanelDraftSpills.recentTaskId(stoppedLegacy))
+        assertNull(PanelDraftSpills.recentTaskId(null))
+    }
+
+    @Test
+    @Config(sdk = [29])
+    @Suppress("DEPRECATION")
+    fun recentTaskIdReadsTaskIdOnApi29() {
+        val modern = ActivityManager.RecentTaskInfo().apply {
+            taskId = 77
+            persistentId = -1
+        }
+        assertEquals(77, PanelDraftSpills.recentTaskId(modern))
+        assertNull(PanelDraftSpills.recentTaskId(null))
     }
 
     @Test

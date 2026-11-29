@@ -70,7 +70,10 @@ data class OpenFile(
     val saveError: String? = null,
     /** What a Reload found in place of text, such as [FileView.TooLarge]. The edit and the prompt stay. */
     val reloadFound: FileView? = null,
-)
+) {
+    /** True while an edited draft is being read back from disk before the editor can show it. */
+    val restoring: Boolean get() = editing && view == FileView.Loading
+}
 
 /**
  * A way out held by the unsaved-edit prompt: out of the session by [exit], or with a null [exit] only out of the editor.
@@ -145,7 +148,6 @@ class FilesController(
     @Volatile private var folders = SupervisorJob(scope.coroutineContext[Job])
     private val generation = AtomicInteger()
     private val spillRestoreToken = AtomicInteger()
-    @Volatile private var restoringSpill = false
 
     init {
         val connected = ready.distinctUntilChanged()
@@ -321,8 +323,7 @@ class FilesController(
             return
         }
         val token = spillRestoreToken.incrementAndGet()
-        restoringSpill = true
-        _state.update { if (it.open != null) it else it.copy(open = OpenFile(path)) }
+        _state.update { if (it.open != null) it else it.copy(open = OpenFile(path, editing = true)) }
         reading?.cancel()
         reading = scope.launch {
             try {
@@ -332,14 +333,18 @@ class FilesController(
                     withContext(Dispatchers.Main.immediate) {
                         if (spillRestoreToken.get() != token) return@withContext
                         editor.replaceWith(saved.draft ?: saved.originalContent)
-                        restoringSpill = false
                         _state.update {
-                            if (it.open?.path != path) it
+                            if (it.open?.path != path || !it.open.restoring) it
                             else it.copy(open = OpenFile(saved.path, view = FileView.Text(saved.originalContent, saved.fingerprint), editing = true))
                         }
+                        settleLeave()
                     }
                 } else {
-                    restoringSpill = false
+                    _state.update {
+                        if (it.open?.path != path || !it.open.restoring) it
+                        else it.copy(open = OpenFile(path, editing = false))
+                    }
+                    settleLeave()
                     if (!_state.value.offline && _state.value.open?.path == path) {
                         reading = null
                         read(path, keepEditing = false)
@@ -347,7 +352,6 @@ class FilesController(
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    if (spillRestoreToken.get() == token) restoringSpill = false
                     onFinished()
                 }
             }
@@ -356,7 +360,6 @@ class FilesController(
 
     private fun cancelSpillRestore() {
         spillRestoreToken.incrementAndGet()
-        restoringSpill = false
     }
 
     fun close() {
@@ -368,7 +371,6 @@ class FilesController(
 
     /** After a reconnect, a file shown but not edited is read again when its read never landed. */
     private fun readAgain() {
-        if (restoringSpill) return
         val open = _state.value.open ?: return
         if (!open.editing && (open.view == FileView.Unreadable || open.view == FileView.Loading)) read(open.path, keepEditing = false)
     }
@@ -454,9 +456,9 @@ class FilesController(
     }
 
     private fun hold(exit: SessionExit?): Boolean {
-        if (!hasUnsavedEdit()) return true
+        if (!hasUnsavedEdit() && _state.value.open?.restoring != true) return true
         _state.update { it.copy(leave = PendingLeave(exit)) }
-        // A save may have landed between the check and the update.
+        // A save or spill restore may have landed between the check and the update.
         settleLeave()
         return false
     }
@@ -465,11 +467,22 @@ class FilesController(
 
     /** Drops the edit, which lets the held way out go. While a save waits, the edit stays and so does the prompt. */
     fun discardAndLeave() {
+        val wasRestoring = _state.value.open?.restoring == true
+        if (wasRestoring) {
+            cancelSpillRestore()
+            reading?.cancel()
+        }
+        var reloadPath: String? = null
         _state.update { state ->
             val open = state.open?.takeUnless { it.saving } ?: return@update state
+            if (wasRestoring && open.view == FileView.Loading) reloadPath = open.path
             state.copy(open = open.copy(editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null))
         }
         settleLeave()
+        val path = reloadPath
+        if (path != null && !_state.value.offline && _state.value.open?.path == path && _state.value.open?.editing == false) {
+            read(path, keepEditing = false)
+        }
     }
 
     /** Writes the edit like [save]; the held way out goes once it lands. */
@@ -489,7 +502,7 @@ class FilesController(
 
     /** Lets a held way out go once nothing is left to save. */
     private fun settleLeave(saveFailed: Boolean = false) {
-        val clean = !hasUnsavedEdit()
+        val clean = !hasUnsavedEdit() && _state.value.open?.restoring != true
         _state.update { state ->
             val leave = state.leave?.takeUnless { it.go } ?: return@update state
             when {
