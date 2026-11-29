@@ -1220,6 +1220,54 @@ class PanelHostTest {
     }
 
     @Test
+    fun saveWritesUnstagedSpillDurablyAndFallsBackWhenWriteFails() {
+        val base = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-durable-test")
+        base.mkdirs()
+        cleanups += { base.deleteRecursively() }
+
+        val spillDir = File(base, "spills").apply { mkdirs() }
+        val edit = SavedOpenFile(
+            path = "app/Main.kt",
+            editing = true,
+            originalContent = "val x = 1\n",
+            fingerprint = "fp-1",
+            draft = "UNSTAGED_DRAFT\nval x = 1\n",
+        )
+        val saved = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-durable", taskId = 1, pendingFile = edit, pendingTerminal = "term-1").save()
+        val spillName = saved.spillName
+        assertTrue("durable save records a spill filename", !spillName.isNullOrEmpty())
+        val written = File(spillDir, spillName!!)
+        assertTrue("unstaged spill must already exist on disk when save() returns", written.isFile && written.readText().contains("UNSTAGED_DRAFT"))
+
+        val blocker = File(base, "not-a-dir").apply { writeText("x") }
+        val failed = SessionPanelSaved(spillDir = blocker, machineId = "m1", sessionId = "sess-fail", taskId = 1, pendingFile = edit, pendingTerminal = "term-9").save()
+        assertNull("failed spill write must not advertise a spill filename", failed.spillName)
+        assertEquals(listOf("term-9", "app/Main.kt", "0", ""), failed.values)
+    }
+
+    @Test
+    fun saveAfterOpeningAnotherFileDuringPendingSpillRestoreSavesTheNewFile() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-stale-restore-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val oldSpillName = PanelDraftSpills.spillName(1, "m1", "sess-stale")
+        File(spillDir, oldSpillName).writeText("""{"path":"app/Old.kt","editing":true,"originalContent":"old\n","fingerprint":"fp-old","draft":"edited old\n"}""")
+        val restored = SessionPanelSaved.restore(listOf("term-1", "app/Old.kt", "1", oldSpillName), spillDir, "m1", "sess-stale", taskId = 1)
+        val paused = CoroutineScope(SupervisorJob() + kotlinx.coroutines.test.StandardTestDispatcher())
+        cleanups += { paused.cancel() }
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), paused)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), paused)
+
+        restored.attach(files, terminals)
+        files.open("app/New.kt")
+
+        val reSaved = restored.save()
+        assertEquals("save must record the newly opened file, not the superseded spill path", listOf("term-1", "app/New.kt", "0", ""), reSaved.values)
+        assertNull("superseded spill must not be re-advertised", reSaved.spillName)
+    }
+
+    @Test
     @Config(qualifiers = "w412dp-h915dp")
     fun coveredChatStopsAnimatingAndRenderingUnderTheCompactPage() {
         show()

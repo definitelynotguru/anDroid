@@ -4,6 +4,7 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -17,10 +18,14 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowLooper
 import java.util.concurrent.CountDownLatch
 
 /** The Files controller on a paused dispatcher, so several changes can land before its collectors run. */
@@ -120,6 +125,50 @@ class FilesControllerTest {
         files.showHidden(false)
         runUntil("the tree") { files.state.value.tree != null }
         assertEquals(2, daemon.calls.count { it.first == "daemon.list_files" })
+    }
+
+    @Test
+    fun openDuringSpillRestoreDropsLateSpillResult() {
+        daemon.answers = mapOf(
+            "daemon.get_workspace_file_content" to """{"path":"b.kt","content":"val b = 2\n","byteLength":10,"isBinary":false,"fingerprint":"fp-b"}""",
+        )
+        val files = files()
+        val gate = CompletableDeferred<SavedOpenFile?>()
+        var finished = false
+        files.restoreSpill("a.kt", load = { gate.await() }, onFinished = { finished = true })
+        scheduler.runCurrent()
+
+        files.open("b.kt")
+        gate.complete(SavedOpenFile("a.kt", editing = true, originalContent = "val a = 1\n", fingerprint = "fp-a", draft = "edited a\n"))
+        runUntil("b.kt to load and restore to finish") {
+            ShadowLooper.idleMainLooper()
+            finished && files.state.value.open?.view is FileView.Text
+        }
+
+        assertEquals("b.kt", files.state.value.open?.path)
+        assertFalse("late spill must not put the newly opened file into edit mode", files.state.value.open?.editing == true)
+    }
+
+    @Test
+    fun closeEditorDuringSpillRestoreHoldsPromptInsteadOfSilentlyDroppingTheDraft() {
+        val files = files()
+        val gate = CompletableDeferred<SavedOpenFile?>()
+        var finished = false
+        files.restoreSpill("a.kt", load = { gate.await() }, onFinished = { finished = true })
+        scheduler.runCurrent()
+
+        assertTrue("restoring spill marks open file as editing so viewer Back is hidden", files.state.value.open?.editing == true)
+        files.closeEditor()
+        assertNotNull("closeEditor during spill restore holds the confirmation prompt", files.state.value.leave)
+        assertFalse("restore must not be cancelled before the user discards", finished)
+
+        gate.complete(SavedOpenFile("a.kt", editing = true, originalContent = "val a = 1\n", fingerprint = "fp-a", draft = "edited a\n"))
+        runUntil("restored draft to land") {
+            ShadowLooper.idleMainLooper()
+            finished && files.state.value.open?.view is FileView.Text
+        }
+        assertEquals("edited a\n", files.editor.text.toString())
+        assertNotNull("dirty restored draft keeps the confirmation prompt open", files.state.value.leave)
     }
 
     private fun files(): FilesController {
