@@ -2028,6 +2028,144 @@ class FirstTurnTest {
         assertEquals(plain, plain.afterRestart())
     }
 
+    @Test
+    fun aHungRecoveryLookupAfterStartCutoffTimesOutAndRetriesSameSessionId(): Unit = runBlocking {
+        val holdInit = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdInit.takeIf { method == "daemon.initialize_session" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 150.milliseconds,
+        )
+        showNewSession(live)
+
+        send(PROMPT)
+        dropping.awaitCalls("daemon.initialize_session", 1)
+        val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        holdInit.countDown()
+
+        val holdLoad = CountDownLatch(1)
+        val reconnected = ScriptedDaemon("[]")
+        reconnected.deferUntil = { method, _ -> holdLoad.takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(reconnected))
+        try {
+            reconnected.awaitCalls("daemon.load_session", 1)
+            compose.waitUntil(2_000) {
+                compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("Retry").assertIsDisplayed()
+            compose.onNodeWithText("Discard").assertIsDisplayed()
+            assertEquals("unverified timeout must not start a fresh session", 0, reconnected.count("daemon.initialize_session"))
+
+            reconnected.deferUntil = { _, _ -> null }
+            holdLoad.countDown()
+            compose.onNodeWithText("Retry").performClick()
+            compose.waitForIdle()
+
+            val opened = withTimeoutOrNull(5_000) { live.created.first { it != null } }
+            assertEquals("retry must open the same session id", SessionKey("box", asked), opened)
+            reconnected.awaitCalls("daemon.add_user_message", 1)
+            assertEquals("retry must not create a second session", 0, reconnected.count("daemon.initialize_session"))
+            assertEquals(asked, reconnected.calls.single { it.first == "daemon.add_user_message" }.second.getValue("sessionId").jsonPrimitive.content)
+            assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+        } finally {
+            holdLoad.countDown()
+        }
+    }
+
+    @Test
+    fun aReconnectLoadOverlappingReplacementTimeoutPreservesUnverifiedNotice(): Unit = runBlocking {
+        val heldSend = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> heldSend.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 20.milliseconds,
+            replacementLookupTimeout = 150.milliseconds,
+        )
+        val openChat = live.open("box", "s1")
+        openChat.status.await { it == ChatStatus.Ready }
+
+        assertEquals(Submitted.Sent, openChat.submit(FRESH))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+        connections.value = emptyMap()
+        firstConn.close()
+        heldSend.countDown()
+
+        // Keep the chat open while reconnect load_session overlaps the replacement lookup expiry.
+        val holdReconnectLoad = CountDownLatch(1)
+        val reconnected = ScriptedDaemon("[]")
+        reconnected.deferUntil = { method, _ -> holdReconnectLoad.takeIf { method == "daemon.load_session" } }
+        connections.value = mapOf("box" to daemons.connect(reconnected))
+        try {
+            reconnected.awaitCalls("daemon.load_session", 1)
+            assertEquals(FRESH, withTimeoutOrNull(2_000) { openChat.unsentTexts.first() })
+            reconnected.deferUntil = { _, _ -> null }
+            holdReconnectLoad.countDown()
+            openChat.status.await { it == ChatStatus.Ready }
+            val openErrors = openChat.state.await { state ->
+                state.items.filterIsInstance<TranscriptItem.Error>().any { it.key == "error/$lostId" }
+            }.items.filterIsInstance<TranscriptItem.Error>()
+            assertEquals(listOf("error/$lostId" to ChatSessions.NOT_VERIFIED), openErrors.map { it.key to it.message })
+
+            val history = (1..400).joinToString(",", prefix = "[", postfix = "]") { idx ->
+                """{"id":"h-$idx","role":"user","content":[{"type":"text","text":"History $idx"}]}"""
+            }
+            repeat(15) { round ->
+                val loadReached = CountDownLatch(1)
+                val racing = ScriptedDaemon(history)
+                racing.answerFor = { method, _ ->
+                    if (method == "daemon.load_session") loadReached.countDown()
+                    null
+                }
+                val written = ConcurrentLinkedQueue<String>()
+                val writer = launch(Dispatchers.Default) {
+                    loadReached.await(5, TimeUnit.SECONDS)
+                    var seq = 0
+                    while (openChat.status.value != ChatStatus.Ready && seq < 300) {
+                        val id = "once-$round-${seq++}"
+                        openChat.noteUnverified(id, ChatSessions.NOT_VERIFIED)
+                        written += "error/$id"
+                    }
+                }
+                connections.value = mapOf("box" to daemons.connect(racing))
+                openChat.status.await { it == ChatStatus.Loading }
+                openChat.status.await { it == ChatStatus.Ready }
+                writer.join()
+                val after = withTimeoutOrNull(500) {
+                    openChat.state.first { state ->
+                        state.items.any { it.key == "h-400" } &&
+                            written.all { key -> state.items.any { it.key == key } }
+                    }
+                } ?: openChat.state.value
+                val present = after.items.filterIsInstance<TranscriptItem.Error>().mapTo(mutableSetOf()) { it.key }
+                val missing = written.filter { it !in present }
+                assertEquals("round $round: reconnect attach erased notices published during load", emptyList<String>(), missing)
+            }
+        } finally {
+            holdReconnectLoad.countDown()
+            live.close("box", "s1")
+        }
+    }
+
     private fun ScriptedDaemon.messageIds() =
         calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 

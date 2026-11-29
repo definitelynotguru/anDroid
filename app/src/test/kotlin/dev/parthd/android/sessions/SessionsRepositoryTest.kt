@@ -1012,4 +1012,48 @@ class SessionsRepositoryTest {
         assertEquals("[Fork] No folder", afterPoll.title)
         assertNull(afterPoll.cwd)
     }
+
+    @Test
+    fun markForkedShowsTheCopyImmediatelyWhileFirstListingIsHeld() = runBlocking {
+        val firstListingHeld = CountDownLatch(1)
+        val openedStarted = CountDownLatch(1)
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_opened_sessions" -> {
+                    openedStarted.countDown()
+                    firstListingHeld.await(5, TimeUnit.SECONDS)
+                    """{"sessions":[]}"""
+                }
+                "daemon.list_available_sessions" -> {
+                    firstListingHeld.await(5, TimeUnit.SECONDS)
+                    """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Existing","cwd":"/work/alpha"}],"hasMore":false}"""
+                }
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            repoScope,
+            connections,
+            MutableStateFlow(mapOf("box" to "Workstation")),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+            clock = { 1700000400_000L },
+        )
+        try {
+            connections.value = mapOf("box" to connect(daemon))
+            assertTrue(openedStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(SessionsState.Loading, repository.state.value)
+
+            repository.markForked("box", "s-fork", "[Fork] Cold open", "/work/alpha")
+            val seeded = repository.awaitLoaded { ids(it) == listOf("s-fork") }
+            assertEquals(listOf("s-fork" to "[Fork] Cold open"), titles(seeded))
+
+            firstListingHeld.countDown()
+            val full = repository.awaitLoaded { ids(it).containsAll(listOf("s-fork", "s1")) }
+            assertEquals(listOf("s-fork" to "[Fork] Cold open", "s1" to "Existing"), titles(full))
+        } finally {
+            firstListingHeld.countDown()
+        }
+    }
 }
