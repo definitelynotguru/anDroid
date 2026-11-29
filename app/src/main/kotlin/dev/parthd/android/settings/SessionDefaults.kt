@@ -56,7 +56,7 @@ class Source internal constructor(internal val machineId: String, internal val a
 sealed interface MachineDefaults {
     data object Loading : MachineDefaults
 
-    data class Failed(val message: String) : MachineDefaults
+    data class Failed(val message: String, internal val source: Source? = null) : MachineDefaults
 
     /**
      * [live] while [source] still holds, the only time a pick can be sent. [saving] is a pick the daemon has not answered yet.
@@ -158,10 +158,9 @@ class SessionDefaultsEditor(
                 } catch (e: Gone) {
                     null
                 } catch (e: Exception) {
-                    MachineDefaults.Failed(failure("get_default_settings", e))
+                    MachineDefaults.Failed(failure("get_default_settings", e), source)
                 }
-                synchronized(lock) { if (reading[machineId] === source) reading.remove(machineId) }
-                finish(source) { shown ->
+                finish(source, completed = read != null, finishedRead = true) { shown ->
                     when {
                         read is MachineDefaults.Loaded && shown is MachineDefaults.Loaded -> read.copy(saving = shown.saving, refused = shown.refused)
                         read is MachineDefaults.Failed && shown is MachineDefaults.Loaded -> shown.copy(refreshFailed = read.message)
@@ -244,11 +243,18 @@ class SessionDefaultsEditor(
      * Shows what [source]'s call came to, through [held] while the source still holds and [gone] once it does not, then reads
      * through the connection that replaced it, if one did. A changed account already cleared everything this could show.
      */
-    private fun finish(source: Source, gone: (MachineDefaults) -> MachineDefaults = { it }, held: (MachineDefaults) -> MachineDefaults) {
+    private fun finish(
+        source: Source,
+        completed: Boolean = true,
+        finishedRead: Boolean = false,
+        gone: (MachineDefaults) -> MachineDefaults = { it },
+        held: (MachineDefaults) -> MachineDefaults,
+    ) {
         val replaced = synchronized(lock) {
+            if (finishedRead && reading[source.machineId] === source) reading.remove(source.machineId)
             if (source.account != account) return
             val shown = _state.value[source.machineId] ?: return
-            val holds = holds(source)
+            val holds = completed && holds(source)
             _state.value += source.machineId to if (holds) held(shown) else gone(shown)
             !holds && source.machineId in connections.value
         }
@@ -260,7 +266,13 @@ class SessionDefaultsEditor(
         val replaced = synchronized(lock) {
             val all = _state.value
             _state.value = all.mapValues { (_, shown) -> if (shown is MachineDefaults.Loaded) shown.copy(live = holds(shown.source)) else shown }
-            all.filter { (machineId, shown) -> shown is MachineDefaults.Loaded && machineId in connections.value && !holds(shown.source) }.keys
+            all.filter { (machineId, shown) ->
+                machineId in connections.value && when (shown) {
+                    MachineDefaults.Loading -> reading[machineId]?.let(::holds) != true
+                    is MachineDefaults.Failed -> shown.source?.let(::holds) != true
+                    is MachineDefaults.Loaded -> !holds(shown.source)
+                }
+            }.keys
         }
         replaced.forEach(::load)
     }

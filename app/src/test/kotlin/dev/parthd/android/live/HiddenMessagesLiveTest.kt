@@ -57,7 +57,7 @@ class HiddenMessagesLiveTest {
     private fun plant(live: LiveDaemon, lines: List<String>): String {
         // The daemon serves a session only to its own organization, so the header copies a real session's.
         val template = live.newSession("anDroid hidden messages template").sessionId
-        val dir = File(System.getProperty("user.home"), ".factory/sessions/${live.folder.path.replace('/', '-')}")
+        val dir = File(live.daemonHome, ".factory/sessions/${live.folder.path.replace('/', '-')}")
         val header = Json.parseToJsonElement(File(dir, "$template.jsonl").readLines().first()).jsonObject
         val id = UUID.randomUUID().toString()
         // The daemon writes companions such as <id>.settings.json beside the file, so every <id>.* goes.

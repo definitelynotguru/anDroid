@@ -529,9 +529,9 @@ class MissionControlsLiveTest {
         val live = live()
         val scope = scope()
         val id = orchestrator(live, "anDroid live mission gone", archive = false)
-        cleanups += { if (sessionFiles(id).isNotEmpty()) archiveAll(live, id) }
+        cleanups += { if (sessionFiles(live, id).isNotEmpty()) archiveAll(live, id) }
         live.raw("daemon.close_session", buildJsonObject { put("sessionId", id) })
-        val files = sessionFiles(id)
+        val files = sessionFiles(live, id)
         assertEquals("the session's files are $files", setOf("$id.jsonl", "$id.settings.json"), files.map { it.name }.toSet())
         files.forEach { check(it.delete()) { "could not delete $it" } }
         val debug = RecordingDebugLog()
@@ -565,8 +565,8 @@ class MissionControlsLiveTest {
     }
 
     /** The session's log and settings, which droid keeps under ~/.factory/sessions in a folder named for the session's cwd. */
-    private fun sessionFiles(id: String): List<File> =
-        File(System.getProperty("user.home"), ".factory/sessions").walk().maxDepth(2).filter { it.isFile && it.name.startsWith(id) }.toList()
+    private fun sessionFiles(live: LiveDaemon, id: String): List<File> =
+        File(live.daemonHome, ".factory/sessions").walk().maxDepth(2).filter { it.isFile && it.name.startsWith(id) }.toList()
 
     /** One composition per lane, so a lane can capture several moments; [dark] switches the theme in place. */
     private fun show(content: @Composable () -> Unit) {

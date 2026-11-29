@@ -113,6 +113,9 @@ class LiveDaemon(
     private val created = mutableListOf<String>()
     val shots = File(laneDir, "shots")
 
+    /** The daemon's own HOME: `home` under [laneDir] when `scripts/live-lanes.sh` isolated it, else the caller's. */
+    val daemonHome: File = File(laneDir, "home").takeIf { File(it, ".factory").isDirectory } ?: File(System.getProperty("user.home"))
+
     val connection: DaemonConnection = try {
         retryWhileAuthUnavailable(authRetryBackoff, attempt = ::connect)
     } catch (failure: Throwable) {

@@ -519,7 +519,7 @@ class ModelSheetLiveTest {
      * may touch and then checks the daemon no longer reports the kept model.
      */
     private fun restoreSettings(live: LiveDaemon): () -> Unit {
-        val home = File(System.getProperty("user.home"), ".factory")
+        val home = File(live.daemonHome, ".factory")
         val files = listOf(File(home, "settings.json"), File(home, "settings.local.json"))
         val before = files.associateWith { file -> file.takeIf { it.exists() }?.readBytes() }
         return {

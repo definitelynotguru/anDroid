@@ -16,6 +16,10 @@ usage() {
 
 lane_dir() { echo "/tmp/anDroid-live/$1"; }
 
+clean_auth() {
+    rm -f "$1/home/.factory/auth.v2.keyring" "$1/home/.factory/auth.v2.file" "$1/home/.factory/auth.v2.key" "$1/home/.factory/auth.json"
+}
+
 # Stops the process group led by the pid in <dir>/daemon.pid, waiting up to 5 s. Removes the pid
 # file only once the group is gone, so a daemon that survives still blocks the next start.
 stop_group() {
@@ -52,11 +56,18 @@ start() {
             exit 1
         fi
     fi
-    # setsid detaches the daemon from the caller, so it outlives the shell that started it. It may
-    # fork, so the daemon writes its own pid before exec keeps that pid for droid. Terminal tabs
-    # inherit TERM from the daemon, and an agent's shell often has TERM=dumb, where clear prints nothing.
+    # Run the daemon under an isolated HOME with only auth files, so host hooks and settings cannot
+    # reach lane sessions. setsid detaches the daemon from the caller; writing $$ before exec keeps
+    # that pid for droid. Terminal tabs inherit TERM, and agent shells often have TERM=dumb.
+    local home="$dir/home" auth
+    rm -rf "$home"
+    mkdir -p "$home/.factory"
+    chmod 700 "$home" "$home/.factory"
+    for auth in auth.v2.keyring auth.v2.file auth.v2.key auth.json; do
+        [[ -f "$HOME/.factory/$auth" ]] && cp -p "$HOME/.factory/$auth" "$home/.factory/"
+    done
     rm -f "$dir/daemon.pid"
-    (cd "$dir" && TERM=xterm-256color setsid bash -c 'echo $$ >daemon.pid; exec "$0" daemon --port "$1"' "$droid" "$port" >"$dir/daemon.log" 2>&1 </dev/null &)
+    (cd "$dir" && HOME="$home" TERM=xterm-256color setsid bash -c 'echo $$ >daemon.pid; exec "$0" daemon --port "$1" --droid-path "$0"' "$droid" "$port" >"$dir/daemon.log" 2>&1 </dev/null &)
     for _ in $(seq 1 20); do [[ -s "$dir/daemon.pid" ]] && break; sleep 0.1; done
     for _ in $(seq 1 60); do
         if grep -q "WebSocket endpoint" "$dir/daemon.log" 2>/dev/null; then
@@ -67,12 +78,14 @@ start() {
         if ! kill -0 "$(cat "$dir/daemon.pid")" 2>/dev/null; then
             echo "The daemon on $port exited. Log follows." >&2
             cat "$dir/daemon.log" >&2
+            clean_auth "$dir"
             exit 1
         fi
         sleep 0.5
     done
     echo "The daemon on $port did not print its endpoint within 30 s. Log is $dir/daemon.log" >&2
     stop_group "$dir" >/dev/null || true
+    clean_auth "$dir"
     exit 1
 }
 
@@ -101,6 +114,7 @@ stop() {
     fi
     # The daemon leads its own process group, so this also stops anything it spawned.
     pid="$(stop_group "$dir")"
+    clean_auth "$dir"
     echo "Stopped the daemon on $port (pid $pid)."
 }
 

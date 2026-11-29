@@ -334,9 +334,9 @@ private fun VoiceButton(onText: (String) -> Unit) {
     }
 }
 
-/** Desktop's chip outline, drawn [height] tall inside a taller touch target. */
+/** Desktop's chip outline, drawn [height] tall inside a taller touch target, growing when large text needs more height. */
 internal fun Modifier.chipFrame(border: Color, fill: Color?, height: Dp) = drawBehind {
-    val h = height.toPx()
+    val h = maxOf(height.toPx(), minOf(size.height - 4.dp.toPx(), 12.sp.toPx() + 10.dp.toPx()))
     val top = (size.height - h) / 2
     val radius = CornerRadius(4.dp.toPx())
     if (fill != null) drawRoundRect(fill, Offset(0f, top), Size(size.width, h), radius)
@@ -399,7 +399,7 @@ private fun TextChip(text: String, active: Boolean, onClick: (() -> Unit)?) {
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BasicText(text, style = chipText(), maxLines = 1)
+        BasicText(text, style = chipText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -451,10 +451,10 @@ internal fun ModelChip(
 
 /**
  * The model, autonomy, and mode chips of the New session screen. The Autonomy label opens its sheet;
- * the bars beside it cycle the value in place. The model chip gives up width first on a narrow row.
+ * the bars beside it cycle the value in place. Chips wrap onto additional lines when narrow or at large font scales.
  */
 @Composable
-internal fun RowScope.SettingsChips(
+internal fun SettingsChips(
     settings: SessionSettings,
     models: List<ModelInfo>,
     onOpen: (ComposerPicker) -> Unit,
@@ -462,36 +462,43 @@ internal fun RowScope.SettingsChips(
     onCycleAutonomy: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    ModelChip(settings, models, { onOpen(ComposerPicker.Model) }, onCycleEffort, Modifier.weight(1f, fill = false))
-    settings.autonomyLevel?.let { level ->
-        val tooltip = stringResource(R.string.autonomy_tooltip, autonomyLabel(level), autonomyDescription(level).orEmpty())
-        Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 26.dp), verticalAlignment = Alignment.CenterVertically) {
-            BasicText(
-                stringResource(R.string.chat_autonomy),
-                Modifier
-                    .heightIn(min = 40.dp)
-                    .clickable(role = Role.Button) { onOpen(ComposerPicker.Autonomy) }
-                    .padding(start = 8.dp, end = 4.dp)
-                    .wrapCenter(),
-                style = chipText(),
-                maxLines = 1,
-            )
-            Box(
-                Modifier
-                    .heightIn(min = 40.dp)
-                    .clickable(role = Role.Button, onClick = onCycleAutonomy)
-                    .semantics { contentDescription = tooltip }
-                    .padding(start = 4.dp, end = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) { Bars(autonomyBars(level), 3) }
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        ModelChip(settings, models, { onOpen(ComposerPicker.Model) }, onCycleEffort)
+        settings.autonomyLevel?.let { level ->
+            val tooltip = stringResource(R.string.autonomy_tooltip, autonomyLabel(level), autonomyDescription(level).orEmpty())
+            Row(Modifier.heightIn(min = 40.dp).chipFrame(colors.borderInner, null, 26.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicText(
+                    stringResource(R.string.chat_autonomy),
+                    Modifier
+                        .weight(1f, fill = false)
+                        .heightIn(min = 40.dp)
+                        .clickable(role = Role.Button) { onOpen(ComposerPicker.Autonomy) }
+                        .padding(start = 8.dp, end = 4.dp)
+                        .wrapCenter(),
+                    style = chipText(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Box(
+                    Modifier
+                        .heightIn(min = 40.dp)
+                        .clickable(role = Role.Button, onClick = onCycleAutonomy)
+                        .semantics { contentDescription = tooltip }
+                        .padding(start = 4.dp, end = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Bars(autonomyBars(level), 3) }
+            }
+        }
+        if (isMission(settings)) {
+            TextChip(stringResource(R.string.mode_mission), active = true, onClick = null)
+        } else {
+            val spec = isSpec(settings)
+            TextChip(stringResource(if (spec) R.string.mode_spec else R.string.mode_normal), active = spec) { onOpen(ComposerPicker.Mode) }
         }
     }
-    if (isMission(settings)) {
-        TextChip(stringResource(R.string.mode_mission), active = true, onClick = null)
-        return
-    }
-    val spec = isSpec(settings)
-    TextChip(stringResource(if (spec) R.string.mode_spec else R.string.mode_normal), active = spec) { onOpen(ComposerPicker.Mode) }
 }
 
 /** Vertically centers a text inside its 40dp touch height, which large text does not grow. */

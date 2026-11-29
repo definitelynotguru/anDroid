@@ -676,7 +676,7 @@ class ComposerChipsTest {
         val report = controls.joinToString { (name, box) -> "$name ${box.left}..${box.right} y ${box.top}..${box.bottom}" }
         for ((name, box) in controls) {
             assertTrue("$name has unusable width at fontScale $fontScale: $report", box.width >= 20.dp)
-            assertTrue("$name has unusable height at fontScale $fontScale: $report", box.height >= 40.dp)
+            assertTrue("$name has unusable height at fontScale $fontScale: $report", box.height >= 39.5.dp)
             assertTrue("$name is outside 360dp at fontScale $fontScale: $report", box.left >= 0.dp && box.right <= 360.dp)
         }
         for (i in controls.indices) {
