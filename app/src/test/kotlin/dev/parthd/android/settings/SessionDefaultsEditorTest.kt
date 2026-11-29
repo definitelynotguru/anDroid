@@ -315,6 +315,44 @@ class SessionDefaultsEditorTest {
         }
     }
 
+    @Test
+    fun aFirstReadThatFinishesWhileTheMachineIsOfflineReloadsOnReconnect() = runBlocking {
+        val daemonA = ScriptedDaemon("[]")
+        val daemonB = ScriptedDaemon("[]")
+        val sawRead = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        daemonA.deferUntil = { method, _ ->
+            if (method == "daemon.get_default_settings") {
+                sawRead.countDown()
+                releaseRead
+            } else {
+                null
+            }
+        }
+        val connA = daemons.connect(daemonA)
+        val connB = daemons.connect(daemonB)
+        val connections = MutableStateFlow(mapOf("a" to connA, "b" to connB))
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+
+        editor.load("a")
+        assertTrue("daemon never received the first get_default_settings", sawRead.await(5, TimeUnit.SECONDS))
+        assertEquals(MachineDefaults.Loading, editor.state.value["a"])
+
+        connections.value = mapOf("b" to connB)
+        releaseRead.countDown()
+        // Loading b queues behind a's read on the editor's call mutex, so b reaching Loaded guarantees a's first read finished while absent.
+        editor.load("b")
+        editor.state.await { it["b"] is MachineDefaults.Loaded }
+
+        daemonA.deferUntil = { _, _ -> null }
+        val reconnected = daemons.connect(daemonA)
+        connections.value = mapOf("a" to reconnected, "b" to connB)
+
+        val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        assertEquals("m1", loaded.settings.modelId)
+        assertTrue(loaded.live)
+    }
+
     private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
         private val lock = Any()
         private var paused = false
