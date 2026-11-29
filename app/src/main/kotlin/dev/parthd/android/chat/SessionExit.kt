@@ -13,8 +13,8 @@ sealed interface SessionExit {
     /** The daemon archived the session. Asked again, since an edit may have started while it waited. */
     data object Archived : SessionExit
 
-    /** A fork `/fork` made, asked once it exists. */
-    data class Forked(val sessionId: String) : SessionExit
+    /** A fork `/fork` or the session menu's Fork made, asked once it exists. */
+    data class Forked(val sessionId: String, val title: String = "") : SessionExit
 
     data class Handoff(val handoff: SpecHandoff) : SessionExit
 

@@ -47,6 +47,7 @@ import dev.parthd.android.R
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.StatusBanner
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
@@ -80,7 +81,7 @@ fun MissionScreen(
     onBack: () -> Unit,
     onOpenWorker: (WorkerRow) -> Unit,
     controls: MissionControls,
-    onOpenSession: ((String) -> Unit)? = null,
+    onOpenSession: ((Forked) -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val models by controller.models.collectAsStateWithLifecycle()

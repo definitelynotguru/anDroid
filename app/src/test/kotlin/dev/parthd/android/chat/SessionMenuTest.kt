@@ -169,7 +169,7 @@ class SessionMenuTest {
         listOf(SESSION, "cachyos", "/repo", "Unknown", "Claude Opus 4.5", "View context usage").forEach { compose.onNodeWithText(it).assertExists() }
     }
 
-    private fun screen(chat: ChatController, onArchived: () -> Unit = {}, onOpenSession: (String) -> Unit = {}): @Composable () -> Unit = {
+    private fun screen(chat: ChatController, onArchived: () -> Unit = {}, onOpenSession: (Forked) -> Unit = {}): @Composable () -> Unit = {
         FactoryTheme { ChatScreen(chat, "Fix the build", onBack = {}, onOpenSession = onOpenSession, machineName = "cachyos", onArchived = onArchived) }
     }
 
@@ -260,21 +260,24 @@ class SessionMenuTest {
     fun forkFromTheMenuOpensTheCopyOnTheSameMachine() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
         val chat = ready(daemon)
-        val opened = mutableListOf<String>()
+        val opened = mutableListOf<Forked>()
         compose.setContent(screen(chat, onOpenSession = { opened += it }))
 
         openMenu("Fork")
         compose.onNodeWithText("Fork").performClick()
         compose.waitUntil(5_000) { opened.isNotEmpty() }
-        assertEquals(listOf("s-fork"), opened)
-        assertEquals(OpenSession("box-2", "s-fork", ""), OpenSession("box-2", SESSION, "Fix the build").onSameMachine("s-fork"))
+        assertEquals(listOf(Forked("s-fork", "[Fork] Fix the build")), opened)
+        assertEquals(
+            OpenSession("box-2", "s-fork", "[Fork] Fix the build"),
+            OpenSession("box-2", SESSION, "Fix the build").onSameMachine(opened.single()),
+        )
     }
 
     @Test
     fun forkFromTheMenuOffersATitleThatMarksTheCopyAndSendsTheOneTyped() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.fork_session" to """{"newSessionId":"s-fork"}"""))
         val chat = ready(daemon)
-        val opened = mutableListOf<String>()
+        val opened = mutableListOf<Forked>()
         compose.setContent(screen(chat, onOpenSession = { opened += it }))
 
         openMenu("Fork")
@@ -283,7 +286,7 @@ class SessionMenuTest {
         compose.onNode(hasSetTextAction() and hasText("[Fork] Fix the build")).performTextReplacement("Try the other fix")
         compose.onNodeWithText("Fork").performClick()
         compose.waitUntil(5_000) { opened.isNotEmpty() }
-        assertEquals(listOf("s-fork"), opened)
+        assertEquals(listOf(Forked("s-fork", "Try the other fix")), opened)
         assertEquals("Try the other fix", daemon.calls.single { it.first == "daemon.fork_session" }.second.getValue("title").jsonPrimitive.content)
     }
 
