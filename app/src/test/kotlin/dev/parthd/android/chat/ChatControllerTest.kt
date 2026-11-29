@@ -44,6 +44,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.jsonArray
 
 class ChatControllerTest {
@@ -2175,5 +2176,51 @@ class ChatControllerTest {
             listOf("onForked:s-fork:[Fork] Fix the build:/repo", "emitted:s-fork:[Fork] Fix the build"),
             order.toList(),
         )
+    }
+
+    @Test
+    fun forkGuardsDoubleTapAndClearsFlagAfterFailure() = runBlocking {
+        val gate = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> gate.takeIf { method == "daemon.fork_session" && attempts.get() == 0 } }
+        daemon.answerFor = { method, _ ->
+            if (method == "daemon.fork_session") {
+                if (attempts.incrementAndGet() == 1) """{"newSessionId":"s-first"}""" else """{"newSessionId":"s-retry"}"""
+            } else null
+        }
+        val chat = readyChat(daemon)
+
+        chat.fork("[Fork] First")
+        chat.fork("[Fork] Duplicate")
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.fork_session" } < 1) delay(10) }
+        assertTrue(chat.forking.value)
+        gate.countDown()
+
+        assertEquals(Forked("s-first", "[Fork] First"), withTimeout(5_000) { chat.forks.first() })
+        chat.forking.await { !it }
+        assertEquals(1, daemon.calls.count { it.first == "daemon.fork_session" })
+
+        daemon.failing = setOf("daemon.fork_session")
+        chat.fork("[Fork] Fails")
+        chat.state.await { state -> state.items.filterIsInstance<TranscriptItem.Error>().any { "daemon.fork_session refused" in it.message } }
+        chat.forking.await { !it }
+
+        daemon.failing = emptySet()
+        chat.fork("[Fork] Retried")
+        assertEquals(Forked("s-retry", "[Fork] Retried"), withTimeout(5_000) { chat.forks.first() })
+        chat.forking.await { !it }
+        assertEquals(3, daemon.calls.count { it.first == "daemon.fork_session" })
+    }
+
+    @Test
+    fun noteUnverifiedReplacesExistingNoticeForSameMessageId() = runBlocking {
+        val chat = readyChat(ScriptedDaemon("[]"))
+        chat.noteUnverified("m-1", "First notice")
+        chat.state.await { state -> state.items.filterIsInstance<TranscriptItem.Error>().any { it.message == "First notice" } }
+        chat.noteUnverified("m-1", ChatSessions.NOT_VERIFIED)
+        val updated = chat.state.await { state -> state.items.filterIsInstance<TranscriptItem.Error>().any { it.message == ChatSessions.NOT_VERIFIED } }
+        val errors = updated.items.filterIsInstance<TranscriptItem.Error>()
+        assertEquals(listOf("error/m-1" to ChatSessions.NOT_VERIFIED), errors.map { it.key to it.message })
     }
 }

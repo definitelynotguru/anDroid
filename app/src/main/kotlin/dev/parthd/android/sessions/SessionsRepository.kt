@@ -214,7 +214,11 @@ class SessionsRepository(
     }
 
     private fun List<OpenedSession>.with(edits: List<Edit>) = edits.fold(this) { sessions, edit ->
-        if (edit !is Edit.Rename) sessions else sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title) else it }
+        when (edit) {
+            is Edit.Rename -> sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title) else it }
+            is Edit.Fork -> sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title, cwd = it.cwd ?: edit.cwd) else it }
+            is Edit.Archive -> sessions
+        }
     }
 
     private fun OpenedSession.archivedAt(at: String) =

@@ -34,6 +34,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -968,5 +969,47 @@ class SessionsRepositoryTest {
 
         repository.refreshAndWait()
         assertEquals(listOf("s-fork" to "[Fork] Original", "s1" to "Original"), titles(repository.loadedGroups()))
+    }
+
+    @Test
+    fun markForkedAppliesChosenTitleToOpenedOverlayNullCwdAndDeduplicatesExistingPollEntry() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> """{"sessions":[
+                    {"sessionId":"s-existing","updatedAt":1700000100,"title":"Old title","cwd":"/work/alpha"}
+                ],"hasMore":false}"""
+                "daemon.list_opened_sessions" -> """{"sessions":[
+                    {"sessionId":"s-existing","updatedAt":1700000100,"title":"Old open title","workingState":"idle","cwd":null}
+                ]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            repoScope,
+            connections,
+            MutableStateFlow(emptyMap()),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+            clock = { 1700000400_000L },
+        )
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s-existing") }
+
+        repository.markForked("box", "s-existing", "[Fork] Chosen", "/work/alpha")
+        val updated = repository.awaitLoaded { groups ->
+            groups.flatMap { it.sessions }.singleOrNull { it.id == "s-existing" }?.title == "[Fork] Chosen"
+        }
+        assertEquals(listOf("s-existing" to "[Fork] Chosen"), titles(updated))
+
+        repository.markForked("box", "s-null-cwd", "[Fork] No folder", null)
+        val withNullCwd = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.any { it.id == "s-null-cwd" } }
+        val nullRow = withNullCwd.flatMap { it.sessions }.single { it.id == "s-null-cwd" }
+        assertEquals("[Fork] No folder", nullRow.title)
+        assertNull(nullRow.cwd)
+        repository.refreshAndWait()
+        val afterPoll = repository.loadedGroups().flatMap { it.sessions }.single { it.id == "s-null-cwd" }
+        assertEquals("[Fork] No folder", afterPoll.title)
+        assertNull(afterPoll.cwd)
     }
 }

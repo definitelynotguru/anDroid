@@ -2017,6 +2017,17 @@ class FirstTurnTest {
         }
     }
 
+    @Test
+    fun afterRestartClearsLiveResumeFlag() {
+        val live = turn("a1", FirstTurnPhase.Unknown("s1", created = false, resume = true))
+        assertEquals(
+            FirstTurnPhase.Unknown("s1", created = false, resume = false),
+            live.afterRestart().phase,
+        )
+        val plain = turn("a2", FirstTurnPhase.Unknown("s2", created = true, resume = false))
+        assertEquals(plain, plain.afterRestart())
+    }
+
     private fun ScriptedDaemon.messageIds() =
         calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 
