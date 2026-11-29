@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.app.Application
 import android.os.Bundle
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -109,6 +110,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.util.concurrent.TimeUnit
@@ -1290,6 +1292,112 @@ class PanelHostTest {
         }
         assertEquals(77, PanelDraftSpills.recentTaskId(modern))
         assertNull(PanelDraftSpills.recentTaskId(null))
+    }
+
+    @Test
+    fun saveDuringInFlightRestoreKeepsSpillAfterRestoreFinishes() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-resave-inflight-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val spillName = PanelDraftSpills.spillName(1, "m1", "sess-resave")
+        val spillFile = File(spillDir, spillName)
+        spillFile.writeText("""{"path":"app/Keep.kt","editing":true,"originalContent":"old\n","fingerprint":"fp-1","draft":"edited\n"}""")
+        val restored = SessionPanelSaved.restore(listOf("term-1", "app/Keep.kt", "1", spillName), spillDir, "m1", "sess-resave", taskId = 1)
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        cleanups += { scope.cancel() }
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+
+        restored.attach(files, terminals)
+        val reSaved = restored.save()
+        assertEquals(listOf("term-1", "app/Keep.kt", "1", spillName), reSaved.values)
+        assertEquals(spillName, reSaved.spillName)
+
+        dispatcher.scheduler.runCurrent()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (files.state.value.open?.restoring == true && System.currentTimeMillis() < deadline) {
+            dispatcher.scheduler.runCurrent()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        dispatcher.scheduler.runCurrent()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(50)
+
+        assertEquals(false, files.state.value.open?.restoring)
+        assertEquals("edited\n", files.editor.text.toString())
+        assertTrue("re-saved spill must survive restore completion", spillFile.isFile)
+    }
+
+    @Test
+    fun rotationDuringInFlightSpillRestoreKeepsSpillUntilRestoreFinishes() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-rotate-inflight-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val spillName = PanelDraftSpills.spillName(1, "m1", "sess-rotate")
+        val spillFile = File(spillDir, spillName)
+        spillFile.writeText("""{"path":"app/Rotate.kt","editing":true,"originalContent":"orig\n","fingerprint":"fp-r","draft":"rotated edit\n"}""")
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        cleanups += { scope.cancel() }
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+
+        val beforeRotation = SessionPanelSaved.restore(listOf("term-1", "app/Rotate.kt", "1", spillName), spillDir, "m1", "sess-rotate", taskId = 1)
+        beforeRotation.attach(files, terminals)
+        val savedAcrossRotation = beforeRotation.save()
+        assertEquals(spillName, savedAcrossRotation.spillName)
+
+        val afterRotation = SessionPanelSaved.restore(savedAcrossRotation.values, spillDir, "m1", "sess-rotate", taskId = 1)
+        afterRotation.attach(files, terminals)
+        Thread.sleep(100)
+
+        assertTrue("new activity attaching during in-flight restore must not delete the spill", spillFile.isFile)
+
+        dispatcher.scheduler.runCurrent()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (files.state.value.open?.restoring == true && System.currentTimeMillis() < deadline) {
+            dispatcher.scheduler.runCurrent()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        dispatcher.scheduler.runCurrent()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals("rotated edit\n", files.editor.text.toString())
+        assertEquals(true, files.state.value.open?.editing)
+    }
+
+    @Test
+    fun spillStorageRejectsTraversalAndAbsoluteSpillNames() {
+        val baseDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-traversal-parent")
+        val spillDir = File(baseDir, "spills")
+        spillDir.mkdirs()
+        cleanups += { baseDir.deleteRecursively() }
+
+        val absTarget = File(baseDir, "abs.json")
+        val hostile = listOf("../evil.json", "a/b.json", "", absTarget.absolutePath)
+        val sample = SavedOpenFile("app/Hostile.kt", editing = true, originalContent = "a\n", fingerprint = "fp", draft = "b\n")
+
+        for (name in hostile) {
+            assertEquals("writeSync must reject $name", false, PanelDraftSpills.writeSync(spillDir, name, sample))
+            assertNull("read must reject $name", runBlocking { PanelDraftSpills.read(spillDir, name) })
+        }
+        assertEquals("no file must be written outside spillDir", false, File(baseDir, "evil.json").exists())
+        assertEquals("no file must be written at absolute path", false, absTarget.exists())
+
+        val restored = SessionPanelSaved.restore(listOf("term-1", "app/Hostile.kt", "1", "../evil.json"), spillDir, "m1", "sess-hostile", taskId = 1)
+        val scope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.test.StandardTestDispatcher())
+        cleanups += { scope.cancel() }
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(files, terminals)
+        val saved = restored.save()
+        assertEquals(listOf("term-1", "app/Hostile.kt", "0", ""), saved.values)
+        assertNull(saved.spillName)
     }
 
     @Test
