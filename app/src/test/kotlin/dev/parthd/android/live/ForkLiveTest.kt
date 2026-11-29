@@ -87,8 +87,10 @@ class ForkLiveTest {
                 val forked = forks.single()
                 assertEquals("[Fork] anDroid fork home", forked.title)
                 val opened = chats.open(LIVE_MACHINE, forked.sessionId)
+                assertEquals("[Fork] anDroid fork home", headerTitle(opened.state.value.title, forked.title, opened.state.value.items, opened.state.value.cwd))
+                withTimeout(2_000) { while (listed(forked.sessionId) == null) delay(20) }
+                assertEquals("[Fork] anDroid fork home", listed(forked.sessionId)?.title)
                 withTimeout(30_000) { opened.status.first { it == ChatStatus.Ready } }
-                withTimeout(30_000) { while (listed(forked.sessionId) == null) delay(50) }
                 opened
             }
             val forked = forks.single()

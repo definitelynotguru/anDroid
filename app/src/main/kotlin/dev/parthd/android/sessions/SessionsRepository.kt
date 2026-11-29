@@ -185,10 +185,12 @@ class SessionsRepository(
 
     private fun patch(id: String, edit: Edit) {
         watches[id]?.edits?.add(edit)
-        val current = lists.value[id] ?: return
-        stored[id]?.let { stored[id] = it.with(listOf(edit), current.opened) }
-        val shown = stored[id] ?: current.available.with(listOf(edit), current.opened)
-        lists.update { it + (id to Lists(shown, current.opened.with(listOf(edit)), current.kept)) }
+        val current = lists.value[id]
+        if (current == null && edit !is Edit.Fork) return
+        val base = current ?: Lists(emptyList(), emptyList(), kept = false)
+        stored[id]?.let { stored[id] = it.with(listOf(edit), base.opened) }
+        val shown = stored[id] ?: base.available.with(listOf(edit), base.opened)
+        lists.update { it + (id to Lists(shown, base.opened.with(listOf(edit)), base.kept)) }
     }
 
     /** A session known only from [opened] gets an archived stored copy, so polling the opened list cannot show it. */

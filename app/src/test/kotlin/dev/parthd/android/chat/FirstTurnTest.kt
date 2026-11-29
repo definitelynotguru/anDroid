@@ -2019,9 +2019,9 @@ class FirstTurnTest {
 
     @Test
     fun afterRestartClearsLiveResumeFlag() {
-        val live = turn("a1", FirstTurnPhase.Unknown("s1", created = false, resume = true))
+        val live = turn("a1", FirstTurnPhase.Unknown("s1", created = false, resume = true, error = ChatSessions.START_CHECK_TIMEOUT))
         assertEquals(
-            FirstTurnPhase.Unknown("s1", created = false, resume = false),
+            FirstTurnPhase.Unknown("s1", created = false, resume = false, error = null),
             live.afterRestart().phase,
         )
         val plain = turn("a2", FirstTurnPhase.Unknown("s2", created = true, resume = false))
@@ -2110,7 +2110,6 @@ class FirstTurnTest {
         firstConn.close()
         heldSend.countDown()
 
-        // Keep the chat open while reconnect load_session overlaps the replacement lookup expiry.
         val holdReconnectLoad = CountDownLatch(1)
         val reconnected = ScriptedDaemon("[]")
         reconnected.deferUntil = { method, _ -> holdReconnectLoad.takeIf { method == "daemon.load_session" } }
@@ -2196,6 +2195,7 @@ class FirstTurnTest {
                     onStart = sessions::create,
                     turns = turns,
                     onDiscardTurn = { attempt -> sessions.discardTurn(attempt).also { held?.value = sessions.turns.value } },
+                    onRetryUnknown = { attempt -> sessions.retryUnknown(attempt).also { held?.value = sessions.turns.value } },
                 )
             }
         }

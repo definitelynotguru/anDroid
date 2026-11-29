@@ -160,8 +160,8 @@ class ChatController internal constructor(
     private val session = MutableStateFlow(SessionState())
     private val retries = MutableStateFlow(0)
 
-    // load_session replaces the transcript and never contains a message the daemon refused, so a reload puts these back where they sat.
-    private val failedSends = MutableStateFlow<List<TranscriptItem.Error>>(emptyList())
+    // load_session replaces the transcript and never contains a message the daemon refused, so a reload puts these back where they sat. Confined to settingsLock.
+    private var failedSends: List<TranscriptItem.Error> = emptyList()
 
     val state: StateFlow<SessionState> = combine(session, broker.pending) { current, pending ->
         val mine = pending.forSession(machineId, sessionId)
@@ -698,11 +698,13 @@ class ChatController internal constructor(
         val earlier = if (durable) null else cached?.takeIf { it.fingerprint == fingerprint }?.messageId
         val id = messageId ?: earlier ?: UUID.randomUUID().toString()
         if (durable || earlier != null) {
-            failedSends.update { kept -> kept.filterNot { it.key == "error/$id" } }
-            session.update { state ->
-                state.copy(
-                    items = state.items.filterNot { it.key == "error/$id" || (it is TranscriptItem.UserMessage && it.pending && it.key == id) },
-                )
+            synchronized(settingsLock) {
+                failedSends = failedSends.filterNot { it.key == "error/$id" }
+                session.update { state ->
+                    state.copy(
+                        items = state.items.filterNot { it.key == "error/$id" || (it is TranscriptItem.UserMessage && it.pending && it.key == id) },
+                    )
+                }
             }
             // Durable sends confirm delivery only from the daemon, never from local state.
             if (!durable && session.value.let { state ->
@@ -921,9 +923,11 @@ class ChatController internal constructor(
 
     internal fun restoreAttachments(attachments: List<Attachment>, skipped: Skipped? = null) = restore(attachments, skipped)
 
-    internal fun noteUnverified(messageId: String, message: String) {
+    internal fun noteUnverified(messageId: String, message: String) = synchronized(settingsLock) {
+        val current = session.value
+        if (current.items.any { it.key == messageId } || current.queued.any { it.id == messageId }) return@synchronized
         val error = TranscriptItem.Error("error/$messageId", message)
-        failedSends.update { kept -> kept.filterNot { it.key == error.key } + error }
+        failedSends = failedSends.filterNot { it.key == error.key } + error
         session.update { state -> state.copy(items = state.items.filterNot { it.key == error.key } + error) }
     }
 
@@ -959,8 +963,12 @@ class ChatController internal constructor(
     private val pendingSettings = ArrayDeque<UpdateSessionSettingsParams>()
 
     /** Call with [settingsLock] held. */
+    private fun shownSettingsLocked(): SessionSettings? =
+        pendingSettings.fold(confirmedSettings) { settings, params -> settings?.applying(params) }
+
+    /** Call with [settingsLock] held. */
     private fun showSettings() {
-        val shown = pendingSettings.fold(confirmedSettings) { settings, params -> settings?.applying(params) }
+        val shown = shownSettingsLocked()
         session.update { it.copy(settings = shown) }
     }
 
@@ -1006,9 +1014,12 @@ class ChatController internal constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            debug.record(Category.Sessions, "chat call failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            if (keep) failedSends.update { it + TranscriptItem.Error("error/$id", describe(e)) }
-            session.update { unsent(it, id, describe(e)) }
+            val message = describe(e)
+            debug.record(Category.Sessions, "chat call failed", data = buildJsonObject { put("message", message) }, error = e)
+            synchronized(settingsLock) {
+                if (keep) failedSends = failedSends.filterNot { it.key == "error/$id" } + TranscriptItem.Error("error/$id", message)
+                session.update { unsent(it, id, message) }
+            }
             return false
         }
     }
@@ -1063,19 +1074,21 @@ class ChatController internal constructor(
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         // A send whose answer was lost and that the reload shows went through, so its error goes.
         val through = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
-        failedSends.update { kept -> kept.filterNot { it.key in through } }
         synchronized(settingsLock) {
             confirmedSettings = loaded.settings
-            val kept = failedSends.value
+            val kept = failedSends.filterNot { it.key in through }
             val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
-            failedSends.update { now -> now.filter { it in items || it !in kept } }
-            session.value = fresh.copy(
-                items = items,
-                mcpServers = session.value.mcpServers,
-                turnsEnded = session.value.turnsEnded,
-                olderPlan = session.value.settledPlan.takeIf { olderPlanNeeded },
-            )
-            showSettings()
+            failedSends = kept.filter { it in items }
+            val shown = shownSettingsLocked()
+            session.update { current ->
+                fresh.copy(
+                    items = items,
+                    settings = shown,
+                    mcpServers = current.mcpServers,
+                    turnsEnded = current.turnsEnded,
+                    olderPlan = current.settledPlan.takeIf { olderPlanNeeded },
+                )
+            }
         }
         if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
         sessionGone(connection, sessionId).value = null
@@ -1768,8 +1781,21 @@ class ChatSessions(
     private fun reconcileUnknownLocked(mine: Int) {
         _turns.value.forEach { turn ->
             val unknown = turn.phase as? FirstTurnPhase.Unknown ?: return@forEach
-            if (reconciling.add(turn.attempt)) reconcile(turn, unknown, mine)
+            if (unknown.error == null && reconciling.add(turn.attempt)) reconcile(turn, unknown, mine)
         }
+    }
+
+    /** Retries delivery verification for a timed-out live start against its existing session id without creating a new one. */
+    fun retryUnknown(attempt: String): Boolean = synchronized(open) {
+        if (!signedIn) return false
+        val turn = allTurns.firstOrNull { it.attempt == attempt } ?: return false
+        val unknown = turn.phase as? FirstTurnPhase.Unknown ?: return false
+        if (unknown.error == null) return false
+        val cleared = unknown.copy(error = null)
+        val mine = epoch
+        settleTurnLocked(attempt, mine) { cleared }
+        if (reconciling.add(attempt)) reconcile(turn.copy(phase = cleared), cleared, mine)
+        true
     }
 
     fun keepLegacy(machineId: String, model: ModelInfo) {
@@ -2043,9 +2069,11 @@ class ChatSessions(
         sessionId: String,
         mine: Int,
         stillEligible: (FirstTurn) -> Boolean = { true },
+        releaseReconciling: Boolean = false,
     ): ChatController? = synchronized(open) {
         if (epoch != mine || allTurns.none { it.attempt == turn.attempt && stillEligible(it) }) return null
         settleTurnLocked(turn.attempt, mine) { FirstTurnPhase.Created(sessionId) }
+        if (releaseReconciling) reconciling.remove(turn.attempt)
         _created.value = SessionKey(turn.machineId, sessionId)
         hold(turn.machineId to sessionId)
     }
@@ -2247,36 +2275,54 @@ class ChatSessions(
      */
     private fun reconcile(turn: FirstTurn, unknown: FirstTurnPhase.Unknown, mine: Int) = launchWork(mine) {
         var resumed: ChatController? = null
+        var ownsGuard = true
         try {
-            val check = pollDelivery(turn.machineId, unknown.sessionId, turn.attempt) { stillUnknown(turn.attempt, mine) }
-            if (check != null) {
-                if (check == DeliveryCheck.NotFound && unknown.resume) {
-                    resumed = openAndHold(turn, unknown.sessionId, mine) { it.phase is FirstTurnPhase.Unknown }
-                } else {
-                    val next: FirstTurnPhase? = when (check) {
-                        DeliveryCheck.Delivered -> null
-                        DeliveryCheck.NotFound -> FirstTurnPhase.Refused(unknown.sessionId, NOT_SENT)
-                        DeliveryCheck.Unverified -> FirstTurnPhase.Refused(unknown.sessionId, NOT_VERIFIED)
-                        DeliveryCheck.SessionGone -> FirstTurnPhase.Failed(
-                            when {
-                                unknown.created -> SESSION_GONE
-                                unknown.resume -> START_INTERRUPTED
-                                else -> NOT_STARTED
-                            },
-                        )
-                    }
+            val check = if (unknown.resume) {
+                withTimeoutOrNull(loadTimeout) {
+                    pollDelivery(turn.machineId, unknown.sessionId, turn.attempt) { stillUnknown(turn.attempt, mine) }
+                }
+            } else {
+                pollDelivery(turn.machineId, unknown.sessionId, turn.attempt) { stillUnknown(turn.attempt, mine) }
+            }
+            if (check == null) {
+                if (unknown.resume) {
                     synchronized(open) {
                         if (epoch == mine && allTurns.any { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) {
-                            settleTurnLocked(turn.attempt, mine) { next }
-                            if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, turn.machineId to next.sessionId) else retryAttachments.remove(turn.attempt)
-                            if (unknown.resume && (next == null || next is FirstTurnPhase.Refused)) _created.value = SessionKey(turn.machineId, unknown.sessionId)
+                            settleTurnLocked(turn.attempt, mine) { unknown.copy(error = START_CHECK_TIMEOUT) }
+                            reconciling.remove(turn.attempt)
+                            ownsGuard = false
                         }
+                    }
+                }
+            } else if (check == DeliveryCheck.NotFound && unknown.resume) {
+                resumed = openAndHold(turn, unknown.sessionId, mine, stillEligible = { it.phase is FirstTurnPhase.Unknown }, releaseReconciling = true)
+                if (resumed != null) ownsGuard = false
+            } else {
+                val next: FirstTurnPhase? = when (check) {
+                    DeliveryCheck.Delivered -> null
+                    DeliveryCheck.NotFound -> FirstTurnPhase.Refused(unknown.sessionId, NOT_SENT)
+                    DeliveryCheck.Unverified -> FirstTurnPhase.Refused(unknown.sessionId, NOT_VERIFIED)
+                    DeliveryCheck.SessionGone -> FirstTurnPhase.Failed(
+                        when {
+                            unknown.created -> SESSION_GONE
+                            unknown.resume -> START_INTERRUPTED
+                            else -> NOT_STARTED
+                        },
+                    )
+                }
+                synchronized(open) {
+                    if (epoch == mine && allTurns.any { it.attempt == turn.attempt && it.phase is FirstTurnPhase.Unknown }) {
+                        settleTurnLocked(turn.attempt, mine) { next }
+                        if (next is FirstTurnPhase.Refused) giveBackAttachmentsLocked(turn.attempt, turn.machineId to next.sessionId) else retryAttachments.remove(turn.attempt)
+                        if (unknown.resume && (next == null || next is FirstTurnPhase.Refused)) _created.value = SessionKey(turn.machineId, unknown.sessionId)
                     }
                 }
             }
         } finally {
-            synchronized(open) {
-                if (epoch == mine) reconciling.remove(turn.attempt)
+            if (ownsGuard) {
+                synchronized(open) {
+                    if (epoch == mine) reconciling.remove(turn.attempt)
+                }
             }
         }
         resumed?.let { deliverHeld(turn, unknown.sessionId, it, mine) }
@@ -2419,6 +2465,7 @@ class ChatSessions(
         const val NOT_SENT = "The app closed before the message went out."
         const val NOT_STARTED = "The app closed before the session started."
         const val START_INTERRUPTED = "The connection was lost before the session started."
+        const val START_CHECK_TIMEOUT = "The machine did not respond in time."
         const val NOT_VERIFIED = "Could not confirm whether this message was sent. Check the conversation before sending again."
         const val SESSION_GONE = "That session is no longer available on the machine."
         const val SAVE_FAILED = "Could not save the message on this phone."
