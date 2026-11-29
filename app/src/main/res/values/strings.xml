@@ -297,6 +297,7 @@
     <string name="chat_spec_new_chat_description">Start fresh with only the approved spec</string>
     <string name="chat_spec_context_savings">(%1$d%% context savings)</string>
     <string name="chat_spec_starting_new_chat">Starting new chat…</string>
+    <string name="chat_forking">Forking session…</string>
     <string name="chat_spec_autonomy">Autonomy level</string>
     <string name="chat_spec_auto_off">Auto (Off)</string>
     <string name="chat_spec_auto_low">Auto (Low)</string>
@@ -337,6 +338,7 @@
     </plurals>
     <string name="first_turn_save_failed">Could not save the message on this phone. Try again.</string>
     <string name="first_turn_checking">Checking whether a previous message was sent.</string>
+    <string name="first_turn_check_failed">Could not confirm whether the session started. %1$s</string>
     <string name="first_turn_checking_session">Checking whether your previous message was sent.</string>
     <string name="first_turn_discard">Discard</string>
     <string name="home_log_out_cleanup_failed">Could not clear saved messages on this phone. Try again.</string>

@@ -394,7 +394,16 @@ class ChatSessionsTest {
         val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
         try {
             val list = SessionsRepository(listScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 1.hours, availableInterval = 1.hours)
-            val forking = ChatSessions(scope, connections, syntheticCredentials, broker, onForked = list::refresh)
+            val forking = ChatSessions(
+                scope,
+                connections,
+                syntheticCredentials,
+                broker,
+                onForked = { machineId, sessionId, title, cwd ->
+                    list.markForked(machineId, sessionId, title, cwd)
+                    list.refresh()
+                },
+            )
             connections.value = mapOf("box" to daemons.connect(daemon))
             list.state.await { it is SessionsState.Loaded && it.groups.isNotEmpty() }
             val chat = forking.open("box", SESSION)

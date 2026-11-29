@@ -196,7 +196,10 @@ class AnDroidApp : Application() {
                 sessions.markArchived(machineId, sessionId, archivedAt)
                 search.archived(machineId, sessionId, archivedAt)
             },
-            onForked = { sessions.refresh() },
+            onForked = { machineId, sessionId, title, cwd ->
+                sessions.markForked(machineId, sessionId, title, cwd)
+                sessions.refresh()
+            },
             firstTurns = FirstTurnStore(this),
             initialAccount = (auth.state.value as? AuthState.SignedIn)?.credential?.accountId(),
             accountScoped = true,

@@ -124,7 +124,7 @@ class MissionControlsScreenTest {
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         val controls = MissionControls("box", SESSION, connections, scope)
         var opened: String? = null
-        compose.setContent { FactoryTheme { MissionScreen(chat, null, "Checkout", { null }, {}, {}, controls, onOpenSession = { opened = it }) } }
+        compose.setContent { FactoryTheme { MissionScreen(chat, null, "Checkout", { null }, {}, {}, controls, onOpenSession = { opened = it.sessionId }) } }
         compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
         compose.onNode(hasSetTextAction()).performTextReplacement("/fork")
         compose.onNodeWithContentDescription("Send").performClick()
