@@ -65,6 +65,8 @@ class SessionsRepository(
         data class Rename(override val sessionId: String, val title: String) : Edit
 
         data class Archive(override val sessionId: String, val archivedAt: String?) : Edit
+
+        data class Fork(override val sessionId: String, val title: String, val cwd: String?, val updatedAt: Long) : Edit
     }
 
     /** [edits] holds the renames and archives made during [follow]'s current pass, and every one made since its last failed first listing. */
@@ -167,6 +169,12 @@ class SessionsRepository(
         scope.launch { patch(machineId, Edit.Rename(sessionId, title)) }
     }
 
+    /** Adds a newly forked [sessionId] under [title] on [machineId] now, so the sidebar does not wait for the next poll. */
+    fun markForked(machineId: String, sessionId: String, title: String, cwd: String?) {
+        val now = clock() / 1000
+        scope.launch { patch(machineId, Edit.Fork(sessionId, title, cwd, now)) }
+    }
+
     private suspend fun applyArchiveEvents(id: String, connection: DaemonConnection) {
         connection.events.collect { event ->
             if (event !is SessionEvent.ArchiveStateChanged) return@collect
@@ -177,10 +185,12 @@ class SessionsRepository(
 
     private fun patch(id: String, edit: Edit) {
         watches[id]?.edits?.add(edit)
-        val current = lists.value[id] ?: return
-        stored[id]?.let { stored[id] = it.with(listOf(edit), current.opened) }
-        val shown = stored[id] ?: current.available.with(listOf(edit), current.opened)
-        lists.update { it + (id to Lists(shown, current.opened.with(listOf(edit)), current.kept)) }
+        val current = lists.value[id]
+        if (current == null && edit !is Edit.Fork) return
+        val base = current ?: Lists(emptyList(), emptyList(), kept = false)
+        stored[id]?.let { stored[id] = it.with(listOf(edit), base.opened) }
+        val shown = stored[id] ?: base.available.with(listOf(edit), base.opened)
+        lists.update { it + (id to Lists(shown, base.opened.with(listOf(edit)), base.kept)) }
     }
 
     /** A session known only from [opened] gets an archived stored copy, so polling the opened list cannot show it. */
@@ -193,9 +203,12 @@ class SessionsRepository(
                     when (edit) {
                         is Edit.Rename -> session.copy(title = edit.title)
                         is Edit.Archive -> session.copy(archivedAt = edit.archivedAt)
+                        is Edit.Fork -> session.copy(title = edit.title, cwd = session.cwd ?: edit.cwd)
                     }
                 }
             }
+            edit is Edit.Fork ->
+                listOf(AvailableSession(sessionId = edit.sessionId, updatedAt = edit.updatedAt, title = edit.title, cwd = edit.cwd)) + sessions
             edit is Edit.Archive && edit.archivedAt != null ->
                 sessions + listOfNotNull(opened.firstOrNull { it.sessionId == edit.sessionId }?.archivedAt(edit.archivedAt))
             else -> sessions
@@ -203,7 +216,11 @@ class SessionsRepository(
     }
 
     private fun List<OpenedSession>.with(edits: List<Edit>) = edits.fold(this) { sessions, edit ->
-        if (edit !is Edit.Rename) sessions else sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title) else it }
+        when (edit) {
+            is Edit.Rename -> sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title) else it }
+            is Edit.Fork -> sessions.map { if (it.sessionId == edit.sessionId) it.copy(title = edit.title, cwd = it.cwd ?: edit.cwd) else it }
+            is Edit.Archive -> sessions
+        }
     }
 
     private fun OpenedSession.archivedAt(at: String) =

@@ -116,7 +116,7 @@ fun ChatScreen(
     onBack: () -> Unit,
     embedded: Boolean = false,
     onStartMission: (() -> Unit)? = null,
-    onOpenSession: ((String) -> Unit)? = null,
+    onOpenSession: ((Forked) -> Unit)? = null,
     machineName: String? = null,
     /** Called once the daemon archived the session from the menu. Closing the screen is the default. */
     onArchived: () -> Unit = onBack,
@@ -283,7 +283,7 @@ fun ChatScreen(
             is SessionExit.Fork -> controller.fork(exit.title)
             SessionExit.Archive -> controller.archive()
             SessionExit.Archived -> onArchived()
-            is SessionExit.Forked -> onOpenSession?.invoke(exit.sessionId)
+            is SessionExit.Forked -> onOpenSession?.invoke(Forked(exit.sessionId, exit.title))
             is SessionExit.Handoff -> onSpecHandoff?.invoke(exit.handoff)
             is SessionExit.Open -> onLeave(exit)
             SessionExit.Home -> onHome()
@@ -299,7 +299,7 @@ fun ChatScreen(
             if (go) files.takeLeave()?.let { exitTo(it) }
         }
     }
-    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { leaveFor(SessionExit.Forked(it)) } }
+    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { leaveFor(SessionExit.Forked(it.sessionId, it.title)) } }
     LaunchedEffect(controller) { controller.archived.collect { leaveFor(SessionExit.Archived) } }
     var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
     val renameField = rememberTextFieldState()
@@ -314,6 +314,7 @@ fun ChatScreen(
         }
     }
     val startingNewChat by controller.startingNewChat.collectAsStateWithLifecycle()
+    val forking by controller.forking.collectAsStateWithLifecycle()
     // A notice holds only while the draft is what it was when the notice came.
     var notice by remember { mutableStateOf<Pair<SlashNotice, String>?>(null) }
     LaunchedEffect(compaction) {
@@ -410,6 +411,13 @@ fun ChatScreen(
                 if (startingNewChat) {
                     BasicText(
                         stringResource(R.string.chat_spec_starting_new_chat),
+                        Modifier.padding(horizontal = 4.dp),
+                        style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                    )
+                }
+                if (forking) {
+                    BasicText(
+                        stringResource(R.string.chat_forking),
                         Modifier.padding(horizontal = 4.dp),
                         style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
                     )

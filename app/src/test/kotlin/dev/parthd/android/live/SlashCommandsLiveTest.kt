@@ -203,8 +203,8 @@ class SlashCommandsLiveTest {
             waitUntil(LOAD_MS) { chat.sessionId == forks.single() && chat.status.value == ChatStatus.Ready && count(FORK_NOTE) > 0 }
         }) {
             ChatScreen(chat, "Live slash", onBack = {}, onOpenSession = { forked ->
-                forks += forked
-                chat = live.chat(forked)
+                forks += forked.sessionId
+                chat = live.chat(forked.sessionId)
             })
         }
         val stored = live.rawLoadSession(forks.single()).getValue("session").jsonObject.getValue("messages").toString()

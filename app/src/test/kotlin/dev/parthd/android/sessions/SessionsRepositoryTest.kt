@@ -34,6 +34,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -920,5 +921,139 @@ class SessionsRepositoryTest {
         repository.markRenamed("box", "s2", "New stored")
         val titles = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.none { it.title.startsWith("Old") } }
         assertEquals(listOf("New stored", "New open"), titles.flatMap { g -> g.sessions.map { it.title } })
+    }
+
+    @Test
+    fun markForkedShowsTheCopyAtTheTopImmediatelyAndSurvivesAnInFlightPoll() = runBlocking {
+        val availableCalls = AtomicInteger()
+        val stalePoll = CountDownLatch(1)
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> when (availableCalls.incrementAndGet()) {
+                    1 -> """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Original","cwd":"/work/alpha"}],"hasMore":false}"""
+                    2 -> {
+                        stalePoll.await(5, TimeUnit.SECONDS)
+                        """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Original","cwd":"/work/alpha"}],"hasMore":false}"""
+                    }
+                    else -> """{"sessions":[
+                        {"sessionId":"s-fork","updatedAt":1700000500,"title":"[Fork] Original","cwd":"/work/alpha"},
+                        {"sessionId":"s1","updatedAt":1700000100,"title":"Original","cwd":"/work/alpha"}
+                        ],"hasMore":false}"""
+                }
+                "daemon.list_opened_sessions" -> """{"sessions":[]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            repoScope,
+            connections,
+            MutableStateFlow(emptyMap()),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+            clock = { 1700000400_000L },
+        )
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s1") }
+
+        repository.refresh()
+        withTimeout(5_000) { while (availableCalls.get() < 2) delay(10) }
+
+        repository.markForked("box", "s-fork", "[Fork] Original", "/work/alpha")
+        val optimistic = repository.awaitLoaded { ids(it) == listOf("s-fork", "s1") }
+        assertEquals(listOf("s-fork" to "[Fork] Original", "s1" to "Original"), titles(optimistic))
+
+        stalePoll.countDown()
+        withTimeout(5_000) { repository.refreshing.first { !it } }
+        assertEquals(listOf("s-fork" to "[Fork] Original", "s1" to "Original"), titles(repository.loadedGroups()))
+
+        repository.refreshAndWait()
+        assertEquals(listOf("s-fork" to "[Fork] Original", "s1" to "Original"), titles(repository.loadedGroups()))
+    }
+
+    @Test
+    fun markForkedAppliesChosenTitleToOpenedOverlayNullCwdAndDeduplicatesExistingPollEntry() = runBlocking {
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_available_sessions" -> """{"sessions":[
+                    {"sessionId":"s-existing","updatedAt":1700000100,"title":"Old title","cwd":"/work/alpha"}
+                ],"hasMore":false}"""
+                "daemon.list_opened_sessions" -> """{"sessions":[
+                    {"sessionId":"s-existing","updatedAt":1700000100,"title":"Old open title","workingState":"idle","cwd":null}
+                ]}"""
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            repoScope,
+            connections,
+            MutableStateFlow(emptyMap()),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+            clock = { 1700000400_000L },
+        )
+        connections.value = mapOf("box" to connect(daemon))
+        repository.awaitLoaded { ids(it) == listOf("s-existing") }
+
+        repository.markForked("box", "s-existing", "[Fork] Chosen", "/work/alpha")
+        val updated = repository.awaitLoaded { groups ->
+            groups.flatMap { it.sessions }.singleOrNull { it.id == "s-existing" }?.title == "[Fork] Chosen"
+        }
+        assertEquals(listOf("s-existing" to "[Fork] Chosen"), titles(updated))
+
+        repository.markForked("box", "s-null-cwd", "[Fork] No folder", null)
+        val withNullCwd = repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.any { it.id == "s-null-cwd" } }
+        val nullRow = withNullCwd.flatMap { it.sessions }.single { it.id == "s-null-cwd" }
+        assertEquals("[Fork] No folder", nullRow.title)
+        assertNull(nullRow.cwd)
+        repository.refreshAndWait()
+        val afterPoll = repository.loadedGroups().flatMap { it.sessions }.single { it.id == "s-null-cwd" }
+        assertEquals("[Fork] No folder", afterPoll.title)
+        assertNull(afterPoll.cwd)
+    }
+
+    @Test
+    fun markForkedShowsTheCopyImmediatelyWhileFirstListingIsHeld() = runBlocking {
+        val firstListingHeld = CountDownLatch(1)
+        val openedStarted = CountDownLatch(1)
+        val daemon = FakeDaemon { method, _ ->
+            when (method) {
+                "daemon.list_opened_sessions" -> {
+                    openedStarted.countDown()
+                    firstListingHeld.await(5, TimeUnit.SECONDS)
+                    """{"sessions":[]}"""
+                }
+                "daemon.list_available_sessions" -> {
+                    firstListingHeld.await(5, TimeUnit.SECONDS)
+                    """{"sessions":[{"sessionId":"s1","updatedAt":1700000100,"title":"Existing","cwd":"/work/alpha"}],"hasMore":false}"""
+                }
+                else -> null
+            }
+        }
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val repository = SessionsRepository(
+            repoScope,
+            connections,
+            MutableStateFlow(mapOf("box" to "Workstation")),
+            openedInterval = 1_000.seconds,
+            availableInterval = 1_000.seconds,
+            clock = { 1700000400_000L },
+        )
+        try {
+            connections.value = mapOf("box" to connect(daemon))
+            assertTrue(openedStarted.await(5, TimeUnit.SECONDS))
+            assertEquals(SessionsState.Loading, repository.state.value)
+
+            repository.markForked("box", "s-fork", "[Fork] Cold open", "/work/alpha")
+            val seeded = repository.awaitLoaded { ids(it) == listOf("s-fork") }
+            assertEquals(listOf("s-fork" to "[Fork] Cold open"), titles(seeded))
+
+            firstListingHeld.countDown()
+            val full = repository.awaitLoaded { ids(it).containsAll(listOf("s-fork", "s1")) }
+            assertEquals(listOf("s-fork" to "[Fork] Cold open", "s1" to "Existing"), titles(full))
+        } finally {
+            firstListingHeld.countDown()
+        }
     }
 }

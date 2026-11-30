@@ -40,6 +40,7 @@ import dev.parthd.android.auth.WorkOsAuth
 import dev.parthd.android.chat.ActivitySpillTracker
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
+import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
 import dev.parthd.android.chat.PanelDraftSpills
@@ -300,6 +301,7 @@ class MainActivity : ComponentActivity() {
                                     onOpenNotice = { sheets.show(HomeSheet.NewMission) },
                                     turns = turns,
                                     onDiscardTurn = app.chats::discardTurn,
+                                    onRetryUnknown = app.chats::retryUnknown,
                                 )
                             }
                         },
@@ -444,7 +446,7 @@ class MainActivity : ComponentActivity() {
                                                 screen.title.ifEmpty { null },
                                                 onBack = { close(screen) },
                                                 embedded = true,
-                                                onOpenSession = { forked -> navigate(stack.push(Screen.Session(OpenSession(machineId, forked, "")))) },
+                                                onOpenSession = { forked -> navigate(stack.push(Screen.Session(OpenSession(machineId, forked.sessionId, forked.title)))) },
                                             )
                                         },
                                     )
@@ -650,6 +652,8 @@ internal data class OpenSession(val machineId: String, val sessionId: String, va
 }
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
+
+internal fun OpenSession.onSameMachine(forked: Forked) = OpenSession(machineId, forked.sessionId, forked.title)
 
 /** Whether [session] may give way to [exit] now. If not, its unsaved-edit prompt holds [exit] and the screen takes it later. */
 internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit, taskId: Int = 0): Boolean =

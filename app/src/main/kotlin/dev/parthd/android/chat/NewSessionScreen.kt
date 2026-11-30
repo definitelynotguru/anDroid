@@ -97,6 +97,7 @@ fun NewSessionScreen(
     onOpenNotice: (StartNotice) -> Unit = {},
     turns: List<FirstTurn> = listOfNotNull(turn),
     onDiscardTurn: (attempt: String) -> Boolean = { true },
+    onRetryUnknown: (attempt: String) -> Boolean = { true },
 ) {
     val colors = FactoryTheme.colors
     var picked by rememberSaveable { mutableStateOf<String?>(null) }
@@ -357,6 +358,12 @@ fun NewSessionScreen(
                                 }
                             }
                             FactoryButton(
+                                stringResource(R.string.retry),
+                                { start() },
+                                style = ButtonStyle.Text,
+                                enabled = !creating && machine != null && folder.text.isNotBlank() && draft.text.isNotBlank(),
+                            )
+                            FactoryButton(
                                 stringResource(R.string.first_turn_discard),
                                 {
                                     if (onDiscardTurn(activeFailed.attempt)) {
@@ -376,6 +383,8 @@ fun NewSessionScreen(
                         }
                     }
                     unknownTurns.forEach { pending ->
+                        val unknown = pending.phase as FirstTurnPhase.Unknown
+                        val checkError = unknown.error
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -385,8 +394,12 @@ fun NewSessionScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             BasicText(
-                                stringResource(R.string.first_turn_checking),
-                                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                                if (checkError == null) {
+                                    stringResource(R.string.first_turn_checking)
+                                } else {
+                                    stringResource(R.string.first_turn_check_failed, checkError)
+                                },
+                                style = FactoryTheme.type.caption.copy(color = if (checkError == null) colors.textSecondary else colors.errorText),
                             )
                             SelectionContainer {
                                 BasicText(
@@ -397,6 +410,13 @@ fun NewSessionScreen(
                                 )
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                if (checkError != null) {
+                                    FactoryButton(
+                                        stringResource(R.string.retry),
+                                        { if (!onRetryUnknown(pending.attempt)) saveFailed = true },
+                                        style = ButtonStyle.Text,
+                                    )
+                                }
                                 FactoryButton(
                                     stringResource(R.string.first_turn_discard),
                                     { if (!onDiscardTurn(pending.attempt)) saveFailed = true },
