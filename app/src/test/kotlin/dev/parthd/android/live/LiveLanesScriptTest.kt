@@ -119,7 +119,10 @@ class LiveLanesScriptTest {
             writeText(
                 """
                 #!/usr/bin/env bash
-                ls -1 "${'$'}HOME/.factory" 2>/dev/null | sort >"${probe.absolutePath}"
+                {
+                    echo "HOME=${'$'}HOME"
+                    ls -1 "${'$'}HOME/.factory" 2>/dev/null | sort || true
+                } >"${probe.absolutePath}"
                 exit 1
                 """.trimIndent() + "\n",
             )
@@ -131,12 +134,37 @@ class LiveLanesScriptTest {
             val (startCode, startOut) = run(script, env, out, "start", laneId)
             assertNotEquals("start should fail when daemon exits early: $startOut", 0, startCode)
             assertTrue("fake daemon never ran before start failed: $startOut", probe.isFile)
-            assertEquals("auth files were not copied before early exit", authFiles.keys, probe.readLines().filter { it.isNotBlank() }.toSet())
+            val lines = probe.readLines()
+            val daemonHome = lines.first().removePrefix("HOME=")
+            assertEquals("auth files were not copied before early exit", authFiles.keys, lines.drop(1).filter { it.isNotBlank() }.toSet())
             authFiles.keys.forEach { name ->
-                assertFalse("copied $name remained after failed start", File(laneDir, "home/.factory/$name").exists())
+                assertFalse("copied $name remained after failed start", File(daemonHome, ".factory/$name").exists())
             }
         } finally {
             killGroupIfPresent(laneDir)
+            laneDir.deleteRecursively()
+            callerHome.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun stopCleansAuthFilesEvenWhenPidFileIsMissing() {
+        requireSetsid()
+        val laneId = "test-${UUID.randomUUID()}"
+        val laneDir = File("/tmp/anDroid-live/$laneId")
+        val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
+        val out = File(callerHome, "cmd.out")
+        val laneFactory = File(laneDir, "home/.factory").apply { mkdirs() }
+        authFiles.forEach { (name, content) -> File(laneFactory, name).writeText(content) }
+        val script = script()
+        val env = mapOf("HOME" to callerHome.absolutePath)
+        try {
+            val (stopCode, stopOut) = run(script, env, out, "stop", laneId)
+            assertNotEquals("stop should fail when daemon.pid is missing: $stopOut", 0, stopCode)
+            authFiles.keys.forEach { name ->
+                assertFalse("copied $name remained when stop ran without pid file", File(laneFactory, name).exists())
+            }
+        } finally {
             laneDir.deleteRecursively()
             callerHome.deleteRecursively()
         }

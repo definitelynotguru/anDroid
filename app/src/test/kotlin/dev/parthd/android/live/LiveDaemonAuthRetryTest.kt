@@ -216,6 +216,25 @@ class LiveDaemonAuthRetryTest {
         }
     }
 
+    @Test
+    fun daemonHomeRejectsSymlinkedOrHostHome() {
+        val target = File(laneDir, "real-home").apply { File(this, ".factory").mkdirs() }
+        val link = File(laneDir, "link-home")
+        Files.createSymbolicLink(link.toPath(), target.toPath())
+        val hostHome = File(System.getProperty("user.home"))
+        serve()
+        live(configuredDaemonHome = link).use { live ->
+            val failure = runCatching { live.daemonHome }.exceptionOrNull()
+            assertTrue("expected failure for symlinked daemon home, got $failure", failure is IllegalStateException)
+        }
+        if (File(hostHome, ".factory").isDirectory) {
+            live(configuredDaemonHome = hostHome).use { live ->
+                val failure = runCatching { live.daemonHome }.exceptionOrNull()
+                assertTrue("expected failure for host HOME, got $failure", failure is IllegalStateException)
+            }
+        }
+    }
+
     private companion object {
         const val UNAVAILABLE_MESSAGE = "Authentication service is temporarily unavailable. Please try again."
         const val UNAVAILABLE_FAILURE = "Could not connect to the daemon at ws://127.0.0.1:1: daemon could not check the key: $UNAVAILABLE_MESSAGE"
