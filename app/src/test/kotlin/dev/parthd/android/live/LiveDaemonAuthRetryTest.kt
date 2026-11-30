@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.PrintStream
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
@@ -167,6 +168,25 @@ class LiveDaemonAuthRetryTest {
         assertEquals("The daemon at ws://127.0.0.1:1 refused the connection: Offline(reason=AuthRejected)", failure?.message)
         assertEquals(1, attempts)
         assertEquals(emptyList<Duration>(), sleeps)
+    }
+
+    @Test
+    fun daemonHomeFailsFastWhenUnisolatedInsteadOfFallingBackToHostHome() {
+        serve()
+        live().use { live ->
+            val failure = runCatching { live.daemonHome }.exceptionOrNull()
+            assertTrue("expected failure without LANE_DAEMON_HOME, got $failure", failure is IllegalStateException)
+        }
+    }
+
+    @Test
+    fun daemonHomeIgnoresStaleLaneDirectoryWhenNotExplicitlyConfigured() {
+        File(laneDir, "home/.factory").mkdirs()
+        serve()
+        live().use { live ->
+            val failure = runCatching { live.daemonHome }.exceptionOrNull()
+            assertTrue("expected failure for unconfigured stale lane home, got $failure", failure is IllegalStateException)
+        }
     }
 
     private companion object {
