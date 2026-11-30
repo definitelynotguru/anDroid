@@ -2221,6 +2221,47 @@ class ChatSessions(
             connection.state.value is ConnectionState.Ready &&
             connection.readyStretch.value == stretch
 
+    private suspend fun pollWhileReady(
+        machineId: String,
+        connection: DaemonConnection,
+        stretch: Int,
+        timeout: Duration?,
+        block: suspend () -> PollOutcome,
+    ): PollOutcome = coroutineScope {
+        val result = CompletableDeferred<PollOutcome>()
+        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            combine(connections, connection.state, connection.readyStretch) { byMachine, state, current ->
+                byMachine[machineId] === connection && state is ConnectionState.Ready && current == stretch
+            }.first { !it }
+            result.complete(PollOutcome.Disconnected)
+        }
+        val worker = if (result.isCompleted) {
+            null
+        } else {
+            launch {
+                try {
+                    val outcome = if (timeout == null) {
+                        block()
+                    } else {
+                        withTimeoutOrNull(timeout) { block() }
+                            ?: if (isSameReadyStretch(machineId, connection, stretch)) PollOutcome.Settled(null) else PollOutcome.Disconnected
+                    }
+                    result.complete(outcome)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    result.completeExceptionally(e)
+                }
+            }
+        }
+        try {
+            result.await()
+        } finally {
+            watcher.cancel()
+            worker?.cancel()
+        }
+    }
+
     private suspend fun checkDelivered(
         connection: DaemonConnection,
         sessionId: String,
@@ -2303,15 +2344,10 @@ class ChatSessions(
             if (!keepChecking()) return null
             if (!isSameReadyStretch(machineId, connection, stretch)) continue
             val budget = remaining
-            val outcome = if (budget == null) {
-                pollOnConnection(connection, stretch)
-            } else {
-                if (budget <= Duration.ZERO) return null
-                val started = TimeSource.Monotonic.markNow()
-                val result = withTimeoutOrNull(budget) { pollOnConnection(connection, stretch) }
-                remaining = budget - started.elapsedNow()
-                result ?: if (isSameReadyStretch(machineId, connection, stretch)) PollOutcome.Settled(null) else PollOutcome.Disconnected
-            }
+            if (budget != null && budget <= Duration.ZERO) return null
+            val started = budget?.let { TimeSource.Monotonic.markNow() }
+            val outcome = pollWhileReady(machineId, connection, stretch, budget) { pollOnConnection(connection, stretch) }
+            if (budget != null && started != null) remaining = budget - started.elapsedNow()
             when (outcome) {
                 is PollOutcome.Settled -> return outcome.check
                 PollOutcome.Disconnected -> if (remaining != null && remaining <= Duration.ZERO) return null
