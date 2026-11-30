@@ -75,12 +75,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -2193,6 +2195,24 @@ class ChatSessions(
 
     private enum class DeliveryCheck { Delivered, NotFound, Unverified, SessionGone }
 
+    private sealed interface PollOutcome {
+        data class Settled(val check: DeliveryCheck?) : PollOutcome
+        data object Disconnected : PollOutcome
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun awaitReadyConnection(machineId: String): Pair<DaemonConnection, Int> =
+        connections.map { it[machineId] }.distinctUntilChanged().flatMapLatest { connection ->
+            connection?.state?.mapNotNull { state ->
+                if (state is ConnectionState.Ready) connection to connection.readyStretch.value else null
+            } ?: emptyFlow()
+        }.first()
+
+    private fun isSameReadyStretch(machineId: String, connection: DaemonConnection, stretch: Int): Boolean =
+        connections.value[machineId] === connection &&
+            connection.state.value is ConnectionState.Ready &&
+            connection.readyStretch.value == stretch
+
     private suspend fun checkDelivered(
         connection: DaemonConnection,
         sessionId: String,
@@ -2229,39 +2249,58 @@ class ChatSessions(
         machineId: String,
         sessionId: String,
         messageId: String,
+        connectedTimeout: Duration? = null,
         keepChecking: () -> Boolean,
     ): DeliveryCheck? {
         var forceRefresh = false
+        suspend fun pollOnConnection(connection: DaemonConnection, stretch: Int): PollOutcome {
+            while (true) {
+                if (!keepChecking()) return PollOutcome.Settled(null)
+                if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
+                val credential = credentials.freshCredential(forceRefresh = forceRefresh)
+                if (credential == null) {
+                    delay(reconcileRetry)
+                    continue
+                }
+                forceRefresh = false
+                try {
+                    return PollOutcome.Settled(checkDelivered(connection, sessionId, credential.bearer, messageId))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: DaemonError) {
+                    when (e.code) {
+                        DaemonError.ENTITY_NOT_FOUND -> return PollOutcome.Settled(DeliveryCheck.SessionGone)
+                        DaemonError.AUTHENTICATION_ERROR -> {
+                            debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                            forceRefresh = true
+                            delay(reconcileRetry)
+                        }
+                        else -> {
+                            debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("code", e.code); put("message", describe(e)) }, error = e)
+                            delay(reconcileRetry)
+                        }
+                    }
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "first message check failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                    if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
+                    delay(reconcileRetry)
+                }
+            }
+        }
         while (true) {
             if (!keepChecking()) return null
-            val connection = connections.first { machineId in it }.getValue(machineId)
+            val (connection, stretch) = awaitReadyConnection(machineId)
             if (!keepChecking()) return null
-            val credential = credentials.freshCredential(forceRefresh = forceRefresh)
-            if (credential == null) {
-                delay(reconcileRetry)
-                continue
+            if (!isSameReadyStretch(machineId, connection, stretch)) continue
+            val outcome = if (connectedTimeout == null) {
+                pollOnConnection(connection, stretch)
+            } else {
+                withTimeoutOrNull(connectedTimeout) { pollOnConnection(connection, stretch) }
+                    ?: if (isSameReadyStretch(machineId, connection, stretch)) PollOutcome.Settled(null) else PollOutcome.Disconnected
             }
-            forceRefresh = false
-            try {
-                return checkDelivered(connection, sessionId, credential.bearer, messageId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: DaemonError) {
-                when (e.code) {
-                    DaemonError.ENTITY_NOT_FOUND -> return DeliveryCheck.SessionGone
-                    DaemonError.AUTHENTICATION_ERROR -> {
-                        debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                        forceRefresh = true
-                        delay(reconcileRetry)
-                    }
-                    else -> {
-                        debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("code", e.code); put("message", describe(e)) }, error = e)
-                        delay(reconcileRetry)
-                    }
-                }
-            } catch (e: Exception) {
-                debug.record(Category.Sessions, "first message check failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                delay(reconcileRetry)
+            when (outcome) {
+                is PollOutcome.Settled -> return outcome.check
+                PollOutcome.Disconnected -> continue
             }
         }
     }
@@ -2277,13 +2316,12 @@ class ChatSessions(
         var resumed: ChatController? = null
         var ownsGuard = true
         try {
-            val check = if (unknown.resume) {
-                withTimeoutOrNull(loadTimeout) {
-                    pollDelivery(turn.machineId, unknown.sessionId, turn.attempt) { stillUnknown(turn.attempt, mine) }
-                }
-            } else {
-                pollDelivery(turn.machineId, unknown.sessionId, turn.attempt) { stillUnknown(turn.attempt, mine) }
-            }
+            val check = pollDelivery(
+                turn.machineId,
+                unknown.sessionId,
+                turn.attempt,
+                connectedTimeout = loadTimeout.takeIf { unknown.resume },
+            ) { stillUnknown(turn.attempt, mine) }
             if (check == null) {
                 if (unknown.resume) {
                     synchronized(open) {
