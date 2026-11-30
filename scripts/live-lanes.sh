@@ -14,10 +14,28 @@ usage() {
     exit 2
 }
 
-lane_dir() { echo "/tmp/anDroid-live/$1"; }
+lane_root() { echo "/tmp/anDroid-live"; }
+lane_dir() { echo "$(lane_root)/$1"; }
+
+AUTH_FILES=(auth.v2.keyring auth.v2.file auth.v2.key auth.json)
+
+ensure_private_dir() {
+    local path="$1"
+    if [[ ! -e "$path" && ! -L "$path" ]]; then
+        (umask 077 && mkdir "$path")
+    fi
+    if [[ -L "$path" || ! -d "$path" || ! -O "$path" ]]; then
+        echo "Refusing to use unowned or symlinked directory: $path" >&2
+        exit 1
+    fi
+    chmod 700 "$path"
+}
 
 clean_auth() {
-    rm -f "$1/home/.factory/auth.v2.keyring" "$1/home/.factory/auth.v2.file" "$1/home/.factory/auth.v2.key" "$1/home/.factory/auth.json"
+    local auth
+    for auth in "${AUTH_FILES[@]}"; do
+        rm -f "$1/home/.factory/$auth"
+    done
 }
 
 # Stops the process group led by the pid in <dir>/daemon.pid, waiting up to 5 s. Removes the pid
@@ -46,8 +64,9 @@ stop_group() {
 
 start() {
     local port="$1" dir
+    ensure_private_dir "$(lane_root)"
     dir="$(lane_dir "$port")"
-    mkdir -p "$dir"
+    ensure_private_dir "$dir"
     if [[ -f "$dir/daemon.pid" ]]; then
         local old
         old="$(cat "$dir/daemon.pid")"
@@ -61,10 +80,9 @@ start() {
     # that pid for droid. Terminal tabs inherit TERM, and agent shells often have TERM=dumb.
     local home="$dir/home" auth
     rm -rf "$home"
-    mkdir -p "$home/.factory"
-    chmod 700 "$home" "$home/.factory"
-    for auth in auth.v2.keyring auth.v2.file auth.v2.key auth.json; do
-        [[ -f "$HOME/.factory/$auth" ]] && cp -p "$HOME/.factory/$auth" "$home/.factory/"
+    (umask 077 && mkdir -p "$home/.factory")
+    for auth in "${AUTH_FILES[@]}"; do
+        [[ -f "$HOME/.factory/$auth" ]] && install -m 600 "$HOME/.factory/$auth" "$home/.factory/$auth"
     done
     rm -f "$dir/daemon.pid"
     (cd "$dir" && HOME="$home" TERM=xterm-256color setsid bash -c 'echo $$ >daemon.pid; exec "$0" daemon --port "$1" --droid-path "$0"' "$droid" "$port" >"$dir/daemon.log" 2>&1 </dev/null &)
@@ -90,31 +108,43 @@ start() {
 }
 
 run() {
-    local port="$1" filter="$2"
+    local port="$1" filter="$2" dir daemon_home pid
     if [[ -z "${FACTORY_API_KEY:-}" ]]; then
         echo "Set FACTORY_API_KEY in the environment." >&2
         exit 2
     fi
     cd "$repo"
+    dir="$(lane_dir "$port")"
     # The video step stitches every PNG in shots, so a run starts from an empty folder.
-    rm -rf "$(lane_dir "$port")/shots"
+    rm -rf "$dir/shots"
+    daemon_home="${LANE_DAEMON_HOME:-}"
+    if [[ -z "${LIVE_DAEMON:-}" && -z "$daemon_home" && -f "$dir/daemon.pid" ]]; then
+        pid="$(cat "$dir/daemon.pid" 2>/dev/null || true)"
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 -- "-$pid" 2>/dev/null && [[ -d "$dir/home/.factory" ]]; then
+            daemon_home="$dir/home"
+        fi
+    fi
     LIVE_DAEMON="${LIVE_DAEMON:-ws://127.0.0.1:$port}" \
-        LANE_DIR="$(lane_dir "$port")" \
+        LANE_DIR="$dir" \
+        LANE_DAEMON_HOME="$daemon_home" \
         JAVA_HOME="${JAVA_HOME:-$HOME/.local/jdk}" \
         ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}" \
         ./gradlew :app:testDebugUnitTest --tests "$filter" -i
 }
 
 stop() {
-    local port="$1" dir pid
+    local port="$1" dir pid status=0
     dir="$(lane_dir "$port")"
     if [[ ! -f "$dir/daemon.pid" ]]; then
         echo "No daemon was started on $port." >&2
         exit 1
     fi
     # The daemon leads its own process group, so this also stops anything it spawned.
-    pid="$(stop_group "$dir")"
+    pid="$(stop_group "$dir")" || status=$?
     clean_auth "$dir"
+    if [[ "$status" -ne 0 ]]; then
+        exit "$status"
+    fi
     echo "Stopped the daemon on $port (pid $pid)."
 }
 

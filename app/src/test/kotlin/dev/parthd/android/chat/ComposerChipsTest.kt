@@ -44,6 +44,7 @@ import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.android.ui.theme.FactoryTheme
 import org.robolectric.annotation.Config
 import dev.parthd.protocol.ContextBreakdown
@@ -636,7 +637,11 @@ class ComposerChipsTest {
         assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, attaching = true, noImages = true))
     }
 
-    private fun assertNewSessionChipsReadableAt360dp(fontScale: Float) {
+    private fun assertNewSessionChipsReadableAt360dp(
+        fontScale: Float,
+        mode: String = MODE_NORMAL,
+        modeLabel: String = "Normal Mode",
+    ) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val info = ResolveInfo().apply { activityInfo = ActivityInfo().apply { packageName = "com.example.voice"; name = "Recognizer"; applicationInfo = app.applicationInfo } }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -645,7 +650,7 @@ class ComposerChipsTest {
         val model = ModelInfo("gpt-6-luna", "GPT-6 Luna", "GPT-6 Luna", "openai", listOf("low", "medium", "high"), "high")
         val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val defaults = SessionDefaults(
-            SessionSettings(model.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+            SessionSettings(model.id, "high", interactionMode = mode, autonomyLevel = "high"),
             listOf(model),
         )
         compose.setContent {
@@ -663,13 +668,14 @@ class ComposerChipsTest {
             }
         }
         compose.waitForIdle()
+        compose.onNodeWithText(modeLabel).assertIsDisplayed()
         val modelNode = compose.onNode(hasContentDescription("Model: GPT-6 Luna"))
         val controls = listOf(
             "Model" to modelNode.getBoundsInRoot(),
             "Reasoning" to compose.onNode(hasContentDescription("Reasoning Level: High")).getBoundsInRoot(),
             "Autonomy" to compose.onNodeWithText("Autonomy").getBoundsInRoot(),
             "Autonomy bars" to compose.onNode(hasContentDescription("Autonomy: High (Allow all commands)")).getBoundsInRoot(),
-            "Mode" to compose.onNodeWithText("Normal Mode").getBoundsInRoot(),
+            "Mode" to compose.onNode(hasContentDescription(modeLabel)).getBoundsInRoot(),
             "Voice" to compose.onNode(hasContentDescription("Start voice dictation")).getBoundsInRoot(),
             "Send" to compose.onNode(hasContentDescription("Send")).getBoundsInRoot(),
         )
@@ -714,4 +720,12 @@ class ComposerChipsTest {
     @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
     fun newSessionKeepsEveryChipAndTheModelNameVisibleAt360dpFontScale20() = assertNewSessionChipsReadableAt360dp(2f)
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsSpecChipVisibleAt360dpFontScale20() = assertNewSessionChipsReadableAt360dp(2f, MODE_SPEC, "Spec Mode")
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsMissionChipVisibleAt360dpFontScale20() = assertNewSessionChipsReadableAt360dp(2f, MODE_MISSION, "Mission Mode")
 }

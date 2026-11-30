@@ -189,6 +189,20 @@ class LiveDaemonAuthRetryTest {
         }
     }
 
+    @Test
+    fun daemonHomeReturnsExplicitIsolatedHomeWhenPresent() {
+        val isolated = File(laneDir, "home").apply { File(this, ".factory").mkdirs() }
+        serve()
+        LiveDaemon(
+            url = "ws://127.0.0.1:${server.port}",
+            key = "synthetic-key",
+            laneDir = laneDir,
+            configuredDaemonHome = isolated,
+        ).use { live ->
+            assertEquals(isolated, live.daemonHome)
+        }
+    }
+
     private companion object {
         const val UNAVAILABLE_MESSAGE = "Authentication service is temporarily unavailable. Please try again."
         const val UNAVAILABLE_FAILURE = "Could not connect to the daemon at ws://127.0.0.1:1: daemon could not check the key: $UNAVAILABLE_MESSAGE"

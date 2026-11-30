@@ -100,6 +100,7 @@ class LiveDaemon(
     private val authRetryBackoff: List<Duration> = AUTH_RETRY_BACKOFF,
     /** Sees the connection's frames, for a lane that records what the daemon sent. */
     private val trace: ((ConnectionTrace) -> Unit)? = null,
+    private val configuredDaemonHome: File? = System.getenv("LANE_DAEMON_HOME")?.takeIf { it.isNotBlank() }?.let(::File),
 ) : AutoCloseable {
     init {
         assumeTrue("LIVE_DAEMON and FACTORY_API_KEY are not both set", !url.isNullOrBlank() && !key.isNullOrBlank())
@@ -113,8 +114,14 @@ class LiveDaemon(
     private val created = mutableListOf<String>()
     val shots = File(laneDir, "shots")
 
-    /** The daemon's own HOME: `home` under [laneDir] when `scripts/live-lanes.sh` isolated it, else the caller's. */
-    val daemonHome: File = File(laneDir, "home").takeIf { File(it, ".factory").isDirectory } ?: File(System.getProperty("user.home"))
+    /** The isolated HOME of the running lane daemon, set by `scripts/live-lanes.sh` or `LANE_DAEMON_HOME`. */
+    val daemonHome: File
+        get() {
+            val home = configuredDaemonHome
+                ?: error("Live daemon HOME is not set; run through scripts/live-lanes.sh against a running lane or set LANE_DAEMON_HOME")
+            check(File(home, ".factory").isDirectory) { "Live daemon HOME ${home.path} has no .factory directory" }
+            return home
+        }
 
     val connection: DaemonConnection = try {
         retryWhileAuthUnavailable(authRetryBackoff, attempt = ::connect)

@@ -353,6 +353,26 @@ class SessionDefaultsEditorTest {
         assertTrue(loaded.live)
     }
 
+    @Test
+    fun aFailedFirstReadReloadsAutomaticallyOnReconnect() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.failing = setOf("daemon.get_default_settings")
+        val first = daemons.connect(daemon)
+        val connections = MutableStateFlow(mapOf("a" to first))
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+
+        editor.load("a")
+        editor.state.await { it["a"] is MachineDefaults.Failed }
+
+        daemon.failing = emptySet()
+        val reconnected = daemons.connect(daemon)
+        connections.value = mapOf("a" to reconnected)
+
+        val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        assertEquals("m1", loaded.settings.modelId)
+        assertTrue(loaded.live)
+    }
+
     private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
         private val lock = Any()
         private var paused = false
