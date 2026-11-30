@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.net.ServerSocket
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -235,6 +236,186 @@ class LiveLanesScriptTest {
         } finally {
             killGroupIfPresent(targetDir)
             Files.deleteIfExists(laneDir.toPath())
+            callerHome.deleteRecursively()
+        }
+    }
+
+    private fun allocateTestPort(): String {
+        repeat(20) {
+            val port = ServerSocket(0).use { it.localPort }.toString()
+            if (!File("/tmp/anDroid-live/$port").exists()) return port
+        }
+        error("could not allocate an unused lane test port")
+    }
+
+    private fun waitUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (System.nanoTime() < deadline) {
+            if (condition()) return true
+            Thread.sleep(50)
+        }
+        return condition()
+    }
+
+    @Test
+    fun startRunAndStopRejectTraversalLaneIdsWithoutTouchingOutsidePaths() {
+        requireSetsid()
+        val escapeName = "anDroid-escape-${UUID.randomUUID()}"
+        val traversalId = "../$escapeName"
+        val laneRoot = File("/tmp/anDroid-live").apply { mkdirs() }
+        val outsideDir = File("/tmp/$escapeName")
+        val sentinel = File(outsideDir, "home/sentinel.txt").apply {
+            parentFile?.mkdirs()
+            writeText("keep-me")
+        }
+        val outsideAuth = File(outsideDir, "home/.factory/auth.json").apply {
+            parentFile?.mkdirs()
+            writeText("outside-secret")
+        }
+        val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
+        val out = File(callerHome, "cmd.out")
+        plantHostFactory(callerHome)
+        val fakeDroid = File(callerHome, "fake-droid").apply {
+            writeText("#!/usr/bin/env bash\necho 'WebSocket endpoint: ws://127.0.0.1:0'\nexec sleep 60\n")
+            setExecutable(true)
+        }
+        val script = script()
+        val env = mapOf(
+            "HOME" to callerHome.absolutePath,
+            "DROID" to fakeDroid.absolutePath,
+            "FACTORY_API_KEY" to "synthetic-key",
+        )
+        try {
+            assertTrue("expected lane root to exist", laneRoot.isDirectory)
+            val (startCode, startOut) = run(script, env, out, "start", traversalId)
+            assertNotEquals("start should reject traversal lane id: $startOut", 0, startCode)
+            assertTrue("start deleted file outside lane root", sentinel.isFile)
+            assertEquals("outside-secret", outsideAuth.readText())
+
+            val (stopCode, stopOut) = run(script, env, out, "stop", traversalId)
+            assertNotEquals("stop should reject traversal lane id: $stopOut", 0, stopCode)
+            assertTrue("stop deleted auth outside lane root", outsideAuth.isFile)
+
+            val (runCode, runOut) = run(script, env, out, "run", traversalId, "*NoSuchTest*")
+            assertNotEquals("run should reject traversal lane id: $runOut", 0, runCode)
+            assertTrue("run touched file outside lane root", sentinel.isFile)
+        } finally {
+            killGroupIfPresent(outsideDir)
+            outsideDir.deleteRecursively()
+            callerHome.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun crashedDaemonRemovesItsCopiedAuthFilesWithoutManualStop() {
+        requireSetsid()
+        val port = allocateTestPort()
+        val laneDir = File("/tmp/anDroid-live/$port")
+        val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
+        val daemonPidFile = File(callerHome, "daemon-child.pid")
+        val out = File(callerHome, "cmd.out")
+        plantHostFactory(callerHome)
+
+        val fakeDroid = File(callerHome, "fake-droid").apply {
+            writeText(
+                """
+                #!/usr/bin/env bash
+                echo "${'$'}${'$'}" >"${daemonPidFile.absolutePath}"
+                echo "WebSocket endpoint: ws://127.0.0.1:$port"
+                exec sleep 60
+                """.trimIndent() + "\n",
+            )
+            setExecutable(true)
+        }
+        val script = script()
+        val env = mapOf("HOME" to callerHome.absolutePath, "DROID" to fakeDroid.absolutePath)
+        var daemonPid: String? = null
+        try {
+            val (startCode, startOut) = run(script, env, out, "start", port)
+            assertEquals("start failed: $startOut", 0, startCode)
+            assertTrue("fake daemon did not record its pid", daemonPidFile.isFile)
+            daemonPid = daemonPidFile.readText().trim()
+            val laneFactory = File(laneDir, "home/.factory")
+            authFiles.keys.forEach { name ->
+                assertTrue("expected $name while daemon runs", File(laneFactory, name).isFile)
+            }
+
+            val killExit = ProcessBuilder("kill", "-KILL", daemonPid).start().waitFor()
+            assertEquals("failed to kill fake daemon pid $daemonPid", 0, killExit)
+
+            val cleaned = waitUntil(timeoutMs = 5_000L) {
+                authFiles.keys.none { name -> File(laneFactory, name).exists() }
+            }
+            assertTrue(
+                "copied auth files outlived crashed daemon: ${laneFactory.list()?.toList()}",
+                cleaned,
+            )
+        } finally {
+            daemonPid?.let { runCatching { ProcessBuilder("kill", "-KILL", it).start().waitFor(5, TimeUnit.SECONDS) } }
+            killGroupIfPresent(laneDir)
+            laneDir.deleteRecursively()
+            callerHome.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun runInfersDaemonHomeForExplicitLoopbackUrlOfThisLaneAndNotForOtherEndpoints() {
+        requireSetsid()
+        val port = allocateTestPort()
+        val otherPort = allocateTestPort()
+        val laneDir = File("/tmp/anDroid-live/$port")
+        val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
+        val tempRepo = File(callerHome, "repo").apply { File(this, "scripts").mkdirs() }
+        val scriptCopy = File(tempRepo, "scripts/live-lanes.sh").apply {
+            writeText(script().readText())
+            setExecutable(true)
+        }
+        val envDump = File(callerHome, "gradle-env.txt")
+        File(tempRepo, "gradlew").apply {
+            writeText(
+                """
+                #!/usr/bin/env bash
+                {
+                    echo "LIVE_DAEMON=${'$'}{LIVE_DAEMON:-}"
+                    echo "LANE_DAEMON_HOME=${'$'}{LANE_DAEMON_HOME:-}"
+                    echo "LANE_DIR=${'$'}{LANE_DIR:-}"
+                } >"${envDump.absolutePath}"
+                """.trimIndent() + "\n",
+            )
+            setExecutable(true)
+        }
+        val out = File(callerHome, "cmd.out")
+        plantHostFactory(callerHome)
+        val fakeDroid = File(callerHome, "fake-droid").apply {
+            writeText("#!/usr/bin/env bash\necho 'WebSocket endpoint: ws://127.0.0.1:$port'\nexec sleep 60\n")
+            setExecutable(true)
+        }
+        val baseEnv = mapOf(
+            "HOME" to callerHome.absolutePath,
+            "DROID" to fakeDroid.absolutePath,
+            "FACTORY_API_KEY" to "synthetic-key",
+        )
+        try {
+            val (startCode, startOut) = run(scriptCopy, baseEnv, out, "start", port)
+            assertEquals("start failed: $startOut", 0, startCode)
+
+            val expectedHome = File(laneDir, "home").absolutePath
+            for (sameLaneUrl in listOf("ws://127.0.0.1:$port", "ws://localhost:$port/")) {
+                val (runCode, runOut) = run(scriptCopy, baseEnv + ("LIVE_DAEMON" to sameLaneUrl), out, "run", port, "*HiddenMessagesLiveTest*")
+                assertEquals("run failed for $sameLaneUrl: $runOut", 0, runCode)
+                val captured = envDump.readLines().associate { it.substringBefore('=') to it.substringAfter('=') }
+                assertEquals("expected inferred LANE_DAEMON_HOME for $sameLaneUrl", expectedHome, captured["LANE_DAEMON_HOME"])
+            }
+
+            val otherUrl = "ws://127.0.0.1:$otherPort"
+            val (otherCode, otherOut) = run(scriptCopy, baseEnv + ("LIVE_DAEMON" to otherUrl), out, "run", port, "*HiddenMessagesLiveTest*")
+            assertEquals("run failed for $otherUrl: $otherOut", 0, otherCode)
+            val otherCaptured = envDump.readLines().associate { it.substringBefore('=') to it.substringAfter('=') }
+            assertEquals("expected empty LANE_DAEMON_HOME for foreign endpoint $otherUrl", "", otherCaptured["LANE_DAEMON_HOME"])
+        } finally {
+            runCatching { run(scriptCopy, baseEnv, out, "stop", port) }
+            killGroupIfPresent(laneDir)
+            laneDir.deleteRecursively()
             callerHome.deleteRecursively()
         }
     }

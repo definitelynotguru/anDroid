@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import org.junit.Assert.assertEquals
@@ -728,4 +729,63 @@ class ComposerChipsTest {
     @Test
     @Config(qualifiers = "w360dp-h800dp-xxhdpi")
     fun newSessionKeepsMissionChipVisibleAt360dpFontScale20() = assertNewSessionChipsReadableAt360dp(2f, MODE_MISSION, "Mission Mode")
+
+    private fun assertNewSessionEditorAnchoredWhenDefaultsLoad(fontScale: Float) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val info = ResolveInfo().apply { activityInfo = ActivityInfo().apply { packageName = "com.example.voice"; name = "Recognizer"; applicationInfo = app.applicationInfo } }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        shadowOf(app.packageManager).addResolveInfoForIntent(intent, info)
+
+        val model = ModelInfo("gpt-6-luna", "GPT-6 Luna", "GPT-6 Luna", "openai", listOf("low", "medium", "high"), "high")
+        val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val loadedDefaults = SessionDefaults(
+            SessionSettings(model.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+            listOf(model),
+        )
+        var currentDefaults by mutableStateOf<SessionDefaults?>(null)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FactoryTheme {
+                    NewSessionScreen(
+                        machines = listOf(machine),
+                        folders = { it.machine.repoDirs },
+                        defaults = { currentDefaults },
+                        onLoadDefaults = {},
+                        turn = null,
+                        onStart = { _, _, _, _, _ -> true },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertTrue(
+            "expected loading placeholder before defaults load",
+            compose.onAllNodesWithContentDescription("Loading session settings").fetchSemanticsNodes().isNotEmpty(),
+        )
+        val beforeTop = compose.onNode(hasSetTextAction()).getBoundsInRoot().top
+
+        currentDefaults = loadedDefaults
+        compose.waitForIdle()
+        val modelBox = compose.onNode(hasContentDescription("Model: GPT-6 Luna")).getBoundsInRoot()
+        val modeBox = compose.onNode(hasContentDescription("Normal Mode")).getBoundsInRoot()
+        assertTrue(
+            "expected controls to wrap at 360dp fontScale $fontScale (model=$modelBox, mode=$modeBox)",
+            modeBox.top > modelBox.top + 1.dp,
+        )
+        val afterTop = compose.onNode(hasSetTextAction()).getBoundsInRoot().top
+        assertEquals(
+            "editor jumped when defaults loaded at fontScale $fontScale (before=$beforeTop, after=$afterTop)",
+            beforeTop.value,
+            afterTop.value,
+            0.5f,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsEditorAnchoredWhenDefaultsWrapAt360dpDefaultFont() = assertNewSessionEditorAnchoredWhenDefaultsLoad(1f)
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsEditorAnchoredWhenDefaultsWrapAt360dpFontScale20() = assertNewSessionEditorAnchoredWhenDefaultsLoad(2f)
 }
