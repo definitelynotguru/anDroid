@@ -186,13 +186,13 @@ fun NewSessionScreen(
             LocalSidebarToggle.current?.let { SidebarToggle(it) }
         }
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            // Anchor the hero and editor to viewport height alone so wrapping chips grow downward without shifting the editor.
+            val topOffset = ((maxHeight - 460.dp) / 2).coerceAtLeast(0.dp)
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = maxHeight)
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.Center,
+                    .padding(start = 12.dp, top = 24.dp + topOffset, end = 12.dp, bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Image(painterResource(R.drawable.ic_factory_mark), null, Modifier.size(64.dp), colorFilter = ColorFilter.tint(colors.textTertiary))

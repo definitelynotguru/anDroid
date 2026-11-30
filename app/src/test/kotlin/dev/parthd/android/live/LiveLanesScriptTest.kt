@@ -55,7 +55,7 @@ class LiveLanesScriptTest {
     @Test
     fun startIsolatesTheDaemonFromHostHooksAndSettingsWhileKeepingAuth() {
         requireSetsid()
-        val laneId = "test-${UUID.randomUUID()}"
+        val laneId = allocateTestPort()
         val laneDir = File("/tmp/anDroid-live/$laneId")
         val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
         val probe = File(callerHome, "probe.txt")
@@ -109,7 +109,7 @@ class LiveLanesScriptTest {
     @Test
     fun startCleansCopiedAuthFilesWhenDaemonExitsImmediately() {
         requireSetsid()
-        val laneId = "test-${UUID.randomUUID()}"
+        val laneId = allocateTestPort()
         val laneDir = File("/tmp/anDroid-live/$laneId")
         val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
         val probe = File(callerHome, "early-exit-probe.txt")
@@ -151,7 +151,7 @@ class LiveLanesScriptTest {
     @Test
     fun stopCleansAuthFilesEvenWhenPidFileIsMissing() {
         requireSetsid()
-        val laneId = "test-${UUID.randomUUID()}"
+        val laneId = allocateTestPort()
         val laneDir = File("/tmp/anDroid-live/$laneId")
         val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
         val out = File(callerHome, "cmd.out")
@@ -174,7 +174,7 @@ class LiveLanesScriptTest {
     @Test
     fun stopStillCleansAuthFilesWhenDaemonIgnoresSigterm() {
         requireSetsid()
-        val laneId = "test-${UUID.randomUUID()}"
+        val laneId = allocateTestPort()
         val laneDir = File("/tmp/anDroid-live/$laneId")
         val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
         val out = File(callerHome, "cmd.out")
@@ -212,7 +212,7 @@ class LiveLanesScriptTest {
     @Test
     fun startRefusesSymlinkedLaneDirWithoutCopyingAuthFiles() {
         requireSetsid()
-        val laneId = "test-${UUID.randomUUID()}"
+        val laneId = allocateTestPort()
         val laneRoot = File("/tmp/anDroid-live").apply { mkdirs() }
         val laneDir = File(laneRoot, laneId)
         val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
@@ -299,6 +299,11 @@ class LiveLanesScriptTest {
             val (runCode, runOut) = run(script, env, out, "run", traversalId, "*NoSuchTest*")
             assertNotEquals("run should reject traversal lane id: $runOut", 0, runCode)
             assertTrue("run touched file outside lane root", sentinel.isFile)
+
+            for (badPort in listOf("0", "65536", "not-a-port")) {
+                val (code, output) = run(script, env, out, "start", badPort)
+                assertNotEquals("start should reject invalid lane port '$badPort': $output", 0, code)
+            }
         } finally {
             killGroupIfPresent(outsideDir)
             outsideDir.deleteRecursively()

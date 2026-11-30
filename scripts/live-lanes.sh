@@ -15,7 +15,20 @@ usage() {
 }
 
 lane_root() { echo "/tmp/anDroid-live"; }
-lane_dir() { echo "$(lane_root)/$1"; }
+
+lane_dir() {
+    local port="$1"
+    if [[ ! "$port" =~ ^[1-9][0-9]*$ ]] || (( port > 65535 )); then
+        echo "Invalid lane port: $port" >&2
+        exit 2
+    fi
+    echo "$(lane_root)/$port"
+}
+
+is_lane_url() {
+    local url="${1%/}" port="$2"
+    [[ "$url" == "ws://127.0.0.1:$port" || "$url" == "ws://localhost:$port" || "$url" == "ws://[::1]:$port" ]]
+}
 
 AUTH_FILES=(auth.v2.keyring auth.v2.file auth.v2.key auth.json)
 START_CLEANUP_DIR=""
@@ -36,7 +49,7 @@ is_private_dir() {
 ensure_private_dir() {
     local path="$1"
     if [[ ! -e "$path" && ! -L "$path" ]]; then
-        (umask 077 && mkdir "$path")
+        (umask 077 && mkdir -p "$path")
     fi
     if ! is_private_dir "$path"; then
         echo "Refusing to use unowned or symlinked directory: $path" >&2
@@ -80,9 +93,9 @@ stop_group() {
 }
 
 start() {
-    local port="$1" dir
-    ensure_private_dir "$(lane_root)"
+    local port="$1" dir pid
     dir="$(lane_dir "$port")"
+    ensure_private_dir "$(lane_root)"
     ensure_private_dir "$dir"
     if [[ -f "$dir/daemon.pid" ]]; then
         local old
@@ -93,20 +106,67 @@ start() {
         fi
     fi
     # Run the daemon under an isolated HOME with only auth files, so host hooks and settings cannot
-    # reach lane sessions. setsid detaches the daemon from the caller; writing $$ before exec keeps
-    # that pid for droid. Terminal tabs inherit TERM, and agent shells often have TERM=dumb.
-    local home="$dir/home" auth
+    # reach lane sessions. The detached launcher leads the process group (pid in daemon.pid) and
+    # owns that launch's copied auth files for the daemon's lifetime. Terminal tabs inherit TERM,
+    # and agent shells often have TERM=dumb.
+    local home="$dir/home"
     START_CLEANUP_DIR="$dir"
     trap cleanup_failed_start EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     rm -rf "$home"
     (umask 077 && mkdir -p "$home/.factory")
-    for auth in "${AUTH_FILES[@]}"; do
-        [[ -f "$HOME/.factory/$auth" ]] && install -m 600 "$HOME/.factory/$auth" "$home/.factory/$auth"
-    done
     rm -f "$dir/daemon.pid"
-    (cd "$dir" && HOME="$home" TERM=xterm-256color setsid bash -c 'echo $$ >daemon.pid; exec "$0" daemon --port "$1" --droid-path "$0"' "$droid" "$port" >"$dir/daemon.log" 2>&1 </dev/null &)
+    (cd "$dir" && HOME="$home" TERM=xterm-256color setsid bash -c '
+        set -euo pipefail
+        droid="$1"
+        port="$2"
+        caller_home="$3"
+        shift 3
+        auth_files=("$@")
+        dir="$PWD"
+        home="$dir/home"
+        launch_id="$$-$(date +%s%N 2>/dev/null || echo 0)-$RANDOM"
+        child=""
+        stopped=0
+        cleanup() {
+            if [[ ! -L "$home" && -d "$home" && -O "$home" && ! -L "$home/.factory" && -d "$home/.factory" && -O "$home/.factory" && ! -L "$home/.lane-launch" && -f "$home/.lane-launch" && "$(cat "$home/.lane-launch" 2>/dev/null || true)" == "$launch_id" ]]; then
+                local auth
+                for auth in "${auth_files[@]}"; do
+                    rm -f "$home/.factory/$auth"
+                done
+                rm -f "$home/.lane-launch"
+            fi
+        }
+        on_term() {
+            stopped=1
+            if [[ -n "$child" ]]; then
+                kill -TERM "$child" 2>/dev/null || true
+            else
+                exit 143
+            fi
+        }
+        trap cleanup EXIT
+        trap on_term TERM INT
+        echo "$$" > "$dir/daemon.pid"
+        printf "%s\n" "$launch_id" > "$home/.lane-launch"
+        for auth in "${auth_files[@]}"; do
+            if [[ -f "$caller_home/.factory/$auth" ]]; then
+                install -m 600 "$caller_home/.factory/$auth" "$home/.factory/$auth"
+            fi
+        done
+        "$droid" daemon --port "$port" --droid-path "$droid" &
+        child=$!
+        if [[ "$stopped" -ne 0 ]]; then
+            kill -TERM "$child" 2>/dev/null || true
+        fi
+        while true; do
+            status=0
+            wait "$child" || status=$?
+            kill -0 "$child" 2>/dev/null || break
+        done
+        exit "$status"
+    ' _ "$droid" "$port" "$HOME" "${AUTH_FILES[@]}" >"$dir/daemon.log" 2>&1 </dev/null &)
     for _ in $(seq 1 20); do [[ -s "$dir/daemon.pid" ]] && break; sleep 0.1; done
     for _ in $(seq 1 60); do
         if grep -q "WebSocket endpoint" "$dir/daemon.log" 2>/dev/null; then
@@ -116,7 +176,8 @@ start() {
             trap - EXIT INT TERM
             return
         fi
-        if ! kill -0 "$(cat "$dir/daemon.pid")" 2>/dev/null; then
+        pid="$(cat "$dir/daemon.pid" 2>/dev/null || true)"
+        if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
             echo "The daemon on $port exited. Log follows." >&2
             cat "$dir/daemon.log" >&2
             exit 1
@@ -128,25 +189,26 @@ start() {
 }
 
 run() {
-    local port="$1" filter="$2" dir daemon_home pid
+    local port="$1" filter="$2" dir url daemon_home pid
+    dir="$(lane_dir "$port")"
     if [[ -z "${FACTORY_API_KEY:-}" ]]; then
         echo "Set FACTORY_API_KEY in the environment." >&2
         exit 2
     fi
     cd "$repo"
     ensure_private_dir "$(lane_root)"
-    dir="$(lane_dir "$port")"
     ensure_private_dir "$dir"
     # The video step stitches every PNG in shots, so a run starts from an empty folder.
     rm -rf "$dir/shots"
+    url="${LIVE_DAEMON:-ws://127.0.0.1:$port}"
     daemon_home="${LANE_DAEMON_HOME:-}"
-    if [[ -z "${LIVE_DAEMON:-}" && -z "$daemon_home" && -f "$dir/daemon.pid" ]]; then
+    if [[ -z "$daemon_home" && -f "$dir/daemon.pid" ]] && is_lane_url "$url" "$port"; then
         pid="$(cat "$dir/daemon.pid" 2>/dev/null || true)"
         if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 -- "-$pid" 2>/dev/null && is_private_dir "$dir/home" && is_private_dir "$dir/home/.factory"; then
             daemon_home="$dir/home"
         fi
     fi
-    LIVE_DAEMON="${LIVE_DAEMON:-ws://127.0.0.1:$port}" \
+    LIVE_DAEMON="$url" \
         LANE_DIR="$dir" \
         LANE_DAEMON_HOME="$daemon_home" \
         JAVA_HOME="${JAVA_HOME:-$HOME/.local/jdk}" \

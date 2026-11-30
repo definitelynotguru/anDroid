@@ -638,15 +638,19 @@ class ComposerChipsTest {
         assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, attaching = true, noImages = true))
     }
 
+    private fun registerFakeVoiceRecognizer() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val info = ResolveInfo().apply { activityInfo = ActivityInfo().apply { packageName = "com.example.voice"; name = "Recognizer"; applicationInfo = app.applicationInfo } }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        shadowOf(app.packageManager).addResolveInfoForIntent(intent, info)
+    }
+
     private fun assertNewSessionChipsReadableAt360dp(
         fontScale: Float,
         mode: String = MODE_NORMAL,
         modeLabel: String = "Normal Mode",
     ) {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val info = ResolveInfo().apply { activityInfo = ActivityInfo().apply { packageName = "com.example.voice"; name = "Recognizer"; applicationInfo = app.applicationInfo } }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        shadowOf(app.packageManager).addResolveInfoForIntent(intent, info)
+        registerFakeVoiceRecognizer()
 
         val model = ModelInfo("gpt-6-luna", "GPT-6 Luna", "GPT-6 Luna", "openai", listOf("low", "medium", "high"), "high")
         val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
@@ -731,10 +735,7 @@ class ComposerChipsTest {
     fun newSessionKeepsMissionChipVisibleAt360dpFontScale20() = assertNewSessionChipsReadableAt360dp(2f, MODE_MISSION, "Mission Mode")
 
     private fun assertNewSessionEditorAnchoredWhenDefaultsLoad(fontScale: Float) {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val info = ResolveInfo().apply { activityInfo = ActivityInfo().apply { packageName = "com.example.voice"; name = "Recognizer"; applicationInfo = app.applicationInfo } }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        shadowOf(app.packageManager).addResolveInfoForIntent(intent, info)
+        registerFakeVoiceRecognizer()
 
         val model = ModelInfo("gpt-6-luna", "GPT-6 Luna", "GPT-6 Luna", "openai", listOf("low", "medium", "high"), "high")
         val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
