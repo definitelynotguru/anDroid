@@ -18,13 +18,27 @@ lane_root() { echo "/tmp/anDroid-live"; }
 lane_dir() { echo "$(lane_root)/$1"; }
 
 AUTH_FILES=(auth.v2.keyring auth.v2.file auth.v2.key auth.json)
+START_CLEANUP_DIR=""
+
+cleanup_failed_start() {
+    if [[ -n "$START_CLEANUP_DIR" ]]; then
+        if [[ -f "$START_CLEANUP_DIR/daemon.pid" ]]; then
+            stop_group "$START_CLEANUP_DIR" >/dev/null 2>&1 || true
+        fi
+        clean_auth "$START_CLEANUP_DIR"
+    fi
+}
+
+is_private_dir() {
+    [[ ! -L "$1" && -d "$1" && -O "$1" ]]
+}
 
 ensure_private_dir() {
     local path="$1"
     if [[ ! -e "$path" && ! -L "$path" ]]; then
         (umask 077 && mkdir "$path")
     fi
-    if [[ -L "$path" || ! -d "$path" || ! -O "$path" ]]; then
+    if ! is_private_dir "$path"; then
         echo "Refusing to use unowned or symlinked directory: $path" >&2
         exit 1
     fi
@@ -33,6 +47,9 @@ ensure_private_dir() {
 
 clean_auth() {
     local auth
+    if ! is_private_dir "$1/home" || ! is_private_dir "$1/home/.factory"; then
+        return
+    fi
     for auth in "${AUTH_FILES[@]}"; do
         rm -f "$1/home/.factory/$auth"
     done
@@ -79,6 +96,10 @@ start() {
     # reach lane sessions. setsid detaches the daemon from the caller; writing $$ before exec keeps
     # that pid for droid. Terminal tabs inherit TERM, and agent shells often have TERM=dumb.
     local home="$dir/home" auth
+    START_CLEANUP_DIR="$dir"
+    trap cleanup_failed_start EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     rm -rf "$home"
     (umask 077 && mkdir -p "$home/.factory")
     for auth in "${AUTH_FILES[@]}"; do
@@ -91,19 +112,18 @@ start() {
         if grep -q "WebSocket endpoint" "$dir/daemon.log" 2>/dev/null; then
             grep "WebSocket endpoint" "$dir/daemon.log"
             echo "pid $(cat "$dir/daemon.pid"), log $dir/daemon.log"
+            START_CLEANUP_DIR=""
+            trap - EXIT INT TERM
             return
         fi
         if ! kill -0 "$(cat "$dir/daemon.pid")" 2>/dev/null; then
             echo "The daemon on $port exited. Log follows." >&2
             cat "$dir/daemon.log" >&2
-            clean_auth "$dir"
             exit 1
         fi
         sleep 0.5
     done
     echo "The daemon on $port did not print its endpoint within 30 s. Log is $dir/daemon.log" >&2
-    stop_group "$dir" >/dev/null || true
-    clean_auth "$dir"
     exit 1
 }
 
@@ -114,13 +134,15 @@ run() {
         exit 2
     fi
     cd "$repo"
+    ensure_private_dir "$(lane_root)"
     dir="$(lane_dir "$port")"
+    ensure_private_dir "$dir"
     # The video step stitches every PNG in shots, so a run starts from an empty folder.
     rm -rf "$dir/shots"
     daemon_home="${LANE_DAEMON_HOME:-}"
     if [[ -z "${LIVE_DAEMON:-}" && -z "$daemon_home" && -f "$dir/daemon.pid" ]]; then
         pid="$(cat "$dir/daemon.pid" 2>/dev/null || true)"
-        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 -- "-$pid" 2>/dev/null && [[ -d "$dir/home/.factory" ]]; then
+        if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 -- "-$pid" 2>/dev/null && is_private_dir "$dir/home" && is_private_dir "$dir/home/.factory"; then
             daemon_home="$dir/home"
         fi
     fi
@@ -135,7 +157,18 @@ run() {
 stop() {
     local port="$1" dir pid status=0
     dir="$(lane_dir "$port")"
+    if [[ -e "$(lane_root)" || -L "$(lane_root)" ]] && ! is_private_dir "$(lane_root)"; then
+        echo "Refusing to use unowned or symlinked directory: $(lane_root)" >&2
+        exit 1
+    fi
+    if [[ -e "$dir" || -L "$dir" ]] && ! is_private_dir "$dir"; then
+        echo "Refusing to use unowned or symlinked directory: $dir" >&2
+        exit 1
+    fi
     if [[ ! -f "$dir/daemon.pid" ]]; then
+        if is_private_dir "$dir"; then
+            clean_auth "$dir"
+        fi
         echo "No daemon was started on $port." >&2
         exit 1
     fi
