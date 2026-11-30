@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val spillDir = File(noBackupFilesDir, PANEL_DRAFTS_DIR)
         ActivitySpillTracker.forActivity(this, spillDir)
-        reapSpills(spillDir)
+        reconcileTasks(spillDir)
         // A recreated Activity already shows what its first intent asked for.
         if (savedInstanceState == null) {
             requestedSession.value = sessionFrom(intent)
@@ -558,6 +558,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        reconcileTasks(File(noBackupFilesDir, PANEL_DRAFTS_DIR))
+    }
+
+    override fun onDestroy() {
+        val closingTask = isFinishing && isTaskRoot
+        val myTaskId = taskId.coerceAtLeast(0)
+        super.onDestroy()
+        if (closingTask && myTaskId !in ActivitySpillTracker.liveTaskIds()) {
+            (application as AnDroidApp).chats.closeTask(myTaskId)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         sessionFrom(intent)?.let { requestedSession.value = it }
@@ -569,16 +583,15 @@ class MainActivity : ComponentActivity() {
         return OpenSession(machineId, sessionId, "")
     }
 
-    private fun reapSpills(spillDir: File) {
+    private fun reconcileTasks(spillDir: File) {
         val manager = getSystemService(ActivityManager::class.java) ?: return
         val appTasks = runCatching { manager.appTasks }.getOrNull() ?: return
-        val live = appTasks.mapNotNull { runCatching { PanelDraftSpills.recentTaskId(it.taskInfo) }.getOrNull() }.toMutableSet()
-        PanelDraftSpills.pruneDetachedTasks(live)
-        val own = taskId.takeIf { it >= 0 }
-        if (own != null) {
-            if (isTaskRoot) live -= own else live += own
-        }
-        PanelDraftSpills.reapUnreferencedSpillsAsync(spillDir, live)
+        val amLive = appTasks.mapNotNull { runCatching { PanelDraftSpills.recentTaskId(it.taskInfo) }.getOrNull() }.toSet()
+        val liveTasks = amLive + ActivitySpillTracker.liveTaskIds()
+        PanelDraftSpills.pruneDetachedTasks(liveTasks)
+        (application as AnDroidApp).chats.retainTasks(liveTasks)
+        val unloaded = liveTasks - ActivitySpillTracker.liveRootTaskIds()
+        PanelDraftSpills.reapUnreferencedSpillsAsync(spillDir, unloaded)
     }
 
     /** Once per install, the first time the signed-in app shows. Android shows the prompt at most twice anyway. */

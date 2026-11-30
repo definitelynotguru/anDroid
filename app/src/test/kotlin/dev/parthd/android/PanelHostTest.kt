@@ -1402,8 +1402,6 @@ class PanelHostTest {
 
         val bundleA = saveTaskBundle(10, "TASK_A_EDIT\n")
         val bundleB = saveTaskBundle(20, "TASK_B_EDIT\n")
-        val spillA = spillDir.listFiles().orEmpty().single { it.name.startsWith("t10-") && it.name.endsWith(".json") }
-        val spillB = spillDir.listFiles().orEmpty().single { it.name.startsWith("t20-") && it.name.endsWith(".json") }
 
         val sessions = ChatSessions(scope, connections, syntheticCredentials, broker)
         cleanups += {
@@ -1420,7 +1418,8 @@ class PanelHostTest {
         actA.get().setContent { FactoryTheme { ChatScreen(chatA, TITLE, onBack = {}) } }
         awaitUntil("task A restores its spill") {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            !spillA.exists()
+            chatA.filesFor(10).state.value.open?.restoring == false &&
+                chatA.filesFor(10).editor.text.toString().contains("TASK_A_EDIT")
         }
 
         val actB = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
@@ -1429,9 +1428,10 @@ class PanelHostTest {
         cleanups += { actB.get().finish(); actB.destroy() }
         val chatB = sessions.open("box", SESSION, taskId = 20)
         actB.get().setContent { FactoryTheme { ChatScreen(chatB, TITLE, onBack = {}) } }
-        awaitUntil("task B consumes its spill") {
+        awaitUntil("task B restores its spill") {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            !spillB.exists()
+            chatB.filesFor(20).state.value.open?.restoring == false &&
+                chatB.filesFor(20).editor.text.toString().contains("TASK_B_EDIT")
         }
 
         val outA = Bundle()

@@ -268,6 +268,8 @@ class ChatController internal constructor(
         filesByTask.remove(taskId.coerceAtLeast(0))?.job?.cancel()
     }
 
+    internal fun fileTaskIds(): Set<Int> = filesByTask.keys.toSet()
+
     val files: FilesController get() = filesFor(0)
 
     /** The session's connection, again on each stretch of readiness, so a reconnect whose drop this missed still counts. */
@@ -1880,6 +1882,39 @@ class ChatSessions(
         }
         releaseOn?.releaseFiles(task)
         toClose?.let { closed(machineId, sessionId, it) }
+    }
+
+    /** Closes every session entry owned by [taskId] and releases its per-task FilesControllers. */
+    fun closeTask(taskId: Int) = dropTasks { it == taskId.coerceAtLeast(0) }
+
+    /** Drops every task not in [liveTaskIds] from [shown] and releases its per-task FilesControllers. */
+    fun retainTasks(liveTaskIds: Set<Int>) = dropTasks { it !in liveTaskIds }
+
+    private fun dropTasks(drop: (Int) -> Boolean) {
+        val toRelease = mutableListOf<Pair<ChatController, Int>>()
+        val toClose = mutableListOf<Triple<String, String, ChatController>>()
+        synchronized(open) {
+            val iter = shown.entries.iterator()
+            while (iter.hasNext()) {
+                val (key, tasks) = iter.next()
+                val removed = tasks.filter(drop)
+                if (removed.isEmpty()) continue
+                tasks.removeAll(removed)
+                if (tasks.isEmpty()) iter.remove()
+                val chat = open[key] ?: continue
+                if (key !in shown && key !in holds && key !in background) {
+                    open.remove(key)
+                    toClose += Triple(key.first, key.second, chat)
+                }
+            }
+            for (chat in open.values) {
+                for (task in chat.fileTaskIds()) {
+                    if (drop(task)) toRelease += chat to task
+                }
+            }
+        }
+        for ((chat, task) in toRelease) chat.releaseFiles(task)
+        for ((machineId, sessionId, chat) in toClose) closed(machineId, sessionId, chat)
     }
 
     private fun closed(machineId: String, sessionId: String, chat: ChatController) {
