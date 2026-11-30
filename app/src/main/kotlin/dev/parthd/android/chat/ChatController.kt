@@ -99,6 +99,7 @@ import java.security.MessageDigest
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1564,7 +1565,7 @@ class ChatSessions(
     private var currentAccount: String? = initialAccount
     private var signedIn: Boolean = !accountScoped || initialAccount != null
     private var allTurns: List<FirstTurn> = firstTurns.load().map { it.afterRestart() }
-    private val reconciling = mutableSetOf<String>()
+    private val reconciling = mutableMapOf<String, Job>()
     private val retryAttachments = mutableMapOf<String, List<Attachment>>()
     private val refusedDrafts = mutableMapOf<Pair<String, String>, MutableList<RefusedDraft>>()
     private val unanswered = mutableMapOf<Pair<String, String>, AtomicReference<UnansweredSend?>>()
@@ -1783,8 +1784,14 @@ class ChatSessions(
     private fun reconcileUnknownLocked(mine: Int) {
         _turns.value.forEach { turn ->
             val unknown = turn.phase as? FirstTurnPhase.Unknown ?: return@forEach
-            if (unknown.error == null && reconciling.add(turn.attempt)) reconcile(turn, unknown, mine)
+            if (unknown.error == null) startReconcileLocked(turn, unknown, mine)
         }
+    }
+
+    /** Called under [open]. Starts reconciliation for [turn] if not already running. */
+    private fun startReconcileLocked(turn: FirstTurn, unknown: FirstTurnPhase.Unknown, mine: Int) {
+        if (turn.attempt in reconciling) return
+        reconcile(turn, unknown, mine)?.let { reconciling[turn.attempt] = it }
     }
 
     /** Retries delivery verification for a timed-out live start against its existing session id without creating a new one. */
@@ -1796,7 +1803,7 @@ class ChatSessions(
         val cleared = unknown.copy(error = null)
         val mine = epoch
         settleTurnLocked(attempt, mine) { cleared }
-        if (reconciling.add(attempt)) reconcile(turn.copy(phase = cleared), cleared, mine)
+        startReconcileLocked(turn.copy(phase = cleared), cleared, mine)
         true
     }
 
@@ -1957,6 +1964,7 @@ class ChatSessions(
         val next = allTurns.filterNot { it.attempt == attempt }
         if (next.size == allTurns.size) return@synchronized true
         if (!persistStrictLocked(next)) return@synchronized false
+        reconciling.remove(attempt)?.cancel()
         retryAttachments.remove(attempt)
         true
     }
@@ -2059,7 +2067,7 @@ class ChatSessions(
             synchronized(open) {
                 if (epoch != mine || allTurns.none { it.attempt == turn.attempt }) return
                 settleTurnLocked(turn.attempt, mine) { unknown }
-                if (reconciling.add(turn.attempt)) reconcile(turn.copy(phase = unknown), unknown, mine)
+                startReconcileLocked(turn.copy(phase = unknown), unknown, mine)
             }
             return
         }
@@ -2118,7 +2126,7 @@ class ChatSessions(
                 synchronized(open) {
                     if (epoch != mine) return
                     settleTurnLocked(turn.attempt, mine) { unknown }
-                    if (reconciling.add(turn.attempt)) reconcile(turn.copy(phase = unknown), unknown, mine)
+                    startReconcileLocked(turn.copy(phase = unknown), unknown, mine)
                 }
             }
             SendOutcome.Cancelled -> Unit
@@ -2253,11 +2261,13 @@ class ChatSessions(
         keepChecking: () -> Boolean,
     ): DeliveryCheck? {
         var forceRefresh = false
+        var remaining = connectedTimeout
         suspend fun pollOnConnection(connection: DaemonConnection, stretch: Int): PollOutcome {
             while (true) {
                 if (!keepChecking()) return PollOutcome.Settled(null)
                 if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
                 val credential = credentials.freshCredential(forceRefresh = forceRefresh)
+                if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
                 if (credential == null) {
                     delay(reconcileRetry)
                     continue
@@ -2273,13 +2283,13 @@ class ChatSessions(
                         DaemonError.AUTHENTICATION_ERROR -> {
                             debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                             forceRefresh = true
-                            delay(reconcileRetry)
                         }
                         else -> {
                             debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("code", e.code); put("message", describe(e)) }, error = e)
-                            delay(reconcileRetry)
                         }
                     }
+                    if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
+                    delay(reconcileRetry)
                 } catch (e: Exception) {
                     debug.record(Category.Sessions, "first message check failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                     if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
@@ -2292,15 +2302,19 @@ class ChatSessions(
             val (connection, stretch) = awaitReadyConnection(machineId)
             if (!keepChecking()) return null
             if (!isSameReadyStretch(machineId, connection, stretch)) continue
-            val outcome = if (connectedTimeout == null) {
+            val budget = remaining
+            val outcome = if (budget == null) {
                 pollOnConnection(connection, stretch)
             } else {
-                withTimeoutOrNull(connectedTimeout) { pollOnConnection(connection, stretch) }
-                    ?: if (isSameReadyStretch(machineId, connection, stretch)) PollOutcome.Settled(null) else PollOutcome.Disconnected
+                if (budget <= Duration.ZERO) return null
+                val started = TimeSource.Monotonic.markNow()
+                val result = withTimeoutOrNull(budget) { pollOnConnection(connection, stretch) }
+                remaining = budget - started.elapsedNow()
+                result ?: if (isSameReadyStretch(machineId, connection, stretch)) PollOutcome.Settled(null) else PollOutcome.Disconnected
             }
             when (outcome) {
                 is PollOutcome.Settled -> return outcome.check
-                PollOutcome.Disconnected -> continue
+                PollOutcome.Disconnected -> if (remaining != null && remaining <= Duration.ZERO) return null
             }
         }
     }
@@ -2359,7 +2373,9 @@ class ChatSessions(
         } finally {
             if (ownsGuard) {
                 synchronized(open) {
-                    if (epoch == mine) reconciling.remove(turn.attempt)
+                    if (epoch == mine && reconciling[turn.attempt] === coroutineContext[Job]) {
+                        reconciling.remove(turn.attempt)
+                    }
                 }
             }
         }
