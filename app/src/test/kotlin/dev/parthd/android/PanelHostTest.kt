@@ -101,6 +101,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -1452,6 +1453,159 @@ class PanelHostTest {
 
         sessions.close("box", SESSION, taskId = 10)
         assertTrue("closing task A must leave task B's editor untouched", chatB.filesFor(20).editor.text.toString().contains("TASK_B_EDIT"))
+    }
+
+    @Test
+    fun saveAfterCompletedCheckpointPreservesCheckpointWhenPendingWriteNeverLands() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-checkpoint-loss-test")
+        spillDir.deleteRecursively()
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        compose.runOnUiThread {
+            files.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "val x = 1\n", fingerprint = "fp-1", draft = "CHECKPOINT_A\n"))
+        }
+        val panel = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-cp", taskId = 1)
+        panel.attach(files, terminals)
+        val persistJob = scope.launch { panel.persistEdits(files) }
+        cleanups += {
+            persistJob.cancel()
+            panel.dispose()
+        }
+
+        awaitUntil("checkpoint A lands on disk") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") && it.readText().contains("CHECKPOINT_A") } &&
+                PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+
+        val pausedIo = kotlinx.coroutines.test.StandardTestDispatcher()
+        PanelDraftSpills.ioDispatcher = pausedIo
+        cleanups += { PanelDraftSpills.ioDispatcher = Dispatchers.IO }
+
+        compose.runOnUiThread {
+            files.editor.edit { replace(0, length, "CHECKPOINT_A_PLUS_ONE\n") }
+        }
+        val saved = panel.save()
+        val pendingSpillName = saved.spillName
+        assertTrue("save records a spill filename", !pendingSpillName.isNullOrEmpty())
+
+        PanelDraftSpills.inFlightWrites[File(spillDir, pendingSpillName!!).absolutePath]?.cancel()
+        pausedIo.scheduler.advanceUntilIdle()
+        PanelDraftSpills.ioDispatcher = Dispatchers.IO
+
+        val restored = SessionPanelSaved.restore(saved.values, spillDir, "m1", "sess-cp", taskId = 1)
+        val freshFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val freshTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(freshFiles, freshTerminals)
+        cleanups += { restored.dispose() }
+        awaitUntil("restore settles after process death before pending write lands") {
+            freshFiles.state.value.open?.path == "app/Main.kt" && freshFiles.state.value.open?.restoring == false
+        }
+        assertTrue("completed checkpoint A must survive process death when newer write never lands", freshFiles.state.value.open?.editing == true)
+        assertEquals("CHECKPOINT_A\n", freshFiles.editor.text.toString())
+    }
+
+    @Test
+    fun finishingMainActivityTaskReleasesItsEditorAndClosesChatWhenLastTask() {
+        val app = ApplicationProvider.getApplicationContext<AnDroidApp>()
+        val am = app.getSystemService(ActivityManager::class.java)!!
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(10)))
+        cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
+
+        val sharedSession = "sess-finish-shared"
+        val soleSession = "sess-finish-sole"
+        cleanups += {
+            app.chats.close("box", sharedSession, taskId = 10)
+            app.chats.close("box", sharedSession, taskId = 0)
+            app.chats.close("box", soleSession, taskId = 0)
+        }
+
+        val sharedA = app.chats.open("box", sharedSession, taskId = 10)
+        compose.runOnUiThread {
+            sharedA.filesFor(10).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_KEEP\n"))
+        }
+
+        val mainB = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val taskB = mainB.get().taskId
+        val sharedB = app.chats.open("box", sharedSession, taskId = taskB)
+        assertTrue("both tasks share one ChatController", sharedA === sharedB)
+        val filesB = sharedB.filesFor(taskB)
+        compose.runOnUiThread {
+            filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DROP\n"))
+        }
+        val soleBefore = app.chats.open("box", soleSession, taskId = taskB)
+
+        mainB.get().finish()
+        mainB.destroy()
+
+        assertTrue("finishing task B leaves task A's editor intact", sharedA.filesFor(10).editor.text.toString().contains("TASK_A_KEEP"))
+        val filesBAfter = sharedA.filesFor(taskB)
+        assertTrue("finishing task B releases its FilesController", filesBAfter !== filesB)
+        assertNull("released task B slot starts with no open file", filesBAfter.state.value.open)
+
+        val soleAfter = app.chats.open("box", soleSession, taskId = taskB)
+        assertTrue("finishing the last task on a session closes its ChatController", soleAfter !== soleBefore)
+    }
+
+    @Test
+    fun resumingMainActivityPrunesDetachedRemovedTaskSpillAndChat() {
+        val app = ApplicationProvider.getApplicationContext<AnDroidApp>()
+        val spillDir = File(app.noBackupFilesDir, PANEL_DRAFTS_DIR).apply { deleteRecursively(); mkdirs() }
+        cleanups += { spillDir.deleteRecursively() }
+
+        val am = app.getSystemService(ActivityManager::class.java)!!
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(20)))
+        cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
+
+        val sessionId = "sess-detached-reap"
+        cleanups += {
+            app.chats.close("box", sessionId, taskId = 0)
+            app.chats.close("box", sessionId, taskId = 20)
+        }
+
+        val mainA = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        cleanups += {
+            mainA.get().finish()
+            mainA.destroy()
+        }
+        val chatA = app.chats.open("box", sessionId, taskId = mainA.get().taskId)
+        compose.runOnUiThread {
+            chatA.filesFor(mainA.get().taskId).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_LIVE\n"))
+        }
+
+        val actB = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
+        actB.get().fakeTaskId = 20
+        actB.create().start().resume()
+        val chatB = app.chats.open("box", sessionId, taskId = 20)
+        val filesB = chatB.filesFor(20)
+        compose.runOnUiThread {
+            filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DETACHED\n"))
+        }
+        val trackerB = ActivitySpillTracker.forActivity(actB.get(), spillDir)
+        val panelB = SessionPanelSaved(spillDir = spillDir, machineId = "box", sessionId = sessionId, taskId = 20)
+        panelB.attach(filesB, chatB.terminals)
+        trackerB.register("box\u0000$sessionId", panelB)
+        actB.saveInstanceState(Bundle())
+        awaitUntil("detached task B spill written") {
+            spillDir.listFiles().orEmpty().any { it.name.startsWith("t20-") && it.name.endsWith(".json") } &&
+                PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+        val spillB = spillDir.listFiles().orEmpty().single { it.name.startsWith("t20-") && it.name.endsWith(".json") }
+
+        actB.destroy()
+        assertTrue("non-finishing destroy parks task B spill while task stays in Recents", PanelDraftSpills.isPinned(spillB.name))
+        assertTrue("parked spill remains on disk", spillB.isFile)
+
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0)))
+        mainA.pause().resume()
+
+        assertFalse("resuming task A prunes pins of detached task B removed from Recents", PanelDraftSpills.isPinned(spillB.name))
+        awaitUntil("removed detached task B spill deleted from disk on resume") { !spillB.exists() }
+        assertTrue("task A editor remains untouched", chatA.filesFor(mainA.get().taskId).editor.text.toString().contains("TASK_A_LIVE"))
+        assertTrue("removed detached task B FilesController is released on resume", chatA.filesFor(20) !== filesB)
     }
 
     @Test
