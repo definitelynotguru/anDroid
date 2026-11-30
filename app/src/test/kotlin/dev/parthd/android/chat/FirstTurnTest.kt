@@ -2084,6 +2084,305 @@ class FirstTurnTest {
     }
 
     @Test
+    fun aStartCutOffDeliversOnReconnectAfterStayingOfflinePastLoadTimeout(): Unit = runBlocking {
+        val holdInit = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdInit.takeIf { method == "daemon.initialize_session" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 200.milliseconds,
+        )
+        showNewSession(live)
+
+        send(PROMPT)
+        dropping.awaitCalls("daemon.initialize_session", 1)
+        val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        holdInit.countDown()
+
+        val timedOutWhileOffline = withTimeoutOrNull(450) {
+            live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+        }
+        compose.waitForIdle()
+        val retryShownWhileOffline = compose.onAllNodesWithText("Retry").fetchSemanticsNodes().isNotEmpty()
+
+        val reconnected = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(reconnected))
+
+        val opened = withTimeoutOrNull(5_000) { live.created.first { it != null } }
+        assertEquals("reconnecting after staying offline past loadTimeout must open the same session without tapping Retry", SessionKey("box", asked), opened)
+        assertNull("staying offline past loadTimeout must not time out the start check", timedOutWhileOffline)
+        assertEquals("no Retry button should be needed while offline", false, retryShownWhileOffline)
+        reconnected.awaitCalls("daemon.add_user_message", 1)
+        assertEquals("reconnecting must not create a second session", 0, reconnected.count("daemon.initialize_session"))
+        val sent = reconnected.calls.single { it.first == "daemon.add_user_message" }.second
+        assertEquals(asked, sent.getValue("sessionId").jsonPrimitive.content)
+        assertEquals(PROMPT, sent.getValue("text").jsonPrimitive.content)
+        assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+    }
+
+    @Test
+    fun aStartCutOffLookupThatDropsMidCheckDeliversOnNextReconnectPastLoadTimeout(): Unit = runBlocking {
+        val holdInit = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdInit.takeIf { method == "daemon.initialize_session" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 300.milliseconds,
+        )
+
+        assertTrue(live.create("box", "/repo", firstMessage = PROMPT))
+        dropping.awaitCalls("daemon.initialize_session", 1)
+        val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        holdInit.countDown()
+
+        val holdMidCheck = CountDownLatch(1)
+        val flaky = ScriptedDaemon("[]")
+        flaky.deferUntil = { method, _ -> holdMidCheck.takeIf { method == "daemon.load_session" } }
+        val flakyConn = daemons.connect(flaky)
+        connections.value = mapOf("box" to flakyConn)
+        try {
+            flaky.awaitCalls("daemon.load_session", 1)
+            connections.value = emptyMap()
+            flakyConn.close()
+            holdMidCheck.countDown()
+
+            val timedOutWhileOffline = withTimeoutOrNull(550) {
+                live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+            }
+
+            val reconnected = ScriptedDaemon("[]")
+            connections.value = mapOf("box" to daemons.connect(reconnected))
+
+            val opened = withTimeoutOrNull(5_000) { live.created.first { it != null } }
+            assertEquals("a disconnect mid-lookup must pause the deadline and deliver on the next reconnect", SessionKey("box", asked), opened)
+            assertNull("disconnecting mid-lookup and staying offline past loadTimeout must not time out", timedOutWhileOffline)
+            reconnected.awaitCalls("daemon.add_user_message", 1)
+            assertEquals("no second session may be created", 0, reconnected.count("daemon.initialize_session"))
+            assertEquals(asked, reconnected.calls.single { it.first == "daemon.add_user_message" }.second.getValue("sessionId").jsonPrimitive.content)
+            assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+        } finally {
+            holdMidCheck.countDown()
+        }
+    }
+
+    @Test
+    fun aFlappingSilentDaemonExhaustsConnectedTimeoutAndShowsRetry(): Unit = runBlocking {
+        val holdInit = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdInit.takeIf { method == "daemon.initialize_session" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 250.milliseconds,
+        )
+
+        assertTrue(live.create("box", "/repo", firstMessage = PROMPT))
+        dropping.awaitCalls("daemon.initialize_session", 1)
+        val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        holdInit.countDown()
+
+        val holds = mutableListOf<CountDownLatch>()
+        try {
+            repeat(3) {
+                if ((live.turns.value.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null) return@repeat
+                val holdLoad = CountDownLatch(1).also { holds += it }
+                val silent = ScriptedDaemon("[]")
+                silent.deferUntil = { method, _ -> holdLoad.takeIf { method == "daemon.load_session" } }
+                val conn = daemons.connect(silent)
+                connections.value = mapOf("box" to conn)
+                silent.awaitCalls("daemon.load_session", 1)
+                withTimeoutOrNull(130) {
+                    live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+                }
+                connections.value = emptyMap()
+                conn.close()
+                holdLoad.countDown()
+            }
+            val timedOut = withTimeoutOrNull(500) {
+                live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+            }
+            val phase = timedOut?.singleOrNull()?.phase as? FirstTurnPhase.Unknown
+            assertEquals("cumulative connected silence across flapping stretches must settle with START_CHECK_TIMEOUT", ChatSessions.START_CHECK_TIMEOUT, phase?.error)
+
+            val healthy = ScriptedDaemon("[]")
+            connections.value = mapOf("box" to daemons.connect(healthy))
+            assertTrue(live.retryUnknown(timedOut!!.single().attempt))
+            val opened = withTimeoutOrNull(5_000) { live.created.first { it != null } }
+            assertEquals(SessionKey("box", asked), opened)
+            healthy.awaitCalls("daemon.add_user_message", 1)
+            assertEquals(0, healthy.count("daemon.initialize_session"))
+        } finally {
+            holds.forEach(CountDownLatch::countDown)
+        }
+    }
+
+    @Test
+    fun aSameConnectionReconnectMidCheckDeliversOnNextReadyStretch(): Unit = runBlocking {
+        val holdInit = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdInit.takeIf { method == "daemon.initialize_session" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 300.milliseconds,
+        )
+
+        assertTrue(live.create("box", "/repo", firstMessage = PROMPT))
+        dropping.awaitCalls("daemon.initialize_session", 1)
+        val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        holdInit.countDown()
+
+        val holdFirstLoad = CountDownLatch(1)
+        val sameDaemon = ScriptedDaemon("[]")
+        sameDaemon.deferUntil = { method, _ -> holdFirstLoad.takeIf { method == "daemon.load_session" } }
+        val sharedConn = daemons.connect(sameDaemon, sockets = 2)
+        connections.value = mapOf("box" to sharedConn)
+        try {
+            sameDaemon.awaitCalls("daemon.load_session", 1)
+            sameDaemon.deferUntil = { _, _ -> null }
+            sameDaemon.socket?.close(1011, "drop")
+            holdFirstLoad.countDown()
+            sharedConn.readyStretch.await { it >= 2 }
+
+            val opened = withTimeoutOrNull(5_000) { live.created.first { it != null } }
+            assertEquals("same connection reconnecting to a new readyStretch must deliver without a tap", SessionKey("box", asked), opened)
+            sameDaemon.awaitCalls("daemon.add_user_message", 1)
+            assertEquals("no second session may be created", 0, sameDaemon.count("daemon.initialize_session"))
+            assertEquals(asked, sameDaemon.calls.single { it.first == "daemon.add_user_message" }.second.getValue("sessionId").jsonPrimitive.content)
+            assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+        } finally {
+            holdFirstLoad.countDown()
+        }
+    }
+
+    @Test
+    fun discardingAnOfflineStartCutoffCancelsWaitingReconcile(): Unit = runBlocking {
+        val holdInit = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdInit.takeIf { method == "daemon.initialize_session" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val live = ChatSessions(
+                sessionScope,
+                connections,
+                syntheticCredentials,
+                broker,
+                firstTurns = stored,
+                reconcileRetry = 30.milliseconds,
+                loadTimeout = 300.milliseconds,
+            )
+
+            assertTrue(live.create("box", "/repo", firstMessage = PROMPT))
+            dropping.awaitCalls("daemon.initialize_session", 1)
+            connections.value = emptyMap()
+            firstConn.close()
+            holdInit.countDown()
+
+            val unknown = live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Unknown }.single()
+            assertTrue(live.discardTurn(unknown.attempt))
+
+            val stillWaiting = withTimeoutOrNull(1_000) {
+                while (sessionScope.coroutineContext.job.children.flatMap { it.children }.any { it.isActive }) {
+                    delay(10)
+                }
+                false
+            } ?: true
+            assertEquals("discarding an offline Unknown turn must cancel its waiting reconcile job", false, stillWaiting)
+        } finally {
+            sessionScope.cancel()
+        }
+    }
+
+    @Test
+    fun aDisconnectDuringRetryBackoffPausesConnectedBudgetAndDeliversOnReconnect(): Unit = runBlocking {
+        val holdInit = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdInit.takeIf { method == "daemon.initialize_session" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = ChatSessions(
+            scope,
+            connections,
+            syntheticCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 500.milliseconds,
+            loadTimeout = 250.milliseconds,
+        )
+
+        assertTrue(live.create("box", "/repo", firstMessage = PROMPT))
+        dropping.awaitCalls("daemon.initialize_session", 1)
+        val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        holdInit.countDown()
+
+        val failing = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32603,"message":"Busy"}"""))
+        val flakyConn = daemons.connect(failing)
+        connections.value = mapOf("box" to flakyConn)
+        failing.awaitCalls("daemon.load_session", 1)
+        delay(30)
+        connections.value = emptyMap()
+        flakyConn.close()
+
+        val timedOutWhileOffline = withTimeoutOrNull(450) {
+            live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+        }
+
+        val reconnected = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(reconnected))
+
+        val opened = withTimeoutOrNull(5_000) { live.created.first { it != null } }
+        assertEquals("disconnecting during retry backoff must pause the budget and deliver on reconnect", SessionKey("box", asked), opened)
+        assertNull("offline time after disconnecting during retry backoff must not exhaust the connected budget", timedOutWhileOffline)
+        reconnected.awaitCalls("daemon.add_user_message", 1)
+        assertEquals("no second session may be created", 0, reconnected.count("daemon.initialize_session"))
+        assertEquals(asked, reconnected.calls.single { it.first == "daemon.add_user_message" }.second.getValue("sessionId").jsonPrimitive.content)
+        assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+    }
+
+    @Test
     fun aReconnectLoadOverlappingReplacementTimeoutPreservesUnverifiedNotice(): Unit = runBlocking {
         val heldSend = CountDownLatch(1)
         val dropping = ScriptedDaemon("[]")
