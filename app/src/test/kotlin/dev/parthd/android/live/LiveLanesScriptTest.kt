@@ -33,7 +33,7 @@ class LiveLanesScriptTest {
 
     private fun killGroupIfPresent(laneDir: File) {
         val pid = File(laneDir, "daemon.pid").takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.all(Char::isDigit) && it.isNotEmpty() } ?: return
-        runCatching { ProcessBuilder("kill", "-KILL", "-$pid").start().waitFor(5, TimeUnit.SECONDS) }
+        runCatching { ProcessBuilder("kill", "-KILL", "--", "-$pid").start().waitFor(5, TimeUnit.SECONDS) }
     }
 
     private fun script(): File {
@@ -111,11 +111,18 @@ class LiveLanesScriptTest {
         val laneId = "test-${UUID.randomUUID()}"
         val laneDir = File("/tmp/anDroid-live/$laneId")
         val callerHome = Files.createTempDirectory("live-lanes-home").toFile()
+        val probe = File(callerHome, "early-exit-probe.txt")
         val out = File(callerHome, "cmd.out")
         plantHostFactory(callerHome)
 
         val fakeDroid = File(callerHome, "fake-droid").apply {
-            writeText("#!/usr/bin/env bash\nexit 1\n")
+            writeText(
+                """
+                #!/usr/bin/env bash
+                ls -1 "${'$'}HOME/.factory" 2>/dev/null | sort >"${probe.absolutePath}"
+                exit 1
+                """.trimIndent() + "\n",
+            )
             setExecutable(true)
         }
         val script = script()
@@ -123,6 +130,8 @@ class LiveLanesScriptTest {
         try {
             val (startCode, startOut) = run(script, env, out, "start", laneId)
             assertNotEquals("start should fail when daemon exits early: $startOut", 0, startCode)
+            assertTrue("fake daemon never ran before start failed: $startOut", probe.isFile)
+            assertEquals("auth files were not copied before early exit", authFiles.keys, probe.readLines().filter { it.isNotBlank() }.toSet())
             authFiles.keys.forEach { name ->
                 assertFalse("copied $name remained after failed start", File(laneDir, "home/.factory/$name").exists())
             }

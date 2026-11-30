@@ -46,8 +46,16 @@ class LiveDaemonAuthRetryTest {
         server.start()
     }
 
-    private fun live(authRetryBackoff: List<Duration> = AUTH_RETRY_BACKOFF) =
-        LiveDaemon(url = "ws://127.0.0.1:${server.port}", key = "synthetic-key", laneDir = laneDir, authRetryBackoff = authRetryBackoff)
+    private fun live(
+        authRetryBackoff: List<Duration> = AUTH_RETRY_BACKOFF,
+        configuredDaemonHome: File? = null,
+    ) = LiveDaemon(
+        url = "ws://127.0.0.1:${server.port}",
+        key = "synthetic-key",
+        laneDir = laneDir,
+        authRetryBackoff = authRetryBackoff,
+        configuredDaemonHome = configuredDaemonHome,
+    )
 
     private inner class FakeDaemon : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -193,13 +201,18 @@ class LiveDaemonAuthRetryTest {
     fun daemonHomeReturnsExplicitIsolatedHomeWhenPresent() {
         val isolated = File(laneDir, "home").apply { File(this, ".factory").mkdirs() }
         serve()
-        LiveDaemon(
-            url = "ws://127.0.0.1:${server.port}",
-            key = "synthetic-key",
-            laneDir = laneDir,
-            configuredDaemonHome = isolated,
-        ).use { live ->
+        live(configuredDaemonHome = isolated).use { live ->
             assertEquals(isolated, live.daemonHome)
+        }
+    }
+
+    @Test
+    fun daemonHomeFailsFastWhenConfiguredHomeHasNoFactoryDir() {
+        val emptyHome = File(laneDir, "empty-home").apply { mkdirs() }
+        serve()
+        live(configuredDaemonHome = emptyHome).use { live ->
+            val failure = runCatching { live.daemonHome }.exceptionOrNull()
+            assertTrue("expected failure when configured home lacks .factory, got $failure", failure is IllegalStateException)
         }
     }
 

@@ -373,6 +373,39 @@ class SessionDefaultsEditorTest {
         assertTrue(loaded.live)
     }
 
+    @Test
+    fun aFirstReadReplacedBeforeItRunsReloadsOnTheNewConnection() = runBlocking {
+        val dispatcher = GatedDispatcher(Dispatchers.Default)
+        val editorScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val firstDaemon = ScriptedDaemon("[]")
+            val replacementDaemon = ScriptedDaemon("[]")
+            replacementDaemon.defaultSettings = replacementDaemon.defaultSettings.replace(""""modelId":"m1"""", """"modelId":"m2"""")
+            val first = daemons.connect(firstDaemon)
+            val replacement = daemons.connect(replacementDaemon)
+            val connections = MutableStateFlow(mapOf("a" to first))
+            val editor = SessionDefaultsEditor(editorScope, connections, syntheticCredentials)
+
+            val queued = CountDownLatch(1)
+            dispatcher.pause(queued)
+            editor.load("a")
+            assertTrue("first read coroutine was never queued", queued.await(5, TimeUnit.SECONDS))
+            assertEquals(MachineDefaults.Loading, editor.state.value["a"])
+
+            connections.value = mapOf("a" to replacement)
+            dispatcher.release()
+
+            val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+            assertEquals("m2", loaded.settings.modelId)
+            assertTrue(loaded.live)
+            assertEquals(0, firstDaemon.calls.count { it.first == "daemon.get_default_settings" })
+            assertEquals(1, replacementDaemon.calls.count { it.first == "daemon.get_default_settings" })
+        } finally {
+            dispatcher.release()
+            editorScope.cancel()
+        }
+    }
+
     private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
         private val lock = Any()
         private var paused = false
