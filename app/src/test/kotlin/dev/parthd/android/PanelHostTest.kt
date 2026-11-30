@@ -783,7 +783,7 @@ class PanelHostTest {
         val liveTaskSpill = File(spillDir, PanelDraftSpills.spillName(7, "m1", "sess-live")).apply { writeText("{}") }
         val deadTaskSpill = File(spillDir, PanelDraftSpills.spillName(99, "m1", "sess-dead")).apply { writeText("{}") }
         val legacySpill = File(spillDir, "legacy.json").apply { writeText("{}") }
-        runBlocking { PanelDraftSpills.reapDeadTaskSpills(spillDir, keepTaskIds = setOf(7)) }
+        runBlocking { PanelDraftSpills.reapUnreferencedSpills(spillDir, unloadedTaskIds = setOf(7)) }
         assertTrue("live-task spill survives cold-start reap", liveTaskSpill.exists())
         assertFalse("dead-task spill is reaped immediately", deadTaskSpill.exists())
         assertFalse("legacy spill without a task id is reaped immediately", legacySpill.exists())
@@ -1253,14 +1253,22 @@ class PanelHostTest {
         }
 
         val spillDir = File(base, "spills").apply { mkdirs() }
+        val pausedIo = kotlinx.coroutines.test.StandardTestDispatcher()
+        PanelDraftSpills.ioDispatcher = pausedIo
+        cleanups += { PanelDraftSpills.ioDispatcher = Dispatchers.IO }
+
         val saved = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-async", taskId = 1, pendingFile = edit, pendingTerminal = "term-1").save()
         val spillName = saved.spillName
         assertTrue("async save records a spill filename immediately", !spillName.isNullOrEmpty())
+        assertTrue("save must write zero files synchronously on main thread", spillDir.listFiles().orEmpty().isEmpty())
+
         val restored = SessionPanelSaved.restore(saved.values, spillDir, "m1", "sess-async", taskId = 1)
         val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
         val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
         restored.attach(files, terminals)
+        pausedIo.scheduler.advanceUntilIdle()
         awaitUntil("read awaits in-flight async write and restores draft") {
+            pausedIo.scheduler.advanceUntilIdle()
             files.state.value.open?.editing == true && files.state.value.open?.restoring == false
         }
         assertEquals("UNSTAGED_DRAFT\nval x = 1\n", files.editor.text.toString())
@@ -1280,16 +1288,22 @@ class PanelHostTest {
         val otherTask = File(spillDir, PanelDraftSpills.spillName(12, "m1", "sess-other")).apply { writeText("{}") }
         val deadTask = File(spillDir, PanelDraftSpills.spillName(99, "m1", "sess-dead")).apply { writeText("{}") }
 
+        val pausedSweepIo = kotlinx.coroutines.test.StandardTestDispatcher()
+        PanelDraftSpills.ioDispatcher = pausedSweepIo
+        cleanups += { PanelDraftSpills.ioDispatcher = Dispatchers.IO }
+
         val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         cleanups += {
             controller.get().finish()
             controller.destroy()
         }
+        PanelDraftSpills.ioDispatcher = Dispatchers.IO
+
         val activity = controller.get()
         val tracker = ActivitySpillTracker.forActivity(activity, spillDir)
         val edit = SavedOpenFile("app/Fresh.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "FRESH_DRAFT\n")
         val panel = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-fresh", taskId = activity.taskId, pendingFile = edit)
-        tracker.register("m1\u0000sess-fresh", panel::save)
+        tracker.register("m1\u0000sess-fresh", panel)
         val savedBundle = Bundle()
         controller.saveInstanceState(savedBundle)
         awaitUntil("fresh spill written and settled") {
@@ -1298,7 +1312,7 @@ class PanelHostTest {
         }
         val freshSpill = spillDir.listFiles().orEmpty().single { it.name.startsWith("t0-") && it.name != staleOwn.name && it.name.endsWith(".json") }
 
-        runBlocking { PanelDraftSpills.reapDeadTaskSpills(spillDir, keepTaskIds = setOf(12)) }
+        pausedSweepIo.scheduler.advanceUntilIdle()
         assertTrue("fresh spill owned by this task must survive startup sweep", freshSpill.isFile)
         assertTrue("other live task spill must survive startup sweep", otherTask.isFile)
         assertFalse("stale unreferenced spill of this task must be reaped", staleOwn.exists())
@@ -1319,7 +1333,7 @@ class PanelHostTest {
         val firstTracker = ActivitySpillTracker.forActivity(first.get(), spillDir)
         val edit = SavedOpenFile("app/Live.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "LIVE_DRAFT\n")
         val panel = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-live", taskId = first.get().taskId, pendingFile = edit)
-        firstTracker.register("m1\u0000sess-live", panel::save)
+        firstTracker.register("m1\u0000sess-live", panel)
         val savedState = Bundle()
         first.saveInstanceState(savedState)
         awaitUntil("restored spill written before simulated process death") {
@@ -1332,15 +1346,21 @@ class PanelHostTest {
         val otherTask = File(spillDir, PanelDraftSpills.spillName(12, "m1", "sess-other")).apply { writeText("{}") }
         val deadTask = File(spillDir, PanelDraftSpills.spillName(99, "m1", "sess-dead")).apply { writeText("{}") }
 
+        val pausedSweepIo = kotlinx.coroutines.test.StandardTestDispatcher()
+        PanelDraftSpills.ioDispatcher = pausedSweepIo
+        cleanups += { PanelDraftSpills.ioDispatcher = Dispatchers.IO }
+
         val restarted = Robolectric.buildActivity(MainActivity::class.java).create(savedState)
         cleanups += {
             restarted.get().finish()
             restarted.destroy()
         }
-        awaitUntil("startup sweep finishes on MainActivity recreation") { !deadTask.exists() }
+        PanelDraftSpills.ioDispatcher = Dispatchers.IO
+        pausedSweepIo.scheduler.advanceUntilIdle()
         assertTrue("spill referenced by restored savedInstanceState must survive", restoredSpill.isFile)
         assertTrue("spill of another live background task must survive", otherTask.isFile)
         assertFalse("obsolete spill of this live task not referenced by savedInstanceState must be reaped", obsoleteOwn.exists())
+        assertFalse("dead task spill must be reaped", deadTask.exists())
     }
 
     @Test
@@ -1368,7 +1388,7 @@ class PanelHostTest {
             val tracker = ActivitySpillTracker.forActivity(controller.get(), spillDir)
             val edit = SavedOpenFile("app/Main.kt", editing = true, originalContent = "val x = 1\n", fingerprint = "fp-1", draft = draft)
             val savedPanel = SessionPanelSaved(spillDir = spillDir, machineId = "box", sessionId = SESSION, taskId = taskId, pendingFile = edit)
-            tracker.register("box\u0000$SESSION", savedPanel::save)
+            tracker.register("box\u0000$SESSION", savedPanel)
             val out = Bundle()
             controller.saveInstanceState(out)
             awaitUntil("spill for task $taskId written") {
@@ -1385,13 +1405,16 @@ class PanelHostTest {
         val spillB = spillDir.listFiles().orEmpty().single { it.name.startsWith("t20-") && it.name.endsWith(".json") }
 
         val sessions = ChatSessions(scope, connections, syntheticCredentials, broker)
-        cleanups += { sessions.close("box", SESSION) }
+        cleanups += {
+            sessions.close("box", SESSION, taskId = 10)
+            sessions.close("box", SESSION, taskId = 20)
+        }
 
         val actA = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
         actA.get().fakeTaskId = 10
         actA.create(bundleA).start().resume().visible()
         cleanups += { actA.get().finish(); actA.destroy() }
-        val chatA = sessions.open("box", SESSION)
+        val chatA = sessions.open("box", SESSION, taskId = 10)
         runBlocking { chatA.status.await { it == ChatStatus.Ready } }
         actA.get().setContent { FactoryTheme { ChatScreen(chatA, TITLE, onBack = {}) } }
         awaitUntil("task A restores its spill") {
@@ -1403,7 +1426,7 @@ class PanelHostTest {
         actB.get().fakeTaskId = 20
         actB.create(bundleB).start().resume().visible()
         cleanups += { actB.get().finish(); actB.destroy() }
-        val chatB = sessions.open("box", SESSION)
+        val chatB = sessions.open("box", SESSION, taskId = 20)
         actB.get().setContent { FactoryTheme { ChatScreen(chatB, TITLE, onBack = {}) } }
         awaitUntil("task B consumes its spill") {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -1426,6 +1449,9 @@ class PanelHostTest {
         assertTrue("task A must keep TASK_A_EDIT, got $textA", textA.contains("TASK_A_EDIT"))
         assertTrue("task B must restore TASK_B_EDIT instead of task A's edit, got $textB", textB.contains("TASK_B_EDIT"))
         assertFalse("task B must not inherit task A's edit", textB.contains("TASK_A_EDIT"))
+
+        sessions.close("box", SESSION, taskId = 10)
+        assertTrue("closing task A must leave task B's editor untouched", chatB.filesFor(20).editor.text.toString().contains("TASK_B_EDIT"))
     }
 
     @Test
@@ -1563,7 +1589,7 @@ class PanelHostTest {
         val sample = SavedOpenFile("app/Hostile.kt", editing = true, originalContent = "a\n", fingerprint = "fp", draft = "b\n")
 
         for (name in hostile) {
-            assertEquals("writeSync must reject $name", false, PanelDraftSpills.writeSync(spillDir, name, sample))
+            assertEquals("writeAsync must reject $name", false, runBlocking { PanelDraftSpills.writeAsync(spillDir, name, sample).await() })
             assertNull("read must reject $name", runBlocking { PanelDraftSpills.read(spillDir, name) })
         }
         assertEquals("no file must be written outside spillDir", false, File(baseDir, "evil.json").exists())
@@ -1581,7 +1607,7 @@ class PanelHostTest {
     }
 
     @Test
-    fun reapDeadTaskSpillsSkipsInFlightWrites() {
+    fun reapUnreferencedSpillsSkipsInFlightWrites() {
         val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-reap-inflight-test")
         spillDir.mkdirs()
         cleanups += { spillDir.deleteRecursively() }
@@ -1595,14 +1621,14 @@ class PanelHostTest {
         val pending = kotlinx.coroutines.CompletableDeferred<Boolean>()
         PanelDraftSpills.inFlightWrites[spillFile.absolutePath] = pending
         try {
-            runBlocking { PanelDraftSpills.reapDeadTaskSpills(spillDir, keepTaskIds = emptySet()) }
+            runBlocking { PanelDraftSpills.reapUnreferencedSpills(spillDir, unloadedTaskIds = emptySet()) }
             assertTrue("spill file with an in-flight write must survive cold-start reap", spillFile.isFile)
             assertTrue("tmp file with an in-flight write must survive cold-start reap", tmpFile.isFile)
         } finally {
             PanelDraftSpills.inFlightWrites.remove(spillFile.absolutePath, pending)
         }
 
-        runBlocking { PanelDraftSpills.reapDeadTaskSpills(spillDir, keepTaskIds = emptySet()) }
+        runBlocking { PanelDraftSpills.reapUnreferencedSpills(spillDir, unloadedTaskIds = emptySet()) }
         assertFalse("settled dead-task spill is reaped once no write is in flight", spillFile.exists())
         assertFalse("settled dead-task tmp file is reaped once no write is in flight", tmpFile.exists())
     }

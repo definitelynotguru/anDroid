@@ -143,23 +143,26 @@ fun ChatScreen(
     }
     val panelSaveKey = "${controller.machineId}\u0000${controller.sessionId}"
     val taskId = (activity?.taskId ?: 0).coerceAtLeast(0)
+    val files = remember(controller, taskId) { controller.filesFor(taskId) }
     // ActivitySpillTracker runs save only during onSaveInstanceState; rememberSaveable probes save() on mount.
     val savedPanel = remember(tracker, panelSaveKey, spillDir, taskId) {
-        val restored = tracker?.consume(panelSaveKey)
-        if (restored != null) {
-            SessionPanelSaved.restore(restored, spillDir, controller.machineId, controller.sessionId, taskId, tracker)
+        val restored = tracker?.peek(panelSaveKey)
+        val saved = if (restored != null) {
+            SessionPanelSaved.restore(restored, spillDir, controller.machineId, controller.sessionId, taskId)
         } else {
-            SessionPanelSaved(spillDir = spillDir, machineId = controller.machineId, sessionId = controller.sessionId, taskId = taskId, tracker = tracker)
+            SessionPanelSaved(spillDir = spillDir, machineId = controller.machineId, sessionId = controller.sessionId, taskId = taskId)
         }
+        tracker?.consume(panelSaveKey)
+        saved
     }
-    SideEffect { savedPanel.attach(controller.files, controller.terminals) }
+    SideEffect { savedPanel.attach(files, controller.terminals) }
     if (tracker != null) {
-        LaunchedEffect(savedPanel, controller.files) { savedPanel.persistEdits(controller.files) }
+        LaunchedEffect(savedPanel, files) { savedPanel.persistEdits(files) }
         DisposableEffect(tracker, panelSaveKey, savedPanel) {
-            tracker.register(panelSaveKey, savedPanel::save)
+            tracker.register(panelSaveKey, savedPanel)
             onDispose {
                 tracker.unregister(panelSaveKey)
-                savedPanel.clearStaged()
+                savedPanel.dispose()
             }
         }
     }
@@ -290,10 +293,10 @@ fun ChatScreen(
             is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
         }
     }
-    val leaveFor: (SessionExit) -> Unit = { if (controller.files.requestLeave(it)) exitTo(it) }
-    LaunchedEffect(controller) {
-        controller.files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
-            if (go) controller.files.takeLeave()?.let { exitTo(it) }
+    val leaveFor: (SessionExit) -> Unit = { if (files.requestLeave(it)) exitTo(it) }
+    LaunchedEffect(files) {
+        files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
+            if (go) files.takeLeave()?.let { exitTo(it) }
         }
     }
     if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { leaveFor(SessionExit.Forked(it)) } }
@@ -324,22 +327,22 @@ fun ChatScreen(
     var gitMenu by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
-    LifecycleStartEffect(panel.shown) {
+    LifecycleStartEffect(panel.shown, files) {
         controller.showChanges(panel.shown == PanelTab.Changes)
-        controller.files.show(panel.shown == PanelTab.Files)
+        files.show(panel.shown == PanelTab.Files)
         onStopOrDispose {
             if (activity?.isChangingConfigurations != true) {
                 controller.showChanges(false)
-                controller.files.show(false)
+                files.show(false)
             }
         }
     }
-    val editingFile by remember(controller) { controller.files.state.map { it.open?.editing == true }.distinctUntilChanged() }
+    val editingFile by remember(files) { files.state.map { it.open?.editing == true }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
     val leave = { leaveFor(SessionExit.Back) }
     // Back in the Files panel's editor goes back a level, as Back in its viewer does, so only Back from elsewhere leaves.
     BackHandler(enabled = editingFile && (panel.shown == PanelTab.Files || !embedded)) {
-        if (panel.shown == PanelTab.Files) controller.files.closeEditor() else leave()
+        if (panel.shown == PanelTab.Files) files.closeEditor() else leave()
     }
     BackHandler(enabled = panelOpen && !(editingFile && panel.shown == PanelTab.Files), onBack = panel::close)
     val onGitAction: (GitAction) -> Unit = { action ->
@@ -649,7 +652,7 @@ fun ChatScreen(
                         )
                         PanelTab.Files -> {
                             val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
-                            FilesPane(controller.files, marks, Modifier.fillMaxSize())
+                            FilesPane(files, marks, Modifier.fillMaxSize())
                         }
                         PanelTab.Terminal -> TerminalPane(controller.terminals, Modifier.fillMaxSize())
                     }
@@ -779,7 +782,7 @@ fun ChatScreen(
             }
         }
         // A rewind held by the leave prompt hides behind it, so only one sheet asks at a time.
-        val asking by remember(controller) { controller.files.state.map { it.leave?.go == false }.distinctUntilChanged() }
+        val asking by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }
             .collectAsStateWithLifecycle(false)
         val offered = rewindOffer != null
         LaunchedEffect(offered, rewind == Rewind.Running) { if (!offered) closeRewind() }
@@ -820,7 +823,7 @@ fun ChatScreen(
             },
         )
         LeaveWithEditSheet(
-            controller.files,
+            files,
             onStay = {
                 panel.open(PanelTab.Files)
                 closeRewind()
