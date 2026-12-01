@@ -124,8 +124,11 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState, 
                     if (state.truncated) {
                         // Workspace paths never start with a slash, so this key cannot match a row's.
                         item(key = "/truncated") {
+                            val note = state.totalFiles?.let { total ->
+                                pluralStringResource(R.plurals.files_truncated, total, state.shownFiles, total)
+                            } ?: pluralStringResource(R.plurals.files_truncated_unknown_total, state.shownFiles, state.shownFiles)
                             BasicText(
-                                pluralStringResource(R.plurals.files_truncated, state.totalFiles, state.shownFiles, state.totalFiles),
+                                note,
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
                                 style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                             )
@@ -209,7 +212,7 @@ fun LeaveWithEditSheet(controller: FilesController, onStay: () -> Unit) {
                 FactoryButton(
                     stringResource(if (saving) R.string.files_saving else R.string.save),
                     controller::saveAndLeave,
-                    enabled = !saving && state.open?.reloading != true && !state.offline,
+                    enabled = !saving && state.open?.reloading != true && state.open?.restoring != true && !state.offline,
                 )
             }
         }
@@ -321,7 +324,7 @@ private fun Message(text: String) {
 @Composable
 private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, offline: Boolean) {
     val colors = FactoryTheme.colors
-    val locked = offline || open.saving || open.reloading
+    val locked = offline || open.saving || open.reloading || open.restoring
     // Outlives the editor, so Cancel and Save come back to the lines in view.
     val lines = rememberSaveable(open.path, saver = LazyListState.Saver) { LazyListState() }
     ViewerBar(controller, open, locked) { controller.edit(lines.firstVisibleItemIndex) }
@@ -372,7 +375,7 @@ private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boole
         if (open.editing) {
             FactoryButton(
                 stringResource(R.string.cancel),
-                controller::cancelEdit,
+                controller::closeEditor,
                 Modifier.padding(start = 8.dp),
                 style = ButtonStyle.Text,
                 enabled = !open.saving && !open.reloading,

@@ -1,6 +1,7 @@
 package dev.parthd.android
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -36,13 +37,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.chat.ActivitySpillTracker
 import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.NewSessionScreen
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
+import dev.parthd.android.chat.PanelDraftSpills
 import dev.parthd.android.chat.SessionExit
-import dev.parthd.android.chat.SessionPanelSaved
 import dev.parthd.android.chat.onNewSession
 import dev.parthd.android.chat.rewindGate
 import dev.parthd.android.cloud.CloudState
@@ -94,14 +96,17 @@ class MainActivity : ComponentActivity() {
 
     /** A session a notification asked to open, until the screen opens it. */
     private val requestedSession = MutableStateFlow<OpenSession?>(null)
+    private var spillTracker: ActivitySpillTracker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        val spillDir = File(noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillTracker = ActivitySpillTracker.forActivity(this, spillDir)
+        reconcileTasks(spillDir)
         // A recreated Activity already shows what its first intent asked for.
         if (savedInstanceState == null) {
             requestedSession.value = sessionFrom(intent)
-            SessionPanelSaved.clearStaleSpills(File(noBackupFilesDir, PANEL_DRAFTS_DIR))
         }
         val app = application as AnDroidApp
         val exporter = app.exporter
@@ -150,16 +155,17 @@ class MainActivity : ComponentActivity() {
                         exporter.dismiss()
                     }
                     val sessions by app.unread.state.collectAsStateWithLifecycle()
+                    val myTaskId = taskId.coerceAtLeast(0)
                     var stack by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
                     // Every move goes through here, so a screen that leaves the stack also ends its chat or search.
-                    val navigate = { next: NavStack -> stack = stack.moveTo(next, app.chats::close, app.search::clear) }
+                    val navigate = { next: NavStack -> stack = stack.moveTo(next, { m, s -> app.chats.close(m, s, myTaskId) }, app.search::clear) }
                     val close = { screen: Screen -> navigate(stack.close(screen)) }
                     // What a sidebar tap asked for while the open session asks about an unsaved edit.
                     var homeTap by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
                     var homeTapHeld by rememberSaveable { mutableStateOf(false) }
                     val fromHome = { screen: Screen? ->
                         sidebar.closeDrawer()
-                        app.chats.openFromHome(stack, screen, hold = {
+                        app.chats.openFromHome(stack, screen, taskId = myTaskId, hold = {
                             homeTap = stack.fromHome(it)
                             homeTapHeld = true
                         }, navigate = navigate)
@@ -172,6 +178,7 @@ class MainActivity : ComponentActivity() {
                             onCleanupFailed = {
                                 Toast.makeText(this@MainActivity, R.string.home_log_out_cleanup_failed, Toast.LENGTH_LONG).show()
                             },
+                            taskId = myTaskId,
                             signOut = app.auth::signOut,
                         )
                     }
@@ -179,7 +186,7 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
                         requestedSession.value = null
-                        app.chats.openInPlace((stack.top as? Screen.Session)?.open, target) { navigate(stack.showSession(it)) }
+                        app.chats.openInPlace((stack.top as? Screen.Session)?.open, target, taskId = myTaskId) { navigate(stack.showSession(it)) }
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps the New session screen's draft and the list screens' scroll while a screen covers them.
@@ -221,7 +228,7 @@ class MainActivity : ComponentActivity() {
                                 MissionLanding.ListOnly -> app.missions.refresh()
                                 // The origin's ChatScreen lands the mission through onLeave once its unsaved-edit prompt lets it go.
                                 MissionLanding.OpenAndCloseOrigin -> stack.session?.let { origin ->
-                                    if (app.chats.mayLeave(origin, SessionExit.Open(created.machineId, created.sessionId, mission = true))) {
+                                    if (app.chats.mayLeave(origin, SessionExit.Open(created.machineId, created.sessionId, mission = true), taskId = myTaskId)) {
                                         navigate(stack.pop().landMission(created))
                                     }
                                 }
@@ -238,7 +245,7 @@ class MainActivity : ComponentActivity() {
                         startedSession?.let {
                             app.chats.acknowledge(it)
                             val made = OpenSession(it.machineId, it.sessionId, "")
-                            app.chats.landNewSession(stack.top == null, (stack.top as? Screen.Session)?.open, made, list = app.sessions::refresh) { navigate(stack.showSession(it)) }
+                            app.chats.landNewSession(stack.top == null, (stack.top as? Screen.Session)?.open, made, list = app.sessions::refresh, taskId = myTaskId) { navigate(stack.showSession(it)) }
                         }
                     }
                     val account = Account(accountName(signedIn.credential))
@@ -309,7 +316,7 @@ class MainActivity : ComponentActivity() {
                                         onStopOrDispose { stop() }
                                     }
                                     key(current.machineId, current.sessionId) {
-                                        val controller = app.chats.open(current.machineId, current.sessionId)
+                                        val controller = app.chats.open(current.machineId, current.sessionId, myTaskId)
                                         ChatScreen(
                                             controller = controller,
                                             fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
@@ -338,7 +345,7 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onLogOut = logOut,
                                             onRewound = { rewound ->
-                                                app.chats.rewound(current.machineId, current.sessionId, rewound)
+                                                app.chats.rewound(current.machineId, current.sessionId, rewound, myTaskId)
                                                 navigate(stack.showSession(current.onSameMachine(rewound.sessionId)))
                                                 app.sessions.refresh()
                                             },
@@ -359,7 +366,7 @@ class MainActivity : ComponentActivity() {
                                     }
                                     key(mission.machineId, mission.sessionId) {
                                         MissionScreen(
-                                            controller = app.chats.open(mission.machineId, mission.sessionId),
+                                            controller = app.chats.open(mission.machineId, mission.sessionId, myTaskId),
                                             listed = listed,
                                             fallbackTitle = mission.title.ifEmpty { null },
                                             waitOf = { worker -> missionWaits[mission.machineId to worker] },
@@ -436,7 +443,7 @@ class MainActivity : ComponentActivity() {
                                                 onStopOrDispose { stop() }
                                             }
                                             ChatScreen(
-                                                app.chats.open(machineId, screen.id),
+                                                app.chats.open(machineId, screen.id, myTaskId),
                                                 screen.title.ifEmpty { null },
                                                 onBack = { close(screen) },
                                                 embedded = true,
@@ -552,6 +559,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        spillTracker?.recordTaskState()
+        reconcileTasks(File(noBackupFilesDir, PANEL_DRAFTS_DIR))
+    }
+
+    override fun onDestroy() {
+        val tracker = spillTracker
+        val closingTask = isFinishing && (tracker?.wasTaskRoot ?: isTaskRoot)
+        val myTaskId = tracker?.taskId ?: taskId.coerceAtLeast(0)
+        super.onDestroy()
+        if (closingTask && myTaskId !in ActivitySpillTracker.liveTaskIds()) {
+            (application as AnDroidApp).chats.closeTask(myTaskId)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         sessionFrom(intent)?.let { requestedSession.value = it }
@@ -561,6 +584,17 @@ class MainActivity : ComponentActivity() {
         val machineId = intent?.getStringExtra(Notifier.EXTRA_MACHINE) ?: return null
         val sessionId = intent.getStringExtra(Notifier.EXTRA_SESSION) ?: return null
         return OpenSession(machineId, sessionId, "")
+    }
+
+    private fun reconcileTasks(spillDir: File) {
+        val manager = getSystemService(ActivityManager::class.java) ?: return
+        val appTasks = runCatching { manager.appTasks }.getOrNull() ?: return
+        val amLive = appTasks.mapNotNull { runCatching { PanelDraftSpills.recentTaskId(it.taskInfo) }.getOrNull() }.toSet()
+        val liveTasks = amLive + ActivitySpillTracker.liveTaskIds()
+        PanelDraftSpills.pruneDetachedTasks(liveTasks)
+        (application as AnDroidApp).chats.retainTasks(liveTasks)
+        val unloaded = liveTasks - ActivitySpillTracker.liveRootTaskIds()
+        PanelDraftSpills.reapUnreferencedSpillsAsync(spillDir, unloaded)
     }
 
     /** Once per install, the first time the signed-in app shows. Android shows the prompt at most twice anyway. */
@@ -638,12 +672,13 @@ internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineI
 internal fun OpenSession.onSameMachine(forked: Forked) = OpenSession(machineId, forked.sessionId, forked.title)
 
 /** Whether [session] may give way to [exit] now. If not, its unsaved-edit prompt holds [exit] and the screen takes it later. */
-internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit): Boolean = open(session.machineId, session.sessionId).files.requestLeave(exit)
+internal fun ChatSessions.mayLeave(session: OpenSession, exit: SessionExit, taskId: Int = 0): Boolean =
+    open(session.machineId, session.sessionId, taskId).filesFor(taskId).requestLeave(exit)
 
 /** Opens [target] in place of [current], once [current] may go. [show] moves the stack, which ends [current]'s chat. */
-internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession, show: (OpenSession) -> Unit) {
+internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession, taskId: Int = 0, show: (OpenSession) -> Unit) {
     if (current?.machineId == target.machineId && current.sessionId == target.sessionId) return
-    if (current != null && !mayLeave(current, SessionExit.Open(target.machineId, target.sessionId))) return
+    if (current != null && !mayLeave(current, SessionExit.Open(target.machineId, target.sessionId), taskId)) return
     show(target)
 }
 
@@ -651,12 +686,12 @@ internal fun ChatSessions.openInPlace(current: OpenSession?, target: OpenSession
  * A tap in the sidebar, for [screen] or, when null, the New session screen. It replaces the open session, which first asks
  * about an unsaved file edit; [hold] keeps the tap until the session's ChatScreen takes it through `onHome`.
  */
-internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen?, hold: (Screen?) -> Unit, navigate: (NavStack) -> Unit) {
+internal fun ChatSessions.openFromHome(stack: NavStack, screen: Screen?, hold: (Screen?) -> Unit, navigate: (NavStack) -> Unit, taskId: Int = 0) {
     val next = stack.fromHome(screen)
     val session = (stack.top as? Screen.Session)?.open
     // A tap on the session already open only drops the screens under it, so its edit stays.
     val stays = (screen as? Screen.Session)?.open?.let { it.machineId == session?.machineId && it.sessionId == session.sessionId } == true
-    if (session != null && !stays && !mayLeave(session, SessionExit.Home)) hold(screen) else navigate(next)
+    if (session != null && !stays && !mayLeave(session, SessionExit.Home, taskId)) hold(screen) else navigate(next)
 }
 
 /**
@@ -669,11 +704,12 @@ internal fun ChatSessions.logOut(
     sidebar: SidebarState,
     navigate: (NavStack) -> Unit,
     onCleanupFailed: () -> Unit = {},
+    taskId: Int = 0,
     signOut: () -> Unit,
 ) {
     sidebar.closeDrawer()
     val session = (stack.top as? Screen.Session)?.open
-    if (session != null && !mayLeave(session, SessionExit.LogOut)) return
+    if (session != null && !mayLeave(session, SessionExit.LogOut, taskId)) return
     if (!clearTurnsForSignOut()) {
         onCleanupFailed()
         return
@@ -686,8 +722,8 @@ internal fun ChatSessions.logOut(
  * A session New session made opens in place of [current], once [current] may go. One started from a New session screen that
  * was left while it started is only listed.
  */
-internal fun ChatSessions.landNewSession(startShown: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, show: (OpenSession) -> Unit) {
-    if (startShown) openInPlace(current, created, show) else list()
+internal fun ChatSessions.landNewSession(startShown: Boolean, current: OpenSession?, created: OpenSession, list: () -> Unit, taskId: Int = 0, show: (OpenSession) -> Unit) {
+    if (startShown) openInPlace(current, created, taskId, show) else list()
 }
 
 /** A New Mission start that ended while its sheet was closed, shown on the New session screen until the sheet opens again. */

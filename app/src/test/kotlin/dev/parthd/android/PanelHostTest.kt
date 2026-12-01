@@ -1,8 +1,10 @@
 package dev.parthd.android
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Application
 import android.os.Bundle
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -69,12 +71,15 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import com.termux.view.TerminalView
+import dev.parthd.android.chat.ActivitySpillTracker
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatSessions
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.PANEL_DRAFTS_DIR
+import dev.parthd.android.chat.PanelDraftSpills
 import dev.parthd.android.chat.PanelState
 import dev.parthd.android.chat.PanelTab
 import dev.parthd.android.chat.SESSION
@@ -83,6 +88,7 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.ToolStatus
 import dev.parthd.android.chat.TranscriptItem
 import dev.parthd.android.chat.await
+import dev.parthd.android.chat.files.FileView
 import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.files.SavedOpenFile
 import dev.parthd.android.chat.syntheticCredentials
@@ -90,11 +96,15 @@ import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.DaemonConnection
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -105,10 +115,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowAppTask
 import java.util.concurrent.TimeUnit
 
 /**
@@ -705,7 +719,7 @@ class PanelHostTest {
         assertTrue("saved text contains restored prefix", write["content"]?.jsonPrimitive?.content?.startsWith("EXTRA_LINE\n") == true)
 
         val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
-        assertTrue("spill file is deleted after restore and save", spillDir.listFiles().orEmpty().isEmpty())
+        awaitUntil("spill file is deleted after restore and save") { spillDir.listFiles().orEmpty().isEmpty() }
 
         awaitText("Edit")
         compose.onNodeWithText("Edit").performClick()
@@ -716,20 +730,22 @@ class PanelHostTest {
         compose.activityRule.scenario.onActivity { activity ->
             InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
         }
-        assertEquals("spill file written on Activity background save", 1, spillDir.listFiles().orEmpty().size)
+        awaitUntil("spill file written on Activity background save") { spillDir.listFiles().orEmpty().count { it.name.endsWith(".json") } == 1 }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.waitForIdle()
         awaitText("Save")
         compose.onNodeWithText("Cancel").performClick()
+        awaitText("Save changes before closing the editor?")
+        compose.onNodeWithText("Discard").performClick()
         compose.waitForIdle()
-        assertEquals("Cancel keeps spill while prior saved state still references it", 1, spillDir.listFiles().orEmpty().size)
+        assertEquals("Discard keeps spill while prior saved state still references it", 1, spillDir.listFiles().orEmpty().count { it.name.endsWith(".json") })
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         compose.activityRule.scenario.onActivity { activity ->
             InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
         }
-        assertTrue("spill file is deleted once a newer saved state drops editing", spillDir.listFiles().orEmpty().isEmpty())
+        awaitUntil("spill file is deleted once a newer saved state drops editing") { spillDir.listFiles().orEmpty().isEmpty() }
     }
 
     @Test
@@ -746,28 +762,35 @@ class PanelHostTest {
             fingerprint = "fp-1",
             draft = "b".repeat(80_000),
         )
-        val failSaver = SessionPanelSaved.saver(blocker, "sess-1")
-        val savedFallback = with(failSaver) { SaverScope { true }.save(SessionPanelSaved(bigFile, "term-9")) }!!
-        assertEquals(listOf("term-9", "app/Big.kt", "0", ""), savedFallback)
+        val failSaved = SessionPanelSaved(pendingFile = bigFile, pendingTerminal = "term-9", spillDir = blocker, machineId = "m1", sessionId = "sess-1", taskId = 1).save()
+        val failRestored = SessionPanelSaved.restore(failSaved.values, blocker, "m1", "sess-1", taskId = 1)
+        val failFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val failTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        failRestored.attach(failFiles, failTerminals)
+        awaitUntil("failed spill restore settles without editing") {
+            failFiles.state.value.open?.path == "app/Big.kt" && !failFiles.state.value.open!!.editing && failRestored.save().values == listOf("term-9", "app/Big.kt", "0", "")
+        }
 
         val spillDir = File(base, "spills").apply { mkdirs() }
-        val corrupt = File(spillDir, "corrupt.json").apply { writeText("{bad json") }
-        val okSaver = SessionPanelSaved.saver(spillDir, "sess-1")
-        val restoredCorrupt = okSaver.restore(ArrayList(listOf("term-9", "app/Big.kt", "1", "corrupt.json")))!!
-        assertFalse("corrupt spill file deleted on restore", corrupt.exists())
-        val reSavedCorrupt = with(okSaver) { SaverScope { true }.save(restoredCorrupt) }!!
-        assertEquals(listOf("term-9", "app/Big.kt", "0", ""), reSavedCorrupt)
+        val corruptName = PanelDraftSpills.spillName(1, "m1", "sess-1")
+        val corrupt = File(spillDir, corruptName).apply { writeText("{bad json") }
+        val restoredCorrupt = SessionPanelSaved.restore(listOf("term-9", "app/Big.kt", "1", corruptName), spillDir, "m1", "sess-1", taskId = 1)
+        val corruptFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val corruptTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restoredCorrupt.attach(corruptFiles, corruptTerminals)
+        awaitUntil("corrupt spill file deleted on restore") { !corrupt.exists() }
+        assertEquals(listOf("term-9", "app/Big.kt", "0", ""), restoredCorrupt.save().values)
 
-        val restoredTruncated = okSaver.restore(ArrayList(listOf("term-9")))!!
-        val reSavedTruncated = with(okSaver) { SaverScope { true }.save(restoredTruncated) }!!
-        assertEquals(listOf("term-9"), reSavedTruncated)
+        val restoredTruncated = SessionPanelSaved.restore(listOf("term-9"), spillDir, "m1", "sess-1", taskId = 1)
+        assertEquals(listOf("term-9"), restoredTruncated.save().values)
 
-        val now = 1_000_000_000L
-        val fresh = File(spillDir, "fresh.json").apply { writeText("{}"); setLastModified(now - 60_000L) }
-        val stale = File(spillDir, "stale.json").apply { writeText("{}"); setLastModified(now - SessionPanelSaved.STALE_SPILL_MS - 1_000L) }
-        SessionPanelSaved.clearStaleSpills(spillDir, nowMs = now)
-        assertTrue("fresh active-task spill survives external launch", fresh.exists())
-        assertFalse("expired orphan spill is reaped", stale.exists())
+        val liveTaskSpill = File(spillDir, PanelDraftSpills.spillName(7, "m1", "sess-live")).apply { writeText("{}") }
+        val deadTaskSpill = File(spillDir, PanelDraftSpills.spillName(99, "m1", "sess-dead")).apply { writeText("{}") }
+        val legacySpill = File(spillDir, "legacy.json").apply { writeText("{}") }
+        runBlocking { PanelDraftSpills.reapUnreferencedSpills(spillDir, unloadedTaskIds = setOf(7)) }
+        assertTrue("live-task spill survives cold-start reap", liveTaskSpill.exists())
+        assertFalse("dead-task spill is reaped immediately", deadTaskSpill.exists())
+        assertFalse("legacy spill without a task id is reaped immediately", legacySpill.exists())
     }
 
     @Test
@@ -776,7 +799,6 @@ class PanelHostTest {
         spillDir.mkdirs()
         cleanups += { spillDir.deleteRecursively() }
 
-        val saver = SessionPanelSaved.saver(spillDir, "sess-bundle")
         val smallEdit = SavedOpenFile(
             path = "app/Main.kt",
             editing = true,
@@ -784,7 +806,7 @@ class PanelHostTest {
             fingerprint = "fp-1",
             draft = "SECRET_DRAFT_LINE\nval x = 1\n",
         )
-        val savedSmall = with(saver) { SaverScope { true }.save(SessionPanelSaved(smallEdit, "term-1")) }!!
+        val savedSmall = SessionPanelSaved(pendingFile = smallEdit, pendingTerminal = "term-1", spillDir = spillDir, machineId = "m1", sessionId = "sess-bundle", taskId = 1).save().values
         assertTrue("small edit must not put original content in the Bundle", savedSmall.none { it.contains("val x = 1") })
         assertTrue("small edit must not put draft text in the Bundle", savedSmall.none { it.contains("SECRET_DRAFT_LINE") })
 
@@ -795,14 +817,16 @@ class PanelHostTest {
             fingerprint = "fp-med",
             draft = "b".repeat(65_000),
         )
-        val savedMedium = with(saver) { SaverScope { true }.save(SessionPanelSaved(mediumEdit, "term-2")) }!!
+        val savedMedium = SessionPanelSaved(pendingFile = mediumEdit, pendingTerminal = "term-2", spillDir = spillDir, machineId = "m1", sessionId = "sess-bundle", taskId = 1).save().values
         val bundleChars = savedMedium.sumOf { it.length }
         assertTrue("Bundle must hold only path, flag, and spill ref (chars=$bundleChars)", bundleChars < 512)
-        val restored = saver.restore(savedMedium)!!
+        val restored = SessionPanelSaved.restore(savedMedium, spillDir, "m1", "sess-bundle", taskId = 1)
         val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
         val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
         restored.attach(files, terminals)
-        assertEquals("app/Medium.kt", files.state.value.open?.path)
+        awaitUntil("medium edit restored asynchronously from spill") {
+            files.state.value.open?.path == "app/Medium.kt" && files.state.value.open?.editing == true
+        }
         assertEquals("b".repeat(65_000), files.editor.text.toString())
     }
 
@@ -839,7 +863,7 @@ class PanelHostTest {
         compose.activityRule.scenario.onActivity { activity ->
             InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
         }
-        assertEquals("spill file exists after background save", 1, spillDir.listFiles().orEmpty().size)
+        awaitUntil("spill file exists after background save") { spillDir.listFiles().orEmpty().count { it.name.endsWith(".json") } == 1 }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.waitForIdle()
@@ -847,25 +871,27 @@ class PanelHostTest {
         compose.onNodeWithText("Save").performClick()
         awaitUntil("save call completes") { fileDaemon.calls.any { it.first == "daemon.write_workspace_file_content" } && !chat.files.hasUnsavedEdit() }
         compose.waitForIdle()
-        assertEquals("Save must not delete the spill still referenced by Android saved state", 1, spillDir.listFiles().orEmpty().size)
+        assertEquals("Save must not delete the spill still referenced by Android saved state", 1, spillDir.listFiles().orEmpty().count { it.name.endsWith(".json") })
 
         val spillTestDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-missing-test").apply { mkdirs() }
         cleanups += { spillTestDir.deleteRecursively() }
-        val saver = SessionPanelSaved.saver(spillTestDir, "sess-missing")
-        val saved = with(saver) {
-            SaverScope { true }.save(
-                SessionPanelSaved(
-                    SavedOpenFile("app/Big.kt", editing = true, originalContent = original, fingerprint = "fp-big", draft = "PENDING_EDIT\n$original"),
-                    "term-1",
-                ),
-            )
-        }!!
+        val saved = SessionPanelSaved(
+            pendingFile = SavedOpenFile("app/Big.kt", editing = true, originalContent = original, fingerprint = "fp-big", draft = "PENDING_EDIT\n$original"),
+            pendingTerminal = "term-1",
+            spillDir = spillTestDir,
+            machineId = "m1",
+            sessionId = "sess-missing",
+            taskId = 1,
+        ).save().values
+        awaitUntil("spill written before deleting it") { spillTestDir.listFiles().orEmpty().any { it.name.endsWith(".json") } }
         spillTestDir.listFiles()?.forEach { it.delete() }
-        val restored = saver.restore(saved)!!
+        val restored = SessionPanelSaved.restore(saved, spillTestDir, "m1", "sess-missing", taskId = 1)
         val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
         val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
         restored.attach(files, terminals)
-        assertEquals("missing spill must still preserve open file path", "app/Big.kt", files.state.value.open?.path)
+        awaitUntil("missing spill restore finishes") {
+            files.state.value.open?.path == "app/Big.kt" && restored.save().values == listOf("term-1", "app/Big.kt", "0", "")
+        }
         assertFalse("missing spill reopens viewer without editing", files.state.value.open?.editing == true)
     }
 
@@ -958,6 +984,961 @@ class PanelHostTest {
         assertEquals(listOf(PanelTab.Changes), unknown.tabs)
         assertTrue(unknown.reopen())
         assertEquals(PanelTab.Changes, unknown.shown)
+
+        val duplicates = PanelState.Saver.restore(ArrayList(listOf("Files", "Files", "Changes", "Files", "Changes", "Files")))!!
+        assertEquals(listOf(PanelTab.Changes, PanelTab.Files), duplicates.tabs)
+        assertEquals(PanelTab.Files, duplicates.shown)
+
+        val missingShown = PanelState.Saver.restore(ArrayList(listOf("Terminal", "Terminal", "Changes", "Files")))!!
+        assertEquals(listOf(PanelTab.Changes, PanelTab.Files), missingShown.tabs)
+        assertNull("shown tab missing from tabs falls back to closed", missingShown.shown)
+        assertTrue(missingShown.reopen())
+        assertEquals("reopen ignores lastShown missing from tabs", PanelTab.Files, missingShown.shown)
+        assertEquals(listOf(PanelTab.Changes, PanelTab.Files), missingShown.tabs)
+
+        val missingLast = PanelState.Saver.restore(ArrayList(listOf("Files", "Terminal", "Changes", "Files")))!!
+        assertEquals(PanelTab.Files, missingLast.shown)
+        missingLast.close()
+        assertTrue(missingLast.reopen())
+        assertEquals(PanelTab.Files, missingLast.shown)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun cancelAfterProcessDeathRestoreAsksBeforeDroppingTheEdit() {
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        val content = showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("QAEDIT\n")
+        compose.waitForIdle()
+
+        simulateProcessDeath(fileDaemon, content)
+        awaitText("Save")
+        compose.onNodeWithText("Cancel").performClick()
+        awaitText("Save changes before closing the editor?")
+        assertTrue("draft kept when Cancel asks first", chat.files.editor.text.toString().contains("QAEDIT"))
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun spillsForDifferentMachinesWithTheSameSessionIdDoNotOverwriteEachOther() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillDir.deleteRecursively()
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        val connA = runBlocking { daemons.connect(fileDaemon) }
+        val connB = runBlocking { daemons.connect(fileDaemon) }
+        val chatA = ChatController("machine-a", SESSION, MutableStateFlow(mapOf("machine-a" to connA)), syntheticCredentials, broker, scope)
+        val chatB = ChatController("machine-b", SESSION, MutableStateFlow(mapOf("machine-b" to connB)), syntheticCredentials, broker, scope)
+        cleanups += { chatA.close(); chatB.close() }
+        runBlocking {
+            chatA.status.await { it == ChatStatus.Ready }
+            chatB.status.await { it == ChatStatus.Ready }
+        }
+        var current by mutableStateOf(chatA)
+        compose.setContent {
+            FactoryTheme {
+                key(current.machineId, current.sessionId) {
+                    ChatScreen(current, TITLE, onBack = {})
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.runOnUiThread { chatA.files.open("app/Main.kt") }
+        awaitUntil("machine-a file loaded") { chatA.files.state.value.open?.view is dev.parthd.android.chat.files.FileView.Text }
+        compose.runOnUiThread {
+            chatA.files.edit()
+            chatA.files.editor.edit { replace(0, length, "DRAFT_MACHINE_A\n") }
+        }
+        compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("machine-a spill written") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") } }
+        val spillA = spillDir.listFiles().orEmpty().single { it.name.endsWith(".json") }
+        val savedA = spillA.readText()
+        assertTrue("machine-a spill holds its draft", savedA.contains("DRAFT_MACHINE_A"))
+
+        val spillAName = spillA.name
+        current = chatB
+        compose.waitForIdle()
+        compose.runOnUiThread { chatB.files.open("app/Main.kt") }
+        awaitUntil("machine-b file loaded") { chatB.files.state.value.open?.view is dev.parthd.android.chat.files.FileView.Text }
+        compose.runOnUiThread {
+            chatB.files.edit()
+            chatB.files.editor.edit { replace(0, length, "DRAFT_MACHINE_B\n") }
+        }
+        compose.waitForIdle()
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("machine-b spill written") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") && it.readText().contains("DRAFT_MACHINE_B") } }
+        val spillB = spillDir.listFiles().orEmpty().single { it.name.endsWith(".json") && it.readText().contains("DRAFT_MACHINE_B") }
+        assertTrue("machine-b uses a distinct filename from machine-a", spillB.name != spillAName)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun leavingASessionAndBackgroundingDeletesItsSavedSpillImmediately() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillDir.deleteRecursively()
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("ABANDONED_EDIT\n")
+        compose.waitForIdle()
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("spill written on background") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") } }
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.waitForIdle()
+        back()
+        awaitText("Save changes before closing the editor?")
+        compose.onNodeWithText("Discard").performClick()
+        compose.waitForIdle()
+        stack = NavStack()
+        compose.waitForIdle()
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("abandoned spill deleted once Home saves state") { spillDir.listFiles().orEmpty().isEmpty() }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun finishingTheActivityDeletesItsSavedSpillImmediately() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillDir.deleteRecursively()
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("FINISHING_EDIT\n")
+        compose.waitForIdle()
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        awaitUntil("spill written on background") { spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") } }
+
+        compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.activityRule.scenario.onActivity { it.finish() }
+        compose.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED)
+        awaitUntil("spill deleted when Activity finishes") { spillDir.listFiles().orEmpty().isEmpty() }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun unsavedEditIsPersistedInTheBackgroundBeforeActivityStateSave() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, PANEL_DRAFTS_DIR)
+        spillDir.deleteRecursively()
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        showWith(fileDaemon, waitForDiff = true)
+        openChanges()
+        compose.onNode(hasContentDescription(ADD)).performClick()
+        compose.onNodeWithText("Browse the session's workspace").performClick()
+        awaitText("app")
+        compose.onNodeWithText("app").performClick()
+        awaitText("Main.kt")
+        compose.onNodeWithText("Main.kt").performClick()
+        awaitText("Edit")
+        compose.onNodeWithText("Edit").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and inPanel).performTextInput("BG_SPILL\n")
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(PanelDraftSpills.DEBOUNCE_MS + 50)
+        compose.waitForIdle()
+
+        awaitUntil("debounced background spill written before onSaveInstanceState") {
+            spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") && it.readText().contains("BG_SPILL") }
+        }
+        val stagedName = spillDir.listFiles().orEmpty().single { it.name.endsWith(".json") }.name
+        compose.activityRule.scenario.onActivity { activity ->
+            InstrumentationRegistry.getInstrumentation().callActivityOnSaveInstanceState(activity, Bundle())
+        }
+        compose.waitForIdle()
+        assertEquals("onSaveInstanceState adopts the staged spill without rewriting", listOf(stagedName), spillDir.listFiles().orEmpty().map { it.name })
+    }
+
+    @Test
+    fun saveHandsUnstagedEditToIoWithoutBlockingMainThreadAndReadAwaitsIt() {
+        val base = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-async-save-test")
+        base.mkdirs()
+        cleanups += { base.deleteRecursively() }
+
+        val blocker = File(base, "not-a-dir").apply { writeText("x") }
+        val edit = SavedOpenFile(
+            path = "app/Main.kt",
+            editing = true,
+            originalContent = "val x = 1\n",
+            fingerprint = "fp-1",
+            draft = "UNSTAGED_DRAFT\nval x = 1\n",
+        )
+        val blockerSaved = SessionPanelSaved(spillDir = blocker, machineId = "m1", sessionId = "sess-fail", taskId = 1, pendingFile = edit, pendingTerminal = "term-9").save()
+        assertTrue("save must not touch the filesystem synchronously on main thread", !blockerSaved.spillName.isNullOrEmpty())
+        val failedRestored = SessionPanelSaved.restore(blockerSaved.values, blocker, "m1", "sess-fail", taskId = 1)
+        val failedFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val failedTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        failedRestored.attach(failedFiles, failedTerminals)
+        awaitUntil("failed async spill settles cleanly without editing") {
+            failedFiles.state.value.open?.path == "app/Main.kt" && failedFiles.state.value.open?.editing == false
+        }
+
+        val spillDir = File(base, "spills").apply { mkdirs() }
+        val pausedIo = kotlinx.coroutines.test.StandardTestDispatcher()
+        PanelDraftSpills.ioDispatcher = pausedIo
+        cleanups += { PanelDraftSpills.ioDispatcher = Dispatchers.IO }
+
+        val saved = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-async", taskId = 1, pendingFile = edit, pendingTerminal = "term-1").save()
+        val spillName = saved.spillName
+        assertTrue("async save records a spill filename immediately", !spillName.isNullOrEmpty())
+        assertTrue("save must write zero files synchronously on main thread", spillDir.listFiles().orEmpty().isEmpty())
+
+        val restored = SessionPanelSaved.restore(saved.values, spillDir, "m1", "sess-async", taskId = 1)
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(files, terminals)
+        pausedIo.scheduler.advanceUntilIdle()
+        awaitUntil("read awaits in-flight async write and restores draft") {
+            pausedIo.scheduler.advanceUntilIdle()
+            files.state.value.open?.editing == true && files.state.value.open?.restoring == false
+        }
+        assertEquals("UNSTAGED_DRAFT\nval x = 1\n", files.editor.text.toString())
+    }
+
+    @Test
+    fun freshMainActivityLaunchSweepDoesNotDeleteThisTasksFreshSpill() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val spillDir = File(app.noBackupFilesDir, PANEL_DRAFTS_DIR).apply { deleteRecursively(); mkdirs() }
+        cleanups += { spillDir.deleteRecursively() }
+
+        val am = app.getSystemService(ActivityManager::class.java)!!
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(12)))
+        cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
+
+        val staleOwn = File(spillDir, PanelDraftSpills.spillName(0, "m1", "sess-old")).apply { writeText("{}") }
+        val otherTask = File(spillDir, PanelDraftSpills.spillName(12, "m1", "sess-other")).apply { writeText("{}") }
+        val deadTask = File(spillDir, PanelDraftSpills.spillName(99, "m1", "sess-dead")).apply { writeText("{}") }
+
+        val pausedSweepIo = kotlinx.coroutines.test.StandardTestDispatcher()
+        PanelDraftSpills.ioDispatcher = pausedSweepIo
+        cleanups += { PanelDraftSpills.ioDispatcher = Dispatchers.IO }
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
+        cleanups += {
+            controller.get().finish()
+            controller.destroy()
+        }
+        PanelDraftSpills.ioDispatcher = Dispatchers.IO
+
+        val activity = controller.get()
+        val tracker = ActivitySpillTracker.forActivity(activity, spillDir)
+        val edit = SavedOpenFile("app/Fresh.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "FRESH_DRAFT\n")
+        val panel = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-fresh", taskId = activity.taskId, pendingFile = edit)
+        tracker.register("m1\u0000sess-fresh", panel)
+        val savedBundle = Bundle()
+        controller.saveInstanceState(savedBundle)
+        awaitUntil("fresh spill written and settled") {
+            spillDir.listFiles().orEmpty().any { it.name.startsWith("t0-") && it.name != staleOwn.name && it.name.endsWith(".json") } &&
+                PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+        val freshSpill = spillDir.listFiles().orEmpty().single { it.name.startsWith("t0-") && it.name != staleOwn.name && it.name.endsWith(".json") }
+
+        pausedSweepIo.scheduler.advanceUntilIdle()
+        assertTrue("fresh spill owned by this task must survive startup sweep", freshSpill.isFile)
+        assertTrue("other live task spill must survive startup sweep", otherTask.isFile)
+        assertFalse("stale unreferenced spill of this task must be reaped", staleOwn.exists())
+        assertFalse("dead task spill must be reaped", deadTask.exists())
+    }
+
+    @Test
+    fun restartedMainActivityReapsObsoleteSpillsOfItsOwnTaskWhileKeepingRestoredSpill() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val spillDir = File(app.noBackupFilesDir, PANEL_DRAFTS_DIR).apply { deleteRecursively(); mkdirs() }
+        cleanups += { spillDir.deleteRecursively() }
+
+        val am = app.getSystemService(ActivityManager::class.java)!!
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(12)))
+        cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
+
+        val first = Robolectric.buildActivity(MainActivity::class.java).create()
+        val firstTracker = ActivitySpillTracker.forActivity(first.get(), spillDir)
+        val edit = SavedOpenFile("app/Live.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "LIVE_DRAFT\n")
+        val panel = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-live", taskId = first.get().taskId, pendingFile = edit)
+        firstTracker.register("m1\u0000sess-live", panel)
+        val savedState = Bundle()
+        first.saveInstanceState(savedState)
+        awaitUntil("restored spill written before simulated process death") {
+            spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") } && PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+        val restoredSpill = spillDir.listFiles().orEmpty().single { it.name.endsWith(".json") }
+        first.destroy()
+
+        val obsoleteOwn = File(spillDir, PanelDraftSpills.spillName(0, "m1", "sess-obsolete")).apply { writeText("{}") }
+        val otherTask = File(spillDir, PanelDraftSpills.spillName(12, "m1", "sess-other")).apply { writeText("{}") }
+        val deadTask = File(spillDir, PanelDraftSpills.spillName(99, "m1", "sess-dead")).apply { writeText("{}") }
+
+        val pausedSweepIo = kotlinx.coroutines.test.StandardTestDispatcher()
+        PanelDraftSpills.ioDispatcher = pausedSweepIo
+        cleanups += { PanelDraftSpills.ioDispatcher = Dispatchers.IO }
+
+        val restarted = Robolectric.buildActivity(MainActivity::class.java).create(savedState)
+        cleanups += {
+            restarted.get().finish()
+            restarted.destroy()
+        }
+        PanelDraftSpills.ioDispatcher = Dispatchers.IO
+        pausedSweepIo.scheduler.advanceUntilIdle()
+        assertTrue("spill referenced by restored savedInstanceState must survive", restoredSpill.isFile)
+        assertTrue("spill of another live background task must survive", otherTask.isFile)
+        assertFalse("obsolete spill of this live task not referenced by savedInstanceState must be reaped", obsoleteOwn.exists())
+        assertFalse("dead task spill must be reaped", deadTask.exists())
+    }
+
+    @Test
+    fun twoTasksOnOneSessionRestoreIndependentSpillsAndKeepSeparateEditors() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val spillDir = File(app.noBackupFilesDir, PANEL_DRAFTS_DIR).apply { deleteRecursively(); mkdirs() }
+        cleanups += { spillDir.deleteRecursively() }
+
+        val fileDaemon = ScriptedDaemon(
+            "[]",
+            gitDiff = DIFF,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["app/Main.kt"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Main.kt","content":"val x = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-1"}""",
+                "daemon.list_terminals" to """{"terminals":[]}""",
+            ),
+        )
+        val conn = runBlocking { daemons.connect(fileDaemon) }
+        val connections = MutableStateFlow(mapOf("box" to conn))
+
+        fun saveTaskBundle(taskId: Int, draft: String): Bundle {
+            val controller = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
+            controller.get().fakeTaskId = taskId
+            controller.create()
+            val tracker = ActivitySpillTracker.forActivity(controller.get(), spillDir)
+            val edit = SavedOpenFile("app/Main.kt", editing = true, originalContent = "val x = 1\n", fingerprint = "fp-1", draft = draft)
+            val savedPanel = SessionPanelSaved(spillDir = spillDir, machineId = "box", sessionId = SESSION, taskId = taskId, pendingFile = edit)
+            tracker.register("box\u0000$SESSION", savedPanel)
+            val out = Bundle()
+            controller.saveInstanceState(out)
+            awaitUntil("spill for task $taskId written") {
+                spillDir.listFiles().orEmpty().any { it.name.startsWith("t$taskId-") && it.name.endsWith(".json") } &&
+                    PanelDraftSpills.inFlightWrites.isEmpty()
+            }
+            controller.destroy()
+            return out
+        }
+
+        val bundleA = saveTaskBundle(10, "TASK_A_EDIT\n")
+        val bundleB = saveTaskBundle(20, "TASK_B_EDIT\n")
+
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker)
+        cleanups += {
+            sessions.close("box", SESSION, taskId = 10)
+            sessions.close("box", SESSION, taskId = 20)
+        }
+
+        val actA = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
+        actA.get().fakeTaskId = 10
+        actA.create(bundleA).start().resume().visible()
+        cleanups += { actA.get().finish(); actA.destroy() }
+        val chatA = sessions.open("box", SESSION, taskId = 10)
+        runBlocking { chatA.status.await { it == ChatStatus.Ready } }
+        actA.get().setContent { FactoryTheme { ChatScreen(chatA, TITLE, onBack = {}) } }
+        awaitUntil("task A restores its spill") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            chatA.filesFor(10).state.value.open?.restoring == false &&
+                chatA.filesFor(10).editor.text.toString().contains("TASK_A_EDIT")
+        }
+
+        val actB = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
+        actB.get().fakeTaskId = 20
+        actB.create(bundleB).start().resume().visible()
+        cleanups += { actB.get().finish(); actB.destroy() }
+        val chatB = sessions.open("box", SESSION, taskId = 20)
+        actB.get().setContent { FactoryTheme { ChatScreen(chatB, TITLE, onBack = {}) } }
+        awaitUntil("task B restores its spill") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            chatB.filesFor(20).state.value.open?.restoring == false &&
+                chatB.filesFor(20).editor.text.toString().contains("TASK_B_EDIT")
+        }
+
+        val outA = Bundle()
+        actA.saveInstanceState(outA)
+        val outB = Bundle()
+        actB.saveInstanceState(outB)
+        awaitUntil("both tasks write their own saved spills") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val names = spillDir.listFiles().orEmpty().map { it.name }
+            names.any { it.startsWith("t10-") && it.endsWith(".json") } &&
+                names.any { it.startsWith("t20-") && it.endsWith(".json") } &&
+                PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+        val textA = spillDir.listFiles().orEmpty().single { it.name.startsWith("t10-") && it.name.endsWith(".json") }.readText()
+        val textB = spillDir.listFiles().orEmpty().single { it.name.startsWith("t20-") && it.name.endsWith(".json") }.readText()
+        assertTrue("task A must keep TASK_A_EDIT, got $textA", textA.contains("TASK_A_EDIT"))
+        assertTrue("task B must restore TASK_B_EDIT instead of task A's edit, got $textB", textB.contains("TASK_B_EDIT"))
+        assertFalse("task B must not inherit task A's edit", textB.contains("TASK_A_EDIT"))
+
+        sessions.close("box", SESSION, taskId = 10)
+        assertTrue("closing task A must leave task B's editor untouched", chatB.filesFor(20).editor.text.toString().contains("TASK_B_EDIT"))
+    }
+
+    @Test
+    fun saveAfterCompletedCheckpointPreservesCheckpointWhenPendingWriteNeverLands() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-checkpoint-loss-test")
+        spillDir.deleteRecursively()
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        compose.runOnUiThread {
+            files.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "val x = 1\n", fingerprint = "fp-1", draft = "CHECKPOINT_A\n"))
+        }
+        val panel = SessionPanelSaved(spillDir = spillDir, machineId = "m1", sessionId = "sess-cp", taskId = 1)
+        panel.attach(files, terminals)
+        val persistJob = scope.launch { panel.persistEdits(files) }
+        cleanups += {
+            persistJob.cancel()
+            panel.dispose()
+        }
+
+        awaitUntil("checkpoint A lands on disk") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            spillDir.listFiles().orEmpty().any { it.name.endsWith(".json") && it.readText().contains("CHECKPOINT_A") } &&
+                PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+
+        val pausedIo = kotlinx.coroutines.test.StandardTestDispatcher()
+        PanelDraftSpills.ioDispatcher = pausedIo
+        cleanups += { PanelDraftSpills.ioDispatcher = Dispatchers.IO }
+
+        compose.runOnUiThread {
+            files.editor.edit { replace(0, length, "CHECKPOINT_A_PLUS_ONE\n") }
+        }
+        val saved = panel.save()
+        val pendingSpillName = saved.spillName
+        assertTrue("save records a spill filename", !pendingSpillName.isNullOrEmpty())
+
+        PanelDraftSpills.inFlightWrites[File(spillDir, pendingSpillName!!).absolutePath]?.cancel()
+        pausedIo.scheduler.advanceUntilIdle()
+        PanelDraftSpills.ioDispatcher = Dispatchers.IO
+
+        val restored = SessionPanelSaved.restore(saved.values, spillDir, "m1", "sess-cp", taskId = 1)
+        val freshFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val freshTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(freshFiles, freshTerminals)
+        cleanups += { restored.dispose() }
+        awaitUntil("restore settles after process death before pending write lands") {
+            freshFiles.state.value.open?.path == "app/Main.kt" && freshFiles.state.value.open?.restoring == false
+        }
+        assertTrue("completed checkpoint A must survive process death when newer write never lands", freshFiles.state.value.open?.editing == true)
+        assertEquals("CHECKPOINT_A\n", freshFiles.editor.text.toString())
+    }
+
+    @Test
+    fun finishingMainActivityTaskReleasesItsEditorAndClosesChatWhenLastTask() {
+        val app = ApplicationProvider.getApplicationContext<AnDroidApp>()
+        val am = app.getSystemService(ActivityManager::class.java)!!
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(10)))
+        cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
+
+        val sharedSession = "sess-finish-shared"
+        val soleSession = "sess-finish-sole"
+        cleanups += {
+            app.chats.close("box", sharedSession, taskId = 10)
+            app.chats.close("box", sharedSession, taskId = 0)
+            app.chats.close("box", soleSession, taskId = 0)
+        }
+
+        val sharedA = app.chats.open("box", sharedSession, taskId = 10)
+        compose.runOnUiThread {
+            sharedA.filesFor(10).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_KEEP\n"))
+        }
+
+        val mainB = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val taskB = mainB.get().taskId
+        val sharedB = app.chats.open("box", sharedSession, taskId = taskB)
+        assertTrue("both tasks share one ChatController", sharedA === sharedB)
+        val filesB = sharedB.filesFor(taskB)
+        compose.runOnUiThread {
+            filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DROP\n"))
+        }
+        val soleBefore = app.chats.open("box", soleSession, taskId = taskB)
+
+        mainB.get().finish()
+        mainB.destroy()
+
+        assertTrue("finishing task B leaves task A's editor intact", sharedA.filesFor(10).editor.text.toString().contains("TASK_A_KEEP"))
+        val filesBAfter = sharedA.filesFor(taskB)
+        assertTrue("finishing task B releases its FilesController", filesBAfter !== filesB)
+        assertNull("released task B slot starts with no open file", filesBAfter.state.value.open)
+
+        val soleAfter = app.chats.open("box", soleSession, taskId = taskB)
+        assertTrue("finishing the last task on a session closes its ChatController", soleAfter !== soleBefore)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun editTypedBeforeRestoreFinishListenerRunsSurvivesProcessDeath() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-restore-race-test")
+        spillDir.deleteRecursively()
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val spillName = PanelDraftSpills.spillName(1, "m1", "sess-restore-race")
+        File(spillDir, spillName).writeText(
+            """{"path":"app/Main.kt","editing":true,"originalContent":"val x = 1\n","fingerprint":"fp-1","draft":"RESTORED_A\n"}""",
+        )
+
+        val held = ConcurrentLinkedQueue<Runnable>()
+        var filesRef: FilesController? = null
+        val controllerDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (filesRef?.state?.value?.open?.restoring == false) held.add(block)
+                else Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val controllerScope = CoroutineScope(SupervisorJob() + controllerDispatcher)
+        cleanups += { controllerScope.cancel() }
+
+        val persistDispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val persistScope = CoroutineScope(SupervisorJob() + persistDispatcher)
+        cleanups += { persistScope.cancel() }
+
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), controllerScope)
+        filesRef = files
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        val panel = SessionPanelSaved.restore(listOf("", "app/Main.kt", "1", spillName), spillDir, "m1", "sess-restore-race", taskId = 1)
+        panel.attach(files, terminals)
+        val persistJob = persistScope.launch { panel.persistEdits(files) }
+        cleanups += {
+            persistJob.cancel()
+            panel.dispose()
+        }
+        persistDispatcher.scheduler.runCurrent()
+
+        awaitUntil("restored buffer A published while finish listener is held") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            files.state.value.open?.restoring == false &&
+                files.editor.text.toString() == "RESTORED_A\n" &&
+                held.isNotEmpty()
+        }
+
+        compose.runOnUiThread {
+            files.editor.edit { replace(0, length, "TYPED_B\n") }
+            Snapshot.sendApplyNotifications()
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        persistDispatcher.scheduler.runCurrent()
+
+        compose.runOnUiThread {
+            while (true) {
+                val next = held.poll() ?: break
+                next.run()
+            }
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        persistDispatcher.scheduler.advanceTimeBy(PanelDraftSpills.DEBOUNCE_MS + 1)
+        persistDispatcher.scheduler.runCurrent()
+        awaitUntil("debounced spill write settles") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+
+        val saved = panel.save()
+        awaitUntil("saved spill write settles") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+
+        val restored = SessionPanelSaved.restore(saved.values, spillDir, "m1", "sess-restore-race", taskId = 1)
+        val freshFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val freshTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(freshFiles, freshTerminals)
+        cleanups += { restored.dispose() }
+        awaitUntil("process-death restore settles") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            freshFiles.state.value.open?.path == "app/Main.kt" && freshFiles.state.value.open?.restoring == false
+        }
+        assertEquals("edit typed before restore finish listener ran must survive process death", "TYPED_B\n", freshFiles.editor.text.toString())
+    }
+
+    @Test
+    fun finishingMainActivityWhenIsTaskRootTurnsFalseStillClosesTaskAndReleasesSpill() {
+        val app = ApplicationProvider.getApplicationContext<AnDroidApp>()
+        val spillDir = File(app.noBackupFilesDir, PANEL_DRAFTS_DIR).apply { deleteRecursively(); mkdirs() }
+        cleanups += { spillDir.deleteRecursively() }
+
+        val am = app.getSystemService(ActivityManager::class.java)!!
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(10)))
+        cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
+
+        val sharedSession = "sess-finish-root-false-shared"
+        val soleSession = "sess-finish-root-false-sole"
+        cleanups += {
+            app.chats.close("box", sharedSession, taskId = 10)
+            app.chats.close("box", sharedSession, taskId = 0)
+            app.chats.close("box", soleSession, taskId = 0)
+        }
+
+        val sharedA = app.chats.open("box", sharedSession, taskId = 10)
+        compose.runOnUiThread {
+            sharedA.filesFor(10).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_KEEP\n"))
+        }
+
+        val mainB = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val taskB = mainB.get().taskId
+        val sharedB = app.chats.open("box", sharedSession, taskId = taskB)
+        assertTrue("both tasks share one ChatController", sharedA === sharedB)
+        val filesB = sharedB.filesFor(taskB)
+        compose.runOnUiThread {
+            filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DROP\n"))
+        }
+        val soleBefore = app.chats.open("box", soleSession, taskId = taskB)
+
+        val auxB = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
+        auxB.get().fakeTaskId = taskB
+        Shadows.shadowOf(auxB.get()).setIsTaskRoot(false)
+        auxB.create().start().resume()
+        val auxTracker = ActivitySpillTracker.forActivity(auxB.get(), spillDir)
+        val auxPanel = SessionPanelSaved(spillDir = spillDir, machineId = "box", sessionId = sharedSession, taskId = taskB)
+        auxPanel.attach(filesB, sharedB.terminals)
+        auxTracker.register("box\u0000$sharedSession", auxPanel)
+        auxB.saveInstanceState(Bundle())
+        awaitUntil("parked task B spill written") {
+            spillDir.listFiles().orEmpty().any { it.name.startsWith("t$taskB-") && it.name.endsWith(".json") } &&
+                PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+        val parkedSpill = spillDir.listFiles().orEmpty().single { it.name.startsWith("t$taskB-") && it.name.endsWith(".json") }
+        auxB.destroy()
+        assertTrue("non-finishing auxiliary activity parks spill for task B", PanelDraftSpills.isPinned(parkedSpill.name))
+
+        mainB.get().finish()
+        Shadows.shadowOf(mainB.get()).setIsTaskRoot(false)
+        mainB.destroy()
+
+        assertTrue("finishing task B leaves task A's editor intact", sharedA.filesFor(10).editor.text.toString().contains("TASK_A_KEEP"))
+        val filesBAfter = sharedA.filesFor(taskB)
+        assertTrue("finishing task B releases its FilesController even when isTaskRoot turns false", filesBAfter !== filesB)
+        assertNull("released task B slot starts with no open file", filesBAfter.state.value.open)
+        val soleAfter = app.chats.open("box", soleSession, taskId = taskB)
+        assertTrue("finishing the last task on a session closes its ChatController even when isTaskRoot turns false", soleAfter !== soleBefore)
+        assertFalse("finishing task B releases parked spills even when isTaskRoot turns false", PanelDraftSpills.isPinned(parkedSpill.name))
+        awaitUntil("parked spill of finished task B deleted from disk") { !parkedSpill.exists() }
+    }
+
+    @Test
+    fun resumingMainActivityPrunesDetachedRemovedTaskSpillAndChat() {
+        val app = ApplicationProvider.getApplicationContext<AnDroidApp>()
+        val spillDir = File(app.noBackupFilesDir, PANEL_DRAFTS_DIR).apply { deleteRecursively(); mkdirs() }
+        cleanups += { spillDir.deleteRecursively() }
+
+        val am = app.getSystemService(ActivityManager::class.java)!!
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(20)))
+        cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
+
+        val sessionId = "sess-detached-reap"
+        cleanups += {
+            app.chats.close("box", sessionId, taskId = 0)
+            app.chats.close("box", sessionId, taskId = 20)
+        }
+
+        val mainA = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        cleanups += {
+            mainA.get().finish()
+            mainA.destroy()
+        }
+        val chatA = app.chats.open("box", sessionId, taskId = mainA.get().taskId)
+        compose.runOnUiThread {
+            chatA.filesFor(mainA.get().taskId).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_LIVE\n"))
+        }
+
+        val actB = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
+        actB.get().fakeTaskId = 20
+        actB.create().start().resume()
+        val chatB = app.chats.open("box", sessionId, taskId = 20)
+        val filesB = chatB.filesFor(20)
+        compose.runOnUiThread {
+            filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DETACHED\n"))
+        }
+        val trackerB = ActivitySpillTracker.forActivity(actB.get(), spillDir)
+        val panelB = SessionPanelSaved(spillDir = spillDir, machineId = "box", sessionId = sessionId, taskId = 20)
+        panelB.attach(filesB, chatB.terminals)
+        trackerB.register("box\u0000$sessionId", panelB)
+        actB.saveInstanceState(Bundle())
+        awaitUntil("detached task B spill written") {
+            spillDir.listFiles().orEmpty().any { it.name.startsWith("t20-") && it.name.endsWith(".json") } &&
+                PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+        val spillB = spillDir.listFiles().orEmpty().single { it.name.startsWith("t20-") && it.name.endsWith(".json") }
+
+        actB.destroy()
+        assertTrue("non-finishing destroy parks task B spill while task stays in Recents", PanelDraftSpills.isPinned(spillB.name))
+        assertTrue("parked spill remains on disk", spillB.isFile)
+
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0)))
+        mainA.pause().resume()
+
+        assertFalse("resuming task A prunes pins of detached task B removed from Recents", PanelDraftSpills.isPinned(spillB.name))
+        awaitUntil("removed detached task B spill deleted from disk on resume") { !spillB.exists() }
+        assertTrue("task A editor remains untouched", chatA.filesFor(mainA.get().taskId).editor.text.toString().contains("TASK_A_LIVE"))
+        assertTrue("removed detached task B FilesController is released on resume", chatA.filesFor(20) !== filesB)
+    }
+
+    @Test
+    fun saveAfterOpeningAnotherFileDuringPendingSpillRestoreSavesTheNewFile() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-stale-restore-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val oldSpillName = PanelDraftSpills.spillName(1, "m1", "sess-stale")
+        File(spillDir, oldSpillName).writeText("""{"path":"app/Old.kt","editing":true,"originalContent":"old\n","fingerprint":"fp-old","draft":"edited old\n"}""")
+        val restored = SessionPanelSaved.restore(listOf("term-1", "app/Old.kt", "1", oldSpillName), spillDir, "m1", "sess-stale", taskId = 1)
+        val paused = CoroutineScope(SupervisorJob() + kotlinx.coroutines.test.StandardTestDispatcher())
+        cleanups += { paused.cancel() }
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), paused)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), paused)
+
+        restored.attach(files, terminals)
+        files.open("app/New.kt")
+
+        val reSaved = restored.save()
+        assertEquals("save must record the newly opened file, not the superseded spill path", listOf("term-1", "app/New.kt", "0", ""), reSaved.values)
+        assertNull("superseded spill must not be re-advertised", reSaved.spillName)
+    }
+
+    @Test
+    @Config(sdk = [28])
+    @Suppress("DEPRECATION")
+    fun recentTaskIdPreservesStoppedBackgroundTasksOnApi28() {
+        val stoppedLegacy = ActivityManager.RecentTaskInfo().apply {
+            id = -1
+            persistentId = 42
+        }
+        assertEquals(42, PanelDraftSpills.recentTaskId(stoppedLegacy))
+        assertNull(PanelDraftSpills.recentTaskId(null))
+    }
+
+    @Test
+    @Config(sdk = [29])
+    @Suppress("DEPRECATION")
+    fun recentTaskIdReadsTaskIdOnApi29() {
+        val modern = ActivityManager.RecentTaskInfo().apply {
+            taskId = 77
+            persistentId = -1
+        }
+        assertEquals(77, PanelDraftSpills.recentTaskId(modern))
+        assertNull(PanelDraftSpills.recentTaskId(null))
+    }
+
+    @Test
+    fun saveDuringInFlightRestoreKeepsSpillAfterRestoreFinishes() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-resave-inflight-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val spillName = PanelDraftSpills.spillName(1, "m1", "sess-resave")
+        val spillFile = File(spillDir, spillName)
+        spillFile.writeText("""{"path":"app/Keep.kt","editing":true,"originalContent":"old\n","fingerprint":"fp-1","draft":"edited\n"}""")
+        val restored = SessionPanelSaved.restore(listOf("term-1", "app/Keep.kt", "1", spillName), spillDir, "m1", "sess-resave", taskId = 1)
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        cleanups += { scope.cancel() }
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+
+        restored.attach(files, terminals)
+        val reSaved = restored.save()
+        assertEquals(listOf("term-1", "app/Keep.kt", "1", spillName), reSaved.values)
+        assertEquals(spillName, reSaved.spillName)
+
+        dispatcher.scheduler.runCurrent()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (files.state.value.open?.restoring == true && System.currentTimeMillis() < deadline) {
+            dispatcher.scheduler.runCurrent()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        dispatcher.scheduler.runCurrent()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(50)
+
+        assertEquals(false, files.state.value.open?.restoring)
+        assertEquals("edited\n", files.editor.text.toString())
+        assertTrue("re-saved spill must survive restore completion", spillFile.isFile)
+    }
+
+    @Test
+    fun rotationDuringInFlightSpillRestoreKeepsSpillUntilRestoreFinishes() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-rotate-inflight-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val spillName = PanelDraftSpills.spillName(1, "m1", "sess-rotate")
+        val spillFile = File(spillDir, spillName)
+        spillFile.writeText("""{"path":"app/Rotate.kt","editing":true,"originalContent":"orig\n","fingerprint":"fp-r","draft":"rotated edit\n"}""")
+        val dispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        cleanups += { scope.cancel() }
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+
+        val beforeRotation = SessionPanelSaved.restore(listOf("term-1", "app/Rotate.kt", "1", spillName), spillDir, "m1", "sess-rotate", taskId = 1)
+        beforeRotation.attach(files, terminals)
+        val savedAcrossRotation = beforeRotation.save()
+        assertEquals(spillName, savedAcrossRotation.spillName)
+
+        val afterRotation = SessionPanelSaved.restore(savedAcrossRotation.values, spillDir, "m1", "sess-rotate", taskId = 1)
+        afterRotation.attach(files, terminals)
+        Thread.sleep(100)
+
+        assertTrue("new activity attaching during in-flight restore must not delete the spill", spillFile.isFile)
+
+        dispatcher.scheduler.runCurrent()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (files.state.value.open?.restoring == true && System.currentTimeMillis() < deadline) {
+            dispatcher.scheduler.runCurrent()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        dispatcher.scheduler.runCurrent()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals("rotated edit\n", files.editor.text.toString())
+        assertEquals(true, files.state.value.open?.editing)
+    }
+
+    @Test
+    fun spillStorageRejectsTraversalAndAbsoluteSpillNames() {
+        val baseDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-traversal-parent")
+        val spillDir = File(baseDir, "spills")
+        spillDir.mkdirs()
+        cleanups += { baseDir.deleteRecursively() }
+
+        val absTarget = File(baseDir, "abs.json")
+        val hostile = listOf("../evil.json", "a/b.json", "", absTarget.absolutePath)
+        val sample = SavedOpenFile("app/Hostile.kt", editing = true, originalContent = "a\n", fingerprint = "fp", draft = "b\n")
+
+        for (name in hostile) {
+            assertEquals("writeAsync must reject $name", false, runBlocking { PanelDraftSpills.writeAsync(spillDir, name, sample).await() })
+            assertNull("read must reject $name", runBlocking { PanelDraftSpills.read(spillDir, name) })
+        }
+        assertEquals("no file must be written outside spillDir", false, File(baseDir, "evil.json").exists())
+        assertEquals("no file must be written at absolute path", false, absTarget.exists())
+
+        val restored = SessionPanelSaved.restore(listOf("term-1", "app/Hostile.kt", "1", "../evil.json"), spillDir, "m1", "sess-hostile", taskId = 1)
+        val scope = CoroutineScope(SupervisorJob() + kotlinx.coroutines.test.StandardTestDispatcher())
+        cleanups += { scope.cancel() }
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(files, terminals)
+        val saved = restored.save()
+        assertEquals(listOf("term-1", "app/Hostile.kt", "0", ""), saved.values)
+        assertNull(saved.spillName)
+    }
+
+    @Test
+    fun reapUnreferencedSpillsSkipsInFlightWrites() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-reap-inflight-test")
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val spillName = PanelDraftSpills.spillName(999, "m1", "sess-inflight")
+        val spillFile = File(spillDir, spillName)
+        val tmpFile = File(spillDir, "$spillName.tmp")
+        spillFile.writeText("""{"path":"app/InFlight.kt","editing":true,"originalContent":"a\n","fingerprint":"fp","draft":"b\n"}""")
+        tmpFile.writeText("partial")
+
+        val pending = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        PanelDraftSpills.inFlightWrites[spillFile.absolutePath] = pending
+        try {
+            runBlocking { PanelDraftSpills.reapUnreferencedSpills(spillDir, unloadedTaskIds = emptySet()) }
+            assertTrue("spill file with an in-flight write must survive cold-start reap", spillFile.isFile)
+            assertTrue("tmp file with an in-flight write must survive cold-start reap", tmpFile.isFile)
+        } finally {
+            PanelDraftSpills.inFlightWrites.remove(spillFile.absolutePath, pending)
+        }
+
+        runBlocking { PanelDraftSpills.reapUnreferencedSpills(spillDir, unloadedTaskIds = emptySet()) }
+        assertFalse("settled dead-task spill is reaped once no write is in flight", spillFile.exists())
+        assertFalse("settled dead-task tmp file is reaped once no write is in flight", tmpFile.exists())
     }
 
     @Test
@@ -1309,6 +2290,17 @@ class PanelHostTest {
         }
     }
 
+    private fun fakeAppTask(id: Int): ActivityManager.AppTask {
+        val task = ShadowAppTask.newInstance()
+        val info = ActivityManager.RecentTaskInfo().apply {
+            taskId = id
+            @Suppress("DEPRECATION")
+            persistentId = id
+        }
+        Shadow.extract<ShadowAppTask>(task).setTaskInfo(info)
+        return task
+    }
+
     private companion object {
         const val TITLE = "Fix queued discard"
         const val PANEL = "session panel"
@@ -1332,4 +2324,10 @@ class PanelHostTest {
             """"unstagedFiles":[{"path":"app/Queue.kt","additions":41,"deletions":9,"status":"modified"}],"unstagedTotalAdditions":41,"unstagedTotalDeletions":9}}"""
         val LISTING = (0 until 60).joinToString(",", """{"files":[""", """],"totalFiles":60,"truncated":false}""") { "\"f%02d.txt\"".format(it) }
     }
+}
+
+internal class TaskSpillTestActivity : ComponentActivity() {
+    var fakeTaskId: Int = 0
+
+    override fun getTaskId(): Int = fakeTaskId
 }

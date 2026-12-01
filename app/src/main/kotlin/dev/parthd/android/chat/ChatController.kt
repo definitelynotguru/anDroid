@@ -250,7 +250,30 @@ class ChatController internal constructor(
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
-    val files = FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = scope, debug = debug)
+    private class TaskFiles(val controller: FilesController, val job: Job)
+
+    private val filesByTask = ConcurrentHashMap<Int, TaskFiles>()
+
+    /** The Files tab scoped to [taskId], keeping two tasks viewing one session on separate editors and restore slots. */
+    fun filesFor(taskId: Int): FilesController {
+        val key = taskId.coerceAtLeast(0)
+        return filesByTask.computeIfAbsent(key) {
+            val childJob = SupervisorJob(scope.coroutineContext.job)
+            val childScope = CoroutineScope(scope.coroutineContext + childJob)
+            TaskFiles(
+                FilesController(sessionId, ::connection, ready = _status.map { it == ChatStatus.Ready }, scope = childScope, debug = debug),
+                childJob,
+            )
+        }.controller
+    }
+
+    internal fun releaseFiles(taskId: Int) {
+        filesByTask.remove(taskId.coerceAtLeast(0))?.job?.cancel()
+    }
+
+    internal fun fileTaskIds(): Set<Int> = filesByTask.keys.toSet()
+
+    val files: FilesController get() = filesFor(0)
 
     /** The session's connection, again on each stretch of readiness, so a reconnect whose drop this missed still counts. */
     private val stretches: Flow<DaemonConnection?> = connections.map { it[machineId] }.distinctUntilChanged()
@@ -1550,8 +1573,8 @@ class ChatSessions(
 ) {
     private val open = mutableMapOf<Pair<String, String>, ChatController>()
 
-    /** Chats a screen opened and has not closed since. */
-    private val shown = mutableSetOf<Pair<String, String>>()
+    /** Chats a screen opened and has not closed since, by task id. */
+    private val shown = mutableMapOf<Pair<String, String>, MutableSet<Int>>()
 
     /** How many app sends hold each chat open, so a screen that closes it meanwhile cannot cancel them. */
     private val holds = mutableMapOf<Pair<String, String>, Int>()
@@ -1834,11 +1857,12 @@ class ChatSessions(
         }
     }
 
-    fun open(machineId: String, sessionId: String): ChatController {
+    fun open(machineId: String, sessionId: String, taskId: Int = 0): ChatController {
         val key = machineId to sessionId
+        val task = taskId.coerceAtLeast(0)
         val (chat, held, refused) = synchronized(open) {
             background -= key
-            shown += key
+            shown.getOrPut(key) { mutableSetOf() } += task
             val created = controller(machineId, sessionId)
             val waiting = allTurns.waitingIn(machineId, sessionId)
             Triple(created, waiting?.let { retryAttachments.remove(it.attempt) }, refusedDrafts.remove(key))
@@ -1848,12 +1872,59 @@ class ChatSessions(
         return chat
     }
 
-    fun close(machineId: String, sessionId: String) = synchronized(open) {
+    fun close(machineId: String, sessionId: String, taskId: Int = 0) {
         val key = machineId to sessionId
-        background -= key
-        shown -= key
-        if (key in holds) null else open.remove(key)
-    }?.let { closed(machineId, sessionId, it) }
+        val task = taskId.coerceAtLeast(0)
+        var releaseOn: ChatController? = null
+        val toClose = synchronized(open) {
+            background -= key
+            val tasks = shown[key]
+            tasks?.remove(task)
+            if (tasks != null && tasks.isEmpty()) shown.remove(key)
+            val stillShown = key in shown
+            if (stillShown || key in holds) {
+                releaseOn = open[key]
+                null
+            } else {
+                open.remove(key)
+            }
+        }
+        releaseOn?.releaseFiles(task)
+        toClose?.let { closed(machineId, sessionId, it) }
+    }
+
+    /** Closes every session entry owned by [taskId] and releases its per-task FilesControllers. */
+    fun closeTask(taskId: Int) = dropTasks { it == taskId.coerceAtLeast(0) }
+
+    /** Drops every task not in [liveTaskIds] from [shown] and releases its per-task FilesControllers. */
+    fun retainTasks(liveTaskIds: Set<Int>) = dropTasks { it !in liveTaskIds }
+
+    private fun dropTasks(drop: (Int) -> Boolean) {
+        val toRelease = mutableListOf<Pair<ChatController, Int>>()
+        val toClose = mutableListOf<Triple<String, String, ChatController>>()
+        synchronized(open) {
+            val iter = shown.entries.iterator()
+            while (iter.hasNext()) {
+                val (key, tasks) = iter.next()
+                val removed = tasks.filter(drop)
+                if (removed.isEmpty()) continue
+                tasks.removeAll(removed)
+                if (tasks.isEmpty()) iter.remove()
+                val chat = open[key] ?: continue
+                if (key !in shown && key !in holds && key !in background) {
+                    open.remove(key)
+                    toClose += Triple(key.first, key.second, chat)
+                }
+            }
+            for (chat in open.values) {
+                for (task in chat.fileTaskIds()) {
+                    if (drop(task)) toRelease += chat to task
+                }
+            }
+        }
+        for ((chat, task) in toRelease) chat.releaseFiles(task)
+        for ((machineId, sessionId, chat) in toClose) closed(machineId, sessionId, chat)
+    }
 
     private fun closed(machineId: String, sessionId: String, chat: ChatController) {
         if (chat.state.value.working) onLeftWorking(machineId, sessionId)
@@ -1890,9 +1961,9 @@ class ChatSessions(
     }
 
     /** Closes the chat a rewind came [from] and opens the session it made with the message in its composer. */
-    fun rewound(machineId: String, from: String, rewound: Rewound) {
-        close(machineId, from)
-        open(machineId, rewound.sessionId).prefill(rewound.text)
+    fun rewound(machineId: String, from: String, rewound: Rewound, taskId: Int = 0) {
+        close(machineId, from, taskId)
+        open(machineId, rewound.sessionId, taskId).prefill(rewound.text)
     }
 
     /** A chat the screen does not show, loaded so the daemon re-sends the session's pending request. */
