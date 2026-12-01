@@ -96,6 +96,9 @@ import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.DaemonConnection
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -1548,6 +1551,157 @@ class PanelHostTest {
 
         val soleAfter = app.chats.open("box", soleSession, taskId = taskB)
         assertTrue("finishing the last task on a session closes its ChatController", soleAfter !== soleBefore)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun editTypedBeforeRestoreFinishListenerRunsSurvivesProcessDeath() {
+        val spillDir = File(ApplicationProvider.getApplicationContext<Application>().noBackupFilesDir, "panel-drafts-restore-race-test")
+        spillDir.deleteRecursively()
+        spillDir.mkdirs()
+        cleanups += { spillDir.deleteRecursively() }
+
+        val spillName = PanelDraftSpills.spillName(1, "m1", "sess-restore-race")
+        File(spillDir, spillName).writeText(
+            """{"path":"app/Main.kt","editing":true,"originalContent":"val x = 1\n","fingerprint":"fp-1","draft":"RESTORED_A\n"}""",
+        )
+
+        val held = ConcurrentLinkedQueue<Runnable>()
+        var filesRef: FilesController? = null
+        val controllerDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (filesRef?.state?.value?.open?.restoring == false) held.add(block)
+                else Dispatchers.Default.dispatch(context, block)
+            }
+        }
+        val controllerScope = CoroutineScope(SupervisorJob() + controllerDispatcher)
+        cleanups += { controllerScope.cancel() }
+
+        val persistDispatcher = kotlinx.coroutines.test.StandardTestDispatcher()
+        val persistScope = CoroutineScope(SupervisorJob() + persistDispatcher)
+        cleanups += { persistScope.cancel() }
+
+        val files = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), controllerScope)
+        filesRef = files
+        val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        val panel = SessionPanelSaved.restore(listOf("", "app/Main.kt", "1", spillName), spillDir, "m1", "sess-restore-race", taskId = 1)
+        panel.attach(files, terminals)
+        val persistJob = persistScope.launch { panel.persistEdits(files) }
+        cleanups += {
+            persistJob.cancel()
+            panel.dispose()
+        }
+        persistDispatcher.scheduler.runCurrent()
+
+        awaitUntil("restored buffer A published while finish listener is held") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            files.state.value.open?.restoring == false &&
+                files.editor.text.toString() == "RESTORED_A\n" &&
+                held.isNotEmpty()
+        }
+
+        compose.runOnUiThread {
+            files.editor.edit { replace(0, length, "TYPED_B\n") }
+            Snapshot.sendApplyNotifications()
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        persistDispatcher.scheduler.runCurrent()
+
+        compose.runOnUiThread {
+            while (true) {
+                val next = held.poll() ?: break
+                next.run()
+            }
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+        persistDispatcher.scheduler.advanceTimeBy(PanelDraftSpills.DEBOUNCE_MS + 1)
+        persistDispatcher.scheduler.runCurrent()
+        awaitUntil("debounced spill write settles") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+
+        val saved = panel.save()
+        awaitUntil("saved spill write settles") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+
+        val restored = SessionPanelSaved.restore(saved.values, spillDir, "m1", "sess-restore-race", taskId = 1)
+        val freshFiles = FilesController(SESSION, { error("offline") }, MutableStateFlow(false), scope)
+        val freshTerminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
+        restored.attach(freshFiles, freshTerminals)
+        cleanups += { restored.dispose() }
+        awaitUntil("process-death restore settles") {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            freshFiles.state.value.open?.path == "app/Main.kt" && freshFiles.state.value.open?.restoring == false
+        }
+        assertEquals("edit typed before restore finish listener ran must survive process death", "TYPED_B\n", freshFiles.editor.text.toString())
+    }
+
+    @Test
+    fun finishingMainActivityWhenIsTaskRootTurnsFalseStillClosesTaskAndReleasesSpill() {
+        val app = ApplicationProvider.getApplicationContext<AnDroidApp>()
+        val spillDir = File(app.noBackupFilesDir, PANEL_DRAFTS_DIR).apply { deleteRecursively(); mkdirs() }
+        cleanups += { spillDir.deleteRecursively() }
+
+        val am = app.getSystemService(ActivityManager::class.java)!!
+        Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(10)))
+        cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
+
+        val sharedSession = "sess-finish-root-false-shared"
+        val soleSession = "sess-finish-root-false-sole"
+        cleanups += {
+            app.chats.close("box", sharedSession, taskId = 10)
+            app.chats.close("box", sharedSession, taskId = 0)
+            app.chats.close("box", soleSession, taskId = 0)
+        }
+
+        val sharedA = app.chats.open("box", sharedSession, taskId = 10)
+        compose.runOnUiThread {
+            sharedA.filesFor(10).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_KEEP\n"))
+        }
+
+        val mainB = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
+        val taskB = mainB.get().taskId
+        val sharedB = app.chats.open("box", sharedSession, taskId = taskB)
+        assertTrue("both tasks share one ChatController", sharedA === sharedB)
+        val filesB = sharedB.filesFor(taskB)
+        compose.runOnUiThread {
+            filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DROP\n"))
+        }
+        val soleBefore = app.chats.open("box", soleSession, taskId = taskB)
+
+        val auxB = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
+        auxB.get().fakeTaskId = taskB
+        Shadows.shadowOf(auxB.get()).setIsTaskRoot(false)
+        auxB.create().start().resume()
+        val auxTracker = ActivitySpillTracker.forActivity(auxB.get(), spillDir)
+        val auxPanel = SessionPanelSaved(spillDir = spillDir, machineId = "box", sessionId = sharedSession, taskId = taskB)
+        auxPanel.attach(filesB, sharedB.terminals)
+        auxTracker.register("box\u0000$sharedSession", auxPanel)
+        auxB.saveInstanceState(Bundle())
+        awaitUntil("parked task B spill written") {
+            spillDir.listFiles().orEmpty().any { it.name.startsWith("t$taskB-") && it.name.endsWith(".json") } &&
+                PanelDraftSpills.inFlightWrites.isEmpty()
+        }
+        val parkedSpill = spillDir.listFiles().orEmpty().single { it.name.startsWith("t$taskB-") && it.name.endsWith(".json") }
+        auxB.destroy()
+        assertTrue("non-finishing auxiliary activity parks spill for task B", PanelDraftSpills.isPinned(parkedSpill.name))
+
+        mainB.get().finish()
+        Shadows.shadowOf(mainB.get()).setIsTaskRoot(false)
+        mainB.destroy()
+
+        assertTrue("finishing task B leaves task A's editor intact", sharedA.filesFor(10).editor.text.toString().contains("TASK_A_KEEP"))
+        val filesBAfter = sharedA.filesFor(taskB)
+        assertTrue("finishing task B releases its FilesController even when isTaskRoot turns false", filesBAfter !== filesB)
+        assertNull("released task B slot starts with no open file", filesBAfter.state.value.open)
+        val soleAfter = app.chats.open("box", soleSession, taskId = taskB)
+        assertTrue("finishing the last task on a session closes its ChatController even when isTaskRoot turns false", soleAfter !== soleBefore)
+        assertFalse("finishing task B releases parked spills even when isTaskRoot turns false", PanelDraftSpills.isPinned(parkedSpill.name))
+        awaitUntil("parked spill of finished task B deleted from disk") { !parkedSpill.exists() }
     }
 
     @Test
