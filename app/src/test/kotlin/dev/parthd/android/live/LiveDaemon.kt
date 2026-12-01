@@ -50,6 +50,8 @@ import okhttp3.WebSocketListener
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.UUID
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -100,6 +102,7 @@ class LiveDaemon(
     private val authRetryBackoff: List<Duration> = AUTH_RETRY_BACKOFF,
     /** Sees the connection's frames, for a lane that records what the daemon sent. */
     private val trace: ((ConnectionTrace) -> Unit)? = null,
+    private val configuredDaemonHome: File? = System.getenv("LANE_DAEMON_HOME")?.takeIf { it.isNotBlank() }?.let(::File),
 ) : AutoCloseable {
     init {
         assumeTrue("LIVE_DAEMON and FACTORY_API_KEY are not both set", !url.isNullOrBlank() && !key.isNullOrBlank())
@@ -112,6 +115,23 @@ class LiveDaemon(
     val credentials = CredentialSource { Credential.ApiKey(apiKey) }
     private val created = mutableListOf<String>()
     val shots = File(laneDir, "shots")
+
+    /** The isolated HOME of the running lane daemon, set by `scripts/live-lanes.sh` or `LANE_DAEMON_HOME`. */
+    val daemonHome: File
+        get() {
+            val home = configuredDaemonHome
+                ?: error("Live daemon HOME is not set; run through scripts/live-lanes.sh against a running lane or set LANE_DAEMON_HOME")
+            val homePath = home.toPath()
+            val factoryPath = homePath.resolve(".factory")
+            check(Files.isDirectory(homePath, LinkOption.NOFOLLOW_LINKS)) { "Live daemon HOME ${home.path} is not a real directory" }
+            check(Files.isDirectory(factoryPath, LinkOption.NOFOLLOW_LINKS)) { "Live daemon HOME ${home.path} has no real .factory directory" }
+            val expectedOwner = System.getProperty("user.name")
+            check(Files.getOwner(homePath, LinkOption.NOFOLLOW_LINKS).name == expectedOwner) { "Live daemon HOME ${home.path} is not owned by $expectedOwner" }
+            check(Files.getOwner(factoryPath, LinkOption.NOFOLLOW_LINKS).name == expectedOwner) { "Live daemon .factory under ${home.path} is not owned by $expectedOwner" }
+            val userHome = File(System.getProperty("user.home")).toPath().toRealPath()
+            check(homePath.toRealPath() != userHome) { "Live daemon HOME must not be the caller's host HOME (${home.path})" }
+            return home
+        }
 
     val connection: DaemonConnection = try {
         retryWhileAuthUnavailable(authRetryBackoff, attempt = ::connect)

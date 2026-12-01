@@ -248,7 +248,7 @@ class HiddenTagsLiveTest {
             System.getenv("DROID") ?: "${System.getProperty("user.home")}/.local/bin/droid",
             "exec", "-m", LIVE_MODEL, "-r", "off", "--cwd", live.folder.path, "-o", "json",
             "Reply with only the word ok. Do not use tools.",
-        ).redirectErrorStream(true).start()
+        ).apply { environment()["HOME"] = live.daemonHome.path }.redirectErrorStream(true).start()
         cleanups += { process.destroyForcibly() }
         cleanups += { sessionsIn(live).forEach { archive(live, it.sessionId) } }
         process.outputStream.close()

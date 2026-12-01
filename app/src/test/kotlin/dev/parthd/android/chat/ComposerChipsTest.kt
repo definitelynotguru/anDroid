@@ -1,8 +1,16 @@
 package dev.parthd.android.chat
 
+import android.app.Application
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ResolveInfo
+import android.speech.RecognizerIntent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.test.core.app.ApplicationProvider
+import org.robolectric.Shadows.shadowOf
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -10,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -23,9 +33,20 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
+import dev.parthd.android.machines.MachineStatus
+import dev.parthd.android.machines.MachineUi
+import dev.parthd.android.missions.MODE_MISSION
 import dev.parthd.android.ui.theme.FactoryTheme
+import org.robolectric.annotation.Config
 import dev.parthd.protocol.ContextBreakdown
 import dev.parthd.protocol.ContextCategory
 import dev.parthd.protocol.CustomCommand
@@ -39,6 +60,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.background
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
 import org.junit.Assert.assertEquals
@@ -615,4 +637,156 @@ class ComposerChipsTest {
         assertEquals(SendBlock.TooLong, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, tooLong = true, noImages = true))
         assertEquals(SendBlock.Attaching, sendBlock(ready = true, hasText = true, pendingPermission = false, pendingQuestion = false, hasAttachments = true, attaching = true, noImages = true))
     }
+
+    private fun registerFakeVoiceRecognizer() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val info = ResolveInfo().apply { activityInfo = ActivityInfo().apply { packageName = "com.example.voice"; name = "Recognizer"; applicationInfo = app.applicationInfo } }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        shadowOf(app.packageManager).addResolveInfoForIntent(intent, info)
+    }
+
+    private fun assertNewSessionChipsReadableAt360dp(
+        fontScale: Float,
+        mode: String = MODE_NORMAL,
+        modeLabel: String = "Normal Mode",
+    ) {
+        registerFakeVoiceRecognizer()
+
+        val model = ModelInfo("gpt-6-luna", "GPT-6 Luna", "GPT-6 Luna", "openai", listOf("low", "medium", "high"), "high")
+        val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val defaults = SessionDefaults(
+            SessionSettings(model.id, "high", interactionMode = mode, autonomyLevel = "high"),
+            listOf(model),
+        )
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FactoryTheme {
+                    NewSessionScreen(
+                        machines = listOf(machine),
+                        folders = { it.machine.repoDirs },
+                        defaults = { defaults },
+                        onLoadDefaults = {},
+                        turn = null,
+                        onStart = { _, _, _, _, _ -> true },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(modeLabel).assertIsDisplayed()
+        val modelNode = compose.onNode(hasContentDescription("Model: GPT-6 Luna"))
+        val controls = listOf(
+            "Model" to modelNode.getBoundsInRoot(),
+            "Reasoning" to compose.onNode(hasContentDescription("Reasoning Level: High")).getBoundsInRoot(),
+            "Autonomy" to compose.onNodeWithText("Autonomy").getBoundsInRoot(),
+            "Autonomy bars" to compose.onNode(hasContentDescription("Autonomy: High (Allow all commands)")).getBoundsInRoot(),
+            "Mode" to compose.onNode(hasContentDescription(modeLabel)).getBoundsInRoot(),
+            "Voice" to compose.onNode(hasContentDescription("Start voice dictation")).getBoundsInRoot(),
+            "Send" to compose.onNode(hasContentDescription("Send")).getBoundsInRoot(),
+        )
+        val report = controls.joinToString { (name, box) -> "$name ${box.left}..${box.right} y ${box.top}..${box.bottom}" }
+        for ((name, box) in controls) {
+            assertTrue("$name has unusable width at fontScale $fontScale: $report", box.width >= 20.dp)
+            assertTrue("$name has unusable height at fontScale $fontScale: $report", box.height >= 39.5.dp)
+            assertTrue("$name is outside 360dp at fontScale $fontScale: $report", box.left >= 0.dp && box.right <= 360.dp)
+        }
+        for (i in controls.indices) {
+            for (j in i + 1 until controls.size) {
+                val (aName, a) = controls[i]
+                val (bName, b) = controls[j]
+                val sameRow = a.top < b.bottom - 1.dp && b.top < a.bottom - 1.dp
+                if (sameRow) {
+                    assertTrue(
+                        "$aName and $bName overlap at fontScale $fontScale: $report",
+                        a.right <= b.left + 0.5.dp || b.right <= a.left + 0.5.dp,
+                    )
+                }
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        modelNode.fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+        assertTrue("model chip laid out no text at fontScale $fontScale: $report", layouts.isNotEmpty())
+        val layout = layouts.single()
+        val visibleEnd = layout.getLineEnd(0, visibleEnd = true)
+        assertTrue(
+            "model name was hidden or truncated at fontScale $fontScale (visibleEnd=$visibleEnd, ellipsized=${layout.isLineEllipsized(0)}): $report",
+            !layout.isLineEllipsized(0) && visibleEnd == "GPT-6 Luna".length,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsEveryChipAndTheModelNameVisibleAt360dpDefaultFont() = assertNewSessionChipsReadableAt360dp(1f)
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsEveryChipAndTheModelNameVisibleAt360dpFontScale13() = assertNewSessionChipsReadableAt360dp(1.3f)
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsEveryChipAndTheModelNameVisibleAt360dpFontScale20() = assertNewSessionChipsReadableAt360dp(2f)
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsSpecChipVisibleAt360dpFontScale20() = assertNewSessionChipsReadableAt360dp(2f, MODE_SPEC, "Spec Mode")
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsMissionChipVisibleAt360dpFontScale20() = assertNewSessionChipsReadableAt360dp(2f, MODE_MISSION, "Mission Mode")
+
+    private fun assertNewSessionEditorAnchoredWhenDefaultsLoad(fontScale: Float) {
+        registerFakeVoiceRecognizer()
+
+        val model = ModelInfo("gpt-6-luna", "GPT-6 Luna", "GPT-6 Luna", "openai", listOf("low", "medium", "high"), "high")
+        val machine = MachineUi(Machine("box", "Workstation", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val loadedDefaults = SessionDefaults(
+            SessionSettings(model.id, "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"),
+            listOf(model),
+        )
+        var currentDefaults by mutableStateOf<SessionDefaults?>(null)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FactoryTheme {
+                    NewSessionScreen(
+                        machines = listOf(machine),
+                        folders = { it.machine.repoDirs },
+                        defaults = { currentDefaults },
+                        onLoadDefaults = {},
+                        turn = null,
+                        onStart = { _, _, _, _, _ -> true },
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertTrue(
+            "expected loading placeholder before defaults load",
+            compose.onAllNodesWithContentDescription("Loading session settings").fetchSemanticsNodes().isNotEmpty(),
+        )
+        val beforeTop = compose.onNode(hasSetTextAction()).getBoundsInRoot().top
+
+        currentDefaults = loadedDefaults
+        compose.waitForIdle()
+        val modelBox = compose.onNode(hasContentDescription("Model: GPT-6 Luna")).getBoundsInRoot()
+        val modeBox = compose.onNode(hasContentDescription("Normal Mode")).getBoundsInRoot()
+        assertTrue(
+            "expected controls to wrap at 360dp fontScale $fontScale (model=$modelBox, mode=$modeBox)",
+            modeBox.top > modelBox.top + 1.dp,
+        )
+        val afterTop = compose.onNode(hasSetTextAction()).getBoundsInRoot().top
+        assertEquals(
+            "editor jumped when defaults loaded at fontScale $fontScale (before=$beforeTop, after=$afterTop)",
+            beforeTop.value,
+            afterTop.value,
+            0.5f,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsEditorAnchoredWhenDefaultsWrapAt360dpDefaultFont() = assertNewSessionEditorAnchoredWhenDefaultsLoad(1f)
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun newSessionKeepsEditorAnchoredWhenDefaultsWrapAt360dpFontScale20() = assertNewSessionEditorAnchoredWhenDefaultsLoad(2f)
 }

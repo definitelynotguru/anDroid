@@ -315,6 +315,97 @@ class SessionDefaultsEditorTest {
         }
     }
 
+    @Test
+    fun aFirstReadThatFinishesWhileTheMachineIsOfflineReloadsOnReconnect() = runBlocking {
+        val daemonA = ScriptedDaemon("[]")
+        val daemonB = ScriptedDaemon("[]")
+        val sawRead = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        daemonA.deferUntil = { method, _ ->
+            if (method == "daemon.get_default_settings") {
+                sawRead.countDown()
+                releaseRead
+            } else {
+                null
+            }
+        }
+        val connA = daemons.connect(daemonA)
+        val connB = daemons.connect(daemonB)
+        val connections = MutableStateFlow(mapOf("a" to connA, "b" to connB))
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+
+        editor.load("a")
+        assertTrue("daemon never received the first get_default_settings", sawRead.await(5, TimeUnit.SECONDS))
+        assertEquals(MachineDefaults.Loading, editor.state.value["a"])
+
+        connections.value = mapOf("b" to connB)
+        releaseRead.countDown()
+        // Loading b queues behind a's read on the editor's call mutex, so b reaching Loaded guarantees a's first read finished while absent.
+        editor.load("b")
+        editor.state.await { it["b"] is MachineDefaults.Loaded }
+
+        daemonA.deferUntil = { _, _ -> null }
+        val reconnected = daemons.connect(daemonA)
+        connections.value = mapOf("a" to reconnected, "b" to connB)
+
+        val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        assertEquals("m1", loaded.settings.modelId)
+        assertTrue(loaded.live)
+    }
+
+    @Test
+    fun aFailedFirstReadReloadsAutomaticallyOnReconnect() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        daemon.failing = setOf("daemon.get_default_settings")
+        val first = daemons.connect(daemon)
+        val connections = MutableStateFlow(mapOf("a" to first))
+        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+
+        editor.load("a")
+        editor.state.await { it["a"] is MachineDefaults.Failed }
+
+        daemon.failing = emptySet()
+        val reconnected = daemons.connect(daemon)
+        connections.value = mapOf("a" to reconnected)
+
+        val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        assertEquals("m1", loaded.settings.modelId)
+        assertTrue(loaded.live)
+    }
+
+    @Test
+    fun aFirstReadReplacedBeforeItRunsReloadsOnTheNewConnection() = runBlocking {
+        val dispatcher = GatedDispatcher(Dispatchers.Default)
+        val editorScope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val firstDaemon = ScriptedDaemon("[]")
+            val replacementDaemon = ScriptedDaemon("[]")
+            replacementDaemon.defaultSettings = replacementDaemon.defaultSettings.replace(""""modelId":"m1"""", """"modelId":"m2"""")
+            val first = daemons.connect(firstDaemon)
+            val replacement = daemons.connect(replacementDaemon)
+            val connections = MutableStateFlow(mapOf("a" to first))
+            val editor = SessionDefaultsEditor(editorScope, connections, syntheticCredentials)
+
+            val queued = CountDownLatch(1)
+            dispatcher.pause(queued)
+            editor.load("a")
+            assertTrue("first read coroutine was never queued", queued.await(5, TimeUnit.SECONDS))
+            assertEquals(MachineDefaults.Loading, editor.state.value["a"])
+
+            connections.value = mapOf("a" to replacement)
+            dispatcher.release()
+
+            val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+            assertEquals("m2", loaded.settings.modelId)
+            assertTrue(loaded.live)
+            assertEquals(0, firstDaemon.calls.count { it.first == "daemon.get_default_settings" })
+            assertEquals(1, replacementDaemon.calls.count { it.first == "daemon.get_default_settings" })
+        } finally {
+            dispatcher.release()
+            editorScope.cancel()
+        }
+    }
+
     private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
         private val lock = Any()
         private var paused = false

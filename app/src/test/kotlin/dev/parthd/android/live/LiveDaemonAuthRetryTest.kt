@@ -14,6 +14,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.PrintStream
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
@@ -45,8 +46,16 @@ class LiveDaemonAuthRetryTest {
         server.start()
     }
 
-    private fun live(authRetryBackoff: List<Duration> = AUTH_RETRY_BACKOFF) =
-        LiveDaemon(url = "ws://127.0.0.1:${server.port}", key = "synthetic-key", laneDir = laneDir, authRetryBackoff = authRetryBackoff)
+    private fun live(
+        authRetryBackoff: List<Duration> = AUTH_RETRY_BACKOFF,
+        configuredDaemonHome: File? = null,
+    ) = LiveDaemon(
+        url = "ws://127.0.0.1:${server.port}",
+        key = "synthetic-key",
+        laneDir = laneDir,
+        authRetryBackoff = authRetryBackoff,
+        configuredDaemonHome = configuredDaemonHome,
+    )
 
     private inner class FakeDaemon : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -167,6 +176,63 @@ class LiveDaemonAuthRetryTest {
         assertEquals("The daemon at ws://127.0.0.1:1 refused the connection: Offline(reason=AuthRejected)", failure?.message)
         assertEquals(1, attempts)
         assertEquals(emptyList<Duration>(), sleeps)
+    }
+
+    @Test
+    fun daemonHomeFailsFastWhenUnisolatedInsteadOfFallingBackToHostHome() {
+        serve()
+        live().use { live ->
+            val failure = runCatching { live.daemonHome }.exceptionOrNull()
+            assertTrue("expected failure without LANE_DAEMON_HOME, got $failure", failure is IllegalStateException)
+        }
+    }
+
+    @Test
+    fun daemonHomeIgnoresStaleLaneDirectoryWhenNotExplicitlyConfigured() {
+        File(laneDir, "home/.factory").mkdirs()
+        serve()
+        live().use { live ->
+            val failure = runCatching { live.daemonHome }.exceptionOrNull()
+            assertTrue("expected failure for unconfigured stale lane home, got $failure", failure is IllegalStateException)
+        }
+    }
+
+    @Test
+    fun daemonHomeReturnsExplicitIsolatedHomeWhenPresent() {
+        val isolated = File(laneDir, "home").apply { File(this, ".factory").mkdirs() }
+        serve()
+        live(configuredDaemonHome = isolated).use { live ->
+            assertEquals(isolated, live.daemonHome)
+        }
+    }
+
+    @Test
+    fun daemonHomeFailsFastWhenConfiguredHomeHasNoFactoryDir() {
+        val emptyHome = File(laneDir, "empty-home").apply { mkdirs() }
+        serve()
+        live(configuredDaemonHome = emptyHome).use { live ->
+            val failure = runCatching { live.daemonHome }.exceptionOrNull()
+            assertTrue("expected failure when configured home lacks .factory, got $failure", failure is IllegalStateException)
+        }
+    }
+
+    @Test
+    fun daemonHomeRejectsSymlinkedOrHostHome() {
+        val target = File(laneDir, "real-home").apply { File(this, ".factory").mkdirs() }
+        val link = File(laneDir, "link-home")
+        Files.createSymbolicLink(link.toPath(), target.toPath())
+        val hostHome = File(System.getProperty("user.home"))
+        serve()
+        live(configuredDaemonHome = link).use { live ->
+            val failure = runCatching { live.daemonHome }.exceptionOrNull()
+            assertTrue("expected failure for symlinked daemon home, got $failure", failure is IllegalStateException)
+        }
+        if (File(hostHome, ".factory").isDirectory) {
+            live(configuredDaemonHome = hostHome).use { live ->
+                val failure = runCatching { live.daemonHome }.exceptionOrNull()
+                assertTrue("expected failure for host HOME, got $failure", failure is IllegalStateException)
+            }
+        }
     }
 
     private companion object {
