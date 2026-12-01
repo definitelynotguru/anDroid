@@ -297,10 +297,13 @@ internal object PanelDraftSpills {
 
 /** Tracks saved panel spills for one Activity and deletes them once superseded or when the Activity finishes. */
 internal class ActivitySpillTracker private constructor(
-    activity: ComponentActivity,
+    private val activity: ComponentActivity,
     private val spillDir: File,
 ) {
-    private val taskId = activity.taskId.coerceAtLeast(0)
+    var taskId: Int = activity.taskId.coerceAtLeast(0)
+        private set
+    var wasTaskRoot: Boolean = activity.isTaskRoot
+        private set
     private val activePanels = LinkedHashMap<String, SessionPanelSaved>()
     private val unconsumedRestored = LinkedHashMap<String, ArrayList<String>>()
     private var lastSavedSpills: Set<String> = emptySet()
@@ -313,29 +316,39 @@ internal class ActivitySpillTracker private constructor(
                 restored.getStringArrayList(key)?.let { unconsumedRestored[key] = it }
             }
         }
-        PanelDraftSpills.attachTracker(this, taskId, activity.isTaskRoot, unconsumedSpillNames())
+        PanelDraftSpills.attachTracker(this, taskId, wasTaskRoot, unconsumedSpillNames())
         registry.registerSavedStateProvider(REGISTRY_KEY, ::saveAll)
         activity.lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_DESTROY) {
-                    trackers.remove(activity)
-                    val panels = activePanels.values.toList()
-                    activePanels.clear()
-                    if (activity.isFinishing) {
-                        val detached = if (activity.isTaskRoot && taskId !in liveTaskIds()) PanelDraftSpills.releaseDetachedTask(taskId) else emptySet()
-                        val toDelete = currentSpillNames() + detached
-                        lastSavedSpills = emptySet()
-                        unconsumedRestored.clear()
-                        PanelDraftSpills.setPins(this, emptySet())
-                        panels.forEach(SessionPanelSaved::dispose)
-                        for (name in toDelete) PanelDraftSpills.deleteIfUnreferenced(spillDir, name)
-                    } else {
-                        PanelDraftSpills.parkDetachedTaskSpills(this, taskId, currentSpillNames())
-                        panels.forEach(SessionPanelSaved::dispose)
+                when (event) {
+                    Lifecycle.Event.ON_CREATE, Lifecycle.Event.ON_RESUME -> recordTaskState()
+                    Lifecycle.Event.ON_DESTROY -> {
+                        trackers.remove(activity)
+                        val panels = activePanels.values.toList()
+                        activePanels.clear()
+                        if (activity.isFinishing) {
+                            val detached = if (wasTaskRoot && taskId !in liveTaskIds()) PanelDraftSpills.releaseDetachedTask(taskId) else emptySet()
+                            val toDelete = currentSpillNames() + detached
+                            lastSavedSpills = emptySet()
+                            unconsumedRestored.clear()
+                            PanelDraftSpills.setPins(this, emptySet())
+                            panels.forEach(SessionPanelSaved::dispose)
+                            for (name in toDelete) PanelDraftSpills.deleteIfUnreferenced(spillDir, name)
+                        } else {
+                            PanelDraftSpills.parkDetachedTaskSpills(this, taskId, currentSpillNames())
+                            panels.forEach(SessionPanelSaved::dispose)
+                        }
                     }
+                    else -> Unit
                 }
             },
         )
+    }
+
+    fun recordTaskState() {
+        if (activity.isFinishing) return
+        taskId = activity.taskId.coerceAtLeast(0)
+        wasTaskRoot = activity.isTaskRoot
     }
 
     fun peek(key: String): ArrayList<String>? = unconsumedRestored[key]
@@ -391,7 +404,7 @@ internal class ActivitySpillTracker private constructor(
         internal fun liveTaskIds(): Set<Int> = trackers.values.mapTo(mutableSetOf()) { it.taskId }
 
         internal fun liveRootTaskIds(): Set<Int> =
-            trackers.entries.mapNotNullTo(mutableSetOf()) { (act, tracker) -> tracker.taskId.takeIf { act.isTaskRoot } }
+            trackers.values.mapNotNullTo(mutableSetOf()) { tracker -> tracker.taskId.takeIf { tracker.wasTaskRoot } }
 
         internal fun spillNameFrom(values: List<String>): String? =
             if (values.getOrNull(2) == "1") values.getOrNull(3)?.takeIf { it.isNotEmpty() } else null
@@ -505,7 +518,7 @@ internal class SessionPanelSaved(
                     inFlightRestore = null
                     val snap = if (!disposed) files.snapshot() else null
                     if (snap != null && snap.editing && snap.originalContent != null && snap.path == restore.path && activeSpill == null) {
-                        activeSpill = ActiveSpill(restore.spillName, restore.path, snap)
+                        activeSpill = ActiveSpill(restore.spillName, restore.path)
                         syncPinsLocked()
                         null
                     } else {

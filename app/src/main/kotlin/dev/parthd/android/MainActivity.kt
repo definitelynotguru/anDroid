@@ -96,12 +96,13 @@ class MainActivity : ComponentActivity() {
 
     /** A session a notification asked to open, until the screen opens it. */
     private val requestedSession = MutableStateFlow<OpenSession?>(null)
+    private var spillTracker: ActivitySpillTracker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val spillDir = File(noBackupFilesDir, PANEL_DRAFTS_DIR)
-        ActivitySpillTracker.forActivity(this, spillDir)
+        spillTracker = ActivitySpillTracker.forActivity(this, spillDir)
         reconcileTasks(spillDir)
         // A recreated Activity already shows what its first intent asked for.
         if (savedInstanceState == null) {
@@ -560,12 +561,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        spillTracker?.recordTaskState()
         reconcileTasks(File(noBackupFilesDir, PANEL_DRAFTS_DIR))
     }
 
     override fun onDestroy() {
-        val closingTask = isFinishing && isTaskRoot
-        val myTaskId = taskId.coerceAtLeast(0)
+        val tracker = spillTracker
+        val closingTask = isFinishing && (tracker?.wasTaskRoot ?: isTaskRoot)
+        val myTaskId = tracker?.taskId ?: taskId.coerceAtLeast(0)
         super.onDestroy()
         if (closingTask && myTaskId !in ActivitySpillTracker.liveTaskIds()) {
             (application as AnDroidApp).chats.closeTask(myTaskId)
