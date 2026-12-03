@@ -29,6 +29,7 @@ import org.jetbrains.uast.UMethod
 import org.jetbrains.uast.UNamedExpression
 import org.jetbrains.uast.UParameter
 import org.jetbrains.uast.UQualifiedReferenceExpression
+import org.jetbrains.uast.UReferenceExpression
 import org.jetbrains.uast.UReturnExpression
 import org.jetbrains.uast.getContainingUFile
 import org.jetbrains.uast.getParentOfType
@@ -58,9 +59,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         val requiredParts: List<String>,
         val declarationOffset: Int,
         val scopeBlock: UBlockExpression?,
-    ) {
-        val displayKey: String get() = requiredParts.joinToString(", ")
-    }
+    )
 
     private fun checkComposable(context: JavaContext, method: UMethod) {
         if (!isComposable(method)) return
@@ -207,9 +206,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             override fun visitLocalVariable(node: ULocalVariable): Boolean {
                 val name = node.name
                 if (name !in DIRECT_ENTITY_ID_NAMES) return false
-                val ktProp = node.sourcePsi as? KtProperty
-                if (ktProp != null && ktProp.isVar) return false
-                if (ktProp == null && !node.isFinal) return false
+                if (!isReadOnlyLocal(node)) return false
                 if (isIgnoredParameterType(node.type)) return false
                 val block = node.getParentOfType<UBlockExpression>(strict = true) ?: return false
                 val offset = node.sourcePsi?.textOffset ?: return false
@@ -277,8 +274,9 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun addKeyArgs(call: UCallExpression, out: MutableSet<String>) {
         for (arg in call.valueArguments) {
-            if (arg.skipParenthesizedExprDown() is ULambdaExpression) continue
-            addArgExpressions(arg, out)
+            val expr = if (arg is UNamedExpression) arg.expression else arg
+            if (expr.skipParenthesizedExprDown() is ULambdaExpression) continue
+            addArgExpressions(expr, out)
         }
     }
 
@@ -305,8 +303,8 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         }
         val text = normalizeExpr(unwrapped.sourcePsi?.text)
         if (text.isNotEmpty()) out += text
-        val resolved = (unwrapped as? org.jetbrains.uast.UReferenceExpression)?.resolve()?.toUElement()
-        if (resolved is ULocalVariable && resolved.isFinal) {
+        val resolved = (unwrapped as? UReferenceExpression)?.resolve()?.toUElement()
+        if (resolved is ULocalVariable && isReadOnlyLocal(resolved)) {
             val initText = normalizeExpr(resolved.uastInitializer?.sourcePsi?.text)
             if (initText.isNotEmpty()) out += initText
         }
@@ -391,13 +389,16 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         return qname == "java.lang.String" || qname == "kotlin.String" || type.canonicalText.endsWith("String")
     }
 
-    private fun paramMentionsEntityType(type: PsiType): Boolean {
-        val canonical = type.canonicalText
-        return ENTITY_TYPE_HINTS.any { hint -> canonical.contains(".$hint") || canonical == hint }
+    private fun isReadOnlyLocal(variable: ULocalVariable): Boolean {
+        val ktProp = variable.sourcePsi as? KtProperty
+        return if (ktProp != null) !ktProp.isVar else variable.isFinal
     }
 
+    private fun paramMentionsEntityType(type: PsiType): Boolean =
+        type.canonicalText.split(NON_IDENT).any { it in ENTITY_TYPE_HINTS }
+
     private fun normalizeExpr(raw: String?): String =
-        raw.orEmpty().replace(Regex("\\s+"), "").replace("?.", ".").replace("!!", "")
+        raw.orEmpty().replace(WHITESPACE, "").replace("?.", ".").replace("!!", "")
 
     companion object {
         private const val COMPOSABLE_FQN = "androidx.compose.runtime.Composable"
@@ -406,6 +407,8 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         private const val COMPOSE_TEXT_INPUT_PKG = "androidx.compose.foundation.text.input"
         private const val COMPOSE_LAZY_PKG = "androidx.compose.foundation.lazy"
         private const val DOMAIN_PACKAGE_PREFIX = "dev.parthd."
+        private val WHITESPACE = Regex("\\s+")
+        private val NON_IDENT = Regex("[^A-Za-z0-9_]+")
 
         private val DIRECT_ENTITY_ID_NAMES = setOf(
             "machineId",
