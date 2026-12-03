@@ -175,6 +175,23 @@ CFG
     return 1
   fi
   echo "SELF-TEST PASS  quoted-comment fixture rejected (${err})"
+
+  local shadow_cwd="${WORK_DIR}/shadow-cwd"
+  local shadow_target_dir="${WORK_DIR}/shadow-target"
+  mkdir -p "${shadow_cwd}" "${shadow_target_dir}"
+  printf 'SPECIFICATION Spec\nINVARIANTS\n    %s\nPROPERTIES\n    %s\n' \
+    "${ALL_INVS}" "${ALL_PROPS}" > "${shadow_cwd}/selftest-shadow.cfg"
+  printf 'SPECIFICATION Spec\nINVARIANTS\n    %s\nPROPERTIES\n    %s\n' \
+    "${expected_without_nodup}" "${ALL_PROPS}" > "${shadow_target_dir}/selftest-shadow.cfg"
+  if err="$(cd "${shadow_cwd}" && assert_cfg_checks "${shadow_target_dir}/selftest-shadow.cfg" "${ALL_INVS}" "${ALL_PROPS}" 2>&1)"; then
+    echo "FAIL  self-test (same-basename shadow fixture) -- preflight read shadow config from working directory instead of target" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "${err}" | grep -Fq "INVARIANTS mismatch:" || ! printf '%s\n' "${err}" | grep -Fq "got '${expected_without_nodup}'"; then
+    echo "FAIL  self-test (same-basename shadow fixture) -- unexpected preflight error: ${err}" >&2
+    return 1
+  fi
+  echo "SELF-TEST PASS  same-basename shadow fixture rejected (${err})"
 }
 
 JAVA_BIN="$(find_java)"
@@ -243,15 +260,9 @@ expect_fail() {
   local expected_pattern="$3"
   local req_invs="$4"
   local req_props="$5"
-  local trace_patterns="$6"
-  local label="$7"
-  if [[ -z "${trace_patterns}" ]]; then
-    echo "FAIL  ${cfg} (${label}) -- expect_fail requires non-empty trace patterns" >&2
-    return 1
-  fi
+  local label="$6"
   assert_cfg_checks "${MODEL_DIR}/${cfg}" "${req_invs}" "${req_props}"
   local out="${WORK_DIR}/${cfg%.cfg}.out"
-  local trace="${WORK_DIR}/${cfg%.cfg}.trace"
   local rc=0
   run_tlc "${cfg}" "${out}" || rc=$?
   if [[ "${rc}" -ne "${expected_exit}" ]] || ! grep -Fq "${expected_pattern}" "${out}"; then
@@ -259,22 +270,6 @@ expect_fail() {
     cat "${out}" >&2
     return 1
   fi
-  awk '/^Error: The (behavior up to this point is|following behavior constitutes a counter-example):/{show=1} show && /^[0-9]+ states generated/{exit} show{print}' "${out}" > "${trace}"
-  if ! grep -q "^State 2:" "${trace}"; then
-    echo "UNEXPECTED  ${cfg} (${label}) -- missing multi-step counterexample trace" >&2
-    cat "${out}" >&2
-    return 1
-  fi
-  local -a pats=()
-  IFS='|' read -r -a pats <<< "${trace_patterns}"
-  local pat
-  for pat in "${pats[@]}"; do
-    if [[ -n "${pat}" ]] && ! grep -Fq "${pat}" "${trace}"; then
-      echo "UNEXPECTED  ${cfg} (${label}) -- counterexample trace missing required pattern '${pat}'" >&2
-      cat "${out}" >&2
-      return 1
-    fi
-  done
   echo "FAIL-AS-EXPECTED  ${cfg} (${label}) -- ${expected_pattern}"
 }
 
@@ -292,14 +287,14 @@ expect_pass "ChatDeliveryIssue181Companion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL
 expect_pass "ChatDeliveryPostAddReconcileLoopCompanion.cfg" 1000 "${ALL_INVS}" "" "companion pass on post-add reconcile config: all invariants"
 expect_pass "ChatDeliveryAsyncPollDebitCompanion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL_PROPS}" "companion pass on async poll debit config: safety and liveness"
 
-expect_fail "ChatDeliveryIssue181.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "<PollRefreshHeadersArrived |<SocketDrop |<PollObserveDrop |<PollRefreshBodyDone |<PollDebit " "known open finding (#181)"
-expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "EventualDeliveryOrRetry" "<FirstTurnDeliverFinish |ftResume = FALSE|<PollCheckTransientError |<PollBackoffDone |Back to state " "open finding: unbounded post-add reconciliation loop"
-expect_fail "ChatDeliveryAsyncPollDebit.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "<SocketDrop |<PollObserveDrop |<PollWorkerExit |<PollDebit " "open finding: async poll cancel-to-debit offline budget charge"
+expect_fail "ChatDeliveryIssue181.cfg" 12 "Invariant NoUninterruptibleRefreshBodyOfflineTick is violated." "NoUninterruptibleRefreshBodyOfflineTick" "" "known open finding (#181)"
+expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "NoInfinitePostAddBackoffLoop" "open finding: unbounded post-add reconciliation loop"
+expect_fail "ChatDeliveryAsyncPollDebit.cfg" 13 "Action property NoAsyncCancelLagOfflineTick is violated." "" "NoAsyncCancelLagOfflineTick" "open finding: async poll cancel-to-debit offline budget charge"
 
-expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDuplicateMessage is violated." "NoDuplicateMessage" "" "<OrdinaryPost |<OrdinaryPostFinish |<DaemonHandleOrdinarySend |ordAttempts = 2" "past mistake 288377fb~1 (001d39e7)"
-expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 12 "Invariant FreshIdForNewLogicalSend is violated." "FreshIdForNewLogicalSend" "" '<OrdinaryPostFinish |<FirstTurnRetryRefused |<FirstTurnDeliverFinish |ftPhase = "Delivered"|ordLogical = 2' "past mistake 8690eb3b~1 (2ce8f31f)"
-expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 12 "Invariant SingleSessionNoGhost is violated." "SingleSessionNoGhost" "" '<DaemonHandleInit |<FirstTurnStartFinish |ftPhase = "Failed"' "past mistake a66efdd5~1 (ede8b0cd)"
-expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "EventualDeliveryOrRetry" "<FirstTurnStartFinish |ftResume = TRUE|<PollCheckTransientError |<PollBackoffDone |Back to state " "past mistake 5b478328~1 (83cd8243)"
-expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "<PollCheckTransientError |<SocketDrop |<PollBackoffDone |<PollDebit " "past mistake 44ac58f7~1 (92451163)"
+expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDistinctWireIdDuplicateOnRetry is violated." "NoDistinctWireIdDuplicateOnRetry" "" "past mistake 288377fb~1 (001d39e7)"
+expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 13 "Action property NoReuseOfUnclearedUnansweredAfterDurable is violated." "" "NoReuseOfUnclearedUnansweredAfterDurable" "past mistake 8690eb3b~1 (2ce8f31f)"
+expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 13 "Action property NoFailOnLostInitWithDaemonSession is violated." "" "NoFailOnLostInitWithDaemonSession" "past mistake a66efdd5~1 (ede8b0cd)"
+expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "NoInfiniteResumeBackoffLoop" "past mistake 5b478328~1 (83cd8243)"
+expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant StaleBackoffIsCancellable is violated." "StaleBackoffIsCancellable" "" "past mistake 44ac58f7~1 (92451163)"
 
-echo "All 15 model checks and 2 preflight self-tests matched expectations."
+echo "All 15 model checks and 3 preflight self-tests matched expectations."

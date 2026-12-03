@@ -11,7 +11,7 @@ public class InspectCfg {
             System.exit(2);
         }
         File file = new File(args[0]).getAbsoluteFile();
-        ModelConfig cfg = new ModelConfig(file.getName(), new SimpleFilenameToStream(file.getParent()));
+        ModelConfig cfg = new ModelConfig(file.getAbsolutePath(), new SimpleFilenameToStream(file.getParent()));
         cfg.parse();
         System.out.println("CFG_INVARIANTS=" + sorted(cfg.getInvariants()));
         System.out.println("CFG_PROPERTIES=" + sorted(cfg.getProperties()));

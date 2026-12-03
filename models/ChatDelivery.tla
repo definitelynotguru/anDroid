@@ -845,4 +845,54 @@ EventualDeliveryOrRetry ==
 OfflineTimeDoesNotSpendBudget ==
     offlineBudgetSpent = 0
 
+NoUninterruptibleRefreshBodyOfflineTick ==
+    ~( /\ pollState = "RefreshingBody"
+       /\ pollCancelling
+       /\ ~ENABLED PollWorkerExit
+       /\ BudgetActive
+       /\ pollOfflineTicks > 0
+     )
+
+NoInfinitePostAddBackoffLoop ==
+    ~(<>[] (ftPhase = "Unknown" /\ ~ftResume /\ ~ftError)
+      /\ []<>(pollState = "Checking")
+      /\ []<>(pollState = "Backoff"))
+
+NoAsyncCancelLagOfflineTick ==
+    [][~( /\ BudgetActive
+          /\ pollOfflineTicks' > pollOfflineTicks
+          /\ pollState \in {"Checking", "RefreshingHeaders", "AwaitingDebit"}
+        )]_vars
+
+NoDistinctWireIdDuplicateOnRetry ==
+    (ordLogical = 1 /\ ordSession /= None) =>
+        Cardinality(LoadedOrdIdsOf(daemonMessages[ordSession])) <= 1
+
+NoReuseOfUnclearedUnansweredAfterDurable ==
+    [][~( /\ ordRetryEnded
+          /\ ftPhase = "Delivered"
+          /\ ftSessionId /= None
+          /\ unanswered[ftSessionId] /= None
+          /\ ordLogical' = 2
+          /\ ordLogical2Id' = unanswered[ftSessionId]
+          /\ ordLogical2Id' = ordLogical1Id
+        )]_vars
+
+NoFailOnLostInitWithDaemonSession ==
+    [][~( /\ ftPhase = "Creating"
+          /\ ftRpc.op = "init"
+          /\ ftRpc.reply = "lost"
+          /\ ftSessionId \in FirstTurnSessions
+          /\ ftPhase' = "Failed"
+        )]_vars
+
+NoInfiniteResumeBackoffLoop ==
+    ~(<>[] (ftPhase = "Unknown" /\ ftResume /\ ~ftError)
+      /\ []<>(pollState = "Checking")
+      /\ []<>(pollState = "Backoff"))
+
+StaleBackoffIsCancellable ==
+    (pollState = "Backoff" /\ ~(connState = "Ready" /\ pollStretch = readyStretch))
+      => IF pollCancelling THEN ENABLED PollWorkerExit ELSE ENABLED PollObserveDrop
+
 =============================================================================
