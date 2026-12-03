@@ -199,7 +199,6 @@ class Notifier(
 
     fun serviceEnded() = tracker.serviceEnded()
 
-    /** Cancels every notification, releases background-loaded sessions, and stops the service synchronously. */
     fun close() {
         val toRelease = synchronized(this) {
             if (closed) return

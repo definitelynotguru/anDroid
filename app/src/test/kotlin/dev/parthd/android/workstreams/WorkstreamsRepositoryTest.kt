@@ -171,7 +171,7 @@ class WorkstreamsRepositoryTest {
     private fun settle() {
         while (true) {
             if (coroutines.runNext()) {
-                while (calls.runNext()) Unit
+                while (calls.runNext()) {}
             } else if (!calls.runNext()) {
                 return
             }
@@ -199,7 +199,7 @@ class WorkstreamsRepositoryTest {
         CloudFeed(stepped, credentials, steppedClient, server.url("/").toString().removeSuffix("/"), DebugLog.None, 1.hours, "workstreams", load)
 
     private fun drainObservers() {
-        while (observers.runNext()) Unit
+        while (observers.runNext()) {}
     }
 
     private fun AuthController.who() = (state.value as? AuthState.SignedIn)?.credential?.bearer ?: "nobody"

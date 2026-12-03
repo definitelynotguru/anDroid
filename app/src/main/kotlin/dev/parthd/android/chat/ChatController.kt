@@ -1625,7 +1625,6 @@ class ChatSessions(
 
     private var closed = false
 
-    /** The parent of every chat and first message's work, cancelled once by [close]. */
     private val work = SupervisorJob(scope.coroutineContext[Job])
     private val workScope = CoroutineScope(scope.coroutineContext + work)
 
@@ -1696,12 +1695,7 @@ class ChatSessions(
         }
     }
 
-    /**
-     * Permanently closes every chat, handoff, and in-flight first message for this account.
-     * When [purge] is true (explicit sign-out), erases persisted first turns atomically and returns
-     * false without modifying state if disk commit fails. When [purge] is false (credential expiry),
-     * pauses turns on disk for same-user re-sign-in and returns true.
-     */
+    /** When [purge] is true, fails closed if erasing disk turns fails; when false, pauses turns on disk for same-user re-sign-in. */
     fun close(purge: Boolean): Boolean {
         val chats = synchronized(open) {
             if (closed) return true
@@ -2024,7 +2018,6 @@ class ChatSessions(
         _created.compareAndSet(session, null)
     }
 
-    /** Runs [block] as first-message work while this session is open. */
     private fun launchWork(block: suspend CoroutineScope.() -> Unit): Job? =
         synchronized(open) { if (!closed) workScope.launch(block = block) else null }
 

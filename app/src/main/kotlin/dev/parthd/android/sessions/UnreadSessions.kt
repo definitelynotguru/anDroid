@@ -114,7 +114,6 @@ class UnreadSessions(
         current.copy(open = current.open.takeUnless { it == key }, marks = current.marks.leftWorking(key, listed?.updatedAt)).read()
     }
 
-    /** Stops saving and clears persisted unread marks synchronously before returning. */
     fun close(purge: Boolean = true) {
         synchronized(stateLock) {
             val next = snapshot.value.copy(closed = true, marks = ReadMarks())

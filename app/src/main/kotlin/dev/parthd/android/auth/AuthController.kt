@@ -25,18 +25,14 @@ fun interface CredentialSource {
     suspend fun freshCredential(forceRefresh: Boolean): Credential?
 }
 
-/** Single lifecycle boundary for the active account container, invoked synchronously under [AuthController]'s session lock. */
 interface AccountLifecycle {
-    /** Called after sign-in or startup restore commits [AuthState.SignedIn]. */
     fun onSignedIn(credential: Credential, credentials: CredentialSource) {}
 
-    /** Called on explicit sign-out before vault clear. Returning false aborts sign-out. */
+    /** Invoked under [AuthController]'s session lock before vault clear; returning false aborts sign-out. */
     fun onSignOut(): Boolean = true
 
-    /** Called on credential expiry before [AuthState.Error] is published. */
     fun onExpired() {}
 
-    /** Called on startup when no credential was restored. */
     fun onRestoredSignedOut() {}
 
     object None : AccountLifecycle

@@ -45,7 +45,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 
-/** Account-scoped disk persistence owned by [AccountSessions] and [AccountSession]. */
 class AccountStorage(
     val firstTurns: FirstTurnStorage,
     val unread: UnreadStorage,
@@ -67,7 +66,6 @@ class AccountStorage(
     }
 }
 
-/** Seals credential access to one open [AccountSession] and one [accountId]. */
 private class SessionCredentials(
     private val accountId: String,
     private val upstream: CredentialSource,
@@ -141,7 +139,6 @@ class AccountSession(
         onArchiveChanged = search::archived,
     )
 
-    /** [sessions] with desktop's Unread, for the screens. */
     val unread = UnreadSessions(
         scope = childScope(Dispatchers.Default.limitedParallelism(1)),
         sessions = sessions.state,

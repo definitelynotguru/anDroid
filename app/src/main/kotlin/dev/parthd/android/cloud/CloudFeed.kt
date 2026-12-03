@@ -147,7 +147,6 @@ open class CloudFeed<T>(
         publishRequests(req)
     }
 
-    /** Ends the pass permanently and resets visible state before returning. */
     fun close() {
         val stopped = synchronized(lock) {
             val current = core.get()

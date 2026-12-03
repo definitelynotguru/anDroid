@@ -198,7 +198,6 @@ class MachinesRepository(
         }
     }
 
-    /** Closes every connection and clears visible state synchronously before returning. */
     fun close() {
         val (oldSession, oldJobs, oldLinks) = synchronized(closeLock) {
             if (closed) return
