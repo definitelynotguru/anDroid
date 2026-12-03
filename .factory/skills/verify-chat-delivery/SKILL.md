@@ -102,6 +102,6 @@ Each TLA+ action mirrors one atomic step on `origin/main` (`a33b3a1c`).
 
 ## Scope, bounds, and assumptions
 
-- **Bounds in `ChatDelivery.cfg`.** One existing session (`s0`) with up to 2 ordinary send attempts, one first prompt with up to 2 allocated session IDs (`s1`, `s2`) and 1 user retry from `Refused` or timed-out `Unknown`, `MaxDrops = 2`, `StartCheckBudget = 2`, `MaxTransientErrors = 1`, and `MaxOfflineTicks = 2`.
+- **Bounds.** `ChatDelivery.cfg` sets `MaxDrops = 2`, `StartCheckBudget = 2`, and `MaxTransientErrors = 1`. `models/ChatDelivery.tla` fixes `MaxOfflineTicks = 2`, one existing session (`s0`) with up to 2 ordinary send attempts, and one first prompt with up to 2 allocated session IDs (`s1`, `s2`) and 1 user retry from `Refused` or timed-out `Unknown`.
 - **Fairness.** Weak fairness on `SocketReconnect`, daemon replies, client completion steps, and `ClockTick`. `ChatDeliveryLiveStartTimeout.cfg` drops the bound on transient `load_session` errors during live-start recovery (`unknown.resume = true`).
 - **Not modeled.** `sendReplacement`, `FirstTurnStore` disk commit failures and flush retries, `observeAuth` sign-out epochs, `SpecHandoffs`, `SessionState` transcript ordering, and paginated `get_session_messages` beyond the `load_session` outcome abstraction.

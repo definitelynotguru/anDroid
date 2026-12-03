@@ -63,7 +63,11 @@ ensure_jar() {
     return 0
   fi
   local tmp_jar="${JAR_PATH}.tmp.$$"
-  curl -fsSL -o "${tmp_jar}" "${TLA_URL}"
+  if ! curl -fsSL -o "${tmp_jar}" "${TLA_URL}"; then
+    rm -f "${tmp_jar}"
+    echo "Failed to download ${TLA_URL}" >&2
+    exit 1
+  fi
   if ! verify_sha256 "${tmp_jar}" "${TLA_SHA256}"; then
     rm -f "${tmp_jar}"
     echo "SHA-256 mismatch for ${TLA_URL} (expected ${TLA_SHA256})" >&2
@@ -102,13 +106,26 @@ run_tlc() {
 
 expect_pass() {
   local cfg="$1"
-  local label="$2"
+  local min_distinct="$2"
+  local label="$3"
   local out="${WORK_DIR}/${cfg%.cfg}.out"
   local rc=0
   run_tlc "${cfg}" "${out}" || rc=$?
   if [[ "${rc}" -eq 0 ]] && grep -q "Model checking completed. No error has been found." "${out}"; then
-    local stats
-    stats="$(grep -E '^[0-9]+ states generated' "${out}" | tail -n 1 || true)"
+    local stats distinct
+    stats="$(grep -E '^[0-9]+ states generated, [0-9]+ distinct states found' "${out}" | tail -n 1 || true)"
+    distinct="$(printf '%s
+' "${stats}" | sed -nE 's/^[0-9]+ states generated, ([0-9]+) distinct states found.*/\1/p')"
+    if [[ -z "${distinct}" ]] || (( distinct < min_distinct )); then
+      echo "FAIL  ${cfg} (${label}) -- explored ${distinct:-0} distinct states, below floor ${min_distinct}" >&2
+      cat "${out}" >&2
+      return 1
+    fi
+    if ! grep -q "Finished checking temporal properties" "${out}"; then
+      echo "FAIL  ${cfg} (${label}) -- temporal properties were not checked" >&2
+      cat "${out}" >&2
+      return 1
+    fi
     echo "PASS  ${cfg} (${label}) -- ${stats}"
     return 0
   fi
@@ -134,8 +151,8 @@ expect_fail() {
   return 1
 }
 
-expect_pass "ChatDelivery.cfg" "current origin/main: safety, liveness, backoff budget"
-expect_pass "ChatDeliveryLiveStartTimeout.cfg" "current origin/main: live-start timeout under persistent errors"
+expect_pass "ChatDelivery.cfg" 10000 "current origin/main: safety, liveness, backoff budget"
+expect_pass "ChatDeliveryLiveStartTimeout.cfg" 500 "current origin/main: live-start timeout under persistent errors"
 expect_fail "ChatDeliveryIssue181.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "known open finding (#181)"
 expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDuplicateMessage is violated." "past mistake 288377fb~1 (001d39e7)"
 expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 12 "Invariant SingleSessionNoGhost is violated." "past mistake a66efdd5~1 (ede8b0cd)"
