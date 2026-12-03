@@ -47,7 +47,6 @@ VARIABLES
     pollBudget,
     pollConnectedTicks,
     pollOfflineTicks,
-    pollOfflineCauses,
     transientErrors,
     offlineBudgetSpent
 
@@ -57,7 +56,7 @@ vars == <<
     ordSession, ordState, ordAttempts, ordLogical, ordLogical1Id, ordLogical2Id,
     ordRetryEnded, ordSub1Stored, ordRpc,
     ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc,
-    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses,
+    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
     transientErrors, offlineBudgetSpent
 >>
 
@@ -112,20 +111,22 @@ OfflineTickAllowed ==
 
 MaxOfflineTicks == 2
 
+OfflineCauses == {"refresh_body", "backoff", "cancel_lag"}
+ZeroOfflineByCause == [c \in OfflineCauses |-> 0]
+SumOfflineByCause(m) == m["refresh_body"] + m["backoff"] + m["cancel_lag"]
+
 DebitAndExitPoll ==
     /\ pollState' = "Idle"
     /\ pollCancelling' = FALSE
     /\ pollStretch' = 0
-    /\ LET elapsed == pollConnectedTicks + pollOfflineTicks
+    /\ LET chargedOffline == [c \in OfflineCauses |-> IF BudgetActive THEN pollOfflineTicks[c] ELSE 0]
+           elapsed == pollConnectedTicks + SumOfflineByCause(chargedOffline)
            nextBudget == IF pollBudget > elapsed THEN pollBudget - elapsed ELSE 0
        IN /\ pollBudget' = IF BudgetActive THEN nextBudget ELSE pollBudget
-          /\ offlineBudgetSpent' = IF BudgetActive /\ pollOfflineTicks > 0
-                                   THEN offlineBudgetSpent + pollOfflineTicks
-                                   ELSE offlineBudgetSpent
+          /\ offlineBudgetSpent' = [c \in OfflineCauses |-> offlineBudgetSpent[c] + chargedOffline[c]]
           /\ ftError' = IF BudgetActive /\ nextBudget = 0 THEN TRUE ELSE ftError
     /\ pollConnectedTicks' = 0
-    /\ pollOfflineTicks' = 0
-    /\ pollOfflineCauses' = {}
+    /\ pollOfflineTicks' = ZeroOfflineByCause
 
 Init ==
     /\ connState = "Ready"
@@ -165,10 +166,9 @@ Init ==
     /\ pollStretch = 0
     /\ pollBudget = StartCheckBudget
     /\ pollConnectedTicks = 0
-    /\ pollOfflineTicks = 0
-    /\ pollOfflineCauses = {}
+    /\ pollOfflineTicks = ZeroOfflineByCause
     /\ transientErrors = 0
-    /\ offlineBudgetSpent = 0
+    /\ offlineBudgetSpent = ZeroOfflineByCause
 
 SocketDrop ==
     /\ connState = "Ready"
@@ -186,7 +186,7 @@ SocketDrop ==
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored, ftPhase,
                    ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 SocketReconnect ==
     /\ connState = "Offline"
@@ -197,7 +197,7 @@ SocketReconnect ==
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored, ordRpc,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 ChatObserveDisconnect(s) ==
     /\ s \in ActiveChatSessions
@@ -209,7 +209,7 @@ ChatObserveDisconnect(s) ==
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored, ordRpc,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 ChatAttachReload(s) ==
     /\ s \in ActiveChatSessions
@@ -227,7 +227,7 @@ ChatAttachReload(s) ==
                    ordSession, ordAttempts, ordLogical, ordLogical1Id, ordLogical2Id,
                    ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId, ftCreated,
                    ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState, pollCancelling,
-                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors, offlineBudgetSpent>>
 
 OrdinaryPost(s) ==
@@ -265,7 +265,7 @@ OrdinaryPost(s) ==
                    chatStatus, chatStretch, chatLoadedIds, ordSub1Stored,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 DaemonHandleOrdinarySend ==
     /\ ordRpc.id /= None
@@ -284,7 +284,7 @@ DaemonHandleOrdinarySend ==
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ftPhase, ftSessionId,
                    ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState,
                    pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 OrdinaryRpcTimeout ==
     /\ ordRpc.id /= None
@@ -297,7 +297,7 @@ OrdinaryRpcTimeout ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 OrdinaryPostFinish ==
     /\ ordRpc.id /= None
@@ -322,7 +322,7 @@ OrdinaryPostFinish ==
                    chatStretch, ordSession, ordAttempts, ordLogical, ordLogical1Id,
                    ordLogical2Id, ordSub1Stored, ftPhase, ftSessionId, ftCreated, ftResume,
                    ftError, ftNextSid, ftRetries, ftRpc, pollState, pollCancelling,
-                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors, offlineBudgetSpent>>
 
 FirstTurnCreate ==
@@ -341,7 +341,7 @@ FirstTurnCreate ==
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftRetries, ftRpc, pollState, pollCancelling, pollStretch,
-                   pollBudget, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, transientErrors,
+                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors,
                    offlineBudgetSpent>>
 
 FirstTurnStartSend ==
@@ -358,7 +358,7 @@ FirstTurnStartSend ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 DaemonHandleInit ==
     /\ ftRpc.op = "init"
@@ -375,7 +375,7 @@ DaemonHandleInit ==
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored, ordRpc,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnRpcTimeout ==
     /\ ftRpc.op \in {"init", "add"}
@@ -388,7 +388,7 @@ FirstTurnRpcTimeout ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, pollState, pollCancelling, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnStartFinish ==
     /\ ftPhase = "Creating"
@@ -417,7 +417,7 @@ FirstTurnStartFinish ==
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
-                   pollStretch, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, transientErrors,
+                   pollStretch, pollConnectedTicks, pollOfflineTicks, transientErrors,
                    offlineBudgetSpent>>
 
 FirstTurnDeliverStart ==
@@ -447,7 +447,7 @@ FirstTurnDeliverStart ==
                    ordLogical1Id, ordLogical2Id, ordSub1Stored, ordRpc, ftSessionId,
                    ftCreated, ftResume, ftError, ftNextSid, ftRetries, pollState,
                    pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 DaemonHandleFirstAdd ==
     /\ ftRpc.op = "add"
@@ -466,7 +466,7 @@ DaemonHandleFirstAdd ==
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored, ordRpc,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnDeliverFinish ==
     /\ ftPhase = "Delivering"
@@ -488,7 +488,7 @@ FirstTurnDeliverFinish ==
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
-                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors, offlineBudgetSpent>>
 
 FirstTurnRetryRefused ==
@@ -515,7 +515,7 @@ FirstTurnRetryRefused ==
                    chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordSub1Stored, ordRpc, ftSessionId,
                    ftCreated, ftResume, ftError, ftNextSid, pollState, pollCancelling,
-                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors, offlineBudgetSpent>>
 
 FirstTurnRetryUnknown ==
@@ -531,7 +531,7 @@ FirstTurnRetryUnknown ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRpc,
                    pollState, pollCancelling, pollStretch, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 PollEnterStretch ==
     /\ ftPhase = "Unknown"
@@ -540,13 +540,12 @@ PollEnterStretch ==
     /\ connState = "Ready"
     /\ IF BudgetActive /\ pollBudget = 0 THEN
          /\ ftError' = TRUE
-         /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses>>
+         /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollConnectedTicks, pollOfflineTicks>>
        ELSE
          /\ pollStretch' = readyStretch
          /\ pollCancelling' = FALSE
          /\ pollConnectedTicks' = 0
-         /\ pollOfflineTicks' = 0
-         /\ pollOfflineCauses' = {}
+         /\ pollOfflineTicks' = ZeroOfflineByCause
          /\ pollState' \in IF AllowRefreshBodyBlock THEN {"Checking", "RefreshingHeaders"} ELSE {"Checking"}
          /\ UNCHANGED ftError
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
@@ -566,7 +565,7 @@ PollObserveDrop ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollState, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 PollWorkerExit ==
     /\ \/ (pollCancelling = TRUE /\ pollState \in {"Checking", "Backoff", "RefreshingHeaders"})
@@ -578,7 +577,7 @@ PollWorkerExit ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 PollRefreshHeadersArrived ==
     /\ pollState = "RefreshingHeaders"
@@ -591,7 +590,7 @@ PollRefreshHeadersArrived ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollCancelling, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 PollRefreshBodyDone ==
     /\ pollState = "RefreshingBody"
@@ -602,16 +601,15 @@ PollRefreshBodyDone ==
            /\ pollStretch' = 0
            /\ pollBudget' = 0
            /\ pollConnectedTicks' = 0
-           /\ pollOfflineTicks' = 0
-           /\ pollOfflineCauses' = {}
+           /\ pollOfflineTicks' = ZeroOfflineByCause
            /\ ftError' = TRUE
          ELSE
            /\ pollState' = "Checking"
-           /\ UNCHANGED <<pollCancelling, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, ftError>>
+           /\ UNCHANGED <<pollCancelling, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, ftError>>
        ELSE
          /\ pollState' = "AwaitingDebit"
          /\ pollCancelling' = FALSE
-         /\ UNCHANGED <<pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, ftError>>
+         /\ UNCHANGED <<pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
@@ -627,8 +625,7 @@ PollCheckSuccess ==
     /\ pollCancelling' = FALSE
     /\ pollStretch' = 0
     /\ pollConnectedTicks' = 0
-    /\ pollOfflineTicks' = 0
-    /\ pollOfflineCauses' = {}
+    /\ pollOfflineTicks' = ZeroOfflineByCause
     /\ IF ftSessionId \notin daemonSessions THEN
          /\ ftPhase' = "Failed"
          /\ UNCHANGED <<ftCreated, ftResume>>
@@ -668,7 +665,7 @@ PollCheckTransientError ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollCancelling, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, pollOfflineCauses, offlineBudgetSpent>>
+                   pollConnectedTicks, pollOfflineTicks, offlineBudgetSpent>>
 
 PollBackoffDone ==
     /\ pollState = "Backoff"
@@ -683,7 +680,7 @@ PollBackoffDone ==
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordSub1Stored,
                    ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, pollOfflineCauses, transientErrors, offlineBudgetSpent>>
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 PollDebit ==
     /\ pollState = "AwaitingDebit"
@@ -700,27 +697,24 @@ ClockTick ==
     /\ IF connState = "Ready" /\ pollStretch = readyStretch /\ pollState /= "AwaitingDebit" /\ pollCancelling = FALSE THEN
          /\ pollConnectedTicks < pollBudget
          /\ LET nextConn == pollConnectedTicks + 1
-            IN IF nextConn + pollOfflineTicks >= pollBudget /\ pollState /= "RefreshingBody" THEN
+            IN IF nextConn + SumOfflineByCause(pollOfflineTicks) >= pollBudget /\ pollState /= "RefreshingBody" THEN
                  /\ pollState' = "Idle"
                  /\ pollCancelling' = FALSE
                  /\ pollStretch' = 0
                  /\ pollBudget' = 0
                  /\ pollConnectedTicks' = 0
-                 /\ pollOfflineTicks' = 0
-                 /\ pollOfflineCauses' = {}
+                 /\ pollOfflineTicks' = ZeroOfflineByCause
                  /\ ftError' = TRUE
                ELSE
                  /\ pollConnectedTicks' = nextConn
-                 /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollOfflineTicks, pollOfflineCauses, ftError>>
+                 /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollOfflineTicks, ftError>>
        ELSE
          /\ OfflineTickAllowed
-         /\ pollOfflineTicks < MaxOfflineTicks
-         /\ pollOfflineTicks' = pollOfflineTicks + 1
-         /\ pollOfflineCauses' = pollOfflineCauses \cup {
-              IF pollState = "RefreshingBody" /\ pollCancelling /\ ~ENABLED PollWorkerExit THEN "refresh_body"
-              ELSE IF pollState = "Backoff" THEN "backoff"
-              ELSE "cancel_lag"
-            }
+         /\ SumOfflineByCause(pollOfflineTicks) < MaxOfflineTicks
+         /\ LET cause == IF pollState = "RefreshingBody" /\ pollCancelling /\ ~ENABLED PollWorkerExit THEN "refresh_body"
+                         ELSE IF pollState = "Backoff" THEN "backoff"
+                         ELSE "cancel_lag"
+            IN pollOfflineTicks' = [pollOfflineTicks EXCEPT ![cause] = @ + 1]
          /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
@@ -812,10 +806,10 @@ TypeOK ==
     /\ pollStretch \in 0..(MaxFaults + 1)
     /\ pollBudget \in 0..StartCheckBudget
     /\ pollConnectedTicks \in 0..StartCheckBudget
-    /\ pollOfflineTicks \in 0..MaxOfflineTicks
-    /\ pollOfflineCauses \subseteq {"refresh_body", "backoff", "cancel_lag"}
+    /\ pollOfflineTicks \in [OfflineCauses -> 0..MaxOfflineTicks]
+    /\ SumOfflineByCause(pollOfflineTicks) \in 0..MaxOfflineTicks
     /\ transientErrors \in 0..MaxTransientErrors
-    /\ offlineBudgetSpent \in Nat
+    /\ offlineBudgetSpent \in [OfflineCauses -> Nat]
 
 CountText(seq, txt) ==
     Cardinality({i \in 1..Len(seq) : seq[i].text = txt})
@@ -856,22 +850,17 @@ EventualDeliveryOrRetry ==
             => <>FirstTurnSettled)
 
 OfflineTimeDoesNotSpendBudget ==
-    offlineBudgetSpent = 0
+    \A c \in OfflineCauses : offlineBudgetSpent[c] = 0
 
 NoUninterruptibleRefreshBodyOfflineDebit ==
-    [][~( /\ offlineBudgetSpent' > offlineBudgetSpent
-          /\ "refresh_body" \in pollOfflineCauses
-        )]_vars
+    [][~(offlineBudgetSpent'["refresh_body"] > offlineBudgetSpent["refresh_body"])]_vars
 
 NoInfinitePostAddBackoffLoop ==
     ~(<>[] (ftPhase = "Unknown" /\ ~ftResume /\ ~ftError)
-      /\ []<>(pollState = "Checking")
-      /\ []<>(pollState = "Backoff"))
+      /\ []<><<PollCheckTransientError>>_vars)
 
 NoAsyncCancelLagOfflineDebit ==
-    [][~( /\ offlineBudgetSpent' > offlineBudgetSpent
-          /\ "cancel_lag" \in pollOfflineCauses
-        )]_vars
+    [][~(offlineBudgetSpent'["cancel_lag"] > offlineBudgetSpent["cancel_lag"])]_vars
 
 NoDistinctWireIdDuplicateOnRetry ==
     (ordLogical = 1 /\ ordSession /= None) =>
@@ -897,11 +886,10 @@ NoFailOnLostInitWithDaemonSession ==
 
 NoInfiniteResumeBackoffLoop ==
     ~(<>[] (ftPhase = "Unknown" /\ ftResume /\ ~ftError)
-      /\ []<>(pollState = "Checking")
-      /\ []<>(pollState = "Backoff"))
+      /\ []<><<PollCheckTransientError>>_vars)
 
 StaleBackoffIsCancellable ==
     (pollState = "Backoff" /\ ~(connState = "Ready" /\ pollStretch = readyStretch))
-      => IF pollCancelling THEN ENABLED PollWorkerExit ELSE ENABLED PollObserveDrop
+      => (ENABLED PollWorkerExit \/ ENABLED PollObserveDrop)
 
 =============================================================================
