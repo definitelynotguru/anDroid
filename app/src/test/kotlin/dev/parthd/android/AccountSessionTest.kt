@@ -151,16 +151,13 @@ class AccountSessionTest {
 
     @Test
     fun signedOutLaunchClearsUnreadStoreSynchronouslyBeforeReturning() {
-        UnreadStore(context).save(setOf(SessionKey("box", "s1")))
+        val unread = UnreadStore(context)
+        unread.save(setOf(SessionKey("box", "s1")))
+        val storage = AccountStorage(firstTurns = FirstTurnStore(context), unread = unread)
+        val (_, sessions) = harness(SessionTestVault(null), storage)
 
-        val app = AnDroidApp()
-        val attach = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
-        attach.isAccessible = true
-        attach.invoke(app, context)
-        app.onCreate()
-
-        assertNull(app.session.value)
-        assertEquals(emptySet<SessionKey>(), UnreadStore(context).load())
+        assertNull(sessions.current.value)
+        assertEquals(emptySet<SessionKey>(), unread.load())
     }
 
     @Test
