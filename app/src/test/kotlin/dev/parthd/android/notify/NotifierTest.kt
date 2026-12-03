@@ -43,26 +43,28 @@ class NotifierTest {
     private val daemons = DaemonHarness(broker)
     private val sessions = MutableStateFlow<SessionsState>(SessionsState.Loaded(emptyList()))
     private val foreground = MutableStateFlow(false)
-    private val signedIn = MutableStateFlow(true)
     private val loads = mutableListOf<Pair<String, String>>()
     private val releases = mutableListOf<Pair<String, String>>()
     private val service = RecordingService()
+    private val serviceTracker = Notifier.ServiceTracker(service)
     private var now = 0L
 
-    private val notifier = Notifier(
+    private fun newNotifier(notifierScope: CoroutineScope = scope) = Notifier(
         context = context,
-        scope = scope,
+        scope = notifierScope,
         sessions = sessions,
         broker = broker,
         foreground = foreground,
-        signedIn = signedIn,
         loadSession = { machineId, sessionId -> loads += machineId to sessionId },
         releaseSession = { machineId, sessionId -> releases += machineId to sessionId },
         clock = { now },
         service = service,
+        tracker = serviceTracker,
         stopGraceMillis = 200,
         localTurnMillis = 300,
     )
+
+    private val notifier = newNotifier()
 
     @Before
     fun grant() {
@@ -218,7 +220,7 @@ class NotifierTest {
 
         foreground.value = false
         idle()
-        signedIn.value = false
+        notifier.close()
         idle()
         assertEquals(3, loads.size)
         assertEquals(listOf("box" to SESSION, "box" to SESSION, "box" to SESSION), releases)
@@ -248,14 +250,19 @@ class NotifierTest {
         idle()
         assertEquals(listOf("box" to SESSION), loads)
 
-        signedIn.value = false
+        notifier.close()
         idle()
         assertTrue(active(Notifier.FINISHED_ID).isEmpty())
         assertEquals(listOf("start", "stop"), service.calls)
 
-        signedIn.value = true
-        idle()
-        assertEquals(listOf("box" to SESSION, "box" to SESSION), loads)
+        val nextScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            newNotifier(nextScope)
+            idle()
+            assertEquals(listOf("box" to SESSION, "box" to SESSION), loads)
+        } finally {
+            nextScope.cancel()
+        }
     }
 
     @Test

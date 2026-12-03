@@ -6,14 +6,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.R
-import dev.parthd.android.auth.AuthState
 import dev.parthd.android.cloud.CloudFeed
 import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.protocol.SessionRef
 import dev.parthd.protocol.Workstream
-import kotlinx.coroutines.flow.StateFlow
 
 internal const val WORKSTREAMS_SECTION_TAG = "workstreams section"
 
@@ -89,10 +87,7 @@ internal fun <T> CloudFeed<T>.collectShown(): CloudState<T> {
     return current
 }
 
-/** The sidebar's workstreams, or null while no one is signed in, which hides the section and asks for nothing. */
+/** The sidebar's workstreams, or null when no account session is open, which hides the section and asks for nothing. */
 @Composable
-internal fun sidebarWorkstreams(auth: StateFlow<AuthState>, feed: CloudFeed<List<Workstream>>): CloudState<List<Workstream>>? {
-    val signedIn by auth.collectAsStateWithLifecycle()
-    if (signedIn !is AuthState.SignedIn) return null
-    return feed.collectShown()
-}
+internal fun sidebarWorkstreams(feed: CloudFeed<List<Workstream>>?): CloudState<List<Workstream>>? =
+    feed?.collectShown()

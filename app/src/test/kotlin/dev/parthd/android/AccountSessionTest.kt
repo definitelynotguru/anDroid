@@ -1,0 +1,325 @@
+package dev.parthd.android
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.auth.AuthController
+import dev.parthd.android.auth.AuthState
+import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialVault
+import dev.parthd.android.auth.WorkOsAuth
+import dev.parthd.android.auth.accountId
+import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.chat.DaemonHarness
+import dev.parthd.android.chat.FirstTurn
+import dev.parthd.android.chat.FirstTurnPhase
+import dev.parthd.android.chat.FirstTurnStore
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.machines.FolderChecks
+import dev.parthd.android.machines.MachinePrefs
+import dev.parthd.android.machines.MachinePrefsStorage
+import dev.parthd.android.notify.Notifier
+import dev.parthd.android.sessions.SessionKey
+import dev.parthd.android.sessions.UnreadStorage
+import dev.parthd.android.sessions.UnreadStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
+
+private class SessionTestVault(var saved: Credential? = null) : CredentialVault {
+    override fun save(credential: Credential) {
+        saved = credential
+    }
+
+    override fun load() = saved
+
+    override fun clear() {
+        saved = null
+    }
+}
+
+private class SessionTestPrefs : MachinePrefsStorage {
+    private val saved = linkedMapOf<String, MachinePrefs>()
+
+    override fun load(): Map<String, MachinePrefs> = saved.toMap()
+
+    override fun save(machineId: String, prefs: MachinePrefs) {
+        saved[machineId] = prefs
+    }
+}
+
+private class RecordingServiceControl : Notifier.ServiceControl {
+    val calls = mutableListOf<String>()
+
+    override fun start() {
+        calls += "start"
+    }
+
+    override fun stop(): Boolean {
+        calls += "stop"
+        return true
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+class AccountSessionTest {
+    private val context: Context = ApplicationProvider.getApplicationContext()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val server = MockWebServer()
+    private val client = OkHttpClient()
+    private var now = 1_790_000_000_000L
+    private lateinit var baseUrl: String
+
+    @Before
+    fun setUp() {
+        server.start()
+        baseUrl = server.url("/").toString().removeSuffix("/")
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        server.close()
+    }
+
+    private fun jwt(payload: String) =
+        "h.${Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())}.s"
+
+    private fun enqueue(code: Int, body: String) {
+        server.enqueue(MockResponse.Builder().code(code).body(body).addHeader("Content-Type", "application/json").build())
+    }
+
+    private fun harness(
+        vault: SessionTestVault,
+        storage: AccountStorage = AccountStorage.memory(),
+        serviceControl: RecordingServiceControl = RecordingServiceControl(),
+    ): Pair<AuthController, AccountSessions> {
+        val foreground = MutableStateFlow(false)
+        val serviceHeld = MutableStateFlow(false)
+        val tracker = Notifier.ServiceTracker(serviceControl)
+        val sessions = AccountSessions(
+            storage = storage,
+            factory = { accountId, credentials ->
+                AccountSession(
+                    accountId = accountId,
+                    context = context,
+                    upstreamCredentials = credentials,
+                    client = client,
+                    storage = storage,
+                    prefsStorage = SessionTestPrefs(),
+                    foreground = foreground,
+                    serviceHeld = serviceHeld,
+                    serviceTracker = tracker,
+                    baseUrl = baseUrl,
+                )
+            },
+        )
+        val auth = AuthController(
+            vault = vault,
+            workOs = WorkOsAuth(client, workOsBaseUrl = "$baseUrl/user_management", factoryBaseUrl = baseUrl, clock = { now }, sleep = {}),
+            validate = {},
+            scope = scope,
+            clock = { now },
+            lifecycle = sessions,
+        )
+        return auth to sessions
+    }
+
+    @Test
+    fun signedOutLaunchClearsUnreadStoreSynchronouslyBeforeReturning() {
+        UnreadStore(context).save(setOf(SessionKey("box", "s1")))
+
+        val app = AnDroidApp()
+        val attach = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+        attach.isAccessible = true
+        attach.invoke(app, context)
+        app.onCreate()
+
+        assertNull(app.session.value)
+        assertEquals(emptySet<SessionKey>(), UnreadStore(context).load())
+    }
+
+    @Test
+    fun signOutClosesSessionSealsCredentialsAndIsolatesNextAccount() = runBlocking {
+        val storage = AccountStorage.memory()
+        storage.unread.save(setOf(SessionKey("box", "s1")))
+        storage.firstTurns.save(listOf(FirstTurn("a1", "Secret prompt", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"))))
+        val (auth, sessions) = harness(SessionTestVault(Credential.ApiKey("key-alpha")), storage)
+
+        val sessionA = checkNotNull(sessions.current.value)
+        assertEquals(Credential.ApiKey("key-alpha").accountId(), sessionA.accountId)
+        assertTrue(sessionA.scope.isActive)
+        assertEquals(Credential.ApiKey("key-alpha"), sessionA.credentials.freshCredential(false))
+        assertEquals(1, sessionA.chats.turns.value.size)
+
+        // Populate FolderChecks directly to verify sign-out wipes it inside the container.
+        val daemons = DaemonHarness(ApprovalsBroker())
+        try {
+            val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.validate_working_directory" to """{"isValid":true}"""))
+            val folders = FolderChecks(sessionA.scope, MutableStateFlow(mapOf("box" to daemons.connect(daemon))))
+            folders.check("box", listOf("/secret/repo"))
+            withTimeout(5_000) { folders.known.first { ("box" to "/secret/repo") in it } }
+
+            assertTrue(auth.signOut())
+            assertNull("session must be null synchronously on signOut return", sessions.current.value)
+            assertFalse("session scope must be cancelled", sessionA.scope.isActive)
+            assertNull("closed session credentials must return null", sessionA.credentials.freshCredential(false))
+            assertEquals(emptyList<FirstTurn>(), sessionA.chats.turns.value)
+            assertEquals(emptyList<FirstTurn>(), storage.firstTurns.load())
+            assertEquals(emptySet<SessionKey>(), storage.unread.load())
+            assertEquals(emptyMap<Pair<String, String>, Boolean>(), sessionA.folders.known.value)
+
+            auth.signInWithApiKey("key-beta")
+            val sessionB = withTimeout(5_000) { sessions.current.first { it != null }!! }
+            assertNotSame(sessionA, sessionB)
+            assertNotSame(sessionA.machines, sessionB.machines)
+            assertNotSame(sessionA.chats, sessionB.chats)
+            assertNotSame(sessionA.folders, sessionB.folders)
+            assertNotSame(sessionA.approvals, sessionB.approvals)
+            assertNotSame(sessionA.unread, sessionB.unread)
+            assertNotSame(sessionA.search, sessionB.search)
+            assertNotSame(sessionA.sessionDefaults, sessionB.sessionDefaults)
+            assertNotSame(sessionA.workstreams, sessionB.workstreams)
+            assertNotSame(sessionA.automations, sessionB.automations)
+            assertNull("closed session A can never obtain session B's credential", sessionA.credentials.freshCredential(false))
+            assertEquals(Credential.ApiKey("key-beta"), sessionB.credentials.freshCredential(false))
+        } finally {
+            daemons.close()
+        }
+    }
+
+    @Test
+    fun signOutFailsClosedWhenFirstTurnDiskCommitFailsLeavingSessionAndVaultIntact() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val firstTurnStore = FirstTurnStore(commitControlledContext(allowCommit))
+        firstTurnStore.save(listOf(FirstTurn("a1", "Keep me", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"))))
+        val storage = AccountStorage(firstTurns = firstTurnStore, unread = UnreadStorage.Memory(setOf(SessionKey("box", "s1"))))
+        val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
+        val (auth, sessions) = harness(vault, storage)
+        val sessionA = checkNotNull(sessions.current.value)
+
+        allowCommit.set(false)
+        assertFalse(auth.signOut())
+
+        assertSame("aborted sign-out keeps the active AccountSession", sessionA, sessions.current.value)
+        assertTrue("aborted sign-out keeps session scope active", sessionA.scope.isActive)
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("key-alpha")), auth.state.value)
+        assertEquals(Credential.ApiKey("key-alpha"), vault.load())
+        assertEquals(listOf("Keep me"), sessionA.chats.turns.value.map { it.text })
+        assertEquals(setOf(SessionKey("box", "s1")), storage.unread.load())
+
+        allowCommit.set(true)
+        assertTrue(auth.signOut())
+        assertNull(sessions.current.value)
+        assertEquals(AuthState.SignedOut, auth.state.value)
+        assertNull(vault.load())
+        assertEquals(emptyList<FirstTurn>(), firstTurnStore.load())
+        assertEquals(emptySet<SessionKey>(), storage.unread.load())
+    }
+
+    @Test
+    fun credentialExpiryClosesSessionKeepsSameUserDraftsAndDropsForeignAccountDrafts() = runBlocking {
+        val alphaJwt = jwt("""{"sub":"user-alpha","exp":1790000030}""")
+        val betaJwt = jwt("""{"sub":"user-beta","exp":1790009999}""")
+        val storage = AccountStorage.memory()
+        storage.unread.save(setOf(SessionKey("box", "s1")))
+        storage.firstTurns.save(listOf(FirstTurn("a1", "Alpha draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"))))
+        val vault = SessionTestVault(Credential.WorkOs(alphaJwt, "refresh-alpha", now + 30_000))
+        val (auth, sessions) = harness(vault, storage)
+        val sessionA = checkNotNull(sessions.current.value)
+        assertEquals(listOf("Alpha draft"), sessionA.chats.turns.value.map { it.text })
+
+        enqueue(401, """{"error":"invalid_grant"}""")
+        assertNull(auth.freshCredential(forceRefresh = false))
+
+        assertNull("expiry closes the AccountSession", sessions.current.value)
+        assertFalse(sessionA.scope.isActive)
+        assertEquals(emptySet<SessionKey>(), storage.unread.load())
+        assertEquals(listOf("Alpha draft"), storage.firstTurns.load().map { it.text })
+
+        // Same user re-signs in: recovers draft.
+        val sameUserReAuth = Credential.WorkOs(jwt("""{"sub":"user-alpha","exp":1790009999}"""), "refresh-2", Long.MAX_VALUE)
+        sessions.onSignedIn(sameUserReAuth, auth)
+        val sessionA2 = checkNotNull(sessions.current.value)
+        assertEquals(listOf("Alpha draft"), sessionA2.chats.turns.value.map { it.text })
+
+        // Different user signs in after expiry: drops alpha's draft.
+        sessions.onExpired()
+        sessions.onSignedIn(Credential.WorkOs(betaJwt, "refresh-beta", Long.MAX_VALUE), auth)
+        val sessionB = checkNotNull(sessions.current.value)
+        assertEquals(emptyList<FirstTurn>(), sessionB.chats.turns.value)
+        assertEquals(emptyList<FirstTurn>(), storage.firstTurns.load())
+    }
+
+    @Test
+    fun tokenRefreshKeepsSameAccountSessionAlive() = runBlocking {
+        val initialJwt = jwt("""{"sub":"user-alpha","exp":1790000030}""")
+        val refreshedJwt = jwt("""{"sub":"user-alpha","exp":1790007200}""")
+        val vault = SessionTestVault(Credential.WorkOs(initialJwt, "old-refresh", now + 30_000))
+        val (auth, sessions) = harness(vault)
+        val sessionA = checkNotNull(sessions.current.value)
+
+        enqueue(200, """{"access_token":"$refreshedJwt","refresh_token":"new-refresh"}""")
+        val fresh = sessionA.credentials.freshCredential(forceRefresh = false)
+
+        assertNotNull(fresh)
+        assertEquals(refreshedJwt, (fresh as Credential.WorkOs).accessToken)
+        assertSame("token refresh must not tear down AccountSession", sessionA, sessions.current.value)
+        assertTrue(sessionA.scope.isActive)
+    }
+
+    @Test
+    fun serviceTrackerIgnoresStaleOnDestroyAcrossSignOutAndNextAccountStart() {
+        val service = RecordingServiceControl()
+        val tracker = Notifier.ServiceTracker(service)
+
+        tracker.start()
+        tracker.stop()
+        // Account B starts the service before Account A's async SessionsService.onDestroy runs.
+        tracker.start()
+        tracker.serviceEnded()
+        tracker.stop()
+
+        assertEquals(listOf("start", "stop", "start", "stop"), service.calls)
+    }
+
+    private fun commitControlledContext(allowCommit: AtomicBoolean): Context {
+        val real = context.getSharedPreferences("account-session-commit-test", Context.MODE_PRIVATE)
+        real.edit().clear().commit()
+        val wrapped = object : SharedPreferences by real {
+            override fun edit(): SharedPreferences.Editor {
+                val delegate = real.edit()
+                return object : SharedPreferences.Editor by delegate {
+                    override fun commit(): Boolean = if (allowCommit.get()) delegate.commit() else false
+                }
+            }
+        }
+        return object : ContextWrapper(context) {
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = wrapped
+        }
+    }
+}

@@ -15,6 +15,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.awaitCancellation
@@ -177,9 +178,21 @@ class WorkstreamsRepositoryTest {
         }
     }
 
+    private class TestLifecycle : dev.parthd.android.auth.AccountLifecycle {
+        var onIn: (Credential, CredentialSource) -> Unit = { _, _ -> }
+        var onOut: () -> Boolean = { true }
+        var onExp: () -> Unit = {}
+
+        override fun onSignedIn(credential: Credential, credentials: CredentialSource) = onIn(credential, credentials)
+
+        override fun onSignOut(): Boolean = onOut()
+
+        override fun onExpired() = onExp()
+    }
+
     /** The real sign-in boundary, signed in with [key]. A sign-in finishes inside the call that starts it. */
-    private fun account(key: String = "old") =
-        AuthController(vault = MemoryVault(Credential.ApiKey(key)), workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = inline)
+    private fun account(key: String = "old", lifecycle: dev.parthd.android.auth.AccountLifecycle = dev.parthd.android.auth.AccountLifecycle.None) =
+        AuthController(vault = MemoryVault(Credential.ApiKey(key)), workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = inline, lifecycle = lifecycle)
 
     /** A feed on the stepped queues whose whole load is [load], so a test can change the account partway through a load. */
     private fun <T> steppedFeed(credentials: CredentialSource, load: suspend (FactoryRest) -> T) =
@@ -245,8 +258,10 @@ class WorkstreamsRepositoryTest {
             if (asked.count == 0L) held.await(10, TimeUnit.SECONDS)
             json(page(orchestrator("o1", "Alpha")))
         }
-        val auth = account()
+        val lifecycle = TestLifecycle()
+        val auth = account(lifecycle = lifecycle)
         val repo = repo(credentials = auth)
+        lifecycle.onOut = { repo.close(); true }
         repo.show()
         repo.loaded()
 
@@ -282,16 +297,20 @@ class WorkstreamsRepositoryTest {
     @Test
     fun aSignInAfterASignOutAsksAgainAtOnceWhileShown() = runBlocking {
         respond = { json(page(orchestrator("o1", "Alpha"))) }
-        val auth = account()
-        val repo = repo(credentials = auth)
-        repo.show()
-        repo.loaded()
+        val lifecycle = TestLifecycle()
+        var active: WorkstreamsRepository? = null
+        lifecycle.onIn = { _, credentials -> active = repo(credentials = credentials).also { it.show() } }
+        lifecycle.onOut = { active?.close(); active = null; true }
+        val auth = account(lifecycle = lifecycle)
+        val first = checkNotNull(active)
+        first.loaded()
 
         auth.signOut()
-        assertEquals(CloudState.Loading, repo.value)
+        assertEquals(CloudState.Loading, first.value)
         auth.signInWithApiKey("old")
 
-        assertEquals(listOf("Alpha"), repo.loaded().map { it.title })
+        val next = checkNotNull(active)
+        assertEquals(listOf("Alpha"), next.loaded().map { it.title })
         assertEquals(2, server.requestCount)
     }
 
@@ -417,8 +436,10 @@ class WorkstreamsRepositoryTest {
 
     @Test
     fun aSignOutEndsThePassBeforeItReturns() {
-        val auth = account()
+        val lifecycle = TestLifecycle()
+        val auth = account(lifecycle = lifecycle)
         val repo = steppedRepo(auth)
+        lifecycle.onOut = { repo.close(); true }
         showAndAnswerPageOne(repo)
 
         auth.signOut()
@@ -430,27 +451,45 @@ class WorkstreamsRepositoryTest {
 
     @Test
     fun aSignInWithAnotherKeyRightAfterASignOutLeavesTheOldPassNothingToSend() {
-        val auth = account()
-        val repo = steppedRepo(auth)
-        showAndAnswerPageOne(repo)
+        val firstPages = AtomicInteger()
+        respond = { request ->
+            if (request.url.queryParameter("cursor") == null) {
+                json(page(agent("a1", "o1"), next = "after${firstPages.incrementAndGet()}"))
+            } else {
+                json(page(orchestrator("o1", "Alpha")))
+            }
+        }
+        val lifecycle = TestLifecycle()
+        var active: WorkstreamsRepository? = null
+        val auth = account(lifecycle = lifecycle)
+        val oldRepo = WorkstreamsRepository(stepped, auth, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours)
+        active = oldRepo
+        lifecycle.onOut = { active?.close(); active = null; true }
+        lifecycle.onIn = { _, credentials ->
+            active = WorkstreamsRepository(stepped, credentials, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours).also { it.show() }
+        }
+        showAndAnswerPageOne(oldRepo)
 
         auth.signOut()
         auth.signInWithApiKey("new")
         settle()
 
         assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks)
-        assertEquals(listOf("Alpha" to listOf("a1")), repo.settledList())
+        assertEquals(listOf("Alpha" to listOf("a1")), checkNotNull(active).settledList())
+        assertEquals(CloudState.Loading, oldRepo.value)
     }
 
     @Test
     fun aSignOutAfterTheAnswerIsComputedKeepsItFromBeingPublished() {
-        val auth = account()
+        val lifecycle = TestLifecycle()
+        val auth = account(lifecycle = lifecycle)
         respond = { json(page(orchestrator("o1", "Harbor"))) }
         val feed = steppedFeed(auth) { rest ->
             val titles = rest.listMissionSessions().sessions.map { it.session.title }
             auth.signOut()
             titles
         }
+        lifecycle.onOut = { feed.close(); true }
         feed.show()
         settle()
 
@@ -460,13 +499,15 @@ class WorkstreamsRepositoryTest {
 
     @Test
     fun aSignOutPartwayThroughALoadLetsNoLaterRequestOfThatLoadOut() {
-        val auth = account()
+        val lifecycle = TestLifecycle()
+        val auth = account(lifecycle = lifecycle)
         respond = { json(page(orchestrator("o1", "Lantern"), next = "two")) }
         val feed = steppedFeed(auth) { rest ->
             val first = rest.listMissionSessions()
             auth.signOut()
             rest.listMissionSessions(first.nextCursor)
         }
+        lifecycle.onOut = { feed.close(); true }
         feed.show()
         settle()
 
@@ -476,12 +517,14 @@ class WorkstreamsRepositoryTest {
 
     @Test
     fun aLoadThatIgnoresCancellationStillSendsNothingAfterASignOut() {
-        val auth = account()
+        val lifecycle = TestLifecycle()
+        val auth = account(lifecycle = lifecycle)
         respond = { json(page(orchestrator("o1", "Harbor"))) }
         val feed = steppedFeed(auth) { rest ->
             auth.signOut()
             withContext(NonCancellable) { rest.listMissionSessions() }
         }
+        lifecycle.onOut = { feed.close(); true }
         feed.show()
         settle()
 
@@ -491,10 +534,6 @@ class WorkstreamsRepositoryTest {
 
     @Test
     fun aThrowingListenerBeforeTheFeedStillStopsTheOldPassFromSending() {
-        val auth = account("old")
-        var armed = false
-        auth.onAccountChanged { if (armed) throw IllegalStateException("listener failed") }
-        val repo = steppedRepo(auth)
         val firstPages = AtomicInteger()
         respond = { request ->
             val title = if (request.headers["Authorization"] == "Bearer old") "Harbor" else "Lantern"
@@ -504,7 +543,23 @@ class WorkstreamsRepositoryTest {
                 json(page(orchestrator("o1", title)))
             }
         }
-        showAndAnswerPageOne(repo)
+        val lifecycle = TestLifecycle()
+        var armed = false
+        var active: WorkstreamsRepository? = null
+        val auth = account("old", lifecycle = lifecycle)
+        val oldRepo = WorkstreamsRepository(stepped, auth, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours)
+        active = oldRepo
+        lifecycle.onOut = {
+            runCatching { if (armed) throw IllegalStateException("earlier close failed") }
+            active?.close()
+            active = null
+            true
+        }
+        lifecycle.onIn = { _, credentials ->
+            runCatching { if (armed) throw IllegalStateException("earlier init failed") }
+            active = WorkstreamsRepository(stepped, credentials, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours).also { it.show() }
+        }
+        showAndAnswerPageOne(oldRepo)
 
         armed = true
         auth.signOut()
@@ -512,21 +567,23 @@ class WorkstreamsRepositoryTest {
         settle()
 
         assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks)
-        assertEquals(listOf("Lantern" to listOf("a1")), repo.settledList())
+        assertEquals(listOf("Lantern" to listOf("a1")), checkNotNull(active).settledList())
+        assertEquals(CloudState.Loading, oldRepo.value)
     }
 
     @Test
     fun aThrowingListenerBeforeTheFeedStillStopsTheOldPassFromPublishing() {
-        val auth = account("old")
-        var armed = false
-        auth.onAccountChanged { if (armed) throw IllegalStateException("listener failed") }
         respond = { request ->
             val title = if (request.headers["Authorization"] == "Bearer old") "Harbor" else "Lantern"
             json(page(orchestrator("o1", title)))
         }
         val computed = AtomicBoolean(false)
         val release = CompletableDeferred<Unit>()
-        val feed = steppedFeed(auth) { rest ->
+        val lifecycle = TestLifecycle()
+        var armed = false
+        var active: CloudFeed<List<String?>>? = null
+        val auth = account("old", lifecycle = lifecycle)
+        fun makeFeed(credentials: CredentialSource) = steppedFeed(credentials) { rest ->
             val titles = rest.listMissionSessions().sessions.map { it.session.title }
             if (titles == listOf("Harbor")) {
                 computed.set(true)
@@ -534,10 +591,22 @@ class WorkstreamsRepositoryTest {
             }
             titles
         }
+        val oldFeed = makeFeed(auth)
+        active = oldFeed
+        lifecycle.onOut = {
+            runCatching { if (armed) throw IllegalStateException("earlier close failed") }
+            active?.close()
+            active = null
+            true
+        }
+        lifecycle.onIn = { _, credentials ->
+            runCatching { if (armed) throw IllegalStateException("earlier init failed") }
+            active = makeFeed(credentials).also { it.show() }
+        }
         val seen = CopyOnWriteArrayList<CloudState<List<String?>>>()
-        val collector = inline.launch { feed.state.collect { seen.add(it) } }
+        val collector = inline.launch { oldFeed.state.collect { seen.add(it) } }
         try {
-            feed.show()
+            oldFeed.show()
             while (!computed.get()) {
                 if (!calls.runNext()) check(coroutines.runNext()) { "the feed never computed the old answer" }
             }
@@ -549,7 +618,7 @@ class WorkstreamsRepositoryTest {
             settle()
 
             assertTrue("old account answer must never publish", seen.none { it == CloudState.Loaded(listOf("Harbor")) })
-            assertEquals(CloudState.Loaded(listOf("Lantern")), feed.value)
+            assertEquals(CloudState.Loaded(listOf("Lantern")), checkNotNull(active).value)
             assertEquals(listOf("first Bearer old", "first Bearer new"), asks)
         } finally {
             collector.cancel()
@@ -559,19 +628,21 @@ class WorkstreamsRepositoryTest {
     @Test
     fun anUnconfinedCollectorCallingSignOutDuringRefreshDoesNotDeadlockWithSignOut() {
         val vault = MemoryVault(Credential.ApiKey("old"))
-        val auth = AuthController(vault = vault, workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = inline)
+        val lifecycle = TestLifecycle()
+        val auth = AuthController(vault = vault, workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = inline, lifecycle = lifecycle)
         val repo = steppedRepo(auth)
-        repo.show()
-
         val inCollector = CountDownLatch(1)
         val holdingSession = CountDownLatch(1)
         val firstSignOut = AtomicBoolean(true)
-        vault.onClear = {
+        lifecycle.onOut = {
             if (firstSignOut.compareAndSet(true, false)) {
                 holdingSession.countDown()
                 check(inCollector.await(5, TimeUnit.SECONDS)) { "collector did not enter refresh" }
             }
+            repo.close()
+            true
         }
+        repo.show()
 
         val collectorError = AtomicReference<Throwable?>()
         val collector = inline.launch {
@@ -625,16 +696,11 @@ class WorkstreamsRepositoryTest {
 
     @Test
     fun noObserverSeesOldAccountDataOnceAuthStateIsSignedOut() = runBlocking {
-        val auth = account("old")
+        val lifecycle = TestLifecycle()
+        val auth = account("old", lifecycle = lifecycle)
         val reachedListener = CountDownLatch(1)
         val allowFeed = CountDownLatch(1)
         val armed = AtomicBoolean(false)
-        auth.onAccountChanged { signedIn ->
-            if (armed.get() && !signedIn) {
-                reachedListener.countDown()
-                check(allowFeed.await(5, TimeUnit.SECONDS)) { "signOut listener never released" }
-            }
-        }
 
         val loadEntered = CountDownLatch(1)
         val releaseLoad = CompletableDeferred<Unit>()
@@ -642,6 +708,14 @@ class WorkstreamsRepositoryTest {
             loadEntered.countDown()
             releaseLoad.await()
             "Harbor"
+        }
+        lifecycle.onOut = {
+            if (armed.get()) {
+                reachedListener.countDown()
+                check(allowFeed.await(5, TimeUnit.SECONDS)) { "signOut lifecycle never released" }
+            }
+            feed.close()
+            true
         }
 
         val leaked = CopyOnWriteArrayList<String>()
@@ -731,7 +805,8 @@ class WorkstreamsRepositoryTest {
 
     @Test
     fun aSignOutCommitsLoadingBeforeCancellingThePass() = runBlocking {
-        val auth = account("old")
+        val lifecycle = TestLifecycle()
+        val auth = account("old", lifecycle = lifecycle)
         val signOutLoadStarted = CountDownLatch(1)
         val stateAtSignOutCancel = AtomicReference<CloudState<String>?>()
         val signOutCalls = AtomicInteger()
@@ -748,6 +823,7 @@ class WorkstreamsRepositoryTest {
                 }
             }
         }
+        lifecycle.onOut = { signOutFeed.close(); true }
         signOutFeed.show()
         withTimeout(5.seconds) { signOutFeed.state.first { it == CloudState.Loaded("Harbor") } }
         signOutFeed.refresh()
@@ -763,12 +839,29 @@ class WorkstreamsRepositoryTest {
      * [wakeRunFirst] the collector takes the old list before the change, otherwise its wake is still queued.
      */
     private fun seenAcross(wakeRunFirst: Boolean, change: (AuthController) -> Unit): List<String> {
-        val auth = account("old")
-        val feed = steppedFeed(auth) { if (auth.who() == "new") "Lantern" else "Harbor" }
+        val lifecycle = TestLifecycle()
+        val auth = account("old", lifecycle = lifecycle)
         val seen = CopyOnWriteArrayList<String>()
-        observing.launch { feed.state.collect { seen += "$it as ${auth.who()}" } }
+        var collector: Job? = null
+        var active: CloudFeed<String>? = steppedFeed(auth) { if (auth.who() == "new") "Lantern" else "Harbor" }.also { feed ->
+            collector = observing.launch { feed.state.collect { seen += "$it as ${auth.who()}" } }
+        }
+        lifecycle.onOut = {
+            active?.close()
+            active = null
+            true
+        }
+        lifecycle.onIn = { _, credentials ->
+            collector?.cancel()
+            val next = steppedFeed(credentials) { if (auth.who() == "new") "Lantern" else "Harbor" }
+            active = next
+            next.show()
+            collector = observing.launch {
+                next.state.collect { if (it !is CloudState.Loading) seen += "$it as ${auth.who()}" }
+            }
+        }
         drainObservers()
-        feed.show()
+        checkNotNull(active).show()
         settle()
         if (wakeRunFirst) observers.runNext()
 
@@ -898,19 +991,22 @@ class WorkstreamsRepositoryTest {
             }
             json(page(orchestrator("o1", "Alpha")))
         }
-        val auth = account()
-        val repo = repo(credentials = auth)
-        repo.show()
-        repo.loaded()
-        repo.refresh()
+        val lifecycle = TestLifecycle()
+        var active: WorkstreamsRepository? = null
+        lifecycle.onIn = { _, credentials -> active = repo(credentials = credentials).also { it.show() } }
+        lifecycle.onOut = { active?.close(); active = null; true }
+        val auth = account(lifecycle = lifecycle)
+        val first = checkNotNull(active)
+        first.loaded()
+        first.refresh()
         assertTrue(heldAsked.await(5, TimeUnit.SECONDS))
 
         auth.signOut()
-        assertEquals(CloudState.Loading, repo.value)
+        assertEquals(CloudState.Loading, first.value)
         auth.signInWithApiKey("old")
 
         try {
-            assertEquals(listOf("Alpha"), repo.loaded().map { it.title })
+            assertEquals(listOf("Alpha"), checkNotNull(active).loaded().map { it.title })
         } finally {
             held.countDown()
         }

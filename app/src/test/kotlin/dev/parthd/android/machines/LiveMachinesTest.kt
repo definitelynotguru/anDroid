@@ -78,7 +78,6 @@ class LiveMachinesTest {
     }
 
     private suspend fun MachinesRepository.awaitCachyos(debug: RecordingDebugLog) {
-        setSignedIn(true)
         setForeground(true)
         val settled = withTimeout(60.seconds) {
             machines.first { list ->
@@ -113,7 +112,6 @@ class LiveMachinesTest {
         val machines = repository(scope, debug)
         fun activity() = debug.entries.filter { it.category == Category.Machines && it.message.startsWith("activity") }
         try {
-            machines.setSignedIn(true)
             machines.setForeground(true)
             val aevum = withTimeout(60.seconds) {
                 machines.machines.first { list -> list.any { it.machine.id == LIVE_AEVUM && it.status in setOf(MachineStatus.Online, MachineStatus.Paused) } }
@@ -140,7 +138,7 @@ class LiveMachinesTest {
             }
             println("live: aevum was ${aevum.status}; activity entries: ${activity().map { "${it.machine} ${it.message} ${it.data}" }}")
         } finally {
-            machines.setSignedIn(false)
+            machines.close()
             withTimeout(10.seconds) { machines.readyConnections.first { it.isEmpty() } }
             scope.cancel()
         }
@@ -188,7 +186,7 @@ class LiveMachinesTest {
                     "(${children.size} children hidden on page 1), history of the newest session: ${raw.size} messages in $historyMs ms",
             )
         } finally {
-            machines.setSignedIn(false)
+            machines.close()
             withTimeout(10.seconds) { machines.readyConnections.first { it.isEmpty() } }
             sessionsScope.cancel()
             scope.cancel()
@@ -285,7 +283,7 @@ class LiveMachinesTest {
                     machines.readyConnections.value[LIVE_CACHYOS]?.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(id, force = true), timeout = 30.seconds)
                 }
             }
-            machines.setSignedIn(false)
+            machines.close()
             withTimeout(10.seconds) { machines.readyConnections.first { it.isEmpty() } }
             chatScope.cancel()
             scope.cancel()

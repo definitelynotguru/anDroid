@@ -10,11 +10,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
@@ -26,12 +23,23 @@ import java.io.IOException
 /** Hands out a credential that is good to use right now, refreshing a WorkOS token near expiry. */
 fun interface CredentialSource {
     suspend fun freshCredential(forceRefresh: Boolean): Credential?
+}
 
-    /**
-     * Tells [listener] whether someone is signed in at every sign-in, sign-out and expiry, before the call that
-     * made the change returns. The default is for a source whose credential never changes, so it tells nothing.
-     */
-    fun onAccountChanged(listener: (signedIn: Boolean) -> Unit) {}
+/** Single lifecycle boundary for the active account container, invoked synchronously under [AuthController]'s session lock. */
+interface AccountLifecycle {
+    /** Called after sign-in or startup restore commits [AuthState.SignedIn]. */
+    fun onSignedIn(credential: Credential, credentials: CredentialSource) {}
+
+    /** Called on explicit sign-out before vault clear. Returning false aborts sign-out. */
+    fun onSignOut(): Boolean = true
+
+    /** Called on credential expiry before [AuthState.Error] is published. */
+    fun onExpired() {}
+
+    /** Called on startup when no credential was restored. */
+    fun onRestoredSignedOut() {}
+
+    object None : AccountLifecycle
 }
 
 /**
@@ -45,6 +53,7 @@ class AuthController(
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val lifecycle: AccountLifecycle = AccountLifecycle.None,
 ) : CredentialSource {
     private val _state: MutableStateFlow<AuthState> = run {
         val restored = vault.load()
@@ -61,45 +70,27 @@ class AuthController(
     }
     val state: StateFlow<AuthState> = _state.asStateFlow()
 
-    private val _signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
-
-    /** Fires only on explicit [signOut], not on token expiry or cold start. */
-    val signOuts: SharedFlow<Unit> = _signOuts.asSharedFlow()
-
     private var attempt: Job? = null
     private val refreshLock = Mutex()
     private val sessionLock = Any()
 
-    // Guarded by [sessionLock].
-    private val accountListeners = mutableListOf<(Boolean) -> Unit>()
-
-    private fun send(event: AuthEvent) = _state.update { reduceAuth(it, event) }
-
-    /** Also tells [listener] at once whether someone is signed in now. */
-    override fun onAccountChanged(listener: (signedIn: Boolean) -> Unit) = synchronized(sessionLock) {
-        accountListeners += listener
-        notifyListener(listener, state.value is AuthState.SignedIn)
-    }
-
-    /** Must run under [sessionLock], so listeners hear changes in order and before the caller returns. */
-    private fun sendAccountChange(event: AuthEvent) {
-        val nextSignedIn = reduceAuth(state.value, event) is AuthState.SignedIn
-        if (nextSignedIn) {
-            send(event)
-            accountListeners.toList().forEach { notifyListener(it, signedIn = true) }
-        } else {
-            // Clear listeners before auth.state exposes SignedOut or Error, so no observer sees old-account data after it.
-            accountListeners.toList().forEach { notifyListener(it, signedIn = false) }
-            send(event)
+    init {
+        synchronized(sessionLock) {
+            when (val initial = _state.value) {
+                is AuthState.SignedIn -> notifyLifecycle("restored") { lifecycle.onSignedIn(initial.credential, this) }
+                else -> notifyLifecycle("restored_signed_out") { lifecycle.onRestoredSignedOut() }
+            }
         }
     }
 
-    /** Catches [Exception] so one failing listener cannot block later listeners or fail a committed auth change. [Error]s still propagate. */
-    private fun notifyListener(listener: (Boolean) -> Unit, signedIn: Boolean) {
+    private fun send(event: AuthEvent) = _state.update { reduceAuth(it, event) }
+
+    /** Catches [Exception] so a lifecycle fault cannot fail a committed auth transition. [Error]s still propagate. */
+    private inline fun notifyLifecycle(step: String, block: () -> Unit) {
         try {
-            listener(signedIn)
+            block()
         } catch (e: Exception) {
-            debug.record(Category.Auth, "account listener failed", data = buildJsonObject { put("signedIn", signedIn) }, error = e)
+            debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", step) }, error = e)
         }
     }
 
@@ -147,13 +138,23 @@ class AuthController(
         send(AuthEvent.Cancelled)
     }
 
-    fun signOut() = synchronized(sessionLock) {
+    fun signOut(): Boolean = synchronized(sessionLock) {
         debug.record(Category.Auth, "logout")
+        val cleaned = try {
+            lifecycle.onSignOut()
+        } catch (e: Exception) {
+            debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "sign_out") }, error = e)
+            true
+        }
+        if (!cleaned) {
+            debug.record(Category.Auth, "logout aborted: session cleanup failed")
+            return false
+        }
         attempt?.cancel()
-        // Cleared first and synchronously, so a process death after Log out cannot restore the session.
+        // Cleared synchronously before SignedOut is published, so a process death after Log out cannot restore the session.
         vault.clear()
-        sendAccountChange(AuthEvent.SignedOut)
-        _signOuts.tryEmit(Unit)
+        send(AuthEvent.SignedOut)
+        true
     }
 
     override suspend fun freshCredential(forceRefresh: Boolean): Credential? = refreshLock.withLock {
@@ -173,8 +174,9 @@ class AuthController(
         } catch (e: RefreshRejectedException) {
             debug.record(Category.Auth, "token refresh rejected", data = buildJsonObject { put("status", e.status) })
             ifStillSignedIn(current) {
+                notifyLifecycle("expired") { lifecycle.onExpired() }
                 vault.clear()
-                sendAccountChange(AuthEvent.Expired("Your session expired. Sign in again."))
+                send(AuthEvent.Expired("Your session expired. Sign in again."))
             }
             null
         } catch (e: IOException) {
@@ -200,7 +202,8 @@ class AuthController(
                     registerSecrets(credential)
                     vault.save(credential)
                     debug.record(Category.Auth, "sign-in succeeded", data = buildJsonObject { put("kind", kindOf(credential)) })
-                    sendAccountChange(AuthEvent.Succeeded(credential))
+                    send(AuthEvent.Succeeded(credential))
+                    notifyLifecycle("signed_in") { lifecycle.onSignedIn(credential, this@AuthController) }
                 }
             } catch (e: CancellationException) {
                 throw e

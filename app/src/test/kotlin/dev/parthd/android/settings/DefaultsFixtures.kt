@@ -20,7 +20,6 @@ internal fun shownDefaults(machineId: String, settings: DefaultSettings, models:
     models,
     Source(
         machineId,
-        account = 0,
         DaemonConnection(Endpoint.Direct("ws://127.0.0.1:9"), DaemonCredential.ApiKey("synthetic-key"), unopened, ApprovalsBroker().handlersFor(machineId), CoroutineScope(SupervisorJob())),
     ),
     live,

@@ -1435,7 +1435,7 @@ class FilesTabTest {
         assertEquals(emptyList<String>(), events.toList())
         held.countDown()
         awaitUntil("the sign-out") { SIGNED_OUT in events }
-        assertEquals(listOf("closed $SESSION", SIGNED_OUT), events.toList())
+        assertEquals(listOf(SIGNED_OUT, "closed $SESSION"), events.toList())
         assertEquals(NavStack(), stack)
         assertEquals("mine\n", disk["src/hello.kt"])
     }
@@ -1449,7 +1449,7 @@ class FilesTabTest {
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Discard").performClick()
         awaitUntil("the sign-out") { SIGNED_OUT in events }
-        assertEquals(listOf("closed $SESSION", SIGNED_OUT), events.toList())
+        assertEquals(listOf(SIGNED_OUT, "closed $SESSION"), events.toList())
         assertEquals(NavStack(), stack)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
         assertEquals("fun main() {}\n", disk["src/hello.kt"])
@@ -1466,7 +1466,7 @@ class FilesTabTest {
         compose.waitForIdle()
         compose.onNodeWithText(TAP_LOG_OUT).performClick()
         awaitUntil("the sign-out") { SIGNED_OUT in events }
-        assertEquals(listOf("closed m1", "closed $SESSION", SIGNED_OUT), events.toList())
+        assertEquals(listOf(SIGNED_OUT, "closed m1", "closed $SESSION"), events.toList())
         assertEquals(NavStack(), stack)
         assertNotSame("the mission's chat must close", missionChat, chats.open("box", "m1"))
         assertNotSame("the session's chat must close", sessionChat, chats.open("box", SESSION))
@@ -1888,7 +1888,7 @@ class FilesTabTest {
     private val events = CopyOnWriteArrayList<String>()
 
     /** Home's Log out, as MainActivity hands it over. */
-    private fun logOut() = chats.logOut(stack, sidebar, ::navigate) { events += SIGNED_OUT }
+    private fun logOut() = chats.logOut(stack, sidebar, ::navigate) { events += SIGNED_OUT; true }
 
     private fun navigate(next: NavStack) {
         stack = stack.moveTo(next, closeChat = { machineId, sessionId ->

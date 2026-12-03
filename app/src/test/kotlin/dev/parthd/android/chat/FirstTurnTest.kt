@@ -38,6 +38,7 @@ import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.accountId
 import dev.parthd.android.logOut
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -316,8 +317,6 @@ class FirstTurnTest {
         daemon.deferUntil = { method, _ -> answer.takeIf { method == "daemon.initialize_session" } }
         connections.value = mapOf("box" to daemons.connect(daemon))
         val sessions = sessions()
-        val signedIn = MutableStateFlow(true)
-        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
         // A chat whose second attachment pick waits behind the first, so sign-out runs its release as it closes that chat.
         val other = sessions.open("box", "other")
         val reading = CountDownLatch(1)
@@ -335,10 +334,9 @@ class FirstTurnTest {
 
         sessions.create("box", "/a", firstMessage = PROMPT)
         daemon.awaitCalls("daemon.initialize_session", 1)
-        signedIn.value = false
+        assertTrue(sessions.close(purge = true))
         delay(1_500)
         unblock.countDown()
-        clearing.cancel()
         val started = daemon.calls.first { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
         assertEquals("no chat loads the session after sign-out", 0, daemon.loadsOf(started))
     }
@@ -417,15 +415,12 @@ class FirstTurnTest {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         connections.value = mapOf("box" to daemons.connect(daemon))
         val sessions = sessions()
-        val signedIn = MutableStateFlow(true)
-        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
         sessions.create("box", "/a", firstMessage = PROMPT)
         sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
 
-        signedIn.value = false
-        sessions.turns.await { it.isEmpty() }
+        assertTrue(sessions.close(purge = true))
+        assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
         assertEquals(emptyList<FirstTurn>(), stored.load())
-        clearing.cancel()
     }
 
     @Test
@@ -541,13 +536,9 @@ class FirstTurnTest {
         val store = FirstTurnStore(commitControlledContext(allowCommit))
         store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
         val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
-        val signedIn = MutableStateFlow(true)
-        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
 
         allowCommit.set(false)
-        signedIn.value = false
-        delay(300)
-        clearing.cancel()
+        assertEquals(false, sessions.close(purge = true))
 
         assertEquals(
             "when sign-out disk commit fails, memory must not silently claim the turn was deleted while disk still holds it",
@@ -680,39 +671,33 @@ class FirstTurnTest {
 
     @Test
     fun credentialExpiryAndSameUserReSignInKeepsFirstTurns() = runBlocking {
-        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
-        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+        val alpha = Credential.ApiKey("key-alpha").accountId()
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         connections.value = mapOf("box" to daemons.connect(daemon))
-        val sessions = sessions()
-        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
+        val first = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
 
-        sessions.create("box", "/a", firstMessage = PROMPT)
-        sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
+        first.create("box", "/a", firstMessage = PROMPT)
+        first.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
 
-        auth.value = AuthState.Error("Your session expired. Sign in again.")
-        delay(200)
-        auth.value = AuthState.SignedIn(Credential.ApiKey("key-alpha"))
-        delay(200)
-        observing.cancel()
+        assertTrue(first.close(purge = false))
+        val again = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
 
         assertEquals("credential expiry and same-user re-sign-in must keep first turns", listOf(PROMPT), stored.load().map { it.text })
+        assertEquals(listOf(PROMPT), again.turns.value.map { it.text })
     }
 
     @Test
     fun signingInAsADifferentAccountDropsThePreviousAccountsFirstTurns() = runBlocking {
+        val alpha = Credential.ApiKey("key-alpha").accountId()
+        val beta = Credential.ApiKey("key-beta").accountId()
         stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
-        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
-        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-        val sessions = sessions()
-        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
-        delay(100)
+        val first = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
+        assertEquals(1, first.turns.value.size)
 
-        auth.value = AuthState.SignedIn(Credential.ApiKey("key-beta"))
-        sessions.turns.await { it.isEmpty() }
-        observing.cancel()
+        first.close(purge = false)
+        val second = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = beta)
 
-        assertEquals("switching accounts must drop the previous account's first turns", emptyList<FirstTurn>(), sessions.turns.value)
+        assertEquals("switching accounts must drop the previous account's first turns", emptyList<FirstTurn>(), second.turns.value)
         assertEquals(emptyList<FirstTurn>(), stored.load())
     }
 
@@ -821,10 +806,7 @@ class FirstTurnTest {
         val token1 = Credential.WorkOs(fakeJwt("user-harbor", "jti-1"), "refresh-1", Long.MAX_VALUE)
         val token2 = Credential.WorkOs(fakeJwt("user-harbor", "jti-2"), "refresh-2", Long.MAX_VALUE)
         store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
-        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(token1))
-        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
-        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
+        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store, accountId = token1.accountId())
         sessions.turns.await { it.size == 1 }
 
         allowCommit.set(false)
@@ -833,14 +815,19 @@ class FirstTurnTest {
             stack = dev.parthd.android.NavStack(),
             sidebar = dev.parthd.android.SidebarState(),
             navigate = {},
-            signOut = { signedOut = true },
+            signOut = {
+                if (sessions.close(purge = true)) {
+                    signedOut = true
+                    true
+                } else {
+                    false
+                }
+            },
         )
         assertEquals(false, signedOut)
 
         allowCommit.set(true)
-        auth.value = AuthState.SignedIn(token2)
-        delay(200)
-        observing.cancel()
+        assertEquals(token1.accountId(), token2.accountId())
 
         assertEquals("same-user refresh after aborted logout must keep drafts in memory", listOf(PROMPT), sessions.turns.value.map { it.text })
         assertEquals("same-user refresh after aborted logout must keep drafts on disk", listOf(PROMPT), store.load().map { it.text })
@@ -916,11 +903,11 @@ class FirstTurnTest {
         assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
         daemon.awaitCalls("daemon.load_session", 1)
 
-        assertTrue(sessions.clearTurnsForSignOut())
+        assertTrue(sessions.close(purge = true))
         loadHold.countDown()
         delay(300)
 
-        assertEquals("clearTurnsForSignOut must close the send gate before signOut completes", 0, daemon.count("daemon.add_user_message"))
+        assertEquals("close(purge = true) must close the send gate before signOut completes", 0, daemon.count("daemon.add_user_message"))
     }
 
     @Test
@@ -1041,7 +1028,14 @@ class FirstTurnTest {
             sidebar = dev.parthd.android.SidebarState(),
             navigate = {},
             onCleanupFailed = { cleanupFailed = true },
-            signOut = { signedOut = true },
+            signOut = {
+                if (sessions.close(purge = true)) {
+                    signedOut = true
+                    true
+                } else {
+                    false
+                }
+            },
         )
         assertTrue("cleanup failure must be reported visibly", cleanupFailed)
         assertEquals("signOut must not run when disk cleanup fails", false, signedOut)
@@ -1163,21 +1157,17 @@ class FirstTurnTest {
 
     @Test
     fun credentialExpiryHidesFirstTurnsUntilTheSameUserSignsInAgain() = runBlocking {
+        val alpha = Credential.ApiKey("key-alpha").accountId()
         stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
-        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("key-alpha")))
-        val signOuts = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-        val sessions = sessions()
-        val observing = scope.launch { sessions.observeAuth(auth, signOuts) }
-        sessions.turns.await { it.size == 1 }
+        val first = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
+        first.turns.await { it.size == 1 }
 
-        auth.value = AuthState.Error("Your session expired. Sign in again.")
-        val hidden = withTimeoutOrNull(2_000) { sessions.turns.first { it.isEmpty() } }
-        assertEquals("an expired credential publishes no first turns", emptyList<FirstTurn>(), hidden)
+        assertTrue(first.close(purge = false))
+        assertEquals("an expired credential publishes no first turns", emptyList<FirstTurn>(), first.turns.value)
         assertEquals("the drafts stay on disk", listOf(PROMPT), stored.load().map { it.text })
 
-        auth.value = AuthState.SignedIn(Credential.ApiKey("key-alpha"))
-        assertEquals(listOf(PROMPT), sessions.turns.await { it.size == 1 }.map { it.text })
-        observing.cancel()
+        val again = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
+        assertEquals(listOf(PROMPT), again.turns.await { it.size == 1 }.map { it.text })
     }
 
     @Test
@@ -1246,7 +1236,7 @@ class FirstTurnTest {
         assertEquals("precondition: the delivered turn is still on disk", 1, store.load().size)
 
         allowCommit.set(true)
-        assertTrue(sessions.clearTurnsForSignOut())
+        assertTrue(sessions.close(purge = true))
         assertEquals("sign-out leaves no first turn on disk", emptyList<FirstTurn>(), store.load())
     }
 

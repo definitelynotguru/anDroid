@@ -46,22 +46,38 @@ class SessionDefaultsEditorTest {
     @Test
     fun signingOutForgetsEveryComputersDefaultsBeforeLogOutReturns() = runBlocking {
         val connection = daemons.connect(ScriptedDaemon("[]"))
-        val auth = AuthController(MemoryVault(Credential.ApiKey("old-key")), WorkOsAuth(OkHttpClient()), validate = {}, scope = scope)
-        val editor = SessionDefaultsEditor(scope, MutableStateFlow(mapOf("a" to connection)), auth)
-        editor.load("a")
-        val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+        var editor: SessionDefaultsEditor? = null
+        val auth = AuthController(
+            MemoryVault(Credential.ApiKey("old-key")),
+            WorkOsAuth(OkHttpClient()),
+            validate = {},
+            scope = scope,
+            lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource) {
+                    editor = SessionDefaultsEditor(scope, MutableStateFlow(mapOf("a" to connection)))
+                }
+
+                override fun onSignOut(): Boolean {
+                    editor?.close()
+                    return true
+                }
+            },
+        )
+        val active = checkNotNull(editor)
+        active.load("a")
+        val loaded = active.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
         assertEquals("m1", loaded.settings.modelId)
         assertEquals(listOf("m1", "m3"), loaded.models.map { it.id })
 
         auth.signOut()
-        assertEquals(emptyMap<String, MachineDefaults>(), editor.state.value)
+        assertEquals(emptyMap<String, MachineDefaults>(), active.state.value)
     }
 
     @Test
     fun aPickOnAComputerWithNoConnectionSendsNothingAndSaysSo() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("a" to daemons.connect(daemon)))
-        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, connections)
         editor.load("a")
         val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
         connections.value = emptyMap()
@@ -77,31 +93,48 @@ class SessionDefaultsEditorTest {
     @Test
     fun aRefreshAfterSignOutOverAConnectionStillReadySendsNothingAndKeepsNothing() = runBlocking {
         val old = ScriptedDaemon("[]")
-        val auth = AuthController(MemoryVault(Credential.ApiKey("old-key")), WorkOsAuth(OkHttpClient()), validate = {}, scope = scope)
-        // The old account's connection stays Ready after sign-out, as MachinesRepository tears it down later.
+        // The old account's connection stays Ready after sign-out, testing closed SessionDefaultsEditor isolation directly.
         val connections = MutableStateFlow(mapOf("a" to daemons.connect(old)))
-        val editor = SessionDefaultsEditor(scope, connections, auth)
-        editor.load("a")
-        editor.state.await { it["a"] is MachineDefaults.Loaded }
+        var current: SessionDefaultsEditor? = null
+        val signedIn = CompletableDeferred<SessionDefaultsEditor>()
+        var first = true
+        val auth = AuthController(
+            MemoryVault(Credential.ApiKey("old-key")),
+            WorkOsAuth(OkHttpClient()),
+            validate = {},
+            scope = scope,
+            lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource) {
+                    val created = SessionDefaultsEditor(scope, connections)
+                    current = created
+                    if (!first) signedIn.complete(created)
+                    first = false
+                }
+
+                override fun onSignOut(): Boolean {
+                    current?.close()
+                    return true
+                }
+            },
+        )
+        val oldEditor = checkNotNull(current)
+        oldEditor.load("a")
+        oldEditor.state.await { it["a"] is MachineDefaults.Loaded }
         val readsBefore = old.calls.count { it.first == "daemon.get_default_settings" }
 
         auth.signOut()
         connections.value = connections.value + ("b" to daemons.connect(ScriptedDaemon("[]")))
-        editor.load("a")
-        assertEquals(emptyMap<String, MachineDefaults>(), editor.state.value)
+        oldEditor.load("a")
+        assertEquals(emptyMap<String, MachineDefaults>(), oldEditor.state.value)
 
-        // The next account's own connection reads, and its read queues behind anything the old one sent. auth.state shows a sign-in
-        // before listeners hear it, in the order they joined, so this listener hearing it means the editor has too.
-        val signedIn = CompletableDeferred<Unit>()
-        auth.onAccountChanged { if (it) signedIn.complete(Unit) }
         auth.signInWithApiKey("new-key")
-        withTimeout(5_000) { signedIn.await() }
+        val nextEditor = withTimeout(5_000) { signedIn.await() }
         val fresh = ScriptedDaemon("[]")
         connections.value = mapOf("c" to daemons.connect(fresh))
-        editor.load("c")
-        editor.state.await { it["c"] is MachineDefaults.Loaded }
+        nextEditor.load("c")
+        nextEditor.state.await { it["c"] is MachineDefaults.Loaded }
         assertEquals(readsBefore, old.calls.count { it.first == "daemon.get_default_settings" })
-        assertEquals(setOf("c"), editor.state.value.keys)
+        assertEquals(setOf("c"), nextEditor.state.value.keys)
     }
 
     @Test
@@ -109,7 +142,7 @@ class SessionDefaultsEditorTest {
         val daemon = ScriptedDaemon("[]")
         val connection = daemons.connect(daemon, sockets = 2)
         val connections = MutableStateFlow(mapOf("a" to connection))
-        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, connections)
         editor.load("a")
         val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
         val stretch = connection.readyStretch.value
@@ -136,7 +169,7 @@ class SessionDefaultsEditorTest {
         }
         val connection = daemons.connect(daemon, sockets = 2)
         val connections = MutableStateFlow(mapOf("a" to connection))
-        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, connections)
         editor.load("a")
         val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
         val stretch = connection.readyStretch.value
@@ -164,7 +197,7 @@ class SessionDefaultsEditorTest {
             )
             val connection = daemons.connect(daemon, sockets = 2)
             val connections = MutableStateFlow(mapOf("a" to connection))
-            val editor = SessionDefaultsEditor(editorScope, connections, syntheticCredentials)
+            val editor = SessionDefaultsEditor(editorScope, connections)
             editor.load("a")
             val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
             val stretch = connection.readyStretch.value
@@ -212,7 +245,7 @@ class SessionDefaultsEditorTest {
         val connA = daemons.connect(daemonA, sockets = 2)
         val connB = daemons.connect(daemonB, sockets = 2)
         val connections = MutableStateFlow(mapOf("a" to connA, "b" to connB))
-        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, connections)
         editor.load("a")
         editor.load("b")
         val beforeA = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
@@ -237,7 +270,7 @@ class SessionDefaultsEditorTest {
         val daemon = ScriptedDaemon("[]")
         val connection = daemons.connect(daemon, sockets = 2)
         val connections = MutableStateFlow(mapOf("a" to connection))
-        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, connections)
         editor.load("a")
         val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
         val stretch = connection.readyStretch.value
@@ -272,7 +305,7 @@ class SessionDefaultsEditorTest {
             }
             val connection = daemons.connect(daemon, sockets = 2)
             val connections = MutableStateFlow(mapOf("a" to connection))
-            val editor = SessionDefaultsEditor(editorScope, connections, syntheticCredentials)
+            val editor = SessionDefaultsEditor(editorScope, connections)
             editor.load("a")
             val before = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
             val stretch = connection.readyStretch.value
@@ -332,7 +365,7 @@ class SessionDefaultsEditorTest {
         val connA = daemons.connect(daemonA)
         val connB = daemons.connect(daemonB)
         val connections = MutableStateFlow(mapOf("a" to connA, "b" to connB))
-        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, connections)
 
         editor.load("a")
         assertTrue("daemon never received the first get_default_settings", sawRead.await(5, TimeUnit.SECONDS))
@@ -359,7 +392,7 @@ class SessionDefaultsEditorTest {
         daemon.failing = setOf("daemon.get_default_settings")
         val first = daemons.connect(daemon)
         val connections = MutableStateFlow(mapOf("a" to first))
-        val editor = SessionDefaultsEditor(scope, connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, connections)
 
         editor.load("a")
         editor.state.await { it["a"] is MachineDefaults.Failed }
@@ -384,7 +417,7 @@ class SessionDefaultsEditorTest {
             val first = daemons.connect(firstDaemon)
             val replacement = daemons.connect(replacementDaemon)
             val connections = MutableStateFlow(mapOf("a" to first))
-            val editor = SessionDefaultsEditor(editorScope, connections, syntheticCredentials)
+            val editor = SessionDefaultsEditor(editorScope, connections)
 
             val queued = CountDownLatch(1)
             dispatcher.pause(queued)

@@ -1518,28 +1518,31 @@ class PanelHostTest {
         Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(10)))
         cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
 
+        app.sessions.onSignedIn(dev.parthd.android.auth.Credential.ApiKey("panel-test-key"), dev.parthd.android.auth.CredentialSource { null })
+        val chats = checkNotNull(app.session.value).chats
         val sharedSession = "sess-finish-shared"
         val soleSession = "sess-finish-sole"
         cleanups += {
-            app.chats.close("box", sharedSession, taskId = 10)
-            app.chats.close("box", sharedSession, taskId = 0)
-            app.chats.close("box", soleSession, taskId = 0)
+            chats.close("box", sharedSession, taskId = 10)
+            chats.close("box", sharedSession, taskId = 0)
+            chats.close("box", soleSession, taskId = 0)
+            app.signOut()
         }
 
-        val sharedA = app.chats.open("box", sharedSession, taskId = 10)
+        val sharedA = chats.open("box", sharedSession, taskId = 10)
         compose.runOnUiThread {
             sharedA.filesFor(10).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_KEEP\n"))
         }
 
         val mainB = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val taskB = mainB.get().taskId
-        val sharedB = app.chats.open("box", sharedSession, taskId = taskB)
+        val sharedB = chats.open("box", sharedSession, taskId = taskB)
         assertTrue("both tasks share one ChatController", sharedA === sharedB)
         val filesB = sharedB.filesFor(taskB)
         compose.runOnUiThread {
             filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DROP\n"))
         }
-        val soleBefore = app.chats.open("box", soleSession, taskId = taskB)
+        val soleBefore = chats.open("box", soleSession, taskId = taskB)
 
         mainB.get().finish()
         mainB.destroy()
@@ -1549,7 +1552,7 @@ class PanelHostTest {
         assertTrue("finishing task B releases its FilesController", filesBAfter !== filesB)
         assertNull("released task B slot starts with no open file", filesBAfter.state.value.open)
 
-        val soleAfter = app.chats.open("box", soleSession, taskId = taskB)
+        val soleAfter = chats.open("box", soleSession, taskId = taskB)
         assertTrue("finishing the last task on a session closes its ChatController", soleAfter !== soleBefore)
     }
 
@@ -1650,28 +1653,31 @@ class PanelHostTest {
         Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(10)))
         cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
 
+        app.sessions.onSignedIn(dev.parthd.android.auth.Credential.ApiKey("panel-test-key"), dev.parthd.android.auth.CredentialSource { null })
+        val chats = checkNotNull(app.session.value).chats
         val sharedSession = "sess-finish-root-false-shared"
         val soleSession = "sess-finish-root-false-sole"
         cleanups += {
-            app.chats.close("box", sharedSession, taskId = 10)
-            app.chats.close("box", sharedSession, taskId = 0)
-            app.chats.close("box", soleSession, taskId = 0)
+            chats.close("box", sharedSession, taskId = 10)
+            chats.close("box", sharedSession, taskId = 0)
+            chats.close("box", soleSession, taskId = 0)
+            app.signOut()
         }
 
-        val sharedA = app.chats.open("box", sharedSession, taskId = 10)
+        val sharedA = chats.open("box", sharedSession, taskId = 10)
         compose.runOnUiThread {
             sharedA.filesFor(10).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_KEEP\n"))
         }
 
         val mainB = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
         val taskB = mainB.get().taskId
-        val sharedB = app.chats.open("box", sharedSession, taskId = taskB)
+        val sharedB = chats.open("box", sharedSession, taskId = taskB)
         assertTrue("both tasks share one ChatController", sharedA === sharedB)
         val filesB = sharedB.filesFor(taskB)
         compose.runOnUiThread {
             filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DROP\n"))
         }
-        val soleBefore = app.chats.open("box", soleSession, taskId = taskB)
+        val soleBefore = chats.open("box", soleSession, taskId = taskB)
 
         val auxB = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
         auxB.get().fakeTaskId = taskB
@@ -1698,7 +1704,7 @@ class PanelHostTest {
         val filesBAfter = sharedA.filesFor(taskB)
         assertTrue("finishing task B releases its FilesController even when isTaskRoot turns false", filesBAfter !== filesB)
         assertNull("released task B slot starts with no open file", filesBAfter.state.value.open)
-        val soleAfter = app.chats.open("box", soleSession, taskId = taskB)
+        val soleAfter = chats.open("box", soleSession, taskId = taskB)
         assertTrue("finishing the last task on a session closes its ChatController even when isTaskRoot turns false", soleAfter !== soleBefore)
         assertFalse("finishing task B releases parked spills even when isTaskRoot turns false", PanelDraftSpills.isPinned(parkedSpill.name))
         awaitUntil("parked spill of finished task B deleted from disk") { !parkedSpill.exists() }
@@ -1714,10 +1720,13 @@ class PanelHostTest {
         Shadows.shadowOf(am).setAppTasks(listOf(fakeAppTask(0), fakeAppTask(20)))
         cleanups += { Shadows.shadowOf(am).setAppTasks(emptyList()) }
 
+        app.sessions.onSignedIn(dev.parthd.android.auth.Credential.ApiKey("panel-test-key"), dev.parthd.android.auth.CredentialSource { null })
+        val chats = checkNotNull(app.session.value).chats
         val sessionId = "sess-detached-reap"
         cleanups += {
-            app.chats.close("box", sessionId, taskId = 0)
-            app.chats.close("box", sessionId, taskId = 20)
+            chats.close("box", sessionId, taskId = 0)
+            chats.close("box", sessionId, taskId = 20)
+            app.signOut()
         }
 
         val mainA = Robolectric.buildActivity(MainActivity::class.java).create().start().resume()
@@ -1725,7 +1734,7 @@ class PanelHostTest {
             mainA.get().finish()
             mainA.destroy()
         }
-        val chatA = app.chats.open("box", sessionId, taskId = mainA.get().taskId)
+        val chatA = chats.open("box", sessionId, taskId = mainA.get().taskId)
         compose.runOnUiThread {
             chatA.filesFor(mainA.get().taskId).restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_A_LIVE\n"))
         }
@@ -1733,7 +1742,7 @@ class PanelHostTest {
         val actB = Robolectric.buildActivity(TaskSpillTestActivity::class.java)
         actB.get().fakeTaskId = 20
         actB.create().start().resume()
-        val chatB = app.chats.open("box", sessionId, taskId = 20)
+        val chatB = chats.open("box", sessionId, taskId = 20)
         val filesB = chatB.filesFor(20)
         compose.runOnUiThread {
             filesB.restore(SavedOpenFile("app/Main.kt", editing = true, originalContent = "old\n", fingerprint = "fp-1", draft = "TASK_B_DETACHED\n"))

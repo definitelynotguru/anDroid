@@ -67,15 +67,14 @@ interface ServerRequestBroker {
 }
 
 /**
- * The machine list and one [DaemonConnection] per machine, open while signed in and either in the
- * foreground or held by the background service. [scope] must run on a single thread: the plain
- * mutable fields ([jobs], [foreground], [held], [signedIn], [session]) are confined to it. The StateFlows are
- * thread-safe, so any thread may read them, and [dismissNotice] may clear the notice from any
- * thread.
+ * One account's machine list and one [DaemonConnection] per machine, open while in the foreground
+ * or held by the background service until [close]. [scope] must run on a single thread: the plain
+ * mutable fields ([foreground], [held]) are confined to it; [closeLock] guards [closed], [jobs],
+ * [links], and [session] so [close] tears down synchronously from any thread.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MachinesRepository(
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     private val client: OkHttpClient,
     private val credentials: CredentialSource,
     private val prefsStorage: MachinePrefsStorage,
@@ -87,17 +86,21 @@ class MachinesRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val debug: DebugLog = DebugLog.None,
     private val requests: ServerRequestBroker = NoAnswers,
+    initialForeground: Boolean = false,
+    initialHeld: Boolean = false,
 ) {
     private class Link(val endpoint: Endpoint, val connection: DaemonConnection, val scope: CoroutineScope)
 
+    private val ownScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
+    private val closeLock = Any()
+    private var closed = false
     private val computers = MutableStateFlow<List<Computer>>(emptyList())
     private val prefs = MutableStateFlow(prefsStorage.load())
     private val links = MutableStateFlow<Map<String, Link>>(emptyMap())
     private val waking = MutableStateFlow<Set<String>>(emptySet())
     private val jobs = mutableMapOf<String, Job>()
-    private var foreground = false
-    private var held = false
-    private var signedIn = false
+    private var foreground = initialForeground
+    private var held = initialHeld
 
     /**
      * Exists exactly while [live]. Loads, connects, wakes, and token retries run in it, so ending
@@ -107,7 +110,7 @@ class MachinesRepository(
 
     private val _loaded = MutableStateFlow(false)
 
-    /** True once the first `GET /api/v0/computers` since sign-in has answered. */
+    /** True once the first `GET /api/v0/computers` in this account session has answered. */
     val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
 
     private val _notice = MutableStateFlow<String?>(null)
@@ -123,26 +126,43 @@ class MachinesRepository(
         }
     }
 
+    private val _readyConnections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+
     /** Every connection that is Ready now, by machine id. Read-only: the links stay private. */
-    val readyConnections: StateFlow<Map<String, DaemonConnection>> = links.flatMapLatest { map ->
-        if (map.isEmpty()) {
-            flowOf(emptyMap())
-        } else {
-            combine(map.map { (id, link) -> link.connection.state.map { state -> id to link.connection.takeIf { state is ConnectionState.Ready } } }) { pairs ->
-                pairs.mapNotNull { (id, connection) -> connection?.let { id to it } }.toMap()
+    val readyConnections: StateFlow<Map<String, DaemonConnection>> = _readyConnections.asStateFlow()
+
+    private val _machines = MutableStateFlow<List<MachineUi>>(emptyList())
+    val machines: StateFlow<List<MachineUi>> = _machines.asStateFlow()
+
+    init {
+        ownScope.launch {
+            links.flatMapLatest { map ->
+                if (map.isEmpty()) {
+                    flowOf(emptyMap())
+                } else {
+                    combine(map.map { (id, link) -> link.connection.state.map { state -> id to link.connection.takeIf { state is ConnectionState.Ready } } }) { pairs ->
+                        pairs.mapNotNull { (id, connection) -> connection?.let { id to it } }.toMap()
+                    }
+                }
+            }.collect { ready ->
+                synchronized(closeLock) { if (!closed) _readyConnections.value = ready }
             }
         }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
-
-    val machines: StateFlow<List<MachineUi>> = combine(computers, prefs, connectionStates, waking) { list, saved, states, wakingIds ->
-        val restStatus = list.associate { it.id to it.status }
-        mergeMachines(list, saved).map { machine ->
-            MachineUi(machine, machineStatus(machine.kind, restStatus.getValue(machine.id), states[machine.id]), machine.id in wakingIds)
+        ownScope.launch {
+            combine(computers, prefs, connectionStates, waking) { list, saved, states, wakingIds ->
+                val restStatus = list.associate { it.id to it.status }
+                mergeMachines(list, saved).map { machine ->
+                    MachineUi(machine, machineStatus(machine.kind, restStatus.getValue(machine.id), states[machine.id]), machine.id in wakingIds)
+                }
+            }.collect { list ->
+                synchronized(closeLock) { if (!closed) _machines.value = list }
+            }
         }
-    }.stateIn(scope, SharingStarted.Eagerly, emptyList())
+        if (foreground || held) ownScope.launch { sync() }
+    }
 
     /** Open while the app is in front, or while [setHeld] keeps them open in the background. */
-    private val live get() = (foreground || held) && signedIn
+    private val live get() = !closed && (foreground || held)
 
     fun prefsFor(machineId: String): MachinePrefs = prefs.value[machineId] ?: MachinePrefs()
 
@@ -162,7 +182,7 @@ class MachinesRepository(
     }
 
     fun setForeground(value: Boolean) {
-        scope.launch {
+        ownScope.launch {
             val returning = value && !foreground
             foreground = value
             sync()
@@ -172,27 +192,44 @@ class MachinesRepository(
 
     /** The background service holds the connections open so approvals and finished turns still arrive. */
     fun setHeld(value: Boolean) {
-        scope.launch {
+        ownScope.launch {
             held = value
             sync()
         }
     }
 
-    fun setSignedIn(value: Boolean) {
-        scope.launch {
-            signedIn = value
-            if (!value) {
-                computers.value = emptyList()
-                _loaded.value = false
-                _notice.value = null
-            }
-            sync()
+    /** Closes every connection and clears visible state synchronously before returning. */
+    fun close() {
+        val (oldSession, oldJobs, oldLinks) = synchronized(closeLock) {
+            if (closed) return
+            closed = true
+            val s = session.also { session = null }
+            val j = jobs.values.toList().also { jobs.clear() }
+            val l = links.value.values.toList()
+            links.value = emptyMap()
+            computers.value = emptyList()
+            waking.value = emptySet()
+            _loaded.value = false
+            _notice.value = null
+            _readyConnections.value = emptyMap()
+            _machines.value = emptyList()
+            Triple(s, j, l)
         }
+        if (oldLinks.isNotEmpty() || oldJobs.isNotEmpty()) {
+            debug.record(Category.Machines, "all connections closed", data = buildJsonObject { put("count", maxOf(oldLinks.size, oldJobs.size)) })
+        }
+        oldJobs.forEach { it.cancel() }
+        oldLinks.forEach {
+            it.connection.close()
+            it.scope.cancel()
+        }
+        oldSession?.cancel()
+        ownScope.cancel()
     }
 
     /** Loads the list again and reopens every machine whose connection is offline or backing off. */
     fun refresh() {
-        scope.launch { session?.launch { load(reopen = true) } }
+        ownScope.launch { session?.launch { load(reopen = true) } }
     }
 
     /**
@@ -200,7 +237,7 @@ class MachinesRepository(
      * before. Each one that is not on its first choice and Ready chooses again.
      */
     fun networkChanged() {
-        scope.launch {
+        ownScope.launch {
             val session = session ?: return@launch
             for ((id, link) in links.value) {
                 val machine = currentMachine(id) ?: continue
@@ -215,7 +252,7 @@ class MachinesRepository(
     }
 
     fun savePrefs(machineId: String, value: MachinePrefs) {
-        scope.launch {
+        ownScope.launch {
             prefsStorage.save(machineId, value)
             prefs.value = prefs.value + (machineId to value)
             debug.record(
@@ -233,17 +270,26 @@ class MachinesRepository(
 
     /** Restarts a paused Droid Computer, then reconnects until its daemon answers. */
     fun wake(machineId: String) {
-        scope.launch {
-            val session = session ?: return@launch
+        ownScope.launch {
+            val current = synchronized(closeLock) { if (closed) null else session } ?: return@launch
             if (machineId in waking.value) return@launch
             val machine = currentMachine(machineId) ?: return@launch
             debug.record(Category.Machines, "wake started", machine = machine.name)
             dispose(machineId)
             waking.value += machineId
             // A job cancelled before it starts never runs its body, so the flag is cleared on completion.
-            jobs[machineId] = session.launch { wakeAndConnect(machine) }.also { job ->
-                job.invokeOnCompletion { waking.update { it - machineId } }
+            val job = current.launch { wakeAndConnect(machine) }.also { launched ->
+                launched.invokeOnCompletion { waking.update { it - machineId } }
             }
+            val drop = synchronized(closeLock) {
+                if (closed || session !== current) {
+                    true
+                } else {
+                    jobs[machineId] = job
+                    false
+                }
+            }
+            if (drop) job.cancel()
         }
     }
 
@@ -254,7 +300,8 @@ class MachinesRepository(
      * clock, so it gets nothing. Call the returned function when the screen goes.
      */
     fun keepAwake(machineId: String): () -> Unit {
-        val job = scope.launch {
+        if (synchronized(closeLock) { closed }) return {}
+        val job = ownScope.launch {
             val machine = machines.first { list -> list.any { it.machine.id == machineId } }.first { it.machine.id == machineId }.machine
             if (machine.kind != Kind.MANAGED) return@launch
             while (true) {
@@ -283,24 +330,33 @@ class MachinesRepository(
     }
 
     private fun sync() {
-        if (live) {
-            val current = session ?: CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job)).also {
-                debug.record(Category.Machines, "session started", data = buildJsonObject {
-                    put("foreground", foreground)
-                    put("signedIn", signedIn)
-                })
+        val started = synchronized(closeLock) {
+            if (closed) return
+            if (live) {
+                val current = session ?: CoroutineScope(ownScope.coroutineContext + SupervisorJob(ownScope.coroutineContext.job)).also {
+                    debug.record(Category.Machines, "session started", data = buildJsonObject {
+                        put("foreground", foreground)
+                    })
+                }
+                session = current
+                current
+            } else {
+                null
             }
-            session = current
-            current.launch { load() }
+        }
+        if (started != null) {
+            started.launch { load() }
         } else {
-            if (session != null) {
+            val ended = synchronized(closeLock) {
+                if (closed) return
+                session.also { session = null }
+            }
+            if (ended != null) {
                 debug.record(Category.Machines, "session ended", data = buildJsonObject {
                     put("foreground", foreground)
-                    put("signedIn", signedIn)
                 })
+                ended.cancel()
             }
-            session?.cancel()
-            session = null
             closeAll()
         }
     }
@@ -352,9 +408,18 @@ class MachinesRepository(
 
     private suspend fun open(machine: Machine, afterRefresh: Boolean = false) {
         currentCoroutineContext().ensureActive()
-        val session = session ?: return
+        val current = synchronized(closeLock) { if (closed) null else session } ?: return
         dispose(machine.id)
-        jobs[machine.id] = session.launch { establish(machine, afterRefresh) }
+        val job = current.launch { establish(machine, afterRefresh) }
+        val drop = synchronized(closeLock) {
+            if (closed || session !== current) {
+                true
+            } else {
+                jobs[machine.id] = job
+                false
+            }
+        }
+        if (drop) job.cancel()
     }
 
     /** Connects [machine], settling Auto on one endpoint, and returns the connection it kept. */
@@ -416,7 +481,7 @@ class MachinesRepository(
         disposeLink(id)
         val machine = currentMachine(id)?.name ?: id
         // The connection's reader loop lives as long as this scope, so it must be cancelled on dispose.
-        val linkScope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        val linkScope = CoroutineScope(SupervisorJob(ownScope.coroutineContext[Job]) + ioDispatcher)
         // The tracer may run under the connection lock; the journal only enqueues, never blocks.
         val connection = DaemonConnection(
             endpoint,
@@ -437,7 +502,19 @@ class MachinesRepository(
             },
         )
         requests.follow(linkScope, id, connection)
-        links.value = links.value + (id to Link(endpoint, connection, linkScope))
+        val installed = synchronized(closeLock) {
+            if (closed) {
+                false
+            } else {
+                links.value = links.value + (id to Link(endpoint, connection, linkScope))
+                true
+            }
+        }
+        if (!installed) {
+            connection.close()
+            linkScope.cancel()
+            throw CancellationException("account session closed")
+        }
         connection.connect()
         recheckWhileOffline(id, connection, linkScope)
         return connection
@@ -541,22 +618,26 @@ class MachinesRepository(
         }
     }
     private fun closeAll() {
-        val ids = (jobs.keys + links.value.keys).toList()
+        val ids = synchronized(closeLock) { (jobs.keys + links.value.keys).toList() }
         if (ids.isNotEmpty()) debug.record(Category.Machines, "all connections closed", data = buildJsonObject { put("count", ids.size) })
         ids.forEach(::dispose)
     }
 
     private fun dispose(id: String) {
-        jobs.remove(id)?.cancel()
+        val job = synchronized(closeLock) { jobs.remove(id) }
+        job?.cancel()
         disposeLink(id)
     }
 
     private fun disposeLink(id: String) {
-        val link = links.value[id] ?: return
+        val link = synchronized(closeLock) {
+            val existing = links.value[id] ?: return
+            links.value = links.value - id
+            existing
+        }
         debug.record(Category.Machines, "connection disposed", machine = currentMachine(id)?.name ?: id)
         link.connection.close()
         link.scope.cancel()
-        links.value = links.value - id
     }
 
     private fun describe(e: Exception): String = when (e) {

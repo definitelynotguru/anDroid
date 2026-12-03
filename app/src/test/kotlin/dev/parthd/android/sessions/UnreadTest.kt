@@ -189,14 +189,11 @@ class UnreadTest {
 
         val restarted = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
         restarted.await(s1, Unread)
-
-        val signedIn = MutableStateFlow(true)
-        scope.launch { restarted.clearWhenSignedOut(signedIn) }
-        settle()
         assertEquals("a launch that starts signed in keeps the marks", Unread, restarted.statusOf(s1))
-        signedIn.value = false
-        restarted.await(s1, Idle)
-        awaitSaved(UnreadStore(context), emptySet())
+
+        restarted.close(purge = true)
+        assertEquals(SessionsState.NoMachine, restarted.state.value)
+        assertEquals(emptySet<SessionKey>(), UnreadStore(context).load())
 
         val afterSignOut = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
         settle()
@@ -206,12 +203,11 @@ class UnreadTest {
     @Test
     fun aLaunchThatStartsSignedOutClearsMarksALogOutLeftBehind() {
         val storage = UnreadStorage.Memory(setOf(s1))
-        val unread = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), storage)
-        unread.await(s1, Unread)
+        val accountStorage = dev.parthd.android.AccountStorage(dev.parthd.android.chat.FirstTurnStorage.Memory(), storage)
+        val sessions = dev.parthd.android.AccountSessions(accountStorage, factory = { _, _ -> error("signed out") })
+        sessions.onRestoredSignedOut()
 
-        scope.launch { unread.clearWhenSignedOut(MutableStateFlow(false)) }
-        unread.await(s1, Idle)
-        awaitSaved(storage, emptySet())
+        assertEquals(emptySet<SessionKey>(), storage.load())
     }
 
     @Test
@@ -219,11 +215,12 @@ class UnreadTest {
         val storage = UnreadStorage.Memory(setOf(s1))
         val release = holdTheTracker()
         val unread = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), storage)
-        runBlocking { unread.clearWhenSignedOut(flowOf(false)) }
+        unread.close(purge = true)
         release.countDown()
+        settle()
 
-        unread.await(s1, Idle)
-        awaitSaved(storage, emptySet())
+        assertEquals(SessionsState.NoMachine, unread.state.value)
+        assertEquals(emptySet<SessionKey>(), storage.load())
     }
 
     @Test
@@ -292,74 +289,61 @@ class UnreadTest {
 
     @Test
     fun aWorkingListThatLandsAfterSignOutLeavesNoMarkForTheNextAccount() {
-        val list = MutableStateFlow(loaded(session(status = Working)))
-        val signedIn = MutableStateFlow(true)
-        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
-        scope.launch { unread.clearWhenSignedOut(signedIn) }
+        val storage = UnreadStorage.Memory()
+        val oldList = MutableStateFlow(loaded(session(status = Working)))
+        val oldUnread = UnreadSessions(scope, oldList, MutableStateFlow(true), storage)
         settle()
-        signedIn.value = false
+        oldUnread.close(purge = true)
+        // A poll the old account sent before signing out answers late on the dead account's list.
+        oldList.value = loaded(session(status = Working, updatedAt = 120))
         settle()
-        // A poll the old account sent before signing out answers late.
-        list.value = loaded(session(status = Working, updatedAt = 120))
-        settle()
-        list.value = SessionsState.NoMachine
-        settle()
-        signedIn.value = true
-        settle()
-        list.value = loaded(session(status = Idle, updatedAt = 200))
-        unread.await(s1, Idle)
+        assertEquals(SessionsState.NoMachine, oldUnread.state.value)
+        assertEquals(emptySet<SessionKey>(), storage.load())
+
+        val nextList = MutableStateFlow<SessionsState>(SessionsState.NoMachine)
+        val nextUnread = UnreadSessions(scope, nextList, MutableStateFlow(true), storage)
+        nextList.value = loaded(session(status = Idle, updatedAt = 200))
+        nextUnread.await(s1, Idle)
     }
+
     @Test
     fun aListTheOldAccountLeftIsNotReadForTheNextAccount() {
-        val list = MutableStateFlow(loaded(session(status = Working)))
-        val signedIn = MutableStateFlow(true)
-        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
-        val auth = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
-            auth.launch { unread.clearWhenSignedOut(signedIn) }
-            unread.await(s1, Working)
+        val storage = UnreadStorage.Memory()
+        val oldList = MutableStateFlow(loaded(session(status = Working)))
+        val oldUnread = UnreadSessions(scope, oldList, MutableStateFlow(true), storage)
+        oldUnread.await(s1, Working)
 
-            // The next account signs in and Home reports its screen before the tracker sees the old account's list go.
-            val release = holdTheTracker()
-            signedIn.value = false
-            list.value = SessionsState.NoMachine
-            signedIn.value = true
-            unread.view(null)
-            release.countDown()
-            settle()
+        val release = holdTheTracker()
+        oldUnread.close(purge = true)
+        oldList.value = SessionsState.NoMachine
+        val nextList = MutableStateFlow<SessionsState>(SessionsState.NoMachine)
+        val nextUnread = UnreadSessions(scope, nextList, MutableStateFlow(true), storage)
+        nextUnread.view(null)
+        release.countDown()
+        settle()
 
-            list.value = loaded(session(status = Idle, updatedAt = 200))
-            runBlocking { withTimeout(15_000) { unread.state.first { _ -> unread.statusOf(s1) != null } } }
-            assertEquals(Idle, unread.statusOf(s1))
-        } finally {
-            auth.cancel()
-        }
+        nextList.value = loaded(session(status = Idle, updatedAt = 200))
+        runBlocking { withTimeout(15_000) { nextUnread.state.first { _ -> nextUnread.statusOf(s1) != null } } }
+        assertEquals(Idle, nextUnread.statusOf(s1))
     }
 
     @Test
     fun theOldAccountsWorkingListStillUpWhenTheNextAccountSignsInLeavesNoMark() {
-        val list = MutableStateFlow(loaded(session(status = Working)))
-        val signedIn = MutableStateFlow(true)
-        val unread = UnreadSessions(scope, list, MutableStateFlow(true))
-        val auth = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        try {
-            auth.launch { unread.clearWhenSignedOut(signedIn) }
-            unread.await(s1, Working)
+        val storage = UnreadStorage.Memory()
+        val oldList = MutableStateFlow(loaded(session(status = Working)))
+        val oldUnread = UnreadSessions(scope, oldList, MutableStateFlow(true), storage)
+        oldUnread.await(s1, Working)
 
-            // The repository has not dropped the old account's list yet when the next account signs in and Home reports its screen.
-            signedIn.value = false
-            settle()
-            signedIn.value = true
-            unread.view(null)
-            settle()
-            list.value = SessionsState.NoMachine
-            settle()
+        oldUnread.close(purge = true)
+        val nextList = MutableStateFlow<SessionsState>(SessionsState.NoMachine)
+        val nextUnread = UnreadSessions(scope, nextList, MutableStateFlow(true), storage)
+        nextUnread.view(null)
+        settle()
+        oldList.value = SessionsState.NoMachine
+        settle()
 
-            list.value = loaded(session(status = Idle, updatedAt = 200))
-            runBlocking { withTimeout(15_000) { unread.state.first { _ -> unread.statusOf(s1) != null } } }
-            assertEquals(Idle, unread.statusOf(s1))
-        } finally {
-            auth.cancel()
-        }
+        nextList.value = loaded(session(status = Idle, updatedAt = 200))
+        runBlocking { withTimeout(15_000) { nextUnread.state.first { _ -> nextUnread.statusOf(s1) != null } } }
+        assertEquals(Idle, nextUnread.statusOf(s1))
     }
 }
