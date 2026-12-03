@@ -123,7 +123,8 @@ run_preflight_self_tests() {
   expected_without_nodup="$(normalize_list "${ALL_INVS/NoDuplicateMessage/}")"
 
   local missing_cfg="${WORK_DIR}/selftest-missing-inv.cfg"
-  grep -vx '[[:space:]]*NoDuplicateMessage[[:space:]]*' "${MODEL_DIR}/ChatDelivery.cfg" > "${missing_cfg}"
+  printf 'SPECIFICATION Spec\nINVARIANTS\n    %s\nPROPERTIES\n    %s\n' \
+    "${expected_without_nodup}" "${ALL_PROPS}" > "${missing_cfg}"
   local err=""
   if err="$(assert_cfg_checks "${missing_cfg}" "${ALL_INVS}" "${ALL_PROPS}" 2>&1)"; then
     echo "FAIL  self-test (removed invariant) -- preflight unexpectedly accepted missing NoDuplicateMessage" >&2
