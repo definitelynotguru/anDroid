@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODEL_DIR="${ROOT_DIR}/models"
 SPEC_FILE="${MODEL_DIR}/ChatDelivery.tla"
+INSPECT_CFG="${ROOT_DIR}/scripts/InspectCfg.java"
 
 TLA_VERSION="v1.7.4"
 TLA_URL="https://github.com/tlaplus/tlaplus/releases/download/${TLA_VERSION}/tla2tools.jar"
@@ -84,64 +85,95 @@ normalize_list() {
   printf '%s\n' "${raw}" | tr ' ' '\n' | sed '/^$/d' | LC_ALL=C sort -u | paste -sd ' ' -
 }
 
-parse_cfg_section() {
-  local cfg_path="$1"
-  local kind="$2"
-  awk -v kind="${kind}" '
-    BEGIN { mode = ""; depth = 0 }
-    {
-      line = $0
-      out = ""
-      len = length(line)
-      i = 1
-      while (i <= len) {
-        two = substr(line, i, 2)
-        if (depth > 0) {
-          if (two == "(*") { depth++; i += 2 }
-          else if (two == "*)") { depth--; i += 2 }
-          else { i++ }
-        } else {
-          if (two == "(*") { depth++; out = out " "; i += 2 }
-          else if (two == "\\*") { break }
-          else { out = out substr(line, i, 1); i++ }
-        }
-      }
-      n = split(out, tok, /[ \t]+/)
-      for (j = 1; j <= n; j++) {
-        t = tok[j]
-        if (t == "") continue
-        if (t ~ /^(SPECIFICATION|INIT|NEXT|CONSTANT|CONSTANTS|CONSTRAINT|CONSTRAINTS|ACTION_CONSTRAINT|ACTION_CONSTRAINTS|SYMMETRY|VIEW|CHECK_DEADLOCK|ALIAS|POSTCONDITION)$/) {
-          mode = ""
-        } else if (t == "INVARIANT" || t == "INVARIANTS") {
-          mode = "INVARIANT"
-        } else if (t == "PROPERTY" || t == "PROPERTIES") {
-          mode = "PROPERTY"
-        } else if (mode == kind) {
-          print t
-        }
-      }
-    }
-  ' "${cfg_path}" | LC_ALL=C sort -u | paste -sd ' ' -
-}
-
 assert_cfg_checks() {
-  local cfg="$1"
+  local cfg_path="$1"
   local req_invs="$2"
   local req_props="$3"
-  local cfg_path="${MODEL_DIR}/${cfg}"
+  local cfg_name
+  cfg_name="$(basename "${cfg_path}")"
+  local parsed
+  if ! parsed="$("${JAVA_BIN}" -cp "${JAR_PATH}" "${INSPECT_CFG}" "${cfg_path}" 2>&1)"; then
+    echo "FAIL  ${cfg_name} -- TLC ModelConfig parse failed: ${parsed}" >&2
+    return 1
+  fi
+  local inv_line prop_line
+  inv_line="$(printf '%s\n' "${parsed}" | grep -E '^CFG_INVARIANTS=' | tail -n 1 || true)"
+  prop_line="$(printf '%s\n' "${parsed}" | grep -E '^CFG_PROPERTIES=' | tail -n 1 || true)"
+  if [[ -z "${inv_line}" || -z "${prop_line}" ]]; then
+    echo "FAIL  ${cfg_name} -- TLC ModelConfig output missing required fields" >&2
+    return 1
+  fi
   local actual_invs actual_props expected_invs expected_props
-  actual_invs="$(parse_cfg_section "${cfg_path}" INVARIANT)"
-  actual_props="$(parse_cfg_section "${cfg_path}" PROPERTY)"
+  actual_invs="${inv_line#CFG_INVARIANTS=}"
+  actual_props="${prop_line#CFG_PROPERTIES=}"
   expected_invs="$(normalize_list "${req_invs}")"
   expected_props="$(normalize_list "${req_props}")"
   if [[ "${actual_invs}" != "${expected_invs}" ]]; then
-    echo "FAIL  ${cfg} -- INVARIANTS mismatch: expected '${expected_invs}', got '${actual_invs}'" >&2
+    echo "FAIL  ${cfg_name} -- INVARIANTS mismatch: expected '${expected_invs}', got '${actual_invs}'" >&2
     return 1
   fi
   if [[ "${actual_props}" != "${expected_props}" ]]; then
-    echo "FAIL  ${cfg} -- PROPERTIES mismatch: expected '${expected_props}', got '${actual_props}'" >&2
+    echo "FAIL  ${cfg_name} -- PROPERTIES mismatch: expected '${expected_props}', got '${actual_props}'" >&2
     return 1
   fi
+}
+
+run_preflight_self_tests() {
+  local expected_without_nodup
+  expected_without_nodup="$(normalize_list "${ALL_INVS/NoDuplicateMessage/}")"
+
+  local missing_cfg="${WORK_DIR}/selftest-missing-inv.cfg"
+  grep -vx '[[:space:]]*NoDuplicateMessage[[:space:]]*' "${MODEL_DIR}/ChatDelivery.cfg" > "${missing_cfg}"
+  local err=""
+  if err="$(assert_cfg_checks "${missing_cfg}" "${ALL_INVS}" "${ALL_PROPS}" 2>&1)"; then
+    echo "FAIL  self-test (removed invariant) -- preflight unexpectedly accepted missing NoDuplicateMessage" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "${err}" | grep -Fq "INVARIANTS mismatch:" || ! printf '%s\n' "${err}" | grep -Fq "got '${expected_without_nodup}'"; then
+    echo "FAIL  self-test (removed invariant) -- unexpected preflight error: ${err}" >&2
+    return 1
+  fi
+  echo "SELF-TEST PASS  removed-invariant fixture rejected (${err})"
+
+  local quoted_cfg="${WORK_DIR}/selftest-quoted-comment.cfg"
+  cat > "${quoted_cfg}" <<'CFG'
+SPECIFICATION Spec
+
+CONSTANTS
+    BugMode = "\\*" (*
+INVARIANTS
+    NoDuplicateMessage
+*)
+    EnableOrdinary = TRUE
+    EnableFirstTurn = TRUE
+    OrdSessionMode = "shared"
+    StartFromPersistedRefused = FALSE
+    AllowRefreshBodyBlock = FALSE
+    AllowCancelLagTicks = FALSE
+    PersistentLoadErrors = "none"
+    MaxFaults = 2
+    StartCheckBudget = 2
+    MaxTransientErrors = 1
+
+INVARIANTS
+    TypeOK
+    SingleSessionNoGhost
+    DeliveredMeansDaemonHasIt
+    FreshIdForNewLogicalSend
+    OfflineTimeDoesNotSpendBudget
+
+PROPERTIES
+    EventualDeliveryOrRetry
+CFG
+  if err="$(assert_cfg_checks "${quoted_cfg}" "${ALL_INVS}" "${ALL_PROPS}" 2>&1)"; then
+    echo "FAIL  self-test (quoted-comment fixture) -- preflight unexpectedly counted commented-out NoDuplicateMessage" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "${err}" | grep -Fq "INVARIANTS mismatch:" || ! printf '%s\n' "${err}" | grep -Fq "got '${expected_without_nodup}'"; then
+    echo "FAIL  self-test (quoted-comment fixture) -- unexpected preflight error: ${err}" >&2
+    return 1
+  fi
+  echo "SELF-TEST PASS  quoted-comment fixture rejected (${err})"
 }
 
 JAVA_BIN="$(find_java)"
@@ -178,7 +210,7 @@ expect_pass() {
   local req_invs="$3"
   local req_props="$4"
   local label="$5"
-  assert_cfg_checks "${cfg}" "${req_invs}" "${req_props}"
+  assert_cfg_checks "${MODEL_DIR}/${cfg}" "${req_invs}" "${req_props}"
   local out="${WORK_DIR}/${cfg%.cfg}.out"
   local rc=0
   run_tlc "${cfg}" "${out}" || rc=$?
@@ -210,33 +242,63 @@ expect_fail() {
   local expected_pattern="$3"
   local req_invs="$4"
   local req_props="$5"
-  local label="$6"
-  assert_cfg_checks "${cfg}" "${req_invs}" "${req_props}"
+  local trace_patterns="$6"
+  local label="$7"
+  if [[ -z "${trace_patterns}" ]]; then
+    echo "FAIL  ${cfg} (${label}) -- expect_fail requires non-empty trace patterns" >&2
+    return 1
+  fi
+  assert_cfg_checks "${MODEL_DIR}/${cfg}" "${req_invs}" "${req_props}"
   local out="${WORK_DIR}/${cfg%.cfg}.out"
+  local trace="${WORK_DIR}/${cfg%.cfg}.trace"
   local rc=0
   run_tlc "${cfg}" "${out}" || rc=$?
-  if [[ "${rc}" -eq "${expected_exit}" ]] && grep -Fq "${expected_pattern}" "${out}" && grep -q "^State 2:" "${out}"; then
-    echo "FAIL-AS-EXPECTED  ${cfg} (${label}) -- ${expected_pattern}"
-    return 0
+  if [[ "${rc}" -ne "${expected_exit}" ]] || ! grep -Fq "${expected_pattern}" "${out}"; then
+    echo "UNEXPECTED  ${cfg} (${label}) -- expected exit ${expected_exit} with '${expected_pattern}', got exit ${rc}" >&2
+    cat "${out}" >&2
+    return 1
   fi
-  echo "UNEXPECTED  ${cfg} (${label}) -- expected exit ${expected_exit} with '${expected_pattern}', got exit ${rc}" >&2
-  cat "${out}" >&2
-  return 1
+  awk '/^Error: The (behavior up to this point is|following behavior constitutes a counter-example):/{show=1} show && /^[0-9]+ states generated/{exit} show{print}' "${out}" > "${trace}"
+  if ! grep -q "^State 2:" "${trace}"; then
+    echo "UNEXPECTED  ${cfg} (${label}) -- missing multi-step counterexample trace" >&2
+    cat "${out}" >&2
+    return 1
+  fi
+  local -a pats=()
+  IFS='|' read -r -a pats <<< "${trace_patterns}"
+  local pat
+  for pat in "${pats[@]}"; do
+    if [[ -n "${pat}" ]] && ! grep -Fq "${pat}" "${trace}"; then
+      echo "UNEXPECTED  ${cfg} (${label}) -- counterexample trace missing required pattern '${pat}'" >&2
+      cat "${out}" >&2
+      return 1
+    fi
+  done
+  echo "FAIL-AS-EXPECTED  ${cfg} (${label}) -- ${expected_pattern}"
 }
 
-ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt OfflineTimeDoesNotSpendBudget"
+ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend OfflineTimeDoesNotSpendBudget"
+NON_BUDGET_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend"
 ALL_PROPS="EventualDeliveryOrRetry"
 
+run_preflight_self_tests
+
 expect_pass "ChatDelivery.cfg" 10000 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: shared-session ordinary + first-turn safety, liveness, budget"
+expect_pass "ChatDeliveryCrossSession.cfg" 10000 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: cross-session and shared-session (OrdSessionMode=any) slice"
 expect_pass "ChatDeliveryOrdinary.cfg" 100 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: standalone existing-session ordinary sends"
 expect_pass "ChatDeliveryLiveStartTimeout.cfg" 500 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: live-start timeout under persistent errors"
-expect_fail "ChatDeliveryIssue181.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "known open finding (#181)"
-expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "EventualDeliveryOrRetry" "open finding: unbounded post-add reconciliation loop"
-expect_fail "ChatDeliveryAsyncPollDebit.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "open finding: async poll cancel-to-debit offline budget charge"
-expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDuplicateMessage is violated." "NoDuplicateMessage" "" "past mistake 288377fb~1 (001d39e7)"
-expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 12 "Invariant DeliveredMeansDaemonHasIt is violated." "DeliveredMeansDaemonHasIt" "" "past mistake 8690eb3b~1 (2ce8f31f)"
-expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 12 "Invariant SingleSessionNoGhost is violated." "SingleSessionNoGhost" "" "past mistake a66efdd5~1 (ede8b0cd)"
-expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "EventualDeliveryOrRetry" "past mistake 5b478328~1 (83cd8243)"
-expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "past mistake 44ac58f7~1 (92451163)"
+expect_pass "ChatDeliveryIssue181Companion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL_PROPS}" "companion pass on #181 config: safety and liveness"
+expect_pass "ChatDeliveryPostAddReconcileLoopCompanion.cfg" 1000 "${ALL_INVS}" "" "companion pass on post-add reconcile config: all invariants"
+expect_pass "ChatDeliveryAsyncPollDebitCompanion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL_PROPS}" "companion pass on async poll debit config: safety and liveness"
 
-echo "All 11 model checks matched expectations."
+expect_fail "ChatDeliveryIssue181.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "<PollRefreshHeadersArrived |<SocketDrop |<PollObserveDrop |<PollRefreshBodyDone |<PollDebit " "known open finding (#181)"
+expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "EventualDeliveryOrRetry" "<FirstTurnDeliverFinish |ftResume = FALSE|<PollCheckTransientError |<PollBackoffDone |Back to state " "open finding: unbounded post-add reconciliation loop"
+expect_fail "ChatDeliveryAsyncPollDebit.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "<SocketDrop |<PollObserveDrop |<PollWorkerExit |<PollDebit " "open finding: async poll cancel-to-debit offline budget charge"
+
+expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDuplicateMessage is violated." "NoDuplicateMessage" "" "<OrdinaryPost |<OrdinaryPostFinish |<DaemonHandleOrdinarySend |ordAttempts = 2" "past mistake 288377fb~1 (001d39e7)"
+expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 12 "Invariant FreshIdForNewLogicalSend is violated." "FreshIdForNewLogicalSend" "" '<OrdinaryPostFinish |<FirstTurnRetryRefused |<FirstTurnDeliverFinish |ftPhase = "Delivered"|ordLogical = 2' "past mistake 8690eb3b~1 (2ce8f31f)"
+expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 12 "Invariant SingleSessionNoGhost is violated." "SingleSessionNoGhost" "" '<DaemonHandleInit |<FirstTurnStartFinish |ftPhase = "Failed"' "past mistake a66efdd5~1 (ede8b0cd)"
+expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "EventualDeliveryOrRetry" "<FirstTurnStartFinish |ftResume = TRUE|<PollCheckTransientError |<PollBackoffDone |Back to state " "past mistake 5b478328~1 (83cd8243)"
+expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant OfflineTimeDoesNotSpendBudget is violated." "OfflineTimeDoesNotSpendBudget" "" "<PollCheckTransientError |<SocketDrop |<PollBackoffDone |<PollDebit " "past mistake 44ac58f7~1 (92451163)"
+
+echo "All 15 model checks and 2 preflight self-tests matched expectations."
