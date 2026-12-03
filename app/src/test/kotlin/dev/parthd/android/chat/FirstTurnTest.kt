@@ -1881,6 +1881,7 @@ class FirstTurnTest {
         )
         val chat = live.open("box", "s1")
         chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { it.working }
 
         paused.set(true)
         assertEquals(Submitted.Sent, chat.submit(FRESH))
