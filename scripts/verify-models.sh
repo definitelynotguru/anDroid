@@ -194,8 +194,18 @@ CFG
   echo "SELF-TEST PASS  same-basename shadow fixture rejected (${err})"
 }
 
-JAVA_BIN="$(find_java)"
+resolve_abs_path() {
+  local p="$1"
+  if [[ "${p}" = /* ]]; then
+    echo "${p}"
+  else
+    echo "$(cd "$(dirname "${p}")" && pwd)/$(basename "${p}")"
+  fi
+}
+
+JAVA_BIN="$(resolve_abs_path "$(find_java)")"
 ensure_jar
+JAR_PATH="$(resolve_abs_path "${JAR_PATH}")"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "${WORK_DIR}"' EXIT
@@ -287,9 +297,9 @@ expect_pass "ChatDeliveryIssue181Companion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL
 expect_pass "ChatDeliveryPostAddReconcileLoopCompanion.cfg" 1000 "${ALL_INVS}" "" "companion pass on post-add reconcile config: all invariants"
 expect_pass "ChatDeliveryAsyncPollDebitCompanion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL_PROPS}" "companion pass on async poll debit config: safety and liveness"
 
-expect_fail "ChatDeliveryIssue181.cfg" 12 "Invariant NoUninterruptibleRefreshBodyOfflineTick is violated." "NoUninterruptibleRefreshBodyOfflineTick" "" "known open finding (#181)"
+expect_fail "ChatDeliveryIssue181.cfg" 13 "Action property NoUninterruptibleRefreshBodyOfflineDebit is violated." "" "NoUninterruptibleRefreshBodyOfflineDebit" "known open finding (#181)"
 expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "NoInfinitePostAddBackoffLoop" "open finding: unbounded post-add reconciliation loop"
-expect_fail "ChatDeliveryAsyncPollDebit.cfg" 13 "Action property NoAsyncCancelLagOfflineTick is violated." "" "NoAsyncCancelLagOfflineTick" "open finding: async poll cancel-to-debit offline budget charge"
+expect_fail "ChatDeliveryAsyncPollDebit.cfg" 13 "Action property NoAsyncCancelLagOfflineDebit is violated." "" "NoAsyncCancelLagOfflineDebit" "open finding: async poll cancel-to-debit offline budget charge"
 
 expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDistinctWireIdDuplicateOnRetry is violated." "NoDistinctWireIdDuplicateOnRetry" "" "past mistake 288377fb~1 (001d39e7)"
 expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 13 "Action property NoReuseOfUnclearedUnansweredAfterDurable is violated." "" "NoReuseOfUnclearedUnansweredAfterDurable" "past mistake 8690eb3b~1 (2ce8f31f)"
