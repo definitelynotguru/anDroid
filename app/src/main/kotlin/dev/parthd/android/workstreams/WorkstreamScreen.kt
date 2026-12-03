@@ -94,7 +94,6 @@ internal fun WorkstreamScreen(
         }
     }
     val workstream = (state as? CloudState.Loaded)?.value?.firstOrNull { it.id == id }
-    // Another workstream starts with its own tab, sheet, and composer.
     key(id) {
         var tab by rememberSaveable { mutableStateOf(id) }
         var sheetOpen by rememberSaveable { mutableStateOf(false) }

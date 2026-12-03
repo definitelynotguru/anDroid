@@ -107,7 +107,6 @@ fun MachineSheet(
             enter = slideInVertically(tween(220, easing = sheetEasing)) { it },
             exit = slideOutVertically(tween(220, easing = sheetEasing)) { it },
         ) {
-            // Keyed so a machine tapped in Home beside the open sheet starts from its own address, not the last machine's.
             shown?.let { key(it.machine.id) { SheetBody(it, prefs, endpoint, onSave, onDismiss) } }
         }
     }

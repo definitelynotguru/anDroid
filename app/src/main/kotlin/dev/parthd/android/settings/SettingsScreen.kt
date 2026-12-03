@@ -164,6 +164,7 @@ internal fun GeneralScreen(
     val live = reachable && loaded?.live == true
     val editable = live && loaded != null && loaded.saving == null
     // Holds the id of the source whose values it opened on, so no other computer or connection, restored or not, gets its pick.
+    @Suppress("UnkeyedEntityState")
     var open by rememberSaveable { mutableStateOf<Pair<String, DefaultField>?>(null) }
     // A sheet hidden by a dropped connection stays closed when the connection comes back.
     LaunchedEffect(live) { if (!live) open = null }
