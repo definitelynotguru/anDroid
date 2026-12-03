@@ -88,13 +88,27 @@ parse_cfg_section() {
   local cfg_path="$1"
   local kind="$2"
   awk -v kind="${kind}" '
-    BEGIN { mode = "" }
+    BEGIN { mode = ""; depth = 0 }
     {
-      sub(/\\\*.*$/, "")
-      gsub(/\(\*[^*]*\*\)/, "")
-      n = split($0, tok, /[ \t]+/)
-      for (i = 1; i <= n; i++) {
-        t = tok[i]
+      line = $0
+      out = ""
+      len = length(line)
+      i = 1
+      while (i <= len) {
+        two = substr(line, i, 2)
+        if (depth > 0) {
+          if (two == "(*") { depth++; i += 2 }
+          else if (two == "*)") { depth--; i += 2 }
+          else { i++ }
+        } else {
+          if (two == "(*") { depth++; out = out " "; i += 2 }
+          else if (two == "\\*") { break }
+          else { out = out substr(line, i, 1); i++ }
+        }
+      }
+      n = split(out, tok, /[ \t]+/)
+      for (j = 1; j <= n; j++) {
+        t = tok[j]
         if (t == "") continue
         if (t ~ /^(SPECIFICATION|INIT|NEXT|CONSTANT|CONSTANTS|CONSTRAINT|CONSTRAINTS|ACTION_CONSTRAINT|ACTION_CONSTRAINTS|SYMMETRY|VIEW|CHECK_DEADLOCK|ALIAS|POSTCONDITION)$/) {
           mode = ""
