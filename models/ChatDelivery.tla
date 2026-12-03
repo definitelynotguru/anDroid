@@ -5,8 +5,10 @@ CONSTANTS
     BugMode,
     EnableOrdinary,
     EnableFirstTurn,
+    OrdSessionMode,
     AllowRefreshBodyBlock,
-    AllowPersistentLoadFailure,
+    AllowCancelLagTicks,
+    PersistentLoadErrors,
     MaxDrops,
     StartCheckBudget,
     MaxTransientErrors
@@ -18,10 +20,15 @@ VARIABLES
     daemonSessions,
     daemonMessages,
     chatStatus,
+    chatStretch,
     chatLoadedIds,
     unanswered,
+    ordSession,
     ordState,
     ordAttempts,
+    ordLogical,
+    ordRetryEnded,
+    ordSub1Stored,
     ordRpc,
     ftPhase,
     ftSessionId,
@@ -32,6 +39,7 @@ VARIABLES
     ftRetries,
     ftRpc,
     pollState,
+    pollCancelling,
     pollStretch,
     pollBudget,
     pollConnectedTicks,
@@ -41,9 +49,10 @@ VARIABLES
 
 vars == <<
     connState, readyStretch, drops, daemonSessions, daemonMessages,
-    chatStatus, chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc,
+    chatStatus, chatStretch, chatLoadedIds, unanswered,
+    ordSession, ordState, ordAttempts, ordLogical, ordRetryEnded, ordSub1Stored, ordRpc,
     ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc,
-    pollState, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
     transientErrors, offlineBudgetSpent
 >>
 
@@ -51,7 +60,7 @@ ExistingSession == "s0"
 AllSessions == {"s0", "s1", "s2"}
 None == "none"
 
-NoOrdRpc == [id |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None]
+NoOrdRpc == [id |-> None, sid |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None]
 NoFtRpc == [op |-> None, sid |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None]
 
 OrdId(n) == IF n = 1 THEN "ord1" ELSE "ord2"
@@ -66,16 +75,41 @@ HasText(seq, txt) ==
 AppendUnique(seq, mid, txt) ==
     IF HasMsgId(seq, mid) THEN seq ELSE Append(seq, [id |-> mid, text |-> txt])
 
-LoadedIdsOf(seq) ==
-    {seq[i].id : i \in 1..Len(seq)}
+LoadedOrdIdsOf(seq) ==
+    {seq[i].id : i \in 1..Len(seq)} \cap {"ord1", "ord2"}
+
+AllowExistingOrd == EnableOrdinary /\ OrdSessionMode \in {"existing", "any"}
+AllowSharedOrd == EnableOrdinary /\ EnableFirstTurn /\ OrdSessionMode \in {"shared", "any"}
+
+ActiveChatSessions ==
+    (IF AllowExistingOrd /\ ordSession \in {None, ExistingSession} THEN {ExistingSession} ELSE {})
+    \cup
+    (IF EnableFirstTurn /\ ftSessionId /= None /\ ftCreated /\ ftPhase \in {"Created", "Delivering", "Refused", "Unknown", "Delivered"}
+     THEN {ftSessionId}
+     ELSE {})
+
+EligibleOrdSessions ==
+    IF ordSession /= None THEN {ordSession}
+    ELSE (IF AllowExistingOrd THEN {ExistingSession} ELSE {})
+         \cup (IF AllowSharedOrd /\ ftSessionId /= None /\ ftCreated THEN {ftSessionId} ELSE {})
 
 BudgetActive ==
     ftResume /\ BugMode /= "unbounded_start_reconcile_5b478328"
+
+AllowUnlimitedLoadErrors ==
+    \/ PersistentLoadErrors = "all"
+    \/ (PersistentLoadErrors = "resume_only" /\ ftResume)
+
+OfflineTickAllowed ==
+    \/ (pollState = "RefreshingBody" /\ pollCancelling = TRUE)
+    \/ (BugMode = "no_stretch_cancel_44ac58f7" /\ pollState = "Backoff")
+    \/ AllowCancelLagTicks
 
 MaxOfflineTicks == 2
 
 DebitAndExitPoll ==
     /\ pollState' = "Idle"
+    /\ pollCancelling' = FALSE
     /\ pollStretch' = 0
     /\ LET elapsed == pollConnectedTicks + pollOfflineTicks
            nextBudget == IF pollBudget > elapsed THEN pollBudget - elapsed ELSE 0
@@ -93,11 +127,16 @@ Init ==
     /\ drops = 0
     /\ daemonSessions = {ExistingSession}
     /\ daemonMessages = [s \in AllSessions |-> <<>>]
-    /\ chatStatus = "Ready"
-    /\ chatLoadedIds = {}
-    /\ unanswered = None
+    /\ chatStatus = [s \in AllSessions |-> IF AllowExistingOrd /\ s = ExistingSession THEN "Ready" ELSE "Connecting"]
+    /\ chatStretch = [s \in AllSessions |-> IF AllowExistingOrd /\ s = ExistingSession THEN 1 ELSE 0]
+    /\ chatLoadedIds = [s \in AllSessions |-> {}]
+    /\ unanswered = [s \in AllSessions |-> None]
+    /\ ordSession = None
     /\ ordState = "NotSent"
     /\ ordAttempts = 0
+    /\ ordLogical = 0
+    /\ ordRetryEnded = FALSE
+    /\ ordSub1Stored = FALSE
     /\ ordRpc = NoOrdRpc
     /\ ftPhase = "NotStarted"
     /\ ftSessionId = None
@@ -108,6 +147,7 @@ Init ==
     /\ ftRetries = 0
     /\ ftRpc = NoFtRpc
     /\ pollState = "Idle"
+    /\ pollCancelling = FALSE
     /\ pollStretch = 0
     /\ pollBudget = StartCheckBudget
     /\ pollConnectedTicks = 0
@@ -120,75 +160,92 @@ SocketDrop ==
     /\ drops < MaxDrops
     /\ connState' = "Offline"
     /\ drops' = drops + 1
-    /\ chatStatus' = "Connecting"
     /\ ordRpc' = IF ordRpc.id /= None /\ ordRpc.stretch = readyStretch /\ ordRpc.reply /= "lost"
                  THEN [ordRpc EXCEPT !.reply = "lost"]
                  ELSE ordRpc
     /\ ftRpc' = IF ftRpc.op /= None /\ ftRpc.stretch = readyStretch /\ ftRpc.reply /= "lost"
                 THEN [ftRpc EXCEPT !.reply = "lost"]
                 ELSE ftRpc
-    /\ IF pollState /= "Idle" /\ pollStretch = readyStretch THEN
-         IF BugMode = "no_stretch_cancel_44ac58f7" THEN
-           IF pollState = "Checking" THEN
-             DebitAndExitPoll
-           ELSE
-             UNCHANGED <<pollState, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, offlineBudgetSpent, ftError>>
-         ELSE IF pollState \in {"Checking", "Backoff", "RefreshingHeaders"} THEN
-           DebitAndExitPoll
-         ELSE
-           \* WorkOsAuth.execute blocks in synchronous body.string(), so coroutineScope waits past cancel.
-           UNCHANGED <<pollState, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, offlineBudgetSpent, ftError>>
-       ELSE
-         UNCHANGED <<pollState, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, offlineBudgetSpent, ftError>>
-    /\ UNCHANGED <<readyStretch, daemonSessions, daemonMessages, chatLoadedIds, unanswered,
-                   ordState, ordAttempts, ftPhase, ftSessionId, ftCreated, ftResume,
-                   ftNextSid, ftRetries, transientErrors>>
+    /\ UNCHANGED <<readyStretch, daemonSessions, daemonMessages, chatStatus, chatStretch,
+                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   ordRetryEnded, ordSub1Stored, ftPhase, ftSessionId, ftCreated, ftResume,
+                   ftError, ftNextSid, ftRetries, pollState, pollCancelling, pollStretch,
+                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors,
+                   offlineBudgetSpent>>
 
 SocketReconnect ==
     /\ connState = "Offline"
     /\ connState' = "Ready"
     /\ readyStretch' = readyStretch + 1
-    /\ UNCHANGED <<drops, daemonSessions, daemonMessages, chatStatus, chatLoadedIds,
-                   unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId,
-                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc,
-                   pollState, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+    /\ UNCHANGED <<drops, daemonSessions, daemonMessages, chatStatus, chatStretch,
+                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId, ftCreated,
+                   ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState, pollCancelling,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors, offlineBudgetSpent>>
 
-ChatAttachReload ==
-    /\ EnableOrdinary
+ChatObserveDisconnect(s) ==
+    /\ s \in ActiveChatSessions
+    /\ chatStatus[s] = "Ready"
+    /\ (connState = "Offline" \/ chatStretch[s] /= readyStretch)
+    /\ chatStatus' = [chatStatus EXCEPT ![s] = "Connecting"]
+    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStretch,
+                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId, ftCreated,
+                   ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState, pollCancelling,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+                   transientErrors, offlineBudgetSpent>>
+
+ChatAttachReload(s) ==
+    /\ s \in ActiveChatSessions
     /\ connState = "Ready"
-    /\ chatStatus = "Connecting"
-    /\ chatStatus' = "Ready"
-    /\ LET loaded == LoadedIdsOf(daemonMessages[ExistingSession])
-       IN /\ chatLoadedIds' = loaded
-          /\ ordState' \in IF ordState = "RetryShown" /\ unanswered /= None /\ unanswered \in loaded
+    /\ chatStatus[s] = "Connecting"
+    /\ s \in daemonSessions
+    /\ chatStatus' = [chatStatus EXCEPT ![s] = "Ready"]
+    /\ chatStretch' = [chatStretch EXCEPT ![s] = readyStretch]
+    /\ LET loaded == LoadedOrdIdsOf(daemonMessages[s])
+       IN /\ chatLoadedIds' = [chatLoadedIds EXCEPT ![s] = loaded]
+          /\ ordState' \in IF s = ordSession /\ ordState = "RetryShown" /\ unanswered[s] /= None /\ unanswered[s] \in loaded
                            THEN {"Delivered", "RetryShown"}
                            ELSE {ordState}
-    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages,
-                   unanswered, ordAttempts, ordRpc, ftPhase, ftSessionId, ftCreated,
-                   ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState, pollStretch,
-                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, unanswered,
+                   ordSession, ordAttempts, ordLogical, ordRetryEnded, ordSub1Stored, ordRpc,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
-OrdinaryPost ==
+OrdinaryPost(s) ==
     /\ EnableOrdinary
-    /\ connState = "Ready"
-    /\ chatStatus = "Ready"
+    /\ s \in EligibleOrdSessions
+    /\ chatStatus[s] = "Ready"
     /\ ordRpc.id = None
-    /\ ordState \in {"NotSent", "RetryShown"}
+    /\ (ordState \in {"NotSent", "RetryShown"} \/ (ordState = "Delivered" /\ ordRetryEnded))
     /\ ordAttempts < 2
-    /\ LET reuse == (BugMode /= "no_unanswered_reuse_288377fb") /\ unanswered /= None
-           mid == IF reuse THEN unanswered ELSE OrdId(ordAttempts + 1)
-       IN /\ unanswered' = None
+    /\ LET isNewLogical == (ordState = "NotSent") \/ ordRetryEnded
+           nextLogical == IF isNewLogical THEN ordLogical + 1 ELSE ordLogical
+           reuse == (BugMode /= "no_unanswered_reuse_288377fb") /\ unanswered[s] /= None
+           mid == IF reuse THEN unanswered[s] ELSE OrdId(ordAttempts + 1)
+       IN /\ ordSession' = s
+          /\ ordLogical' = nextLogical
+          /\ ordRetryEnded' = FALSE
+          /\ unanswered' = [unanswered EXCEPT ![s] = None]
           /\ ordAttempts' = ordAttempts + 1
-          /\ IF reuse /\ mid \in chatLoadedIds THEN
+          /\ IF reuse /\ mid \in chatLoadedIds[s] THEN
                /\ ordState' = "Delivered"
                /\ ordRpc' = NoOrdRpc
              ELSE
                /\ ordState' = "InFlight"
-               /\ ordRpc' = [id |-> mid, stretch |-> readyStretch, reached |-> FALSE, reply |-> None]
+               /\ ordRpc' = [
+                    id |-> mid,
+                    sid |-> s,
+                    stretch |-> readyStretch,
+                    reached |-> FALSE,
+                    reply |-> IF connState = "Ready" /\ chatStretch[s] = readyStretch THEN None ELSE "lost"
+                  ]
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages,
-                   chatStatus, chatLoadedIds, ftPhase, ftSessionId, ftCreated, ftResume,
-                   ftError, ftNextSid, ftRetries, ftRpc, pollState, pollStretch, pollBudget,
+                   chatStatus, chatStretch, chatLoadedIds, ordSub1Stored,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 DaemonHandleOrdinarySend ==
@@ -197,15 +254,18 @@ DaemonHandleOrdinarySend ==
     /\ ordRpc.reply = None
     /\ connState = "Ready"
     /\ ordRpc.stretch = readyStretch
-    /\ \/ /\ daemonMessages' = [daemonMessages EXCEPT ![ExistingSession] =
+    /\ \/ /\ daemonMessages' = [daemonMessages EXCEPT ![ordRpc.sid] =
                                   AppendUnique(@, ordRpc.id, "m_ord")]
+          /\ ordSub1Stored' = IF ordLogical = 1 THEN TRUE ELSE ordSub1Stored
           /\ ordRpc' = [ordRpc EXCEPT !.reached = TRUE, !.reply = "ok"]
-       \/ /\ UNCHANGED daemonMessages
+       \/ /\ UNCHANGED <<daemonMessages, ordSub1Stored>>
           /\ ordRpc' = [ordRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
-    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, chatStatus, chatLoadedIds,
-                   unanswered, ordState, ordAttempts, ftPhase, ftSessionId, ftCreated,
-                   ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState, pollStretch,
-                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, chatStatus, chatStretch,
+                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   ordRetryEnded, ftPhase, ftSessionId, ftCreated, ftResume, ftError,
+                   ftNextSid, ftRetries, ftRpc, pollState, pollCancelling, pollStretch,
+                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors,
+                   offlineBudgetSpent>>
 
 OrdinaryRpcTimeout ==
     /\ ordRpc.id /= None
@@ -214,8 +274,9 @@ OrdinaryRpcTimeout ==
     /\ drops' = drops + 1
     /\ ordRpc' = [ordRpc EXCEPT !.reply = "lost"]
     /\ UNCHANGED <<connState, readyStretch, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ftPhase, ftSessionId,
-                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState,
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ftPhase, ftSessionId, ftCreated,
+                   ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState, pollCancelling,
                    pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors, offlineBudgetSpent>>
 
@@ -225,19 +286,24 @@ OrdinaryPostFinish ==
     /\ ordRpc' = NoOrdRpc
     /\ IF ordRpc.reply = "ok" THEN
          /\ ordState' = "Delivered"
-         /\ chatLoadedIds' = chatLoadedIds \cup {ordRpc.id}
-         /\ UNCHANGED unanswered
+         /\ chatLoadedIds' = [chatLoadedIds EXCEPT ![ordRpc.sid] = @ \cup {ordRpc.id}]
+         /\ UNCHANGED <<unanswered, ordRetryEnded>>
        ELSE IF ordRpc.reply = "daemon_error" THEN
          /\ ordState' = "RetryShown"
+         /\ ordRetryEnded' = FALSE
          /\ UNCHANGED <<chatLoadedIds, unanswered>>
        ELSE
          /\ ordState' = "RetryShown"
-         /\ unanswered' = IF BugMode = "no_unanswered_reuse_288377fb" THEN unanswered ELSE ordRpc.id
+         /\ ordRetryEnded' = FALSE
+         /\ unanswered' = IF BugMode = "no_unanswered_reuse_288377fb"
+                          THEN unanswered
+                          ELSE [unanswered EXCEPT ![ordRpc.sid] = ordRpc.id]
          /\ UNCHANGED chatLoadedIds
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   ordAttempts, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollState, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+                   chatStretch, ordSession, ordAttempts, ordLogical, ordSub1Stored,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnCreate ==
     /\ EnableFirstTurn
@@ -252,9 +318,10 @@ FirstTurnCreate ==
     /\ ftResume' = FALSE
     /\ ftError' = FALSE
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftRetries, ftRpc,
-                   pollState, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
-                   transientErrors, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftRetries, ftRpc,
+                   pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnStartSend ==
     /\ ftPhase = "Creating"
@@ -266,9 +333,11 @@ FirstTurnStartSend ==
          /\ ftRpc' = [op |-> "init", sid |-> ftSessionId, stretch |-> readyStretch, reached |-> FALSE, reply |-> None]
          /\ UNCHANGED ftPhase
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftSessionId,
-                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, pollState, pollStretch,
-                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftSessionId, ftCreated,
+                   ftResume, ftError, ftNextSid, ftRetries, pollState, pollCancelling,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+                   transientErrors, offlineBudgetSpent>>
 
 DaemonHandleInit ==
     /\ ftRpc.op = "init"
@@ -280,10 +349,25 @@ DaemonHandleInit ==
           /\ ftRpc' = [ftRpc EXCEPT !.reached = TRUE, !.reply = "ok"]
        \/ /\ UNCHANGED daemonSessions
           /\ ftRpc' = [ftRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
-    /\ UNCHANGED <<connState, readyStretch, drops, daemonMessages, chatStatus, chatLoadedIds,
-                   unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId, ftCreated,
-                   ftResume, ftError, ftNextSid, ftRetries, pollState, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+    /\ UNCHANGED <<connState, readyStretch, drops, daemonMessages, chatStatus, chatStretch,
+                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId, ftCreated,
+                   ftResume, ftError, ftNextSid, ftRetries, pollState, pollCancelling,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+                   transientErrors, offlineBudgetSpent>>
+
+FirstTurnRpcTimeout ==
+    /\ ftRpc.op \in {"init", "add"}
+    /\ ftRpc.reply \in {None, "ok"}
+    /\ drops < MaxDrops
+    /\ drops' = drops + 1
+    /\ ftRpc' = [ftRpc EXCEPT !.reply = "lost"]
+    /\ UNCHANGED <<connState, readyStretch, daemonSessions, daemonMessages, chatStatus,
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, pollState,
+                   pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
+                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnStartFinish ==
     /\ ftPhase = "Creating"
@@ -309,23 +393,38 @@ FirstTurnStartFinish ==
          /\ ftError' = FALSE
          /\ pollBudget' = StartCheckBudget
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftSessionId,
-                   ftNextSid, ftRetries, pollState, pollStretch, pollConnectedTicks,
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftSessionId, ftNextSid,
+                   ftRetries, pollState, pollCancelling, pollStretch, pollConnectedTicks,
                    pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnDeliverStart ==
     /\ ftPhase = "Created"
     /\ ftRpc.op = None
-    /\ IF connState = "Ready" THEN
-         /\ ftPhase' = "Delivering"
-         /\ ftRpc' = [op |-> "add", sid |-> ftSessionId, stretch |-> readyStretch, reached |-> FALSE, reply |-> None]
-       ELSE
-         /\ ftPhase' = "Refused"
-         /\ UNCHANGED ftRpc
+    /\ \/ /\ chatStatus[ftSessionId] = "Ready"
+          /\ ftPhase' = "Delivering"
+          /\ ftRpc' = [
+               op |-> "add",
+               sid |-> ftSessionId,
+               stretch |-> readyStretch,
+               reached |-> FALSE,
+               reply |-> IF connState = "Ready" /\ chatStretch[ftSessionId] = readyStretch THEN None ELSE "lost"
+             ]
+          /\ unanswered' = IF BugMode = "durable_keeps_unanswered_8690eb3b"
+                           THEN unanswered
+                           ELSE [unanswered EXCEPT ![ftSessionId] = None]
+          /\ ordRetryEnded' = IF ordSession = ftSessionId /\ ordState \in {"RetryShown", "Delivered"}
+                              THEN TRUE
+                              ELSE ordRetryEnded
+       \/ /\ chatStatus[ftSessionId] = "Connecting"
+          /\ connState = "Offline"
+          /\ ftPhase' = "Refused"
+          /\ UNCHANGED <<ftRpc, unanswered, ordRetryEnded>>
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftSessionId,
-                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, pollState, pollStretch,
-                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts, ordLogical,
+                   ordSub1Stored, ordRpc, ftSessionId, ftCreated, ftResume, ftError,
+                   ftNextSid, ftRetries, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 DaemonHandleFirstAdd ==
     /\ ftRpc.op = "add"
@@ -339,10 +438,12 @@ DaemonHandleFirstAdd ==
           /\ ftRpc' = [ftRpc EXCEPT !.reached = TRUE, !.reply = "ok"]
        \/ /\ UNCHANGED daemonMessages
           /\ ftRpc' = [ftRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
-    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, chatStatus, chatLoadedIds,
-                   unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId, ftCreated,
-                   ftResume, ftError, ftNextSid, ftRetries, pollState, pollStretch, pollBudget,
-                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, chatStatus, chatStretch,
+                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId, ftCreated,
+                   ftResume, ftError, ftNextSid, ftRetries, pollState, pollCancelling,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+                   transientErrors, offlineBudgetSpent>>
 
 FirstTurnDeliverFinish ==
     /\ ftPhase = "Delivering"
@@ -361,21 +462,35 @@ FirstTurnDeliverFinish ==
          /\ ftResume' = FALSE
          /\ ftError' = FALSE
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftSessionId,
-                   ftNextSid, ftRetries, pollState, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftSessionId, ftNextSid,
+                   ftRetries, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnRetryRefused ==
     /\ ftPhase = "Refused"
-    /\ connState = "Ready"
+    /\ chatStatus[ftSessionId] = "Ready"
     /\ ftRpc.op = None
     /\ ftRetries < 1
     /\ ftRetries' = ftRetries + 1
     /\ ftPhase' = "Delivering"
-    /\ ftRpc' = [op |-> "add", sid |-> ftSessionId, stretch |-> readyStretch, reached |-> FALSE, reply |-> None]
+    /\ ftRpc' = [
+         op |-> "add",
+         sid |-> ftSessionId,
+         stretch |-> readyStretch,
+         reached |-> FALSE,
+         reply |-> IF connState = "Ready" /\ chatStretch[ftSessionId] = readyStretch THEN None ELSE "lost"
+       ]
+    /\ unanswered' = IF BugMode = "durable_keeps_unanswered_8690eb3b"
+                     THEN unanswered
+                     ELSE [unanswered EXCEPT ![ftSessionId] = None]
+    /\ ordRetryEnded' = IF ordSession = ftSessionId /\ ordState \in {"RetryShown", "Delivered"}
+                        THEN TRUE
+                        ELSE ordRetryEnded
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftSessionId,
-                   ftCreated, ftResume, ftError, ftNextSid, pollState, pollStretch, pollBudget,
+                   chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts, ordLogical,
+                   ordSub1Stored, ordRpc, ftSessionId, ftCreated, ftResume, ftError,
+                   ftNextSid, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
 
 FirstTurnRetryUnknown ==
@@ -387,9 +502,11 @@ FirstTurnRetryUnknown ==
     /\ ftError' = FALSE
     /\ pollBudget' = StartCheckBudget
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId,
-                   ftCreated, ftResume, ftNextSid, ftRpc, pollState, pollStretch,
-                   pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftNextSid, ftRpc, pollState, pollCancelling,
+                   pollStretch, pollConnectedTicks, pollOfflineTicks, transientErrors,
+                   offlineBudgetSpent>>
 
 PollEnterStretch ==
     /\ ftPhase = "Unknown"
@@ -398,44 +515,89 @@ PollEnterStretch ==
     /\ connState = "Ready"
     /\ IF BudgetActive /\ pollBudget = 0 THEN
          /\ ftError' = TRUE
-         /\ UNCHANGED <<pollState, pollStretch, pollConnectedTicks, pollOfflineTicks>>
+         /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollConnectedTicks, pollOfflineTicks>>
        ELSE
          /\ pollStretch' = readyStretch
+         /\ pollCancelling' = FALSE
          /\ pollConnectedTicks' = 0
          /\ pollOfflineTicks' = 0
          /\ pollState' \in IF AllowRefreshBodyBlock THEN {"Checking", "RefreshingHeaders"} ELSE {"Checking"}
          /\ UNCHANGED ftError
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId,
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
                    ftCreated, ftResume, ftNextSid, ftRetries, ftRpc, pollBudget,
                    transientErrors, offlineBudgetSpent>>
 
+PollObserveDrop ==
+    /\ BugMode /= "no_stretch_cancel_44ac58f7"
+    /\ pollState \in {"Checking", "Backoff", "RefreshingHeaders", "RefreshingBody"}
+    /\ pollCancelling = FALSE
+    /\ ~(connState = "Ready" /\ pollStretch = readyStretch)
+    /\ pollCancelling' = TRUE
+    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+                   transientErrors, offlineBudgetSpent>>
+
+PollWorkerExit ==
+    /\ \/ (pollCancelling = TRUE /\ pollState \in {"Checking", "Backoff", "RefreshingHeaders"})
+       \/ (BugMode = "no_stretch_cancel_44ac58f7" /\ pollState = "Checking" /\ ~(connState = "Ready" /\ pollStretch = readyStretch))
+    /\ pollState' = "AwaitingDebit"
+    /\ pollCancelling' = FALSE
+    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollStretch,
+                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors,
+                   offlineBudgetSpent>>
+
 PollRefreshHeadersArrived ==
     /\ pollState = "RefreshingHeaders"
+    /\ pollCancelling = FALSE
     /\ connState = "Ready"
     /\ pollStretch = readyStretch
     /\ pollState' = "RefreshingBody"
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId,
-                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollStretch,
-                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollCancelling,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+                   transientErrors, offlineBudgetSpent>>
 
 PollRefreshBodyDone ==
     /\ pollState = "RefreshingBody"
-    /\ IF connState = "Ready" /\ pollStretch = readyStretch THEN
-         /\ pollState' = "Checking"
-         /\ UNCHANGED <<pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, offlineBudgetSpent, ftError>>
+    /\ IF connState = "Ready" /\ pollStretch = readyStretch /\ pollCancelling = FALSE THEN
+         IF BudgetActive /\ pollConnectedTicks >= pollBudget THEN
+           /\ pollState' = "Idle"
+           /\ pollCancelling' = FALSE
+           /\ pollStretch' = 0
+           /\ pollBudget' = 0
+           /\ pollConnectedTicks' = 0
+           /\ pollOfflineTicks' = 0
+           /\ ftError' = TRUE
+         ELSE
+           /\ pollState' = "Checking"
+           /\ UNCHANGED <<pollCancelling, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, ftError>>
        ELSE
-         DebitAndExitPoll
+         /\ pollState' = "AwaitingDebit"
+         /\ pollCancelling' = FALSE
+         /\ UNCHANGED <<pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId,
-                   ftCreated, ftResume, ftNextSid, ftRetries, ftRpc, transientErrors>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftNextSid, ftRetries, ftRpc, transientErrors,
+                   offlineBudgetSpent>>
 
 PollCheckSuccess ==
     /\ pollState = "Checking"
+    /\ pollCancelling = FALSE
     /\ connState = "Ready"
     /\ pollStretch = readyStretch
     /\ pollState' = "Idle"
+    /\ pollCancelling' = FALSE
     /\ pollStretch' = 0
     /\ pollConnectedTicks' = 0
     /\ pollOfflineTicks' = 0
@@ -443,50 +605,74 @@ PollCheckSuccess ==
          /\ ftPhase' = "Failed"
          /\ UNCHANGED <<ftCreated, ftResume>>
        ELSE IF HasMsgId(daemonMessages[ftSessionId], "m_first") THEN
-         /\ ftPhase' = "Delivered"
-         /\ UNCHANGED <<ftCreated, ftResume>>
+         \/ /\ ftPhase' = "Delivered"
+            /\ UNCHANGED <<ftCreated, ftResume>>
+         \/ /\ ftPhase' = "Refused"
+            /\ ftCreated' = TRUE
+            /\ ftResume' = FALSE
        ELSE IF ftResume THEN
-         /\ ftPhase' = "Created"
-         /\ ftCreated' = TRUE
-         /\ ftResume' = FALSE
+         \/ /\ ftPhase' = "Created"
+            /\ ftCreated' = TRUE
+            /\ ftResume' = FALSE
+         \/ /\ ftPhase' = "Refused"
+            /\ ftCreated' = TRUE
+            /\ ftResume' = FALSE
        ELSE
          /\ ftPhase' = "Refused"
-         /\ UNCHANGED <<ftCreated, ftResume>>
+         /\ ftCreated' = TRUE
+         /\ ftResume' = FALSE
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftSessionId,
-                   ftError, ftNextSid, ftRetries, ftRpc, pollBudget, transientErrors, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftSessionId, ftError,
+                   ftNextSid, ftRetries, ftRpc, pollBudget, transientErrors, offlineBudgetSpent>>
 
 PollCheckTransientError ==
     /\ pollState = "Checking"
+    /\ pollCancelling = FALSE
     /\ connState = "Ready"
     /\ pollStretch = readyStretch
-    /\ ((AllowPersistentLoadFailure /\ ftResume) \/ transientErrors < MaxTransientErrors)
+    /\ (AllowUnlimitedLoadErrors \/ transientErrors < MaxTransientErrors)
     /\ pollState' = "Backoff"
     /\ transientErrors' = IF transientErrors < MaxTransientErrors THEN transientErrors + 1 ELSE transientErrors
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId,
-                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollStretch,
-                   pollBudget, pollConnectedTicks, pollOfflineTicks, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollCancelling,
+                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
+                   offlineBudgetSpent>>
 
 PollBackoffDone ==
     /\ pollState = "Backoff"
-    /\ IF connState = "Ready" /\ pollStretch = readyStretch THEN
+    /\ IF connState = "Ready" /\ pollStretch = readyStretch /\ pollCancelling = FALSE THEN
          /\ pollState' = "Checking"
-         /\ UNCHANGED <<pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, offlineBudgetSpent, ftError>>
+         /\ UNCHANGED pollCancelling
        ELSE
-         DebitAndExitPoll
+         /\ pollState' = "AwaitingDebit"
+         /\ pollCancelling' = FALSE
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId,
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollStretch,
+                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors,
+                   offlineBudgetSpent>>
+
+PollDebit ==
+    /\ pollState = "AwaitingDebit"
+    /\ DebitAndExitPoll
+    /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
                    ftCreated, ftResume, ftNextSid, ftRetries, ftRpc, transientErrors>>
 
 ClockTick ==
     /\ pollState /= "Idle"
     /\ BudgetActive
-    /\ IF connState = "Ready" /\ pollStretch = readyStretch THEN
+    /\ IF connState = "Ready" /\ pollStretch = readyStretch /\ pollState /= "AwaitingDebit" /\ pollCancelling = FALSE THEN
          /\ pollConnectedTicks < pollBudget
          /\ LET nextConn == pollConnectedTicks + 1
             IN IF nextConn + pollOfflineTicks >= pollBudget /\ pollState /= "RefreshingBody" THEN
                  /\ pollState' = "Idle"
+                 /\ pollCancelling' = FALSE
                  /\ pollStretch' = 0
                  /\ pollBudget' = 0
                  /\ pollConnectedTicks' = 0
@@ -494,26 +680,31 @@ ClockTick ==
                  /\ ftError' = TRUE
                ELSE
                  /\ pollConnectedTicks' = nextConn
-                 /\ UNCHANGED <<pollState, pollStretch, pollBudget, pollOfflineTicks, ftError>>
+                 /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollOfflineTicks, ftError>>
        ELSE
+         /\ OfflineTickAllowed
          /\ pollOfflineTicks < MaxOfflineTicks
          /\ pollOfflineTicks' = pollOfflineTicks + 1
-         /\ UNCHANGED <<pollState, pollStretch, pollBudget, pollConnectedTicks, ftError>>
+         /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, drops, daemonSessions, daemonMessages, chatStatus,
-                   chatLoadedIds, unanswered, ordState, ordAttempts, ordRpc, ftPhase, ftSessionId,
-                   ftCreated, ftResume, ftNextSid, ftRetries, ftRpc, transientErrors, offlineBudgetSpent>>
+                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   ordLogical, ordRetryEnded, ordSub1Stored, ordRpc, ftPhase, ftSessionId,
+                   ftCreated, ftResume, ftNextSid, ftRetries, ftRpc, transientErrors,
+                   offlineBudgetSpent>>
 
 Next ==
     \/ SocketDrop
     \/ SocketReconnect
-    \/ ChatAttachReload
-    \/ OrdinaryPost
+    \/ \E s \in AllSessions : ChatObserveDisconnect(s)
+    \/ \E s \in AllSessions : ChatAttachReload(s)
+    \/ \E s \in AllSessions : OrdinaryPost(s)
     \/ DaemonHandleOrdinarySend
     \/ OrdinaryRpcTimeout
     \/ OrdinaryPostFinish
     \/ FirstTurnCreate
     \/ FirstTurnStartSend
     \/ DaemonHandleInit
+    \/ FirstTurnRpcTimeout
     \/ FirstTurnStartFinish
     \/ FirstTurnDeliverStart
     \/ DaemonHandleFirstAdd
@@ -521,16 +712,20 @@ Next ==
     \/ FirstTurnRetryRefused
     \/ FirstTurnRetryUnknown
     \/ PollEnterStretch
+    \/ PollObserveDrop
+    \/ PollWorkerExit
     \/ PollRefreshHeadersArrived
     \/ PollRefreshBodyDone
     \/ PollCheckSuccess
     \/ PollCheckTransientError
     \/ PollBackoffDone
+    \/ PollDebit
     \/ ClockTick
 
 Fairness ==
     /\ WF_vars(SocketReconnect)
-    /\ WF_vars(ChatAttachReload)
+    /\ \A s \in AllSessions : WF_vars(ChatObserveDisconnect(s))
+    /\ \A s \in AllSessions : WF_vars(ChatAttachReload(s))
     /\ WF_vars(DaemonHandleOrdinarySend)
     /\ WF_vars(OrdinaryPostFinish)
     /\ WF_vars(FirstTurnStartSend)
@@ -540,9 +735,12 @@ Fairness ==
     /\ WF_vars(DaemonHandleFirstAdd)
     /\ WF_vars(FirstTurnDeliverFinish)
     /\ WF_vars(PollEnterStretch)
+    /\ WF_vars(PollObserveDrop)
+    /\ WF_vars(PollWorkerExit)
     /\ WF_vars(PollRefreshHeadersArrived)
     /\ WF_vars(PollRefreshBodyDone)
     /\ WF_vars(PollBackoffDone)
+    /\ WF_vars(PollDebit)
     /\ WF_vars(PollCheckSuccess \/ PollCheckTransientError)
     /\ WF_vars(ClockTick)
 
@@ -554,11 +752,16 @@ TypeOK ==
     /\ drops \in 0..MaxDrops
     /\ daemonSessions \subseteq AllSessions
     /\ ExistingSession \in daemonSessions
-    /\ chatStatus \in {"Ready", "Connecting"}
-    /\ chatLoadedIds \subseteq {"ord1", "ord2"}
-    /\ unanswered \in {None, "ord1", "ord2"}
+    /\ \A s \in AllSessions : chatStatus[s] \in {"Ready", "Connecting"}
+    /\ \A s \in AllSessions : chatStretch[s] \in 0..(MaxDrops + 1)
+    /\ \A s \in AllSessions : chatLoadedIds[s] \subseteq {"ord1", "ord2"}
+    /\ \A s \in AllSessions : unanswered[s] \in {None, "ord1", "ord2"}
+    /\ ordSession \in {None} \cup AllSessions
     /\ ordState \in {"NotSent", "InFlight", "RetryShown", "Delivered"}
     /\ ordAttempts \in 0..2
+    /\ ordLogical \in 0..2
+    /\ ordRetryEnded \in BOOLEAN
+    /\ ordSub1Stored \in BOOLEAN
     /\ ftPhase \in {"NotStarted", "Creating", "Created", "Delivering", "Refused", "Failed", "Unknown", "Delivered"}
     /\ ftSessionId \in {None, "s1", "s2"}
     /\ ftCreated \in BOOLEAN
@@ -566,7 +769,8 @@ TypeOK ==
     /\ ftError \in BOOLEAN
     /\ ftNextSid \in 1..3
     /\ ftRetries \in 0..1
-    /\ pollState \in {"Idle", "RefreshingHeaders", "RefreshingBody", "Checking", "Backoff"}
+    /\ pollState \in {"Idle", "RefreshingHeaders", "RefreshingBody", "Checking", "Backoff", "AwaitingDebit"}
+    /\ pollCancelling \in BOOLEAN
     /\ pollStretch \in 0..(MaxDrops + 1)
     /\ pollBudget \in 0..StartCheckBudget
     /\ pollConnectedTicks \in 0..StartCheckBudget
@@ -579,7 +783,7 @@ CountText(seq, txt) ==
 
 NoDuplicateMessage ==
     \A s \in daemonSessions :
-        /\ CountText(daemonMessages[s], "m_ord") <= 1
+        /\ CountText(daemonMessages[s], "m_ord") <= IF s = ordSession THEN ordLogical ELSE 0
         /\ CountText(daemonMessages[s], "m_first") <= 1
 
 FirstTurnSessions == daemonSessions \ {ExistingSession}
@@ -588,8 +792,12 @@ SingleSessionNoGhost ==
     /\ Cardinality(FirstTurnSessions) <= 1
     /\ (ftPhase = "Failed" => FirstTurnSessions = {})
 
+ExpectedOrdCount ==
+    IF ordLogical = 2 /\ ordSub1Stored THEN 2 ELSE 1
+
 DeliveredMeansDaemonHasIt ==
-    /\ (ordState = "Delivered" => HasText(daemonMessages[ExistingSession], "m_ord"))
+    /\ (ordState = "Delivered" =>
+          ordSession /= None /\ CountText(daemonMessages[ordSession], "m_ord") >= ExpectedOrdCount)
     /\ (ftPhase = "Delivered" =>
           ftSessionId \in FirstTurnSessions /\ HasText(daemonMessages[ftSessionId], "m_first"))
 
