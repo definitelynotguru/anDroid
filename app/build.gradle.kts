@@ -84,6 +84,7 @@ dependencies {
     implementation(libs.jlatexmath)
     implementation(project(":protocol"))
     implementation(project(":terminal"))
+    lintChecks(project(":lint-checks"))
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
@@ -92,6 +93,10 @@ dependencies {
     testImplementation(libs.okhttp.mockwebserver3)
     testImplementation(libs.compose.ui.test.junit4)
     debugImplementation(libs.compose.ui.test.manifest)
+}
+
+tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
+    dependsOn(":lint-checks:test")
 }
 
 tasks.withType<Test>().configureEach {

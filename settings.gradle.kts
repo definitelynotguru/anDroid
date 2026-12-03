@@ -18,3 +18,4 @@ rootProject.name = "anDroid"
 include(":app")
 include(":protocol")
 include(":terminal")
+include(":lint-checks")
