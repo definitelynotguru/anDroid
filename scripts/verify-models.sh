@@ -162,6 +162,7 @@ INVARIANTS
     DeliveredMeansDaemonHasIt
     FreshIdForNewLogicalSend
     OfflineTimeDoesNotSpendBudget
+    StaleBackoffIsCancellable
 
 PROPERTIES
     EventualDeliveryOrRetry
@@ -283,8 +284,8 @@ expect_fail() {
   echo "FAIL-AS-EXPECTED  ${cfg} (${label}) -- ${expected_pattern}"
 }
 
-ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend OfflineTimeDoesNotSpendBudget"
-NON_BUDGET_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend"
+ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend OfflineTimeDoesNotSpendBudget StaleBackoffIsCancellable"
+NON_BUDGET_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend StaleBackoffIsCancellable"
 ALL_PROPS="EventualDeliveryOrRetry"
 
 run_preflight_self_tests
@@ -293,13 +294,11 @@ expect_pass "ChatDelivery.cfg" 10000 "${ALL_INVS}" "${ALL_PROPS}" "current origi
 expect_pass "ChatDeliveryCrossSession.cfg" 10000 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: cross-session and shared-session (OrdSessionMode=any) slice"
 expect_pass "ChatDeliveryOrdinary.cfg" 100 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: standalone existing-session ordinary sends"
 expect_pass "ChatDeliveryLiveStartTimeout.cfg" 500 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: live-start timeout under persistent errors"
-expect_pass "ChatDeliveryIssue181Companion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL_PROPS}" "companion pass on #181 config: safety and liveness"
+expect_pass "ChatDeliveryIssue181Companion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL_PROPS}" "companion pass on #181 config: safety and liveness with both offline sources on"
 expect_pass "ChatDeliveryPostAddReconcileLoopCompanion.cfg" 1000 "${ALL_INVS}" "" "companion pass on post-add reconcile config: all invariants"
-expect_pass "ChatDeliveryAsyncPollDebitCompanion.cfg" 1000 "${NON_BUDGET_INVS}" "${ALL_PROPS}" "companion pass on async poll debit config: safety and liveness"
 
-expect_fail "ChatDeliveryIssue181.cfg" 13 "Action property NoUninterruptibleRefreshBodyOfflineDebit is violated." "" "NoUninterruptibleRefreshBodyOfflineDebit" "known open finding (#181)"
+expect_fail "ChatDeliveryIssue181.cfg" 13 "Action property PollDebitWithinConnectedStretch is violated." "" "PollDebitWithinConnectedStretch" "known open finding (#181): offline time after stretch end debited"
 expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "NoInfinitePostAddBackoffLoop" "open finding: unbounded post-add reconciliation loop"
-expect_fail "ChatDeliveryAsyncPollDebit.cfg" 13 "Action property NoAsyncCancelLagOfflineDebit is violated." "" "NoAsyncCancelLagOfflineDebit" "open finding: async poll cancel-to-debit offline budget charge"
 
 expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDistinctWireIdDuplicateOnRetry is violated." "NoDistinctWireIdDuplicateOnRetry" "" "past mistake 288377fb~1 (001d39e7)"
 expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 13 "Action property NoReuseOfUnclearedUnansweredAfterDurable is violated." "" "NoReuseOfUnclearedUnansweredAfterDurable" "past mistake 8690eb3b~1 (2ce8f31f)"
@@ -307,4 +306,4 @@ expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 13 "Action property NoFailOnLost
 expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "NoInfiniteResumeBackoffLoop" "past mistake 5b478328~1 (83cd8243)"
 expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant StaleBackoffIsCancellable is violated." "StaleBackoffIsCancellable" "" "past mistake 44ac58f7~1 (92451163)"
 
-echo "All 15 model checks and 3 preflight self-tests matched expectations."
+echo "All 13 model checks and 3 preflight self-tests matched expectations."

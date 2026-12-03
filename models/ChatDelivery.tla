@@ -111,22 +111,18 @@ OfflineTickAllowed ==
 
 MaxOfflineTicks == 2
 
-OfflineCauses == {"refresh_body", "backoff", "cancel_lag"}
-ZeroOfflineByCause == [c \in OfflineCauses |-> 0]
-SumOfflineByCause(m) == m["refresh_body"] + m["backoff"] + m["cancel_lag"]
-
 DebitAndExitPoll ==
     /\ pollState' = "Idle"
     /\ pollCancelling' = FALSE
     /\ pollStretch' = 0
-    /\ LET chargedOffline == [c \in OfflineCauses |-> IF BudgetActive THEN pollOfflineTicks[c] ELSE 0]
-           elapsed == pollConnectedTicks + SumOfflineByCause(chargedOffline)
+    /\ LET chargedOffline == IF BudgetActive THEN pollOfflineTicks ELSE 0
+           elapsed == pollConnectedTicks + chargedOffline
            nextBudget == IF pollBudget > elapsed THEN pollBudget - elapsed ELSE 0
        IN /\ pollBudget' = IF BudgetActive THEN nextBudget ELSE pollBudget
-          /\ offlineBudgetSpent' = [c \in OfflineCauses |-> offlineBudgetSpent[c] + chargedOffline[c]]
+          /\ offlineBudgetSpent' = offlineBudgetSpent + chargedOffline
           /\ ftError' = IF BudgetActive /\ nextBudget = 0 THEN TRUE ELSE ftError
     /\ pollConnectedTicks' = 0
-    /\ pollOfflineTicks' = ZeroOfflineByCause
+    /\ pollOfflineTicks' = 0
 
 Init ==
     /\ connState = "Ready"
@@ -166,9 +162,9 @@ Init ==
     /\ pollStretch = 0
     /\ pollBudget = StartCheckBudget
     /\ pollConnectedTicks = 0
-    /\ pollOfflineTicks = ZeroOfflineByCause
+    /\ pollOfflineTicks = 0
     /\ transientErrors = 0
-    /\ offlineBudgetSpent = ZeroOfflineByCause
+    /\ offlineBudgetSpent = 0
 
 SocketDrop ==
     /\ connState = "Ready"
@@ -545,7 +541,7 @@ PollEnterStretch ==
          /\ pollStretch' = readyStretch
          /\ pollCancelling' = FALSE
          /\ pollConnectedTicks' = 0
-         /\ pollOfflineTicks' = ZeroOfflineByCause
+         /\ pollOfflineTicks' = 0
          /\ pollState' \in IF AllowRefreshBodyBlock THEN {"Checking", "RefreshingHeaders"} ELSE {"Checking"}
          /\ UNCHANGED ftError
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
@@ -601,7 +597,7 @@ PollRefreshBodyDone ==
            /\ pollStretch' = 0
            /\ pollBudget' = 0
            /\ pollConnectedTicks' = 0
-           /\ pollOfflineTicks' = ZeroOfflineByCause
+           /\ pollOfflineTicks' = 0
            /\ ftError' = TRUE
          ELSE
            /\ pollState' = "Checking"
@@ -625,7 +621,7 @@ PollCheckSuccess ==
     /\ pollCancelling' = FALSE
     /\ pollStretch' = 0
     /\ pollConnectedTicks' = 0
-    /\ pollOfflineTicks' = ZeroOfflineByCause
+    /\ pollOfflineTicks' = 0
     /\ IF ftSessionId \notin daemonSessions THEN
          /\ ftPhase' = "Failed"
          /\ UNCHANGED <<ftCreated, ftResume>>
@@ -697,24 +693,21 @@ ClockTick ==
     /\ IF connState = "Ready" /\ pollStretch = readyStretch /\ pollState /= "AwaitingDebit" /\ pollCancelling = FALSE THEN
          /\ pollConnectedTicks < pollBudget
          /\ LET nextConn == pollConnectedTicks + 1
-            IN IF nextConn + SumOfflineByCause(pollOfflineTicks) >= pollBudget /\ pollState /= "RefreshingBody" THEN
+            IN IF nextConn >= pollBudget /\ pollState /= "RefreshingBody" THEN
                  /\ pollState' = "Idle"
                  /\ pollCancelling' = FALSE
                  /\ pollStretch' = 0
                  /\ pollBudget' = 0
                  /\ pollConnectedTicks' = 0
-                 /\ pollOfflineTicks' = ZeroOfflineByCause
+                 /\ pollOfflineTicks' = 0
                  /\ ftError' = TRUE
                ELSE
                  /\ pollConnectedTicks' = nextConn
                  /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollOfflineTicks, ftError>>
        ELSE
          /\ OfflineTickAllowed
-         /\ SumOfflineByCause(pollOfflineTicks) < MaxOfflineTicks
-         /\ LET cause == IF pollState = "RefreshingBody" /\ pollCancelling /\ ~ENABLED PollWorkerExit THEN "refresh_body"
-                         ELSE IF pollState = "Backoff" THEN "backoff"
-                         ELSE "cancel_lag"
-            IN pollOfflineTicks' = [pollOfflineTicks EXCEPT ![cause] = @ + 1]
+         /\ pollOfflineTicks < MaxOfflineTicks
+         /\ pollOfflineTicks' = pollOfflineTicks + 1
          /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
@@ -806,10 +799,9 @@ TypeOK ==
     /\ pollStretch \in 0..(MaxFaults + 1)
     /\ pollBudget \in 0..StartCheckBudget
     /\ pollConnectedTicks \in 0..StartCheckBudget
-    /\ pollOfflineTicks \in [OfflineCauses -> 0..MaxOfflineTicks]
-    /\ SumOfflineByCause(pollOfflineTicks) \in 0..MaxOfflineTicks
+    /\ pollOfflineTicks \in 0..MaxOfflineTicks
     /\ transientErrors \in 0..MaxTransientErrors
-    /\ offlineBudgetSpent \in [OfflineCauses -> Nat]
+    /\ offlineBudgetSpent \in Nat
 
 CountText(seq, txt) ==
     Cardinality({i \in 1..Len(seq) : seq[i].text = txt})
@@ -850,17 +842,15 @@ EventualDeliveryOrRetry ==
             => <>FirstTurnSettled)
 
 OfflineTimeDoesNotSpendBudget ==
-    \A c \in OfflineCauses : offlineBudgetSpent[c] = 0
+    offlineBudgetSpent = 0
 
-NoUninterruptibleRefreshBodyOfflineDebit ==
-    [][~(offlineBudgetSpent'["refresh_body"] > offlineBudgetSpent["refresh_body"])]_vars
+PollDebitWithinConnectedStretch ==
+    [][(pollState = "AwaitingDebit" /\ pollState' = "Idle")
+        => pollBudget <= pollBudget' + pollConnectedTicks]_vars
 
 NoInfinitePostAddBackoffLoop ==
     ~(<>[] (ftPhase = "Unknown" /\ ~ftResume /\ ~ftError)
       /\ []<><<PollCheckTransientError>>_vars)
-
-NoAsyncCancelLagOfflineDebit ==
-    [][~(offlineBudgetSpent'["cancel_lag"] > offlineBudgetSpent["cancel_lag"])]_vars
 
 NoDistinctWireIdDuplicateOnRetry ==
     (ordLogical = 1 /\ ordSession /= None) =>
@@ -890,6 +880,6 @@ NoInfiniteResumeBackoffLoop ==
 
 StaleBackoffIsCancellable ==
     (pollState = "Backoff" /\ ~(connState = "Ready" /\ pollStretch = readyStretch))
-      => (ENABLED PollWorkerExit \/ ENABLED PollObserveDrop)
+      => (ENABLED PollWorkerExit \/ ENABLED (PollObserveDrop /\ pollCancelling'))
 
 =============================================================================
