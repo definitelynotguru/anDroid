@@ -142,7 +142,7 @@ expect_fail() {
   local out="${WORK_DIR}/${cfg%.cfg}.out"
   local rc=0
   run_tlc "${cfg}" "${out}" || rc=$?
-  if [[ "${rc}" -eq "${expected_exit}" ]] && grep -Fq "${expected_pattern}" "${out}"; then
+  if [[ "${rc}" -eq "${expected_exit}" ]] && grep -Fq "${expected_pattern}" "${out}" && grep -q "^State 2:" "${out}"; then
     echo "FAIL-AS-EXPECTED  ${cfg} (${label}) -- ${expected_pattern}"
     return 0
   fi
