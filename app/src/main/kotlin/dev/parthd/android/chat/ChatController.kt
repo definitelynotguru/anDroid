@@ -19,6 +19,7 @@ import dev.parthd.android.sessions.SessionKey
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.AskUserAnswer
+import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.CallTimeoutException
 import dev.parthd.protocol.CompactSessionParams
 import dev.parthd.protocol.ConnectionLostException
@@ -41,6 +42,7 @@ import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.NotConnectedException
 import dev.parthd.protocol.PermissionAnswer
+import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.RenameSessionParams
 import dev.parthd.protocol.SearchFilesParams
 import dev.parthd.protocol.SessionEvent
@@ -835,21 +837,19 @@ class ChatController internal constructor(
      */
     private val ownSends = ConcurrentHashMap<String, OwnSend>()
 
-    /**
-     * Puts drained messages back in the composer when this phone took them out of the queue. A Stop
-     * from here gives back every message it drained, as the CLI does for a remote session it stopped,
-     * since the client that stops is the one the user is at. Of a hand back, only this phone's own
-     * send comes back here. Its own sends bring their attachments back too.
-     */
-    private fun giveBack(event: SessionEvent) {
-        val (left, returned) = when (event) {
-            is SessionEvent.QueuedMessagesDiscarded -> event.drained to if (interrupts.isNotEmpty()) event.handedBack else emptyList()
-            is SessionEvent.QueuedMessageHandedBack -> {
-                val back = SessionEvent.DiscardedMessage(event.requestId, event.text)
-                listOf(event.requestId) to listOfNotNull(back.takeIf { ownSends.containsKey(event.requestId) })
-            }
-            else -> return
-        }
+    // A Stop from this phone gives back every message it drained, matching the CLI rule for a remote session.
+    private fun applyQueuedDiscard(event: SessionEvent.QueuedMessagesDiscarded) {
+        giveBack(event.drained, if (interrupts.isNotEmpty()) event.handedBack else emptyList())
+        session.update { reduce(it, event) }
+    }
+
+    private fun applyQueuedHandBack(event: SessionEvent.QueuedMessageHandedBack) {
+        val back = SessionEvent.DiscardedMessage(event.requestId, event.text)
+        giveBack(listOf(event.requestId), listOfNotNull(back.takeIf { ownSends.containsKey(event.requestId) }))
+        session.update { reduce(it, event) }
+    }
+
+    private fun giveBack(left: List<String>, returned: List<SessionEvent.DiscardedMessage>) {
         val mine = left.mapNotNull { id -> ownSends.remove(id)?.let { id to it } }.toMap()
         val texts = returned.map { it.text }.filter { it.isNotBlank() }
         if (texts.isNotEmpty()) _unsentTexts.trySend(texts.joinToString("\n\n"))
@@ -1139,16 +1139,9 @@ class ChatController internal constructor(
         val folder = loaded.mission?.let { it.workingDirectory ?: loaded.cwd }
         missionFolder = folder
         if (folder != null) launch { checkFolder(connection, folder) }
-        // load_session carries no MCP status, so the newest report before its mark still applies.
         var mcp: SessionEvent.McpStatusChanged? = null
         var missionSettings: MissionSettings? = null
-        while (true) {
-            val event = events.next()
-            if (event is SessionEvent.ResponseMark && event.requestId == marked.requestId) break
-            settle(event)
-            if (event is SessionEvent.McpStatusChanged) mcp = event
-            if (event is SessionEvent.SettingsUpdated) event.settings.missionSettings?.let { missionSettings = it }
-        }
+        while (!handleBeforeLoad(events.next(), stopAt = marked.requestId, onMcp = { mcp = it }, onMissionSettings = { missionSettings = it })) Unit
         ownSends.keys.removeAll(settled)
         // Only a handoff already pending when this load started can have been lost with the old socket.
         if (!fresh.working && handoffBeforeLoad != null) specHandoffs.forget(machineId, sessionId, handoffBeforeLoad)
@@ -1157,19 +1150,7 @@ class ChatController internal constructor(
         // them, then drops them to the user's defaults, so the echoed values go back. A plain chat
         // that was ever sent mission settings echoes them on load too, so only an orchestrator's go back.
         outcome.complete(LoadOutcome(dropped = isMission(loaded.settings) && loaded.settings.missionSettings == null, echoed = missionSettings))
-        while (true) {
-            when (val event = events.next()) {
-                is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
-                is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
-                else -> {
-                    giveBack(event)
-                    if (event is SessionEvent.AgentTurnCompleted) specHandoffs.ended(machineId, sessionId)
-                    if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
-                    if (event is SessionEvent.CreateMessage) event.message.string("id")?.let { id -> ownSends.values.removeIf { it.messageId == id } }
-                    session.update { reduce(it, event) }
-                }
-            }
-        }
+        while (true) applyLive(events.next())
     }
 
     /**
@@ -1177,22 +1158,89 @@ class ChatController internal constructor(
      * connection cancels this, so what the next snapshot cannot show still lands.
      */
     private suspend fun settleUntilCancelled(events: SessionEvents): Nothing {
-        while (true) {
-            val event = events.next()
-            settle(event)
-            // load_session carries no MCP status, and a reload keeps the servers it knew.
-            if (event is SessionEvent.McpStatusChanged) session.update { reduce(it, event) }
+        while (true) handleBeforeLoad(events.next(), onMcp = { status -> session.update { reduce(it, status) } })
+    }
+
+    private fun handleBeforeLoad(
+        event: SessionEvent,
+        stopAt: String? = null,
+        onMcp: (SessionEvent.McpStatusChanged) -> Unit,
+        onMissionSettings: (MissionSettings) -> Unit = {},
+    ): Boolean = when (val decision = classifyBeforeLoad(event)) {
+        BeforeLoad.Skip -> false
+        is BeforeLoad.Mark -> if (decision.requestId == stopAt) {
+            true
+        } else {
+            interrupts -= decision.requestId
+            false
+        }
+        is BeforeLoad.QueuedDiscard -> {
+            applyQueuedDiscard(decision.event)
+            false
+        }
+        is BeforeLoad.QueuedHandBack -> {
+            applyQueuedHandBack(decision.event)
+            false
+        }
+        is BeforeLoad.SpecHandoff -> {
+            specHandoffs.report(machineId, decision.event)
+            false
+        }
+        is BeforeLoad.McpStatus -> {
+            onMcp(decision.event)
+            false
+        }
+        is BeforeLoad.MissionSettingsEcho -> {
+            onMissionSettings(decision.settings)
+            false
         }
     }
 
-    /** What a later snapshot cannot show: drains given back and off the strip, answered Stops, and named spec handoffs. */
-    private fun settle(event: SessionEvent) {
-        giveBack(event)
-        // The snapshot may have read the queue before the drain was sent, and removing a row twice changes nothing.
-        if (event is SessionEvent.QueuedMessagesDiscarded || event is SessionEvent.QueuedMessageHandedBack) session.update { reduce(it, event) }
-        if (event is SessionEvent.ResponseMark) interrupts -= event.requestId
-        // The notification is not in the snapshot, so one sent while the session loads still counts.
-        if (event is SessionEvent.SpecHandoffSessionCreated) specHandoffs.report(machineId, event)
+    private fun applyLive(event: SessionEvent): Unit = when (event) {
+        is SessionEvent.SettingsUpdated -> confirmSettings(event.settings)
+        is SessionEvent.SpecHandoffSessionCreated -> specHandoffs.report(machineId, event)
+        is SessionEvent.ResponseMark -> {
+            interrupts -= event.requestId
+        }
+        is SessionEvent.QueuedMessagesDiscarded -> applyQueuedDiscard(event)
+        is SessionEvent.QueuedMessageHandedBack -> applyQueuedHandBack(event)
+        is SessionEvent.AgentTurnCompleted -> {
+            specHandoffs.ended(machineId, sessionId)
+            session.update { reduce(it, event) }
+        }
+        is SessionEvent.CreateMessage -> {
+            event.message.string("id")?.let { id -> ownSends.values.removeIf { it.messageId == id } }
+            session.update { reduce(it, event) }
+        }
+        is SessionEvent.AssistantTextDelta,
+        is SessionEvent.AssistantTextComplete,
+        is SessionEvent.AssistantMessageRetracted,
+        is SessionEvent.ThinkingTextDelta,
+        is SessionEvent.ThinkingTextComplete,
+        is SessionEvent.ToolCall,
+        is SessionEvent.ToolExecutionPhaseChanged,
+        is SessionEvent.ToolResult,
+        is SessionEvent.WorkingStateChanged,
+        is SessionEvent.TitleUpdated,
+        is SessionEvent.McpStatusChanged,
+        is SessionEvent.DroidError,
+        is SessionEvent.MissionStateChanged,
+        is SessionEvent.MissionFeaturesChanged,
+        is SessionEvent.MissionProgressChanged,
+        is SessionEvent.MissionWorkerStarted,
+        is SessionEvent.MissionWorkerCompleted,
+        -> session.update { reduce(it, event) }
+        is SessionEvent.ToolProgressUpdate,
+        is SessionEvent.PermissionResolved,
+        is SessionEvent.TokenUsageChanged,
+        is SessionEvent.TerminalData,
+        is SessionEvent.TerminalExit,
+        is SessionEvent.ArchiveStateChanged,
+        is SessionEvent.MissionHeartbeat,
+        is PermissionRequest,
+        is AskUserRequest,
+        is SessionEvent.Unknown,
+        -> Unit
     }
 
     /** Reads back from the oldest of [loaded], newest first, for the latest TodoWrite that did not fail. */
@@ -1262,8 +1310,7 @@ class ChatController internal constructor(
                     // The marks of interrupts sent on another connection come on its events, which no one reads now.
                     interrupts.clear()
                     // Kept across drops, so a drain one attachment did not get to reaches the next. Subscribed before any
-                    // load_session goes out, so no event after its answer is lost. Events that reached the socket before
-                    // the answer are already in the snapshot and are dropped up to its mark.
+                    // load_session goes out, so no event after its answer is lost.
                     val events = SessionEvents()
                     launch(start = CoroutineStart.UNDISPATCHED) {
                         connection.events.collect { if (it.sessionId == sessionId) events.add(it) }

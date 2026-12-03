@@ -225,7 +225,19 @@ fun reduce(state: SessionState, event: SessionEvent): SessionState = when (event
             workerStates = it.workerStates + (event.workerSessionId to worker.copy(exitCode = event.exitCode)),
         )
     }
-    else -> state
+    is SessionEvent.ToolProgressUpdate,
+    is SessionEvent.PermissionResolved,
+    is SessionEvent.SpecHandoffSessionCreated,
+    is SessionEvent.TokenUsageChanged,
+    is SessionEvent.TerminalData,
+    is SessionEvent.TerminalExit,
+    is SessionEvent.ArchiveStateChanged,
+    is SessionEvent.MissionHeartbeat,
+    is SessionEvent.ResponseMark,
+    is PermissionRequest,
+    is AskUserRequest,
+    is SessionEvent.Unknown,
+    -> state
 }
 
 private fun SessionState.dequeued(requestIds: List<String>): SessionState = copy(queued = queued.filterNot { it.requestId in requestIds })
