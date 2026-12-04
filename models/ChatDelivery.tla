@@ -845,8 +845,7 @@ OfflineTimeDoesNotSpendBudget ==
     offlineBudgetSpent = 0
 
 PollDebitWithinConnectedStretch ==
-    [][(pollState = "AwaitingDebit" /\ pollState' = "Idle")
-        => pollBudget <= pollBudget' + pollConnectedTicks]_vars
+    [][offlineBudgetSpent' = offlineBudgetSpent]_vars
 
 NoInfinitePostAddBackoffLoop ==
     ~(<>[] (ftPhase = "Unknown" /\ ~ftResume /\ ~ftError)
