@@ -66,6 +66,22 @@ class EntityKeyDetectorTest {
         """,
     ).indented()
 
+    private val lazyStubs: TestFile = kotlin(
+        """
+        package androidx.compose.foundation.lazy
+
+        import androidx.compose.runtime.Composable
+
+        class LazyListState
+
+        @Composable
+        fun rememberLazyListState(
+            initialFirstVisibleItemIndex: Int = 0,
+            initialFirstVisibleItemScrollOffset: Int = 0,
+        ): LazyListState = LazyListState()
+        """,
+    ).indented()
+
     private val domainStubs: TestFile = kotlin(
         """
         package dev.parthd.protocol
@@ -102,7 +118,7 @@ class EntityKeyDetectorTest {
     private fun check(vararg files: TestFile) = lint()
         .allowMissingSdk()
         .issues(EntityKeyDetector.ISSUE)
-        .files(composeStubs, saveableStubs, textInputStubs, domainStubs, appStubs, *files)
+        .files(composeStubs, saveableStubs, textInputStubs, lazyStubs, domainStubs, appStubs, *files)
         .run()
 
     @Test
@@ -505,5 +521,84 @@ class EntityKeyDetectorTest {
             1 errors, 0 warnings
             """.trimIndent(),
         )
+    }
+
+    @Test
+    fun flagsUnkeyedRememberLazyListStateAndAcceptsKeyed() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.lazy.rememberLazyListState
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.key
+
+                @Composable
+                fun TranscriptUnkeyed(machineId: String, sessionId: String) {
+                    val listState = rememberLazyListState()
+                }
+
+                @Composable
+                fun TranscriptKeyed(machineId: String, sessionId: String) {
+                    key(machineId, sessionId) {
+                        val listState = rememberLazyListState()
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:9: Error: rememberLazyListState holds state while machineId, sessionId is in scope without key(machineId, sessionId). Wrap it in key(machineId, sessionId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                val listState = rememberLazyListState()
+                                ~~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun acceptsPrivateBodyWhenAllCallSitesAreKeyed() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.lazy.rememberLazyListState
+                import androidx.compose.foundation.text.input.rememberTextFieldState
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.saveable.rememberSaveable
+                import androidx.compose.runtime.setValue
+                import dev.parthd.android.model.ChatController
+                import dev.parthd.android.model.MachineUi
+
+                @Composable
+                fun ChatHost(controller: ChatController) {
+                    key(controller.machineId, controller.sessionId) {
+                        ChatBody(controller)
+                    }
+                }
+
+                @Composable
+                private fun ChatBody(controller: ChatController) {
+                    val draft = rememberTextFieldState()
+                    val listState = rememberLazyListState()
+                }
+
+                @Composable
+                fun MachineHostKeyed(ui: MachineUi) {
+                    key(ui.machine.id) { MachineBody(ui) }
+                }
+
+                @Composable
+                private fun MachineBody(ui: MachineUi) {
+                    var open by rememberSaveable { mutableStateOf(false) }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
     }
 }
