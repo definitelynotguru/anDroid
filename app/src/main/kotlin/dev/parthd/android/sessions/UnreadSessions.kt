@@ -1,7 +1,6 @@
 package dev.parthd.android.sessions
 
 import android.content.Context
-import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -13,13 +12,14 @@ import kotlinx.coroutines.launch
 interface UnreadStorage {
     fun load(): Set<SessionKey>
 
-    fun save(unread: Set<SessionKey>)
+    fun save(unread: Set<SessionKey>): Boolean
 
     class Memory(private var saved: Set<SessionKey> = emptySet()) : UnreadStorage {
         override fun load(): Set<SessionKey> = saved
 
-        override fun save(unread: Set<SessionKey>) {
+        override fun save(unread: Set<SessionKey>): Boolean {
             saved = unread
+            return true
         }
     }
 }
@@ -33,8 +33,15 @@ class UnreadStore(context: Context) : UnreadStorage {
         if (parts.size == 2) SessionKey(parts[0], parts[1]) else null
     }.toSet()
 
-    override fun save(unread: Set<SessionKey>) = prefs.edit(commit = unread.isEmpty()) {
-        putStringSet(SESSIONS, unread.map { it.machineId + SEPARATOR + it.sessionId }.toSet())
+    override fun save(unread: Set<SessionKey>): Boolean {
+        val editor = prefs.edit()
+        editor.putStringSet(SESSIONS, unread.map { it.machineId + SEPARATOR + it.sessionId }.toSet())
+        return if (unread.isEmpty()) {
+            editor.commit()
+        } else {
+            editor.apply()
+            true
+        }
     }
 
     private companion object {
@@ -114,16 +121,17 @@ class UnreadSessions(
         current.copy(open = current.open.takeUnless { it == key }, marks = current.marks.leftWorking(key, listed?.updatedAt)).read()
     }
 
-    fun close(purge: Boolean = true) {
+    fun close(purge: Boolean = true): Boolean {
+        synchronized(saveLock) {
+            if (purge && !storage.save(emptySet())) return false
+            saveClosed = true
+        }
         synchronized(stateLock) {
             val next = snapshot.value.copy(closed = true, marks = ReadMarks())
             snapshot.value = next
             _state.value = next.shown
         }
-        synchronized(saveLock) {
-            saveClosed = true
-            if (purge) storage.save(emptySet())
-        }
+        return true
     }
 
     private inline fun mutate(transform: (Snapshot) -> Snapshot) {

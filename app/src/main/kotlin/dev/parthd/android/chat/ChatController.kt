@@ -1682,22 +1682,27 @@ class ChatSessions(
     /** Called only from the one collector of [connections]. A connection that stays keeps its listener. */
     private fun listenForHandoffs(byMachine: Map<String, DaemonConnection>) {
         val machineOf = byMachine.entries.associate { (machineId, connection) -> connection to machineId }
-        (listening.keys - machineOf.keys).forEach { listening.remove(it)?.cancel() }
-        for ((connection, machineId) in machineOf) {
-            listening.getOrPut(connection) {
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    connection.events.collect {
-                        if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it)
-                        if (it is SessionEvent.AgentTurnCompleted) handoffs.ended(machineId, it.sessionId)
+        val removed = synchronized(open) {
+            if (closed) return
+            val stale = (listening.keys - machineOf.keys).mapNotNull { listening.remove(it) }
+            for ((connection, machineId) in machineOf) {
+                listening.getOrPut(connection) {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        connection.events.collect {
+                            if (it is SessionEvent.SpecHandoffSessionCreated) handoffs.report(machineId, it)
+                            if (it is SessionEvent.AgentTurnCompleted) handoffs.ended(machineId, it.sessionId)
+                        }
                     }
                 }
             }
+            stale
         }
+        removed.forEach(Job::cancel)
     }
 
     /** When [purge] is true, fails closed if erasing disk turns fails; when false, pauses turns on disk for same-user re-sign-in. */
-    fun close(purge: Boolean): Boolean {
-        val chats = synchronized(open) {
+    fun close(purge: Boolean, commitOther: () -> Boolean = { true }): Boolean {
+        val (chats, listeners) = synchronized(open) {
             if (closed) return true
             if (purge) {
                 // Memory can be empty while disk still holds a record whose removal failed to commit.
@@ -1705,6 +1710,7 @@ class ChatSessions(
                     debug.record(Category.Sessions, "first turns sign-out commit failed")
                     return false
                 }
+                if (!commitOther()) return false
                 allTurns = emptyList()
             } else {
                 val paused = allTurns.map { it.afterRestart() }
@@ -1723,8 +1729,7 @@ class ChatSessions(
             work.cancel()
             flushJob?.cancel()
             flushJob = null
-            listening.values.forEach(Job::cancel)
-            listening.clear()
+            val detachedListeners = listening.values.toList().also { listening.clear() }
             reconciling.clear()
             retryAttachments.clear()
             refusedDrafts.clear()
@@ -1734,8 +1739,9 @@ class ChatSessions(
             shown.clear()
             holds.clear()
             _created.value = null
-            open.values.toList().also { open.clear() }
+            open.values.toList().also { open.clear() } to detachedListeners
         }
+        listeners.forEach(Job::cancel)
         chats.forEach(ChatController::close)
         return true
     }

@@ -49,7 +49,7 @@ class AccountStorage(
     val firstTurns: FirstTurnStorage,
     val unread: UnreadStorage,
 ) {
-    fun clearUnread() = unread.save(emptySet())
+    fun clearUnread(): Boolean = unread.save(emptySet())
 
     fun clearFirstTurns(): Boolean = firstTurns.save(emptyList())
 
@@ -104,6 +104,8 @@ class AccountSession(
 
     @Volatile
     private var closed = false
+
+    val isClosed: Boolean get() = closed
 
     val credentials: CredentialSource = SessionCredentials(accountId, upstreamCredentials) { !closed }
 
@@ -237,7 +239,11 @@ class AccountSession(
      */
     fun close(purgeStorage: Boolean): Boolean = synchronized(closeLock) {
         if (closed) return true
-        if (!chats.close(purge = purgeStorage)) return false
+        if (purgeStorage) {
+            if (!chats.close(purge = true, commitOther = { unread.close(purge = true) })) return false
+        } else {
+            chats.close(purge = false)
+        }
         closed = true
         safely("workstreams") { workstreams.close() }
         safely("automations") { automations.close() }
@@ -245,7 +251,7 @@ class AccountSession(
         safely("new_mission") { newMission.close() }
         safely("search") { search.close() }
         safely("folders") { folders.close() }
-        safely("unread") { unread.close(purge = true) }
+        if (!purgeStorage) safely("unread") { unread.close(purge = true) }
         safely("sessions") { sessions.close() }
         safely("missions") { missions.close() }
         safely("machines") { machines.close() }
@@ -280,7 +286,7 @@ class AccountSessions(
         val accountId = credential.accountId()
         val previous = _current.value
         if (previous != null) {
-            if (previous.accountId == accountId) return
+            if (previous.accountId == accountId && !previous.isClosed) return
             previous.close(purgeStorage = false)
         }
         _current.value = factory(accountId, credentials)
@@ -289,15 +295,23 @@ class AccountSessions(
     override fun onSignOut(): Boolean {
         val active = _current.value
         if (active != null) {
-            if (!active.close(purgeStorage = true)) return false
-            _current.value = null
-            return true
+            try {
+                if (!active.close(purgeStorage = true)) return false
+                _current.value = null
+                return true
+            } catch (e: Exception) {
+                if (active.isClosed) _current.value = null
+                throw e
+            }
         }
         if (!storage.clearFirstTurns()) {
             debug.record(Category.Auth, "first turns sign-out commit failed")
             return false
         }
-        storage.clearUnread()
+        if (!storage.clearUnread()) {
+            debug.record(Category.Auth, "unread sign-out commit failed")
+            return false
+        }
         return true
     }
 

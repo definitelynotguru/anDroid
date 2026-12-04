@@ -122,7 +122,7 @@ class MainActivity : ComponentActivity() {
                 val session = activeSession
                 val signedIn = authState as? AuthState.SignedIn
                 if (session != null && signedIn != null) {
-                    key(session) {
+                    key(session.accountId) {
                     val machines by session.machines.machines.collectAsStateWithLifecycle()
                     val loaded by session.machines.loaded.collectAsStateWithLifecycle()
                     val notice by session.machines.notice.collectAsStateWithLifecycle()

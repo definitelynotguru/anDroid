@@ -14,6 +14,7 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.FirstTurn
 import dev.parthd.android.chat.FirstTurnPhase
+import dev.parthd.android.chat.FirstTurnStorage
 import dev.parthd.android.chat.FirstTurnStore
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.machines.FolderChecks
@@ -304,8 +305,79 @@ class AccountSessionTest {
         assertEquals(listOf("start", "stop", "start", "stop"), service.calls)
     }
 
-    private fun commitControlledContext(allowCommit: AtomicBoolean): Context {
-        val real = context.getSharedPreferences("account-session-commit-test", Context.MODE_PRIVATE)
+    @Test
+    fun signOutFailsClosedWhenUnreadDiskCommitFailsLeavingSessionAndVaultIntact() = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val unreadStore = UnreadStore(commitControlledContext(allowCommit, "account-session-unread-commit-test"))
+        unreadStore.save(setOf(SessionKey("box", "s1")))
+        val storage = AccountStorage(firstTurns = FirstTurnStorage.Memory(), unread = unreadStore)
+        val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
+        val (auth, sessions) = harness(vault, storage)
+        val sessionA = checkNotNull(sessions.current.value)
+
+        allowCommit.set(false)
+        assertFalse(auth.signOut())
+
+        assertSame("aborted sign-out keeps the active AccountSession", sessionA, sessions.current.value)
+        assertTrue("aborted sign-out keeps session scope active", sessionA.scope.isActive)
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("key-alpha")), auth.state.value)
+        assertEquals(Credential.ApiKey("key-alpha"), vault.load())
+        assertEquals(setOf(SessionKey("box", "s1")), unreadStore.load())
+
+        allowCommit.set(true)
+        assertTrue(auth.signOut())
+        assertNull(sessions.current.value)
+        assertEquals(AuthState.SignedOut, auth.state.value)
+        assertNull(vault.load())
+        assertEquals(emptySet<SessionKey>(), unreadStore.load())
+    }
+
+    @get:org.junit.Rule
+    val compose = androidx.compose.ui.test.junit4.createComposeRule()
+
+    @Test
+    fun keyOnAccountIdPreservesSaveableStateAcrossRecreatedSessionAndResetsOnSignOut() {
+        val (_, firstSessions) = harness(SessionTestVault(Credential.ApiKey("key-alpha")))
+        val (_, restoredSessions) = harness(SessionTestVault(Credential.ApiKey("key-alpha")))
+        val (_, otherSessions) = harness(SessionTestVault(Credential.ApiKey("key-beta")))
+        val sessionA1 = checkNotNull(firstSessions.current.value)
+        val sessionA2 = checkNotNull(restoredSessions.current.value)
+        val sessionB = checkNotNull(otherSessions.current.value)
+        assertNotSame(sessionA1, sessionA2)
+
+        val active = androidx.compose.runtime.mutableStateOf<AccountSession?>(sessionA1)
+        val restored = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        var writeDraft: ((String) -> Unit)? = null
+        restored.setContent {
+            val session = active.value
+            if (session != null) {
+                androidx.compose.runtime.key(session.accountId) {
+                    val draft = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
+                    writeDraft = { draft.value = it }
+                    androidx.compose.foundation.text.BasicText(draft.value)
+                }
+            }
+        }
+        compose.runOnIdle { checkNotNull(writeDraft)("kept across process death") }
+        compose.waitForIdle()
+        compose.onNode(androidx.compose.ui.test.hasText("kept across process death")).assertExists()
+
+        // Process death constructs a new AccountSession for the same accountId.
+        compose.runOnIdle { active.value = sessionA2 }
+        restored.emulateSavedInstanceStateRestore()
+        compose.onNode(androidx.compose.ui.test.hasText("kept across process death")).assertExists()
+
+        // Account switch clears saved state.
+        compose.runOnIdle { active.value = sessionB }
+        compose.waitForIdle()
+        compose.onNode(androidx.compose.ui.test.hasText("kept across process death")).assertDoesNotExist()
+        sessionA1.close(purgeStorage = false)
+        sessionA2.close(purgeStorage = false)
+        sessionB.close(purgeStorage = false)
+    }
+
+    private fun commitControlledContext(allowCommit: AtomicBoolean, prefsName: String = "account-session-commit-test"): Context {
+        val real = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         real.edit().clear().commit()
         val wrapped = object : SharedPreferences by real {
             override fun edit(): SharedPreferences.Editor {

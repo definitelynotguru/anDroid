@@ -89,7 +89,23 @@ class MachinesRepository(
     initialForeground: Boolean = false,
     initialHeld: Boolean = false,
 ) {
-    private class Link(val endpoint: Endpoint, val connection: DaemonConnection, val scope: CoroutineScope)
+    private class Link(val endpoint: Endpoint, val connection: DaemonConnection, val scope: CoroutineScope) {
+        private val lock = Any()
+        private var disposed = false
+
+        fun connectIfLive() = synchronized(lock) {
+            if (!disposed) connection.connect()
+        }
+
+        fun dispose() {
+            synchronized(lock) {
+                if (disposed) return
+                disposed = true
+                connection.close()
+            }
+            scope.cancel()
+        }
+    }
 
     private val ownScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val closeLock = Any()
@@ -218,10 +234,7 @@ class MachinesRepository(
             debug.record(Category.Machines, "all connections closed", data = buildJsonObject { put("count", maxOf(oldLinks.size, oldJobs.size)) })
         }
         oldJobs.forEach { it.cancel() }
-        oldLinks.forEach {
-            it.connection.close()
-            it.scope.cancel()
-        }
+        oldLinks.forEach(Link::dispose)
         oldSession?.cancel()
         ownScope.cancel()
     }
@@ -376,18 +389,25 @@ class MachinesRepository(
         }
         val current = mergeMachines(computers.value, prefs.value)
         val ids = current.map { it.id }.toSet()
-        (jobs.keys + links.value.keys).filter { it !in ids }.forEach(::dispose)
-        current.filter { machine ->
-            val link = links.value[machine.id]
-            if (jobs[machine.id]?.isActive == true) return@filter false
-            link == null || reopen && link.connection.state.value.let { it is ConnectionState.Offline || it is ConnectionState.Backoff }
-        }.forEach { open(it) }
+        val (staleIds, toOpen) = synchronized(closeLock) {
+            if (closed) return
+            val currentLinks = links.value
+            val stale = (jobs.keys + currentLinks.keys).filter { it !in ids }
+            val opening = current.filter { machine ->
+                val link = currentLinks[machine.id]
+                if (jobs[machine.id]?.isActive == true) return@filter false
+                link == null || reopen && link.connection.state.value.let { it is ConnectionState.Offline || it is ConnectionState.Backoff }
+            }
+            stale to opening
+        }
+        staleIds.forEach(::dispose)
+        toOpen.forEach { open(it) }
     }
 
     /** Coming back to the front, a connection waiting out its backoff tries again at once. */
     private fun retryBackedOff() {
         for (link in links.value.values) {
-            if (link.connection.state.value is ConnectionState.Backoff) link.connection.connect()
+            if (link.connection.state.value is ConnectionState.Backoff) link.connectIfLive()
         }
     }
 
@@ -501,20 +521,20 @@ class MachinesRepository(
             },
         )
         requests.follow(linkScope, id, connection)
+        val link = Link(endpoint, connection, linkScope)
         val installed = synchronized(closeLock) {
             if (closed) {
                 false
             } else {
-                links.value = links.value + (id to Link(endpoint, connection, linkScope))
+                links.value = links.value + (id to link)
                 true
             }
         }
         if (!installed) {
-            connection.close()
-            linkScope.cancel()
+            link.dispose()
             throw CancellationException("account session closed")
         }
-        connection.connect()
+        link.connectIfLive()
         recheckWhileOffline(id, connection, linkScope)
         return connection
     }
@@ -635,8 +655,7 @@ class MachinesRepository(
             existing
         }
         debug.record(Category.Machines, "connection disposed", machine = currentMachine(id)?.name ?: id)
-        link.connection.close()
-        link.scope.cancel()
+        link.dispose()
     }
 
     private fun describe(e: Exception): String = when (e) {
