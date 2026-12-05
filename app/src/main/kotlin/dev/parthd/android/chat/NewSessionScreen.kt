@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -270,6 +271,8 @@ fun NewSessionScreen(
                             }
                         }
                     }
+                    // Draft and editor focus intentionally survive target machine switches; status is always Idle here.
+                    @Suppress("UnkeyedEntityState")
                     Composer(
                         draft = draft,
                         prompt = ComposerPrompt.Task,
@@ -453,6 +456,8 @@ fun NewSessionScreen(
 
     val settings = chosen
     val shown = picker ?: lastPicker
+    // Hosts StartPicker.Machine itself, so switching machines cannot tear down the sheet's exit animation.
+    @Suppress("UnkeyedEntityState")
     BottomSheet(picker != null, onDismiss = { picker = null }, scrollable = (shown as? StartPicker.Setting)?.picker?.let(::pickerScrolls) ?: true) {
         when (shown) {
             StartPicker.Machine -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -489,28 +494,30 @@ fun NewSessionScreen(
                     }
                     picker = null
                 }
-                PickerContent(
-                    picker = shown.picker,
-                    settings = settings,
-                    models = loaded.models,
-                    skills = emptyList(),
-                    mcpServers = emptyList(),
-                    onModel = pickModel,
-                    onAutonomy = {
-                        if (it != settings.autonomyLevel) pick { copy(autonomyLevel = it) }
-                        picker = null
-                    },
-                    onMode = {
-                        val current = if (isSpec(settings)) MODE_SPEC else MODE_NORMAL
-                        if (it != current) pick { copy(interactionMode = it) }
-                        picker = null
-                    },
-                    legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
-                    onKeepLegacy = { model ->
-                        machineId?.let { onKeepLegacy(it, model) }
-                        pickModel(model)
-                    },
-                )
+                key(machineId) {
+                    PickerContent(
+                        picker = shown.picker,
+                        settings = settings,
+                        models = loaded.models,
+                        skills = emptyList(),
+                        mcpServers = emptyList(),
+                        onModel = pickModel,
+                        onAutonomy = {
+                            if (it != settings.autonomyLevel) pick { copy(autonomyLevel = it) }
+                            picker = null
+                        },
+                        onMode = {
+                            val current = if (isSpec(settings)) MODE_SPEC else MODE_NORMAL
+                            if (it != current) pick { copy(interactionMode = it) }
+                            picker = null
+                        },
+                        legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
+                        onKeepLegacy = { model ->
+                            machineId?.let { onKeepLegacy(it, model) }
+                            pickModel(model)
+                        },
+                    )
+                }
             }
             null -> {}
         }

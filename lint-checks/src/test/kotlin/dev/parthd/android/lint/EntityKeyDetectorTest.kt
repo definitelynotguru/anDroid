@@ -110,6 +110,52 @@ class EntityKeyDetectorTest {
         """,
     ).indented()
 
+    private val uiStubs: TestFile = kotlin(
+        """
+        package dev.parthd.android.ui
+
+        import androidx.compose.runtime.Composable
+
+        object Modifier {
+            fun fillMaxWidth(): Modifier = this
+            fun padding(all: Int = 0, start: Int = 0, end: Int = 0, bottom: Int = 0): Modifier = this
+            fun focusRequester(requester: Any): Modifier = this
+            fun onPreviewKeyEvent(block: (KeyEvent) -> Boolean): Modifier = this
+            fun focusable(): Modifier = this
+            fun weight(weight: Float): Modifier = this
+        }
+
+        val Int.dp: Int get() = this
+
+        object Arrangement {
+            fun spacedBy(space: Int): Any = space
+        }
+
+        object Role {
+            val Button: Any = Any()
+        }
+
+        enum class KeyEventType { KeyDown, KeyUp }
+        enum class Key { DirectionUp, DirectionDown, Enter, NumPadEnter }
+        class KeyEvent(val type: KeyEventType, val key: Key)
+
+        @Composable
+        fun Column(
+            modifier: Modifier = Modifier,
+            verticalArrangement: Any = Any(),
+            content: @Composable () -> Unit,
+        ) {
+            content()
+        }
+
+        @Composable
+        fun BasicText(text: String, modifier: Modifier = Modifier, style: Any = Any()) {}
+
+        @Composable
+        fun LaunchedEffect(key1: Any?, block: () -> Unit) {}
+        """,
+    ).indented()
+
     private val appStubs: TestFile = kotlin(
         """
         package dev.parthd.android.model
@@ -124,14 +170,16 @@ class EntityKeyDetectorTest {
             data class Loaded<T>(val value: T) : CloudState<T>
         }
         enum class DefaultField { Model, Reasoning, Autonomy }
-        class FocusRequester
+        class FocusRequester {
+            fun requestFocus() {}
+        }
         """,
     ).indented()
 
     private fun check(vararg files: TestFile) = lint()
         .allowMissingSdk()
         .issues(EntityKeyDetector.ISSUE)
-        .files(composeStubs, saveableStubs, foundationStubs, textInputStubs, lazyStubs, domainStubs, appStubs, *files)
+        .files(composeStubs, saveableStubs, foundationStubs, textInputStubs, lazyStubs, uiStubs, domainStubs, appStubs, *files)
         .run()
 
     @Test
@@ -337,31 +385,119 @@ class EntityKeyDetectorTest {
                 import androidx.compose.runtime.Composable
                 import androidx.compose.runtime.getValue
                 import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableIntStateOf
                 import androidx.compose.runtime.mutableStateOf
                 import androidx.compose.runtime.remember
                 import androidx.compose.runtime.setValue
+                import dev.parthd.android.model.FocusRequester
+                import dev.parthd.android.ui.Arrangement
+                import dev.parthd.android.ui.BasicText
+                import dev.parthd.android.ui.Column
+                import dev.parthd.android.ui.Key
+                import dev.parthd.android.ui.KeyEventType
+                import dev.parthd.android.ui.LaunchedEffect
+                import dev.parthd.android.ui.Modifier
+                import dev.parthd.android.ui.Role
+                import dev.parthd.android.ui.dp
                 import dev.parthd.protocol.PermissionAnswer
+                import dev.parthd.protocol.PermissionOption
                 import dev.parthd.protocol.PermissionRequest
 
+                private fun answerableOptions(request: PermissionRequest): List<PermissionOption> = request.options
+                @Composable private fun SegmentDivider() {}
+                @Composable private fun OfflineNote() {}
+                @Composable private fun OptionRow(number: Int, highlighted: Boolean, enabled: Boolean, role: Any, onClick: () -> Unit, content: @Composable () -> Unit) { content() }
+
                 @Composable
-                internal fun PermissionPromptBefore(request: PermissionRequest, onAnswer: (PermissionAnswer) -> Unit) {
+                internal fun PermissionPromptBefore(request: PermissionRequest, position: Int, total: Int, online: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
                     var sent by remember(request.requestId) { mutableStateOf(false) }
+                    Column(Modifier.fillMaxWidth()) {
+                        SegmentDivider()
+                        if (!online) OfflineNote()
+                        val options = answerableOptions(request)
+                        PermissionOptions(options, enabled = online && !sent) { option ->
+                            sent = true
+                            onAnswer(PermissionAnswer(option.value))
+                        }
+                    }
                 }
 
                 @Composable
-                internal fun PermissionPromptFixed(request: PermissionRequest, onAnswer: (PermissionAnswer) -> Unit) {
+                internal fun PermissionPromptKeyedSentOnly(request: PermissionRequest, position: Int, total: Int, online: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
+                    var sent by key(request.requestId) { remember { mutableStateOf(false) } }
+                    Column(Modifier.fillMaxWidth()) {
+                        SegmentDivider()
+                        if (!online) OfflineNote()
+                        val options = answerableOptions(request)
+                        PermissionOptions(options, enabled = online && !sent) { option ->
+                            sent = true
+                            onAnswer(PermissionAnswer(option.value))
+                        }
+                    }
+                }
+
+                @Composable
+                internal fun PermissionPromptFixed(request: PermissionRequest, position: Int, total: Int, online: Boolean, onAnswer: (PermissionAnswer) -> Unit) {
                     key(request.requestId) {
                         var sent by remember { mutableStateOf(false) }
+                        Column(Modifier.fillMaxWidth()) {
+                            SegmentDivider()
+                            if (!online) OfflineNote()
+                            val options = answerableOptions(request)
+                            PermissionOptions(options, enabled = online && !sent) { option ->
+                                if (!sent) {
+                                    sent = true
+                                    onAnswer(PermissionAnswer(option.value))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                @Composable
+                private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
+                    var highlight by remember(options) { mutableIntStateOf(0) }
+                    val focus = remember { FocusRequester() }
+                    LaunchedEffect(focus) { focus.requestFocus() }
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focus)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
+                                when (event.key) {
+                                    Key.DirectionUp -> highlight = (highlight - 1).coerceAtLeast(0)
+                                    Key.DirectionDown -> highlight = (highlight + 1).coerceAtMost(options.lastIndex)
+                                    Key.Enter, Key.NumPadEnter -> onSelect(options[highlight])
+                                    else -> return@onPreviewKeyEvent false
+                                }
+                                true
+                            }
+                            .focusable()
+                            .padding(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        options.forEachIndexed { index, option ->
+                            OptionRow(index + 1, index == highlight, enabled, Role.Button, onClick = { onSelect(option) }) {
+                                BasicText(option.label, Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
                 """,
             ).indented(),
         ).expect(
             """
-            src/dev/parthd/android/chat/test.kt:14: Error: remember(request.requestId) resets only this variable and leaves sibling or child composable state behind on entity switch. Wrap the entity body in key(request.requestId) { ... } instead. [UnkeyedEntityState]
+            src/dev/parthd/android/chat/test.kt:31: Error: remember(request.requestId) resets only this variable and leaves sibling or child composable state behind on entity switch. Wrap the entity body in key(request.requestId) { ... } instead. [UnkeyedEntityState]
                 var sent by remember(request.requestId) { mutableStateOf(false) }
                             ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-            1 errors, 0 warnings
+            src/dev/parthd/android/chat/test.kt:36: Error: PermissionOptions holds state (remember) while request.requestId is in scope without key(request.requestId). Wrap it in key(request.requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                    PermissionOptions(options, enabled = online && !sent) { option ->
+                    ^
+            src/dev/parthd/android/chat/test.kt:50: Error: PermissionOptions holds state (remember) while request.requestId is in scope without key(request.requestId). Wrap it in key(request.requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                    PermissionOptions(options, enabled = online && !sent) { option ->
+                    ^
+            3 errors, 0 warnings
             """.trimIndent(),
         )
     }
@@ -703,6 +839,220 @@ class EntityKeyDetectorTest {
                 val scroll = rememberScrollState()
                              ~~~~~~~~~~~~~~~~~~~~~
             1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun flagsUnkeyedCrossFileInternalStatefulChildAndAcceptsKeyed() {
+        check(
+            kotlin(
+                "src/dev/parthd/android/chat/OptionsList.kt",
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.mutableIntStateOf
+                import androidx.compose.runtime.remember
+                import androidx.compose.runtime.setValue
+                import dev.parthd.protocol.PermissionOption
+
+                @Composable
+                internal fun OptionsList(options: List<PermissionOption>) {
+                    OptionsListInner(options)
+                }
+
+                @Composable
+                private fun OptionsListInner(options: List<PermissionOption>) {
+                    var highlight by remember(options) { mutableIntStateOf(0) }
+                }
+                """,
+            ).indented(),
+            kotlin(
+                "src/dev/parthd/android/chat/PromptHost.kt",
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.key
+                import dev.parthd.protocol.PermissionRequest
+
+                @Composable
+                internal fun PromptUnkeyed(request: PermissionRequest) {
+                    OptionsList(request.options)
+                }
+
+                @Composable
+                internal fun PromptKeyed(request: PermissionRequest) {
+                    key(request.requestId) {
+                        OptionsList(request.options)
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/PromptHost.kt:9: Error: OptionsList holds state (remember in OptionsListInner) while request.requestId is in scope without key(request.requestId). Wrap it in key(request.requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                OptionsList(request.options)
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun acceptsSplitCompositeKeyAcrossPrivateCallerChainAndFlagsIncomplete() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.text.input.rememberTextFieldState
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.key
+                import dev.parthd.android.model.ChatController
+
+                @Composable
+                fun HostSplit(controller: ChatController) {
+                    key(controller.machineId) {
+                        MiddleSplit(controller)
+                    }
+                }
+
+                @Composable
+                private fun MiddleSplit(controller: ChatController) {
+                    key(controller.sessionId) {
+                        LeafSplit(controller)
+                    }
+                }
+
+                @Composable
+                private fun LeafSplit(controller: ChatController) {
+                    val draft = rememberTextFieldState()
+                }
+
+                @Composable
+                fun HostSplitLeafOwnPart(controller: ChatController) {
+                    key(controller.machineId) {
+                        LeafOwnPart(controller)
+                    }
+                }
+
+                @Composable
+                private fun LeafOwnPart(controller: ChatController) {
+                    key(controller.sessionId) {
+                        val draft = rememberTextFieldState()
+                    }
+                }
+
+                @Composable
+                fun HostIncomplete(controller: ChatController) {
+                    MiddleIncomplete(controller)
+                }
+
+                @Composable
+                private fun MiddleIncomplete(controller: ChatController) {
+                    key(controller.sessionId) {
+                        LeafIncomplete(controller)
+                    }
+                }
+
+                @Composable
+                private fun LeafIncomplete(controller: ChatController) {
+                    val draft = rememberTextFieldState()
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:55: Error: rememberTextFieldState holds state while controller.machineId, controller.sessionId is in scope without key(controller.machineId, controller.sessionId). Wrap it in key(controller.machineId, controller.sessionId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                val draft = rememberTextFieldState()
+                            ~~~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun flagsStateInEscapingLambdaAndKeyArgumentEvaluation() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableIntStateOf
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.remember
+                import androidx.compose.runtime.setValue
+                import dev.parthd.android.ui.Column
+
+                @Composable
+                fun ReturnedLambda(requestId: String) {
+                    val content: @Composable () -> Unit = key(requestId) {
+                        {
+                            var count by remember { mutableIntStateOf(0) }
+                        }
+                    }
+                    content()
+                }
+
+                @Composable
+                fun AssignedLambda(requestId: String) {
+                    var slot: (@Composable () -> Unit)? = null
+                    key(requestId) {
+                        slot = {
+                            var count by remember { mutableIntStateOf(0) }
+                        }
+                    }
+                    slot?.invoke()
+                }
+
+                @Composable
+                fun CallbackEscapedLambda(requestId: String, register: (@Composable () -> Unit) -> Unit) {
+                    key(requestId) {
+                        register {
+                            var count by remember { mutableIntStateOf(0) }
+                        }
+                    }
+                }
+
+                @Composable
+                fun StateInKeyArgument(requestId: String) {
+                    key(requestId, remember { mutableStateOf(0) }) {
+                    }
+                }
+
+                @Composable
+                fun ExecutedInsideKeyBody(requestId: String, items: List<String>) {
+                    key(requestId) {
+                        Column {
+                            items.forEach { _ ->
+                                var count by remember { mutableIntStateOf(0) }
+                            }
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:16: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                        var count by remember { mutableIntStateOf(0) }
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:27: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                        var count by remember { mutableIntStateOf(0) }
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:37: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                        var count by remember { mutableIntStateOf(0) }
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:44: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                key(requestId, remember { mutableStateOf(0) }) {
+                               ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            4 errors, 0 warnings
             """.trimIndent(),
         )
     }

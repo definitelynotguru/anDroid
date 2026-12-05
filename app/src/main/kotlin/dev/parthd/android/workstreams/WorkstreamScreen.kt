@@ -294,49 +294,51 @@ internal fun ThisWorkstreamSheet(visible: Boolean, workstream: Workstream, orche
     val colors = FactoryTheme.colors
     val settings = workstream.settings
     val orchestrator = workstream.orchestrator
-    BottomSheet(visible, onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-            BasicText(stringResource(R.string.workstream_sheet_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
-            val title = workstream.title ?: stringResource(R.string.workstream_untitled)
-            BasicText(
-                orchestrator.createdAt?.let { stringResource(R.string.workstream_sheet_started, title, relativeAge(nowMs / 1000, it / 1000)) } ?: title,
-                Modifier.padding(top = 2.dp),
-                style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
-            )
-            Section(
-                stringResource(R.string.workstream_environment),
-                listOfNotNull(
-                    orchestratorMachine?.let { stringResource(R.string.workstream_orchestrator_machine) to it },
-                    settings.machines.takeIf { it.isNotEmpty() }?.let { machines ->
-                        stringResource(R.string.workstream_agent_machines) to machines.joinToString(", ") { it.label }
-                    },
-                ),
-            )
-            Section(
-                stringResource(R.string.workstream_models),
-                listOfNotNull(
-                    settings.agentModel?.let { model ->
-                        stringResource(R.string.workstream_agents_model) to
-                            (settings.agentReasoningEffort?.let { stringResource(R.string.workstream_model_effort, model, it) } ?: model)
-                    },
-                ),
-            )
-            Section(
-                stringResource(R.string.workstream_sharing),
-                listOfNotNull(
-                    when (orchestrator.privacyLevel) {
-                        "private" -> stringResource(R.string.workstream_only_you)
-                        "organization" -> stringResource(R.string.workstream_organization)
-                        else -> null
-                    }?.let { stringResource(R.string.workstream_who_can_view) to it },
-                    when (settings.cloudSync) {
-                        "on" -> stringResource(R.string.workstream_on)
-                        "off" -> stringResource(R.string.workstream_off)
-                        else -> null
-                    }?.let { stringResource(R.string.workstream_cloud_sync) to it },
-                ),
-            )
-            UsageShare(workstream)
+    key(workstream.id) {
+        BottomSheet(visible, onDismiss) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                BasicText(stringResource(R.string.workstream_sheet_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
+                val title = workstream.title ?: stringResource(R.string.workstream_untitled)
+                BasicText(
+                    orchestrator.createdAt?.let { stringResource(R.string.workstream_sheet_started, title, relativeAge(nowMs / 1000, it / 1000)) } ?: title,
+                    Modifier.padding(top = 2.dp),
+                    style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                )
+                Section(
+                    stringResource(R.string.workstream_environment),
+                    listOfNotNull(
+                        orchestratorMachine?.let { stringResource(R.string.workstream_orchestrator_machine) to it },
+                        settings.machines.takeIf { it.isNotEmpty() }?.let { machines ->
+                            stringResource(R.string.workstream_agent_machines) to machines.joinToString(", ") { it.label }
+                        },
+                    ),
+                )
+                Section(
+                    stringResource(R.string.workstream_models),
+                    listOfNotNull(
+                        settings.agentModel?.let { model ->
+                            stringResource(R.string.workstream_agents_model) to
+                                (settings.agentReasoningEffort?.let { stringResource(R.string.workstream_model_effort, model, it) } ?: model)
+                        },
+                    ),
+                )
+                Section(
+                    stringResource(R.string.workstream_sharing),
+                    listOfNotNull(
+                        when (orchestrator.privacyLevel) {
+                            "private" -> stringResource(R.string.workstream_only_you)
+                            "organization" -> stringResource(R.string.workstream_organization)
+                            else -> null
+                        }?.let { stringResource(R.string.workstream_who_can_view) to it },
+                        when (settings.cloudSync) {
+                            "on" -> stringResource(R.string.workstream_on)
+                            "off" -> stringResource(R.string.workstream_off)
+                            else -> null
+                        }?.let { stringResource(R.string.workstream_cloud_sync) to it },
+                    ),
+                )
+                UsageShare(workstream)
+            }
         }
     }
 }

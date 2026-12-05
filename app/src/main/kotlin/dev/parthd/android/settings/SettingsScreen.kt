@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -169,6 +170,8 @@ internal fun GeneralScreen(
     // A sheet hidden by a dropped connection stays closed when the connection comes back.
     LaunchedEffect(live) { if (!live) open = null }
     Box(Modifier.fillMaxSize()) {
+        // Page scroll covers the whole screen (account plus machine picker), so switching machines keeps scroll in place.
+        @Suppress("UnkeyedEntityState")
         Page(stringResource(R.string.settings_general), onBack) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Heading(stringResource(R.string.settings_your_account))
@@ -218,11 +221,13 @@ internal fun GeneralScreen(
         }
         val field = open?.takeIf { loaded != null && it.first == loaded.source.id && editable }?.second
         // The model list scrolls under its own pinned search, so its sheet must not scroll too.
-        BottomSheet(field != null && loaded != null, onDismiss = { open = null }, scrollable = field != DefaultField.Model) {
-            if (field == null || loaded == null) return@BottomSheet
-            DefaultPicker(field, loaded) { write ->
-                open = null
-                if (write.value != loaded.value(field)) onWrite(loaded.source, write)
+        key(machineId) {
+            BottomSheet(field != null && loaded != null, onDismiss = { open = null }, scrollable = field != DefaultField.Model) {
+                if (field == null || loaded == null) return@BottomSheet
+                DefaultPicker(field, loaded) { write ->
+                    open = null
+                    if (write.value != loaded.value(field)) onWrite(loaded.source, write)
+                }
             }
         }
     }

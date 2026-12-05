@@ -2,10 +2,13 @@ package dev.parthd.android.lint
 
 import com.android.tools.lint.client.api.UElementHandler
 import com.android.tools.lint.detector.api.Category
+import com.android.tools.lint.detector.api.Context
 import com.android.tools.lint.detector.api.Detector
 import com.android.tools.lint.detector.api.Implementation
+import com.android.tools.lint.detector.api.Incident
 import com.android.tools.lint.detector.api.Issue
 import com.android.tools.lint.detector.api.JavaContext
+import com.android.tools.lint.detector.api.Location
 import com.android.tools.lint.detector.api.Scope
 import com.android.tools.lint.detector.api.Severity
 import com.android.tools.lint.detector.api.SourceCodeScanner
@@ -13,25 +16,26 @@ import com.intellij.psi.PsiClass
 import com.intellij.psi.PsiClassType
 import com.intellij.psi.PsiMethod
 import com.intellij.psi.PsiModifier
+import com.intellij.psi.PsiParameter
 import com.intellij.psi.PsiType
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.uast.UBlockExpression
 import org.jetbrains.uast.UCallExpression
+import org.jetbrains.uast.UClass
 import org.jetbrains.uast.UElement
 import org.jetbrains.uast.UExpression
 import org.jetbrains.uast.UExpressionList
-import org.jetbrains.uast.UFile
 import org.jetbrains.uast.ULambdaExpression
 import org.jetbrains.uast.ULocalVariable
 import org.jetbrains.uast.UMethod
 import org.jetbrains.uast.UNamedExpression
 import org.jetbrains.uast.UParameter
+import org.jetbrains.uast.UParenthesizedExpression
 import org.jetbrains.uast.UQualifiedReferenceExpression
 import org.jetbrains.uast.UReferenceExpression
 import org.jetbrains.uast.UReturnExpression
-import org.jetbrains.uast.getContainingUFile
 import org.jetbrains.uast.getParentOfType
 import org.jetbrains.uast.skipParenthesizedExprDown
 import org.jetbrains.uast.toUElement
@@ -39,11 +43,25 @@ import org.jetbrains.uast.visitor.AbstractUastVisitor
 
 class EntityKeyDetector : Detector(), SourceCodeScanner {
 
+    private val methodsById = LinkedHashMap<String, ComposableMethod>()
+
+    override fun beforeCheckEachProject(context: Context) {
+        methodsById.clear()
+    }
+
     override fun getApplicableUastTypes(): List<Class<out UElement>> = listOf(UMethod::class.java)
 
     override fun createUastHandler(context: JavaContext): UElementHandler = object : UElementHandler() {
         override fun visitMethod(node: UMethod) {
-            checkComposable(context, node)
+            recordComposable(context, node)
+        }
+    }
+
+    override fun afterCheckEachProject(context: Context) {
+        try {
+            analyzeProject(context)
+        } finally {
+            methodsById.clear()
         }
     }
 
@@ -53,56 +71,272 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         REMEMBER_HELPER,
     }
 
-    private data class EntityScope(
+    private data class ScopeKey(
         val rootName: String,
         val paramIndex: Int?,
         val requiredParts: List<String>,
+    )
+
+    private data class EntityScope(
+        val key: ScopeKey,
         val declarationOffset: Int,
         val scopeBlock: UBlockExpression?,
     )
 
-    private fun checkComposable(context: JavaContext, method: UMethod) {
+    private data class StateCallRecord(
+        val kind: StateCallKind,
+        val callName: String,
+        val location: Location,
+        val suppressed: Boolean,
+        val activeScopes: List<ScopeKey>,
+        val enclosingKeys: Set<String>,
+        val positionalArgs: Set<String>,
+    )
+
+    private data class ChildCallRecord(
+        val callerId: String,
+        val calleeId: String,
+        val calleeName: String,
+        val location: Location,
+        val suppressed: Boolean,
+        val activeScopes: List<ScopeKey>,
+        val enclosingKeys: Set<String>,
+        val argTexts: List<String?>,
+    )
+
+    private data class ComposableMethod(
+        val id: String,
+        val name: String,
+        val isPrivate: Boolean,
+        val paramNames: List<String>,
+        val stateCalls: List<StateCallRecord>,
+        val childCalls: List<ChildCallRecord>,
+    )
+
+    private data class ReportKey(
+        val filePath: String,
+        val startOffset: Int,
+        val keyExpr: String,
+    )
+
+    private data class PendingReport(
+        val filePath: String,
+        val startOffset: Int,
+        val location: Location,
+        val message: String,
+    )
+
+    private fun recordComposable(context: JavaContext, method: UMethod) {
         if (!isComposable(method)) return
         val body = method.uastBody ?: return
+        val id = methodId(context, method.javaPsi) ?: return
         val scopes = parameterScopes(method) + localScopes(body)
-        if (scopes.isEmpty()) return
-
-        val privateSatisfied = HashMap<EntityScope, Boolean>()
-        val isPrivate = context.evaluator.isPrivate(method)
+        val stateCalls = ArrayList<StateCallRecord>()
+        val childCalls = ArrayList<ChildCallRecord>()
 
         body.accept(object : AbstractUastVisitor() {
             override fun visitCallExpression(node: UCallExpression): Boolean {
-                val kind = classifyStateCall(context, node) ?: return false
-                val callOffset = node.sourcePsi?.textOffset ?: Int.MAX_VALUE
-                val active = scopes.filter { scope ->
-                    scope.scopeBlock == null || (isDescendantOf(node, scope.scopeBlock) && callOffset > scope.declarationOffset)
+                val kind = classifyStateCall(context, node)
+                if (kind != null) {
+                    val active = activeScopesAt(node, scopes)
+                    val enclosingKeys = collectEnclosingKeyArgs(context, node, method)
+                    val suppressed = context.driver.isSuppressed(context, ISSUE, node)
+                    stateCalls += StateCallRecord(
+                        kind = kind,
+                        callName = node.methodName.orEmpty(),
+                        location = context.getLocation(node),
+                        suppressed = suppressed,
+                        activeScopes = active,
+                        enclosingKeys = enclosingKeys,
+                        positionalArgs = collectPositionalInputArgs(node),
+                    )
+                    return false
                 }
-                if (active.isEmpty()) return false
 
-                val enclosingKeys = collectEnclosingKeyArgs(context, node, method)
-                val unsatisfied = active.filter { scope ->
-                    if (isSatisfiedByKeys(scope.rootName, scope.requiredParts, enclosingKeys)) return@filter false
-                    if (isPrivate && scope.paramIndex != null) {
-                        val keyedByCallers = privateSatisfied.getOrPut(scope) {
-                            allPrivateCallSitesKeyed(context, method, scope.paramIndex, scope.rootName, scope.requiredParts, HashSet())
-                        }
-                        if (keyedByCallers) return@filter false
-                    }
-                    true
+                if (isComposeKeyCall(context, node)) return false
+                val resolved = node.resolve() ?: return false
+                if (!isProjectComposable(context, resolved)) return false
+                val calleeId = methodId(context, resolved) ?: return false
+                val paramCount = resolved.parameterList.parametersCount
+                val argTexts = (0 until paramCount).map { idx ->
+                    node.getArgumentForParameter(idx)?.let { normalizeExpr(it.sourcePsi?.text) }?.takeIf { it.isNotEmpty() }
                 }
-                if (unsatisfied.isEmpty()) return false
-
-                val missingParts = unsatisfied.flatMap { it.requiredParts }.distinct()
-                val keyExpr = missingParts.joinToString(", ")
-                val positionalArgs = collectPositionalInputArgs(node)
-                val passedAsPositionalInput = unsatisfied.all { scope ->
-                    isSatisfiedByKeys(scope.rootName, scope.requiredParts, positionalArgs)
-                }
-                val message = formatMessage(kind, node.methodName.orEmpty(), keyExpr, passedAsPositionalInput)
-                context.report(ISSUE, node, context.getLocation(node), message)
+                childCalls += ChildCallRecord(
+                    callerId = id,
+                    calleeId = calleeId,
+                    calleeName = node.methodName ?: resolved.name,
+                    location = context.getLocation(node),
+                    suppressed = context.driver.isSuppressed(context, ISSUE, node),
+                    activeScopes = activeScopesAt(node, scopes),
+                    enclosingKeys = collectEnclosingKeyArgs(context, node, method),
+                    argTexts = argTexts,
+                )
                 return false
             }
+
+            override fun visitMethod(node: UMethod): Boolean = node !== method
         })
+
+        methodsById[id] = ComposableMethod(
+            id = id,
+            name = method.name,
+            isPrivate = context.evaluator.isPrivate(method),
+            paramNames = method.uastParameters.map { it.name },
+            stateCalls = stateCalls,
+            childCalls = childCalls,
+        )
+    }
+
+    private fun analyzeProject(context: Context) {
+        if (methodsById.isEmpty()) return
+
+        val incomingCalls = HashMap<String, MutableList<ChildCallRecord>>()
+        for (method in methodsById.values) {
+            for (call in method.childCalls) {
+                if (call.calleeId in methodsById) {
+                    incomingCalls.getOrPut(call.calleeId) { ArrayList() } += call
+                }
+            }
+        }
+
+        val reportedKeys = HashSet<ReportKey>()
+        val pending = ArrayList<PendingReport>()
+
+        fun addReport(location: Location, keyExpr: String, message: String) {
+            val filePath = location.file.path
+            val startOffset = location.start?.offset ?: -1
+            if (reportedKeys.add(ReportKey(filePath, startOffset, keyExpr))) {
+                pending += PendingReport(filePath, startOffset, location, message)
+            }
+        }
+
+        fun allPrivateCallersSatisfy(
+            methodId: String,
+            paramIndex: Int,
+            rootName: String,
+            remainingParts: List<String>,
+            visited: MutableSet<String>,
+        ): Boolean {
+            if (remainingParts.isEmpty()) return true
+            if (!visited.add(methodId)) return false
+            try {
+                val callSites = incomingCalls[methodId].orEmpty()
+                if (callSites.isEmpty()) return false
+                for (site in callSites) {
+                    val caller = methodsById[site.callerId] ?: return false
+                    val argText = site.argTexts.getOrNull(paramIndex) ?: return false
+                    val mappedParts = mapParts(rootName, remainingParts, argText)
+                    val callerRoot = argText.substringBefore('.')
+                    val stillRemaining = unsatisfiedParts(argText, callerRoot, mappedParts, site.enclosingKeys)
+                    if (stillRemaining.isEmpty()) continue
+
+                    if (caller.isPrivate) {
+                        val callerParamIndex = caller.paramNames.indexOf(callerRoot)
+                        if (callerParamIndex >= 0 && allPrivateCallersSatisfy(caller.id, callerParamIndex, callerRoot, stillRemaining, visited)) {
+                            continue
+                        }
+                    }
+                    return false
+                }
+                return true
+            } finally {
+                visited.remove(methodId)
+            }
+        }
+
+        fun unsatisfiedScopesAt(
+            method: ComposableMethod,
+            activeScopes: List<ScopeKey>,
+            effectiveKeys: Set<String>,
+        ): List<ScopeKey> = activeScopes.filter { scope ->
+            val remaining = unsatisfiedParts(scope.rootName, scope.rootName, scope.requiredParts, effectiveKeys)
+            if (remaining.isEmpty()) return@filter false
+            if (method.isPrivate && scope.paramIndex != null) {
+                if (allPrivateCallersSatisfy(method.id, scope.paramIndex, scope.rootName, remaining, HashSet())) {
+                    return@filter false
+                }
+            }
+            true
+        }
+
+        fun propagateEntitylessStateUpward(
+            originMethod: ComposableMethod,
+            stateCall: StateCallRecord,
+            currentMethod: ComposableMethod,
+            keysProvidedBelow: Set<String>,
+            path: MutableSet<String>,
+            seen: MutableSet<Pair<String, Set<String>>>,
+        ) {
+            if (!path.add(currentMethod.id)) return
+            if (!seen.add(currentMethod.id to keysProvidedBelow)) return
+            try {
+                for (site in incomingCalls[currentMethod.id].orEmpty()) {
+                    if (site.suppressed) continue
+                    val caller = methodsById[site.callerId] ?: continue
+                    val effectiveKeys = site.enclosingKeys + translateKeysForCaller(keysProvidedBelow, currentMethod.paramNames, site.argTexts)
+                    if (site.activeScopes.isNotEmpty()) {
+                        val unsatisfied = unsatisfiedScopesAt(caller, site.activeScopes, effectiveKeys)
+                        if (unsatisfied.isNotEmpty()) {
+                            val keyExpr = unsatisfied.flatMap { it.requiredParts }.distinct().joinToString(", ")
+                            val originDetail = if (originMethod.id == currentMethod.id) {
+                                stateCall.callName
+                            } else {
+                                "${stateCall.callName} in ${originMethod.name}"
+                            }
+                            val message = "${site.calleeName} holds state ($originDetail) while $keyExpr is in scope without key($keyExpr). " +
+                                "Wrap it in key($keyExpr) { ... } so switching or restoring another entity starts fresh."
+                            addReport(site.location, keyExpr, message)
+                        }
+                    } else {
+                        propagateEntitylessStateUpward(originMethod, stateCall, caller, effectiveKeys, path, seen)
+                    }
+                }
+            } finally {
+                path.remove(currentMethod.id)
+            }
+        }
+
+        for (method in methodsById.values) {
+            for (st in method.stateCalls) {
+                if (st.suppressed) continue
+                if (st.activeScopes.isNotEmpty()) {
+                    val unsatisfied = unsatisfiedScopesAt(method, st.activeScopes, st.enclosingKeys)
+                    if (unsatisfied.isNotEmpty()) {
+                        val keyExpr = unsatisfied.flatMap { it.requiredParts }.distinct().joinToString(", ")
+                        val passedAsPositionalInput = unsatisfied.all { scope ->
+                            unsatisfiedParts(scope.rootName, scope.rootName, scope.requiredParts, st.positionalArgs).isEmpty()
+                        }
+                        addReport(st.location, keyExpr, formatMessage(st.kind, st.callName, keyExpr, passedAsPositionalInput))
+                    }
+                } else {
+                    propagateEntitylessStateUpward(
+                        originMethod = method,
+                        stateCall = st,
+                        currentMethod = method,
+                        keysProvidedBelow = st.enclosingKeys,
+                        path = HashSet(),
+                        seen = HashSet(),
+                    )
+                }
+            }
+        }
+
+        pending.sortWith(compareBy<PendingReport> { it.filePath }.thenBy { it.startOffset })
+        for (report in pending) {
+            context.report(Incident(ISSUE, report.location, report.message))
+        }
+    }
+
+    private fun activeScopesAt(node: UElement, scopes: List<EntityScope>): List<ScopeKey> {
+        if (scopes.isEmpty()) return emptyList()
+        val callOffset = node.sourcePsi?.textOffset ?: Int.MAX_VALUE
+        return scopes.mapNotNull { scope ->
+            if (scope.scopeBlock == null || (isDescendantOf(node, scope.scopeBlock) && callOffset > scope.declarationOffset)) {
+                scope.key
+            } else {
+                null
+            }
+        }
     }
 
     private fun formatMessage(
@@ -128,6 +362,21 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
     private fun isComposable(method: UMethod): Boolean =
         method.uAnnotations.any { it.qualifiedName == COMPOSABLE_FQN }
 
+    private fun isComposablePsi(context: JavaContext, method: PsiMethod): Boolean =
+        context.evaluator.getAnnotation(method, COMPOSABLE_FQN) != null
+
+    private fun isProjectComposable(context: JavaContext, method: PsiMethod): Boolean {
+        val pkg = context.evaluator.getPackage(method)?.qualifiedName.orEmpty()
+        if (pkg.isNotEmpty() && EXTERNAL_PKG_PREFIXES.any { pkg == it || pkg.startsWith("$it.") }) return false
+        return isComposablePsi(context, method)
+    }
+
+    private fun methodId(context: JavaContext, method: PsiMethod): String? {
+        val owner = method.containingClass?.qualifiedName ?: return null
+        val desc = context.evaluator.getMethodDescription(method, includeName = true, includeReturn = false) ?: method.name
+        return "$owner#$desc"
+    }
+
     private fun parameterScopes(method: UMethod): List<EntityScope> {
         val params = method.uastParameters
         val hasEntityContextParam = params.any { paramMentionsEntityType(it.type) }
@@ -145,10 +394,10 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         if (isIgnoredParameterType(type)) return null
 
         if (name in DIRECT_ENTITY_ID_NAMES) {
-            return EntityScope(name, index, listOf(name), -1, null)
+            return EntityScope(ScopeKey(name, index, listOf(name)), -1, null)
         }
         if (name == "id" && isStringType(type) && hasEntityContextParam) {
-            return EntityScope(name, index, listOf(name), -1, null)
+            return EntityScope(ScopeKey(name, index, listOf(name)), -1, null)
         }
 
         if (isNullableParam(param)) return null
@@ -158,7 +407,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
         val parts = entityKeyPartsForClass(name, psiClass)
         if (parts.isEmpty()) return null
-        return EntityScope(name, index, parts, -1, null)
+        return EntityScope(ScopeKey(name, index, parts), -1, null)
     }
 
     private fun entityKeyPartsForClass(rootName: String, psiClass: PsiClass): List<String> {
@@ -210,7 +459,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                 if (isIgnoredParameterType(node.type)) return false
                 val block = node.getParentOfType<UBlockExpression>(strict = true) ?: return false
                 val offset = node.sourcePsi?.textOffset ?: return false
-                scopes += EntityScope(name, null, listOf(name), offset, block)
+                scopes += EntityScope(ScopeKey(name, null, listOf(name)), offset, block)
                 return false
             }
 
@@ -235,8 +484,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun createsMutableUiState(call: UCallExpression): Boolean {
         val lambda = call.valueArguments.firstNotNullOfOrNull { arg ->
-            val expr = if (arg is UNamedExpression) arg.expression else arg
-            expr.skipParenthesizedExprDown() as? ULambdaExpression
+            unwrapArg(arg) as? ULambdaExpression
         } ?: return false
         return expressionCreatesMutableState(lambda.body)
     }
@@ -257,14 +505,87 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun collectEnclosingKeyArgs(context: JavaContext, element: UElement, boundary: UMethod): Set<String> {
         val args = HashSet<String>()
+        var child: UElement = element
         var current: UElement? = element.uastParent
         while (current != null && current !== boundary) {
-            if (current is UCallExpression && isComposeKeyCall(context, current)) {
-                addKeyArgs(current, args)
+            if (current is UMethod || current is UClass) break
+            if (child is ULambdaExpression) {
+                val call = enclosingCallForLambdaArgument(child) ?: break
+                if (isComposeKeyCall(context, call)) {
+                    if (!isKeyBlockArgument(context, call, child)) break
+                    addKeyArgs(call, args)
+                } else if (!executesLambdaInPlace(context, call, child)) {
+                    break
+                }
+                child = call
+                current = call.uastParent
+                continue
             }
+            if (current is UCallExpression && isComposeKeyCall(context, current)) {
+                child = current
+                current = current.uastParent
+                continue
+            }
+            child = current
             current = current.uastParent
         }
         return args
+    }
+
+    private fun enclosingCallForLambdaArgument(lambda: ULambdaExpression): UCallExpression? {
+        var current: UElement = lambda
+        var parent: UElement? = lambda.uastParent
+        while (parent is UParenthesizedExpression || parent is UNamedExpression) {
+            current = parent
+            parent = parent.uastParent
+        }
+        val call = parent as? UCallExpression ?: return null
+        return call.takeIf { it.valueArguments.any { arg -> arg === current || unwrapArg(arg) === lambda } }
+    }
+
+    private fun isKeyBlockArgument(context: JavaContext, keyCall: UCallExpression, lambda: ULambdaExpression): Boolean {
+        val resolved = keyCall.resolve()
+        if (resolved != null) {
+            val param = findParameterForLambda(context, keyCall, resolved, lambda)
+            if (param != null) {
+                return param.name == "block" || param == resolved.parameterList.parameters.lastOrNull()
+            }
+        }
+        return keyCall.valueArguments.lastOrNull()?.let(::unwrapArg) === lambda
+    }
+
+    private fun executesLambdaInPlace(context: JavaContext, call: UCallExpression, lambda: ULambdaExpression): Boolean {
+        val resolved = call.resolve() ?: return false
+        if (isComposablePsi(context, resolved)) return true
+        val param = findParameterForLambda(context, call, resolved, lambda)
+        if (context.evaluator.isInline(resolved)) {
+            return param == null || !context.evaluator.isNoInline(param)
+        }
+        val pkg = context.evaluator.getPackage(resolved)?.qualifiedName.orEmpty()
+        if (pkg in KOTLIN_STDLIB_INLINE_PACKAGES && resolved.name in KOTLIN_STDLIB_INLINE_FUNCTIONS) {
+            return true
+        }
+        val owner = resolved.containingClass?.qualifiedName.orEmpty()
+        if (owner.startsWith("androidx.compose.") && owner.endsWith("Scope")) return true
+        return false
+    }
+
+    private fun findParameterForLambda(
+        context: JavaContext,
+        call: UCallExpression,
+        resolved: PsiMethod,
+        lambda: ULambdaExpression,
+    ): PsiParameter? {
+        val mapping = context.evaluator.computeArgumentMapping(call, resolved)
+        return mapping.entries.firstOrNull { (expr, _) -> unwrapArg(expr) === lambda }?.value
+    }
+
+    private fun unwrapArg(arg: UExpression): UExpression {
+        var expr = arg.skipParenthesizedExprDown()
+        while (expr is UNamedExpression) {
+            expr = expr.expression.skipParenthesizedExprDown()
+        }
+        return expr
     }
 
     private fun isComposeKeyCall(context: JavaContext, call: UCallExpression): Boolean {
@@ -275,8 +596,8 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun addKeyArgs(call: UCallExpression, out: MutableSet<String>) {
         for (arg in call.valueArguments) {
-            val expr = if (arg is UNamedExpression) arg.expression else arg
-            if (expr.skipParenthesizedExprDown() is ULambdaExpression) continue
+            val expr = unwrapArg(arg)
+            if (expr is ULambdaExpression) continue
             addArgExpressions(expr, out)
         }
     }
@@ -311,59 +632,35 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         }
     }
 
-    private fun isSatisfiedByKeys(rootName: String, requiredParts: List<String>, keys: Set<String>): Boolean {
-        if (keys.isEmpty()) return false
-        if (rootName in keys) return true
-        return requiredParts.all { it in keys }
+    private fun mapParts(rootName: String, parts: List<String>, argText: String): List<String> =
+        parts.map { part -> if (part == rootName) argText else argText + part.removePrefix(rootName) }
+
+    private fun unsatisfiedParts(
+        rootExpr: String,
+        outerRoot: String,
+        requiredParts: List<String>,
+        keys: Set<String>,
+    ): List<String> {
+        if (keys.isEmpty()) return requiredParts
+        if (rootExpr in keys || outerRoot in keys) return emptyList()
+        return requiredParts.filter { it !in keys }
     }
 
-    private fun allPrivateCallSitesKeyed(
-        context: JavaContext,
-        target: UMethod,
-        paramIndex: Int,
-        rootName: String,
-        requiredParts: List<String>,
-        visited: MutableSet<PsiMethod>,
-    ): Boolean {
-        val targetPsi = target.javaPsi
-        if (!visited.add(targetPsi)) return false
-        try {
-            val file: UFile = target.getContainingUFile() ?: return false
-            val callSites = ArrayList<UCallExpression>()
-            file.accept(object : AbstractUastVisitor() {
-                override fun visitCallExpression(node: UCallExpression): Boolean {
-                    if (node.methodName == target.name && node.resolve()?.isEquivalentTo(targetPsi) == true) {
-                        callSites += node
-                    }
-                    return false
-                }
-            })
-            if (callSites.isEmpty()) return false
-
-            for (site in callSites) {
-                val caller = site.getParentOfType<UMethod>(strict = true) ?: return false
-                val argExpr = site.getArgumentForParameter(paramIndex) ?: return false
-                val argText = normalizeExpr(argExpr.sourcePsi?.text)
-                if (argText.isEmpty()) return false
-
-                val mappedParts = requiredParts.map { part ->
-                    if (part == rootName) argText else argText + part.removePrefix(rootName)
-                }
-                val enclosingKeys = collectEnclosingKeyArgs(context, site, caller)
-                if (isSatisfiedByKeys(argText, mappedParts, enclosingKeys)) continue
-
-                if (context.evaluator.isPrivate(caller)) {
-                    val callerParamIndex = caller.uastParameters.indexOfFirst { it.name == argText }
-                    if (callerParamIndex >= 0 && allPrivateCallSitesKeyed(context, caller, callerParamIndex, argText, mappedParts, visited)) {
-                        continue
-                    }
-                }
-                return false
-            }
-            return true
-        } finally {
-            visited.remove(targetPsi)
+    private fun translateKeysForCaller(
+        calleeKeys: Set<String>,
+        calleeParams: List<String>,
+        callerArgs: List<String?>,
+    ): Set<String> {
+        if (calleeKeys.isEmpty()) return emptySet()
+        val result = HashSet<String>()
+        for (key in calleeKeys) {
+            val root = key.substringBefore('.')
+            val paramIndex = calleeParams.indexOf(root)
+            if (paramIndex < 0) continue
+            val argText = callerArgs.getOrNull(paramIndex) ?: continue
+            result += if (key == root) argText else argText + key.removePrefix(root)
         }
+        return result
     }
 
     private fun isDescendantOf(element: UElement, ancestor: UElement): Boolean {
@@ -413,6 +710,27 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         private const val COMPOSE_TEXT_INPUT_PKG = "androidx.compose.foundation.text.input"
         private const val COMPOSE_LAZY_PKG = "androidx.compose.foundation.lazy"
         private const val DOMAIN_PACKAGE_PREFIX = "dev.parthd."
+        private val EXTERNAL_PKG_PREFIXES = listOf("androidx", "kotlin", "kotlinx", "java", "android")
+        private val KOTLIN_STDLIB_INLINE_PACKAGES = setOf(
+            "kotlin",
+            "kotlin.collections",
+            "kotlin.text",
+            "kotlin.ranges",
+            "kotlin.io",
+        )
+        private val KOTLIN_STDLIB_INLINE_FUNCTIONS = setOf(
+            "let",
+            "run",
+            "with",
+            "apply",
+            "also",
+            "repeat",
+            "takeIf",
+            "takeUnless",
+            "forEach",
+            "forEachIndexed",
+            "use",
+        )
         private val WHITESPACE = Regex("\\s+")
         private val NON_IDENT = Regex("[^A-Za-z0-9_]+")
 
@@ -481,7 +799,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             id = "UnkeyedEntityState",
             briefDescription = "Compose state not keyed by entity identity",
             explanation = "Mutable Compose state (`rememberSaveable`, `remember`, `rememberTextFieldState`, `rememberLazyListState`, `rememberScrollState`) " +
-                "declared while an entity identity (`machineId`, `sessionId`, `requestId`, `orchestratorId`, or an entity model carrying one) " +
+                "declared directly or in a stateful child composable while an entity identity (`machineId`, `sessionId`, `requestId`, `orchestratorId`, or an entity model carrying one) " +
                 "is in scope leaks picks, answers, or drafts when the composable switches to another entity or restores from saved state. " +
                 "Wrap the entity body in `key(<entityId>) { ... }` instead of relying on positional `rememberSaveable` inputs (which `SaveableStateHolder` " +
                 "and Activity recreation ignore on restore) or single-variable `remember` keys (which leave child composables stale).",
