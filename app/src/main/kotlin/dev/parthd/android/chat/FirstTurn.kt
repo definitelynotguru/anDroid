@@ -2,6 +2,7 @@ package dev.parthd.android.chat
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import dev.parthd.protocol.LoadSessionResult
 import dev.parthd.protocol.SessionSettings
 import kotlinx.serialization.SerialName
@@ -116,8 +117,8 @@ interface FirstTurnStorage {
 }
 
 /** Plain preferences, written synchronously with [android.content.SharedPreferences.Editor.commit] so callers can reject failed writes. */
-class FirstTurnStore(context: Context) : FirstTurnStorage {
-    private val prefs = context.getSharedPreferences("first_turns", Context.MODE_PRIVATE)
+class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
+    constructor(context: Context) : this(context.getSharedPreferences("first_turns", Context.MODE_PRIVATE))
 
     override fun load(): List<FirstTurn> =
         prefs.getString(TURNS, null)?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }.orEmpty()
@@ -130,7 +131,7 @@ class FirstTurnStore(context: Context) : FirstTurnStorage {
         return editor.commit()
     }
 
-    private companion object {
+    internal companion object {
         const val TURNS = "turns"
         val serializer = ListSerializer(FirstTurn.serializer())
         val json = Json { ignoreUnknownKeys = true }

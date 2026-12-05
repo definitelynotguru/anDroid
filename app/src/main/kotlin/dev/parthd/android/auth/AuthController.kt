@@ -140,7 +140,7 @@ class AuthController(
             lifecycle.onSignOut()
         } catch (e: Exception) {
             debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "sign_out") }, error = e)
-            true
+            false
         }
         if (!cleaned) {
             debug.record(Category.Auth, "logout aborted: session cleanup failed")

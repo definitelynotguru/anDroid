@@ -1700,17 +1700,16 @@ class ChatSessions(
         removed.forEach(Job::cancel)
     }
 
-    /** When [purge] is true, fails closed if erasing disk turns fails; when false, pauses turns on disk for same-user re-sign-in. */
-    fun close(purge: Boolean, commitOther: () -> Boolean = { true }): Boolean {
+    /** When [purge] is true, fails closed if [commitPurge] returns false; when false, pauses turns on disk for same-user re-sign-in. */
+    fun close(purge: Boolean, commitPurge: () -> Boolean = { firstTurns.save(emptyList()) }): Boolean {
         val (chats, listeners) = synchronized(open) {
             if (closed) return true
             if (purge) {
                 // Memory can be empty while disk still holds a record whose removal failed to commit.
-                if (!firstTurns.save(emptyList())) {
+                if (!commitPurge()) {
                     debug.record(Category.Sessions, "first turns sign-out commit failed")
                     return false
                 }
-                if (!commitOther()) return false
                 allTurns = emptyList()
             } else {
                 val paused = allTurns.map { it.afterRestart() }

@@ -1,5 +1,6 @@
 package dev.parthd.android
 
+import android.annotation.SuppressLint
 import android.content.Context
 import dev.parthd.android.auth.AccountLifecycle
 import dev.parthd.android.auth.Credential
@@ -48,21 +49,50 @@ import okhttp3.OkHttpClient
 class AccountStorage(
     val firstTurns: FirstTurnStorage,
     val unread: UnreadStorage,
+    private val clearAllTransaction: (() -> Boolean)? = null,
 ) {
     fun clearUnread(): Boolean = unread.save(emptySet())
 
-    fun clearFirstTurns(): Boolean = firstTurns.save(emptyList())
+    fun clearAll(): Boolean {
+        clearAllTransaction?.let { return it() }
+        val previous = firstTurns.load()
+        if (!firstTurns.save(emptyList())) return false
+        if (!unread.save(emptySet())) {
+            if (previous.isNotEmpty()) firstTurns.save(previous)
+            return false
+        }
+        return true
+    }
 
     companion object {
-        fun android(context: Context): AccountStorage = AccountStorage(
-            firstTurns = FirstTurnStore(context),
-            unread = UnreadStore(context),
-        )
+        private const val PREFS_NAME = "account_storage"
 
-        fun memory(): AccountStorage = AccountStorage(
-            firstTurns = FirstTurnStorage.Memory(),
-            unread = UnreadStorage.Memory(),
-        )
+        // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
+        @SuppressLint("UseKtx")
+        fun android(context: Context): AccountStorage {
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return AccountStorage(
+                firstTurns = FirstTurnStore(prefs),
+                unread = UnreadStore(prefs),
+                clearAllTransaction = {
+                    val editor = prefs.edit()
+                    editor.remove(FirstTurnStore.TURNS)
+                    editor.remove(UnreadStore.SESSIONS)
+                    editor.remove(UnreadStore.ACCOUNT)
+                    editor.commit()
+                },
+            )
+        }
+
+        fun memory(): AccountStorage {
+            val firstTurns = FirstTurnStorage.Memory()
+            val unread = UnreadStorage.Memory()
+            return AccountStorage(
+                firstTurns = firstTurns,
+                unread = unread,
+                clearAllTransaction = { firstTurns.save(emptyList()) && unread.save(emptySet()) },
+            )
+        }
     }
 }
 
@@ -89,7 +119,7 @@ class AccountSession(
     context: Context,
     upstreamCredentials: CredentialSource,
     client: OkHttpClient,
-    storage: AccountStorage,
+    private val storage: AccountStorage,
     prefsStorage: MachinePrefsStorage,
     foreground: StateFlow<Boolean>,
     serviceHeld: StateFlow<Boolean>,
@@ -146,6 +176,7 @@ class AccountSession(
         sessions = sessions.state,
         foreground = foreground,
         storage = storage.unread,
+        accountId = accountId,
     )
 
     val missions = MissionsRepository(
@@ -234,13 +265,13 @@ class AccountSession(
 
     /**
      * Closes every repository and cancels [scope] synchronously.
-     * When [purgeStorage] is true (explicit sign-out), erasing persisted first turns must commit
-     * before any state is modified; returns false without closing anything if disk commit fails.
+     * When [purgeStorage] is true (explicit sign-out), erasing persisted account storage must commit
+     * atomically before any state is modified; returns false without closing anything on failure.
      */
     fun close(purgeStorage: Boolean): Boolean = synchronized(closeLock) {
         if (closed) return true
         if (purgeStorage) {
-            if (!chats.close(purge = true, commitOther = { unread.close(purge = true) })) return false
+            if (!chats.close(purge = true, commitPurge = { unread.close(purge = true, commitPurge = storage::clearAll) })) return false
         } else {
             chats.close(purge = false)
         }
@@ -251,7 +282,13 @@ class AccountSession(
         safely("new_mission") { newMission.close() }
         safely("search") { search.close() }
         safely("folders") { folders.close() }
-        if (!purgeStorage) safely("unread") { unread.close(purge = true) }
+        if (!purgeStorage) {
+            safely("unread") {
+                if (!unread.close(purge = true, failClosed = false)) {
+                    debug.record(Category.Auth, "unread close purge failed")
+                }
+            }
+        }
         safely("sessions") { sessions.close() }
         safely("missions") { missions.close() }
         safely("machines") { machines.close() }
@@ -304,12 +341,8 @@ class AccountSessions(
                 throw e
             }
         }
-        if (!storage.clearFirstTurns()) {
-            debug.record(Category.Auth, "first turns sign-out commit failed")
-            return false
-        }
-        if (!storage.clearUnread()) {
-            debug.record(Category.Auth, "unread sign-out commit failed")
+        if (!storage.clearAll()) {
+            debug.record(Category.Auth, "account storage sign-out commit failed")
             return false
         }
         return true

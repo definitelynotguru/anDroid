@@ -576,8 +576,8 @@ class AuthControllerTest {
         assertEquals(AuthState.SignedIn(Credential.ApiKey("next-key")), auth.state.value)
         assertFalse("a failing lifecycle must not log sign-in failed", "sign-in failed" in debug.messages(Category.Auth))
 
-        auth.signOut()
-        assertEquals(AuthState.SignedOut, auth.state.value)
+        assertFalse(auth.signOut())
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("next-key")), auth.state.value)
         assertEquals(3, debug.messages(Category.Auth).count { it == "account lifecycle failed" })
     }
 

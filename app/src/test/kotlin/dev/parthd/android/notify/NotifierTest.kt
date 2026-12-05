@@ -6,6 +6,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.AnDroidApp
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
@@ -102,6 +103,24 @@ class NotifierTest {
         assertEquals("req-1", response.getValue("id").jsonPrimitive.content)
         assertEquals("proceed_once", response.getValue("result").jsonObject.getValue("selectedOption").jsonPrimitive.content)
         idle()
+        assertTrue(active(Notifier.INPUT_ID).isEmpty())
+    }
+
+    @Test
+    fun alertActionReceiverDismissesNotificationWhenSignedOutWithoutSendingAnAnswer() {
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+
+        val posted = awaitNotification(Notifier.INPUT_ID)
+        val approve = shadowOf(posted.actions[1].actionIntent).savedIntent
+        val app = ApplicationProvider.getApplicationContext<AnDroidApp>()
+        assertNull(app.session.value)
+
+        AlertActionReceiver().onReceive(app, approve)
+
+        assertNull(daemon.responses.poll(300, TimeUnit.MILLISECONDS))
         assertTrue(active(Notifier.INPUT_ID).isEmpty())
     }
 
