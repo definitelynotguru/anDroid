@@ -8,6 +8,7 @@ CONSTANTS
     OrdSessionMode,
     StartFromPersistedRefused,
     AllowOverlappingDurableSend,
+    AllowConcurrentOrdinary,
     AllowRefreshBodyBlock,
     AllowCancelLagTicks,
     PersistentLoadErrors,
@@ -33,8 +34,13 @@ VARIABLES
     ordLogical2Id,
     ordRetryEnded,
     ordEndedWhileInFlight,
+    ordSupersededByOrdinary,
     ordSub1Stored,
     ordRpc,
+    ordBStarted,
+    ordBState,
+    ordRpcB,
+    ordRestoredDraft,
     ftPhase,
     ftSessionId,
     ftCreated,
@@ -55,7 +61,8 @@ vars == <<
     connState, readyStretch, faults, daemonSessions, daemonMessages,
     chatStatus, chatStretch, chatLoadedIds, unanswered,
     ordSession, ordState, ordAttempts, ordLogical, ordLogical1Id, ordLogical2Id,
-    ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored, ordRpc,
+    ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+    ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft,
     ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc,
     pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
     transientErrors
@@ -65,10 +72,12 @@ ExistingSession == "s0"
 AllSessions == {"s0", "s1", "s2"}
 None == "none"
 
-NoOrdRpc == [id |-> None, sid |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None]
+NoOrdRpc == [id |-> None, claim |-> None, sid |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None]
 NoFtRpc == [op |-> None, sid |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None]
+NoRestoredDraft == [present |-> FALSE, originalId |-> None, retryId |-> None]
 
 OrdId(n) == IF n = 1 THEN "ord1" ELSE "ord2"
+OrdClaim(n) == IF n = 1 THEN "claim1" ELSE "claim2"
 FirstSid(n) == IF n = 1 THEN "s1" ELSE "s2"
 
 HasMsgId(seq, mid) ==
@@ -150,8 +159,13 @@ Init ==
     /\ ordLogical2Id = None
     /\ ordRetryEnded = FALSE
     /\ ordEndedWhileInFlight = FALSE
+    /\ ordSupersededByOrdinary = FALSE
     /\ ordSub1Stored = FALSE
     /\ ordRpc = NoOrdRpc
+    /\ ordBStarted = FALSE
+    /\ ordBState = "NotSent"
+    /\ ordRpcB = NoOrdRpc
+    /\ ordRestoredDraft = NoRestoredDraft
     /\ ftPhase = IF StartFromPersistedRefused THEN "Refused" ELSE "NotStarted"
     /\ ftSessionId = IF StartFromPersistedRefused THEN "s1" ELSE None
     /\ ftCreated = StartFromPersistedRefused
@@ -176,13 +190,17 @@ SocketDrop ==
     /\ ordRpc' = IF ordRpc.id /= None /\ ordRpc.stretch = readyStretch /\ ordRpc.reply /= "lost"
                  THEN [ordRpc EXCEPT !.reply = "lost"]
                  ELSE ordRpc
+    /\ ordRpcB' = IF ordRpcB.id /= None /\ ordRpcB.stretch = readyStretch /\ ordRpcB.reply /= "lost"
+                  THEN [ordRpcB EXCEPT !.reply = "lost"]
+                  ELSE ordRpcB
     /\ ftRpc' = IF ftRpc.op /= None /\ ftRpc.stretch = readyStretch /\ ftRpc.reply /= "lost"
                 THEN [ftRpc EXCEPT !.reply = "lost"]
                 ELSE ftRpc
     /\ UNCHANGED <<readyStretch, daemonSessions, daemonMessages, chatStatus, chatStretch,
                    chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
-                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored, ftPhase,
-                   ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
+                   ordSupersededByOrdinary, ordSub1Stored, ordBStarted, ordBState, ordRestoredDraft,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -192,7 +210,7 @@ SocketReconnect ==
     /\ readyStretch' = readyStretch + 1
     /\ UNCHANGED <<faults, daemonSessions, daemonMessages, chatStatus, chatStretch,
                    chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
-                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored, ordRpc,
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
@@ -204,7 +222,7 @@ ChatObserveDisconnect(s) ==
     /\ chatStatus' = [chatStatus EXCEPT ![s] = "Connecting"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStretch,
                    chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
-                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored, ordRpc,
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
@@ -223,7 +241,7 @@ ChatAttachReload(s) ==
                            ELSE {ordState}
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, unanswered,
                    ordSession, ordAttempts, ordLogical, ordLogical1Id, ordLogical2Id,
-                   ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored, ordRpc, ftPhase, ftSessionId, ftCreated,
+                   ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated,
                    ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState, pollCancelling,
                    pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors>>
@@ -234,19 +252,22 @@ OrdinaryPost(s) ==
     /\ chatStatus[s] = "Ready"
     /\ ordRpc.id = None
     /\ (ordState \in {"NotSent", "RetryShown"} \/ (ordState = "Delivered" /\ ordRetryEnded))
-    /\ (~StartFromPersistedRefused \/ ~ordRetryEnded \/ ftPhase = "Delivered")
+    /\ (~StartFromPersistedRefused \/ ~ordRetryEnded \/ ordSupersededByOrdinary \/ ftPhase = "Delivered")
     /\ ordAttempts < 2
     /\ LET isNewLogical == (ordState = "NotSent") \/ ordRetryEnded
            nextLogical == IF isNewLogical THEN ordLogical + 1 ELSE ordLogical
            reuse == (BugMode /= "no_unanswered_reuse_288377fb") /\ unanswered[s] \in {"ord1", "ord2"}
            mid == IF reuse THEN unanswered[s] ELSE OrdId(ordAttempts + 1)
+           claimTok == OrdClaim(ordAttempts + 1)
        IN /\ ordSession' = s
           /\ ordLogical' = nextLogical
           /\ ordLogical1Id' = IF nextLogical = 1 /\ ordLogical1Id = None THEN mid ELSE ordLogical1Id
           /\ ordLogical2Id' = IF nextLogical = 2 THEN mid ELSE ordLogical2Id
           /\ ordRetryEnded' = FALSE
           /\ ordEndedWhileInFlight' = FALSE
-          /\ unanswered' = [unanswered EXCEPT ![s] = "claimed"]
+          /\ ordSupersededByOrdinary' = FALSE
+          /\ ordRestoredDraft' = NoRestoredDraft
+          /\ unanswered' = [unanswered EXCEPT ![s] = claimTok]
           /\ ordAttempts' = ordAttempts + 1
           /\ IF reuse /\ mid \in chatLoadedIds[s] THEN
                /\ ordState' = "Delivered"
@@ -255,6 +276,7 @@ OrdinaryPost(s) ==
                /\ ordState' = "InFlight"
                /\ ordRpc' = [
                     id |-> mid,
+                    claim |-> claimTok,
                     sid |-> s,
                     stretch |-> readyStretch,
                     reached |-> FALSE,
@@ -262,6 +284,79 @@ OrdinaryPost(s) ==
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
                    chatStatus, chatStretch, chatLoadedIds, ordSub1Stored,
+                   ordBStarted, ordBState, ordRpcB,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors>>
+
+OrdinaryOverlapPost ==
+    /\ EnableOrdinary
+    /\ AllowConcurrentOrdinary
+    /\ ordSession /= None
+    /\ chatStatus[ordSession] = "Ready"
+    /\ ordState = "InFlight"
+    /\ ordRpc.id /= None
+    /\ ~ordBStarted
+    /\ ordRpcB.id = None
+    /\ ordBStarted' = TRUE
+    /\ ordBState' = "InFlight"
+    /\ ordRetryEnded' = TRUE
+    /\ ordSupersededByOrdinary' = TRUE
+    /\ unanswered' = [unanswered EXCEPT ![ordSession] = "claim_b"]
+    /\ ordRpcB' = [
+         id |-> "ord_b",
+         claim |-> "claim_b",
+         sid |-> ordSession,
+         stretch |-> readyStretch,
+         reached |-> FALSE,
+         reply |-> IF connState = "Ready" /\ chatStretch[ordSession] = readyStretch THEN None ELSE "lost"
+       ]
+    /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
+                   chatStatus, chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordEndedWhileInFlight, ordSub1Stored,
+                   ordRpc, ordRestoredDraft,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors>>
+
+OrdinaryResendRestoredDraft(s) ==
+    /\ EnableOrdinary
+    /\ AllowConcurrentOrdinary
+    /\ s = ordSession
+    /\ chatStatus[s] = "Ready"
+    /\ ordRpc.id = None
+    /\ ordState = "RetryShown"
+    /\ ordRetryEnded
+    /\ ordRestoredDraft.present
+    /\ ordAttempts < 2
+    /\ LET reuse == (BugMode /= "no_unanswered_reuse_288377fb")
+                    /\ (ordRestoredDraft.retryId /= None \/ unanswered[s] \in {"ord1", "ord2"})
+           mid == IF ordRestoredDraft.retryId /= None /\ BugMode /= "no_unanswered_reuse_288377fb"
+                  THEN ordRestoredDraft.retryId
+                  ELSE IF reuse THEN unanswered[s] ELSE OrdId(ordAttempts + 1)
+           claimTok == OrdClaim(ordAttempts + 1)
+       IN /\ ordRetryEnded' = FALSE
+          /\ ordEndedWhileInFlight' = FALSE
+          /\ ordSupersededByOrdinary' = FALSE
+          /\ ordRestoredDraft' = NoRestoredDraft
+          /\ unanswered' = [unanswered EXCEPT ![s] = claimTok]
+          /\ ordAttempts' = ordAttempts + 1
+          /\ IF reuse /\ mid \in chatLoadedIds[s] THEN
+               /\ ordState' = "Delivered"
+               /\ ordRpc' = NoOrdRpc
+             ELSE
+               /\ ordState' = "InFlight"
+               /\ ordRpc' = [
+                    id |-> mid,
+                    claim |-> claimTok,
+                    sid |-> s,
+                    stretch |-> readyStretch,
+                    reached |-> FALSE,
+                    reply |-> IF connState = "Ready" /\ chatStretch[s] = readyStretch THEN None ELSE "lost"
+                  ]
+    /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
+                   chatStatus, chatStretch, chatLoadedIds, ordSession, ordLogical,
+                   ordLogical1Id, ordLogical2Id, ordSub1Stored, ordBStarted, ordBState, ordRpcB,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
@@ -280,20 +375,47 @@ DaemonHandleOrdinarySend ==
           /\ ordRpc' = [ordRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, chatStatus, chatStretch,
                    chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
-                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ftPhase, ftSessionId,
-                   ftCreated, ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState,
-                   pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, transientErrors>>
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
+                   ordSupersededByOrdinary, ordBStarted, ordBState, ordRpcB, ordRestoredDraft,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors>>
+
+DaemonHandleOrdinaryB ==
+    /\ ordRpcB.id /= None
+    /\ ordRpcB.reached = FALSE
+    /\ ordRpcB.reply = None
+    /\ connState = "Ready"
+    /\ ordRpcB.stretch = readyStretch
+    /\ \/ /\ daemonMessages' = [daemonMessages EXCEPT ![ordRpcB.sid] =
+                                  AppendUnique(@, ordRpcB.id, "m_ord_b")]
+          /\ ordRpcB' = [ordRpcB EXCEPT !.reached = TRUE, !.reply = "ok"]
+       \/ /\ UNCHANGED daemonMessages
+          /\ ordRpcB' = [ordRpcB EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
+    /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, chatStatus, chatStretch,
+                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
+                   ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordBState,
+                   ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftError,
+                   ftNextSid, ftRetries, ftRpc, pollState, pollCancelling, pollStretch,
+                   pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 OrdinaryRpcTimeout ==
-    /\ ordRpc.id /= None
-    /\ ordRpc.reply \in {None, "ok"}
     /\ faults < MaxFaults
-    /\ faults' = faults + 1
-    /\ ordRpc' = [ordRpc EXCEPT !.reply = "lost"]
+    /\ \/ /\ ordRpc.id /= None
+          /\ ordRpc.reply \in {None, "ok"}
+          /\ faults' = faults + 1
+          /\ ordRpc' = [ordRpc EXCEPT !.reply = "lost"]
+          /\ UNCHANGED ordRpcB
+       \/ /\ ordRpcB.id /= None
+          /\ ordRpcB.reply \in {None, "ok"}
+          /\ faults' = faults + 1
+          /\ ordRpcB' = [ordRpcB EXCEPT !.reply = "lost"]
+          /\ UNCHANGED ordRpc
     /\ UNCHANGED <<connState, readyStretch, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
+                   ordSupersededByOrdinary, ordSub1Stored, ordBStarted, ordBState, ordRestoredDraft,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
@@ -305,22 +427,49 @@ OrdinaryPostFinish ==
     /\ IF ordRpc.reply = "ok" THEN
          /\ ordState' = "Delivered"
          /\ chatLoadedIds' = [chatLoadedIds EXCEPT ![ordRpc.sid] = @ \cup {ordRpc.id}]
-         /\ UNCHANGED unanswered
+         /\ UNCHANGED <<unanswered, ordRestoredDraft>>
        ELSE IF ordRpc.reply = "daemon_error" THEN
          /\ ordState' = "RetryShown"
-         /\ UNCHANGED <<chatLoadedIds, unanswered>>
+         /\ UNCHANGED <<chatLoadedIds, unanswered, ordRestoredDraft>>
        ELSE
          /\ ordState' = "RetryShown"
-         /\ unanswered' = IF BugMode = "no_unanswered_reuse_288377fb" \/ unanswered[ordRpc.sid] /= "claimed"
+         /\ unanswered' = IF BugMode = "no_unanswered_reuse_288377fb" \/ unanswered[ordRpc.sid] /= ordRpc.claim
                           THEN unanswered
                           ELSE [unanswered EXCEPT ![ordRpc.sid] = ordRpc.id]
+         /\ ordRestoredDraft' = IF AllowConcurrentOrdinary
+                                THEN [present |-> TRUE, originalId |-> ordRpc.id, retryId |-> None]
+                                ELSE ordRestoredDraft
          /\ UNCHANGED chatLoadedIds
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, ordSession, ordAttempts, ordLogical, ordLogical1Id,
-                   ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored, ftPhase, ftSessionId, ftCreated,
-                   ftResume, ftError, ftNextSid, ftRetries, ftRpc, pollState, pollCancelling,
-                   pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
-                   transientErrors>>
+                   ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary,
+                   ordSub1Stored, ordBStarted, ordBState, ordRpcB,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors>>
+
+OrdinaryPostBFinish ==
+    /\ ordRpcB.id /= None
+    /\ ordRpcB.reply /= None
+    /\ ordRpcB' = NoOrdRpc
+    /\ IF ordRpcB.reply = "ok" THEN
+         /\ ordBState' = "Delivered"
+         /\ UNCHANGED unanswered
+       ELSE IF ordRpcB.reply = "daemon_error" THEN
+         /\ ordBState' = "RetryShown"
+         /\ UNCHANGED unanswered
+       ELSE
+         /\ ordBState' = "RetryShown"
+         /\ unanswered' = IF BugMode = "no_unanswered_reuse_288377fb" \/ unanswered[ordRpcB.sid] /= ordRpcB.claim
+                          THEN unanswered
+                          ELSE [unanswered EXCEPT ![ordRpcB.sid] = ordRpcB.id]
+    /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
+                   chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts, ordLogical,
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
+                   ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordRestoredDraft,
+                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 FirstTurnCreate ==
     /\ EnableFirstTurn
@@ -336,8 +485,8 @@ FirstTurnCreate ==
     /\ ftError' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftRetries, ftRpc, pollState, pollCancelling, pollStretch,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftRetries, ftRpc, pollState, pollCancelling, pollStretch,
                    pollBudget, pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 FirstTurnStartSend ==
@@ -351,8 +500,8 @@ FirstTurnStartSend ==
          /\ UNCHANGED ftPhase
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -368,7 +517,7 @@ DaemonHandleInit ==
           /\ ftRpc' = [ftRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonMessages, chatStatus, chatStretch,
                    chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
-                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored, ordRpc,
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
@@ -381,8 +530,8 @@ FirstTurnRpcTimeout ==
     /\ ftRpc' = [ftRpc EXCEPT !.reply = "lost"]
     /\ UNCHANGED <<connState, readyStretch, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -411,8 +560,8 @@ FirstTurnStartFinish ==
          /\ pollBudget' = StartCheckBudget
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
                    pollStretch, pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
 FirstTurnDeliverStart ==
@@ -443,7 +592,7 @@ FirstTurnDeliverStart ==
           /\ UNCHANGED <<ftRpc, unanswered, ordRetryEnded, ordEndedWhileInFlight>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts, ordLogical,
-                   ordLogical1Id, ordLogical2Id, ordSub1Stored, ordRpc, ftSessionId,
+                   ordLogical1Id, ordLogical2Id, ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftSessionId,
                    ftCreated, ftResume, ftError, ftNextSid, ftRetries, pollState,
                    pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
@@ -462,7 +611,7 @@ DaemonHandleFirstAdd ==
           /\ ftRpc' = [ftRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, chatStatus, chatStretch,
                    chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
-                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored, ordRpc,
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
                    pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
@@ -485,8 +634,8 @@ FirstTurnDeliverFinish ==
          /\ ftError' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftSessionId, ftNextSid, ftRetries, pollState, pollCancelling,
                    pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors>>
 
@@ -516,7 +665,7 @@ FirstTurnRetryRefused ==
                                 ELSE ordEndedWhileInFlight
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts, ordLogical,
-                   ordLogical1Id, ordLogical2Id, ordSub1Stored, ordRpc, ftSessionId,
+                   ordLogical1Id, ordLogical2Id, ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftSessionId,
                    ftCreated, ftResume, ftError, ftNextSid, pollState, pollCancelling,
                    pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks,
                    transientErrors>>
@@ -531,8 +680,8 @@ FirstTurnRetryUnknown ==
     /\ pollBudget' = StartCheckBudget
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRpc,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRpc,
                    pollState, pollCancelling, pollStretch, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -553,8 +702,8 @@ PollEnterStretch ==
          /\ UNCHANGED ftError
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
                    ftRpc, pollBudget, transientErrors>>
 
 PollObserveDrop ==
@@ -565,8 +714,8 @@ PollObserveDrop ==
     /\ pollCancelling' = TRUE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollState, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -577,8 +726,8 @@ PollWorkerExit ==
     /\ pollCancelling' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -590,8 +739,8 @@ PollRefreshHeadersArrived ==
     /\ pollState' = "RefreshingBody"
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
@@ -615,8 +764,8 @@ PollRefreshBodyDone ==
          /\ UNCHANGED <<pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
                    ftRpc, transientErrors>>
 
 PollCheckSuccess ==
@@ -651,8 +800,8 @@ PollCheckSuccess ==
          /\ ftResume' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftSessionId, ftError, ftNextSid, ftRetries, ftRpc, pollBudget,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftSessionId, ftError, ftNextSid, ftRetries, ftRpc, pollBudget,
                    transientErrors>>
 
 PollCheckTransientError ==
@@ -665,8 +814,8 @@ PollCheckTransientError ==
     /\ transientErrors' = IF transientErrors < MaxTransientErrors THEN transientErrors + 1 ELSE transientErrors
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks>>
 
@@ -680,8 +829,8 @@ PollBackoffDone ==
          /\ pollCancelling' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
@@ -690,8 +839,8 @@ PollDebit ==
     /\ DebitAndExitPoll
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
                    ftRpc, transientErrors>>
 
 ClockTick ==
@@ -718,8 +867,8 @@ ClockTick ==
          /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
                    chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSub1Stored,
-                   ordRpc, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
+                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
+                   ordRpc, ordBStarted, ordBState, ordRpcB, ordRestoredDraft, ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
                    ftRpc, transientErrors>>
 
 Next ==
@@ -728,9 +877,13 @@ Next ==
     \/ \E s \in AllSessions : ChatObserveDisconnect(s)
     \/ \E s \in AllSessions : ChatAttachReload(s)
     \/ \E s \in AllSessions : OrdinaryPost(s)
+    \/ OrdinaryOverlapPost
+    \/ \E s \in AllSessions : OrdinaryResendRestoredDraft(s)
     \/ DaemonHandleOrdinarySend
+    \/ DaemonHandleOrdinaryB
     \/ OrdinaryRpcTimeout
     \/ OrdinaryPostFinish
+    \/ OrdinaryPostBFinish
     \/ FirstTurnCreate
     \/ FirstTurnStartSend
     \/ DaemonHandleInit
@@ -757,7 +910,9 @@ Fairness ==
     /\ \A s \in AllSessions : WF_vars(ChatObserveDisconnect(s))
     /\ \A s \in AllSessions : WF_vars(ChatAttachReload(s))
     /\ WF_vars(DaemonHandleOrdinarySend)
+    /\ WF_vars(DaemonHandleOrdinaryB)
     /\ WF_vars(OrdinaryPostFinish)
+    /\ WF_vars(OrdinaryPostBFinish)
     /\ WF_vars(FirstTurnStartSend)
     /\ WF_vars(DaemonHandleInit)
     /\ WF_vars(FirstTurnStartFinish)
@@ -785,7 +940,7 @@ TypeOK ==
     /\ \A s \in AllSessions : chatStatus[s] \in {"Ready", "Connecting"}
     /\ \A s \in AllSessions : chatStretch[s] \in 0..(MaxFaults + 1)
     /\ \A s \in AllSessions : chatLoadedIds[s] \subseteq {"ord1", "ord2"}
-    /\ \A s \in AllSessions : unanswered[s] \in {None, "claimed", "ord1", "ord2"}
+    /\ \A s \in AllSessions : unanswered[s] \in {None, "claim1", "claim2", "claim_b", "ord1", "ord2", "ord_b"}
     /\ ordSession \in {None} \cup AllSessions
     /\ ordState \in {"NotSent", "InFlight", "RetryShown", "Delivered"}
     /\ ordAttempts \in 0..2
@@ -794,7 +949,13 @@ TypeOK ==
     /\ ordLogical2Id \in {None, "ord1", "ord2"}
     /\ ordRetryEnded \in BOOLEAN
     /\ ordEndedWhileInFlight \in BOOLEAN
+    /\ ordSupersededByOrdinary \in BOOLEAN
     /\ ordSub1Stored \in BOOLEAN
+    /\ ordBStarted \in BOOLEAN
+    /\ ordBState \in {"NotSent", "InFlight", "RetryShown", "Delivered"}
+    /\ ordRestoredDraft.present \in BOOLEAN
+    /\ ordRestoredDraft.originalId \in {None, "ord1", "ord2"}
+    /\ ordRestoredDraft.retryId \in {None, "ord1", "ord2"}
     /\ ftPhase \in {"NotStarted", "Creating", "Created", "Delivering", "Refused", "Failed", "Unknown", "Delivered"}
     /\ ftSessionId \in {None, "s1", "s2"}
     /\ ftCreated \in BOOLEAN
@@ -816,6 +977,7 @@ CountText(seq, txt) ==
 NoDuplicateMessage ==
     \A s \in daemonSessions :
         /\ CountText(daemonMessages[s], "m_ord") <= IF s = ordSession THEN ordLogical ELSE 0
+        /\ CountText(daemonMessages[s], "m_ord_b") <= IF s = ordSession /\ ordBStarted THEN 1 ELSE 0
         /\ CountText(daemonMessages[s], "m_first") <= 1
 
 FirstTurnSessions == daemonSessions \ {ExistingSession}
@@ -830,6 +992,8 @@ ExpectedOrdCount ==
 DeliveredMeansDaemonHasIt ==
     /\ (ordState = "Delivered" =>
           ordSession /= None /\ CountText(daemonMessages[ordSession], "m_ord") >= ExpectedOrdCount)
+    /\ (ordBState = "Delivered" =>
+          ordSession /= None /\ HasText(daemonMessages[ordSession], "m_ord_b"))
     /\ (ftPhase = "Delivered" =>
           ftSessionId \in FirstTurnSessions /\ HasText(daemonMessages[ftSessionId], "m_first"))
 
@@ -845,6 +1009,7 @@ FirstTurnSettled ==
 
 EventualDeliveryOrRetry ==
     /\ [](ordState = "InFlight" => <>(ordState = "Delivered" \/ ordState = "RetryShown"))
+    /\ [](ordBState = "InFlight" => <>(ordBState = "Delivered" \/ ordBState = "RetryShown"))
     /\ []((ftPhase \in {"Creating", "Created", "Delivering"} \/ (ftPhase = "Unknown" /\ ftError = FALSE))
             => <>FirstTurnSettled)
 
@@ -869,6 +1034,24 @@ NoStaleIdReuseAfterOverlappingDurable ==
           /\ ordLogical2Id' = unanswered[ordSession]
           /\ ordLogical2Id' = ordLogical1Id
         )]_vars
+
+NoStaleIdReuseAfterOverlappingOrdinary ==
+    [][~( /\ ordRetryEnded
+          /\ ordSupersededByOrdinary
+          /\ ordSession /= None
+          /\ unanswered[ordSession] \in {"ord1", "ord2"}
+          /\ ordLogical' = 2
+          /\ ordLogical2Id' = unanswered[ordSession]
+          /\ ordLogical2Id' = ordLogical1Id
+        )]_vars
+
+RestoredDraftRetryReusesOriginalId ==
+    [][( /\ ordRestoredDraft.present
+         /\ ordState = "RetryShown"
+         /\ ordRetryEnded
+         /\ ordRpc'.id /= None
+         /\ ordLogical' = ordLogical
+       ) => ordRpc'.id = ordRestoredDraft.originalId]_vars
 
 NoInfinitePostAddBackoffLoop ==
     ~(<>[] (ftPhase = "Unknown" /\ ~ftResume /\ ~ftError)
