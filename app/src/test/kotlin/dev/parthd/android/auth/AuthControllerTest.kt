@@ -259,13 +259,14 @@ class AuthControllerTest {
     fun anExpiringWorkOsTokenIsRefreshedAndSaved() = runBlocking {
         val encoder = Base64.getUrlEncoder().withoutPadding()
         val next = "h.${encoder.encodeToString("""{"exp":1790007200}""".toByteArray())}.s"
-        val vault = MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 30_000))
+        val old = Credential.WorkOs("old-access", "old-refresh", now + 30_000)
+        val vault = MemoryVault(old)
         val auth = controller(vault)
         enqueue(200, """{"access_token":"$next","refresh_token":"new-refresh"}""")
 
         val fresh = auth.freshCredential(forceRefresh = false)
 
-        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000)
+        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000, localAccountId = old.accountId())
         assertEquals(expected, fresh)
         assertEquals(expected, vault.saved)
         assertEquals(AuthState.SignedIn(expected), auth.state.value)
@@ -422,7 +423,7 @@ class AuthControllerTest {
         assertEquals(0, server.requestCount)
 
         enqueue(200, """{"access_token":"$next","refresh_token":"new-refresh"}""")
-        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000)
+        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000, localAccountId = cached.accountId())
         assertEquals(expected, auth.freshCredential(forceRefresh = true))
         assertEquals(expected, vault.saved)
         assertEquals(AuthState.SignedIn(expected), auth.state.value)

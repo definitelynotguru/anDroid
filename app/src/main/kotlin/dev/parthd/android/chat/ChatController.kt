@@ -1702,22 +1702,23 @@ class ChatSessions(
 
     /** When [purge] is true, fails closed if [commitPurge] returns false; when false, pauses turns on disk for same-user re-sign-in. */
     fun close(purge: Boolean, commitPurge: () -> Boolean = { firstTurns.save(emptyList()) }): Boolean {
-        val (chats, listeners) = synchronized(open) {
+        val (chats, listeners, pausedToSave) = synchronized(open) {
             if (closed) return true
-            if (purge) {
+            val pausedToSave = if (purge) {
                 // Memory can be empty while disk still holds a record whose removal failed to commit.
                 if (!commitPurge()) {
                     debug.record(Category.Sessions, "first turns sign-out commit failed")
                     return false
                 }
                 allTurns = emptyList()
+                null
             } else {
                 val paused = allTurns.map { it.afterRestart() }
                 if (paused != allTurns) {
                     allTurns = paused
-                    if (!firstTurns.save(paused)) {
-                        debug.record(Category.Sessions, "first turns suspend save failed")
-                    }
+                    paused
+                } else {
+                    null
                 }
             }
             closed = true
@@ -1738,10 +1739,13 @@ class ChatSessions(
             shown.clear()
             holds.clear()
             _created.value = null
-            open.values.toList().also { open.clear() } to detachedListeners
+            Triple(open.values.toList().also { open.clear() }, detachedListeners, pausedToSave)
         }
         listeners.forEach(Job::cancel)
         chats.forEach(ChatController::close)
+        if (pausedToSave != null && !firstTurns.save(pausedToSave)) {
+            debug.record(Category.Sessions, "first turns suspend save failed")
+        }
         return true
     }
 

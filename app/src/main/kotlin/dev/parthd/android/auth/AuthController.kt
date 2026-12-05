@@ -159,7 +159,7 @@ class AuthController(
         if (!forceRefresh && clock() < current.expiresAtMillis - REFRESH_MARGIN_MILLIS) return current
         debug.record(Category.Auth, "token refresh started", data = buildJsonObject { put("forced", forceRefresh) })
         try {
-            val next = workOs.refresh(current.refreshToken)
+            val next = workOs.refresh(current.refreshToken).withStableAccountIdFrom(current)
             val kept = ifStillSignedIn(current) {
                 registerSecrets(next)
                 vault.save(next)

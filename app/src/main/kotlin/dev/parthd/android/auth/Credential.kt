@@ -25,6 +25,7 @@ sealed interface Credential {
         val refreshToken: String,
         /** From the access token's JWT `exp`. */
         val expiresAtMillis: Long,
+        val localAccountId: String? = null,
     ) : Credential {
         override val bearer: String get() = accessToken
 
@@ -37,11 +38,20 @@ fun Credential.toDaemonCredential(): DaemonCredential = when (this) {
     is Credential.WorkOs -> DaemonCredential.AccessToken(accessToken)
 }
 
+/** Preserves [previous]'s fallback account id when a refreshed WorkOS token omits both `sub` and `email`. */
+internal fun Credential.WorkOs.withStableAccountIdFrom(previous: Credential.WorkOs): Credential.WorkOs =
+    if (WorkOsAuth.jwtClaim(accessToken, "sub") != null || WorkOsAuth.jwtClaim(accessToken, "email") != null) {
+        this
+    } else {
+        copy(localAccountId = previous.accountId())
+    }
+
 /** Stable, non-secret identifier for scoping persisted drafts to the signed-in account. */
 fun Credential.accountId(): String = when (this) {
     is Credential.ApiKey -> "key:${sha256Hex(key)}"
     is Credential.WorkOs -> WorkOsAuth.jwtClaim(accessToken, "sub")?.let { "workos:$it" }
         ?: WorkOsAuth.jwtClaim(accessToken, "email")?.let { "workos-email:$it" }
+        ?: localAccountId
         ?: "workos-hash:${sha256Hex(accessToken)}"
 }
 

@@ -461,7 +461,6 @@ class AccountSessionTest {
         assertTrue(auth.signOut())
         assertEquals(emptyList<FirstTurn>(), storage.firstTurns.load())
         assertEquals(emptySet<SessionKey>(), storage.unread.load(alphaId))
-        Unit
     }
 
     @Test
@@ -500,7 +499,6 @@ class AccountSessionTest {
         val betaUnread = UnreadSessions(sessionB.scope, betaList, MutableStateFlow(true), storage.unread, accountId = sessionB.accountId)
         assertEquals(SessionStatus.Idle, betaUnread.state.value.summaries().single().status)
         sessionB.close(purgeStorage = false)
-        Unit
     }
 
     @Test
@@ -647,7 +645,6 @@ class AccountSessionTest {
         )
         restarted.current.value?.close(purgeStorage = false)
         sessionA.close(purgeStorage = false)
-        Unit
     }
 
     @Test
@@ -655,20 +652,42 @@ class AccountSessionTest {
         val initialJwt = jwt("""{"exp":1790000030}""")
         val refreshedJwt = jwt("""{"exp":1790007200}""")
         assertTrue("precondition: fallback hash identity changes across access tokens", Credential.WorkOs(initialJwt, "r1", 1).accountId() != Credential.WorkOs(refreshedJwt, "r2", 2).accountId())
+        val storage = AccountStorage.memory()
         val vault = SessionTestVault(Credential.WorkOs(initialJwt, "old-refresh", now + 30_000))
-        val (auth, sessions) = harness(vault)
+        val (_, sessions) = harness(vault, storage)
         val sessionA = checkNotNull(sessions.current.value)
 
         enqueue(200, """{"access_token":"$refreshedJwt","refresh_token":"new-refresh"}""")
         val first = sessionA.credentials.freshCredential(forceRefresh = false)
         assertNotNull("refresh with fallback-hash token must return the refreshed credential", first)
         assertEquals(refreshedJwt, (first as Credential.WorkOs).accessToken)
+        assertEquals("refreshed credential must preserve the session accountId", sessionA.accountId, first.accountId())
 
         val second = sessionA.credentials.freshCredential(forceRefresh = false)
         assertNotNull("later credential reads after fallback-hash refresh must still succeed", second)
         assertEquals(refreshedJwt, (second as Credential.WorkOs).accessToken)
         assertSame(sessionA, sessions.current.value)
+
+        // Drafts and unread marks saved after refresh must survive process death restoring the refreshed vault.
+        assertTrue(sessionA.chats.create("box", "", firstMessage = "Survives fallback-hash refresh"))
+        storage.unread.save(setOf(SessionKey("box", "s1")), accountId = sessionA.accountId)
+
+        val (_, restarted) = harness(SessionTestVault(checkNotNull(vault.load())), storage)
+        val restoredSession = checkNotNull(restarted.current.value)
+        assertEquals(sessionA.accountId, restoredSession.accountId)
+        assertEquals(listOf("Survives fallback-hash refresh"), restoredSession.chats.turns.value.map { it.text })
+        assertEquals(setOf(SessionKey("box", "s1")), storage.unread.load(restoredSession.accountId))
         sessionA.close(purgeStorage = false)
+        restoredSession.close(purgeStorage = false)
+
+        // An independent sign-in with another fallback-hash token still isolates from the previous account.
+        val independent = Credential.WorkOs(jwt("""{"exp":1790009999,"jti":"other"}"""), "other-refresh", Long.MAX_VALUE)
+        assertTrue(independent.accountId() != sessionA.accountId)
+        val (_, otherSessions) = harness(SessionTestVault(independent), storage)
+        val otherSession = checkNotNull(otherSessions.current.value)
+        assertEquals(emptyList<FirstTurn>(), otherSession.chats.turns.value)
+        assertEquals(emptySet<SessionKey>(), storage.unread.load(otherSession.accountId))
+        otherSession.close(purgeStorage = false)
         Unit
     }
 
