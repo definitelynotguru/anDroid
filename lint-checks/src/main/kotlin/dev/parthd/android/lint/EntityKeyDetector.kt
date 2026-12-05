@@ -18,6 +18,7 @@ import com.intellij.psi.PsiMethod
 import com.intellij.psi.PsiModifier
 import com.intellij.psi.PsiParameter
 import com.intellij.psi.PsiType
+import java.util.EnumSet
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
@@ -806,7 +807,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             category = Category.CORRECTNESS,
             priority = 8,
             severity = Severity.ERROR,
-            implementation = Implementation(EntityKeyDetector::class.java, Scope.JAVA_FILE_SCOPE),
+            implementation = Implementation(EntityKeyDetector::class.java, EnumSet.of(Scope.ALL_JAVA_FILES)),
         )
     }
 }
