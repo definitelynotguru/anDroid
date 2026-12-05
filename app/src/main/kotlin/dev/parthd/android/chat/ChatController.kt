@@ -783,7 +783,7 @@ class ChatController internal constructor(
             if (delivered) return@async SendOutcome.Delivered
             ownSends.remove(requestId)
             onRefused(message, reason)
-            if (answered) SendOutcome.Refused(reason) else SendOutcome.Unanswered(reason, pending)
+            if (answered) SendOutcome.Refused(reason) else SendOutcome.Unanswered(reason, id, pending)
         }
     }
 
@@ -1424,7 +1424,11 @@ internal sealed interface SendOutcome {
     data class Refused(val reason: String) : SendOutcome
 
     /** No answer came, so the daemon may have the message. */
-    data class Unanswered(val reason: String, val pending: UnansweredSlot.Pending? = null) : SendOutcome
+    data class Unanswered(
+        val reason: String,
+        val messageId: String,
+        val pending: UnansweredSlot.Pending?,
+    ) : SendOutcome
 
     /** Stopped by sign-out or account switch before the RPC went out. */
     data object Cancelled : SendOutcome
@@ -1550,7 +1554,6 @@ internal class UnansweredSlot {
     }
 
     sealed interface Pending {
-        val messageId: String
         fun isCurrent(): Boolean
         fun clearIfCurrent(): Boolean
     }
@@ -1573,7 +1576,7 @@ internal class UnansweredSlot {
     private class PendingEntry(
         private val slot: AtomicReference<State?>,
         val fingerprint: String,
-        override val messageId: String,
+        val messageId: String,
     ) : State, Pending {
         override fun isCurrent(): Boolean = slot.get() === this
         override fun clearIfCurrent(): Boolean = slot.compareAndSet(this, null)
@@ -2328,21 +2331,22 @@ class ChatSessions(
                     SendOutcome.Delivered, SendOutcome.Cancelled -> Unit
                     is SendOutcome.Refused -> restoreReplacement(key, draft, mine)
                     is SendOutcome.Unanswered -> {
-                        val pending = outcome.pending ?: return@holdUntilDone
+                        val pending = outcome.pending
+                        val stillActive = {
+                            synchronized(open) { epoch == mine } && (pending == null || pending.isCurrent())
+                        }
                         launchWork(mine) {
                             val check = withTimeoutOrNull(replacementLookupTimeout) {
-                                pollDelivery(machineId, sessionId, pending.messageId) {
-                                    synchronized(open) { epoch == mine } && pending.isCurrent()
-                                }
-                            } ?: if (synchronized(open) { epoch == mine } && pending.isCurrent()) DeliveryCheck.Unverified else null
+                                pollDelivery(machineId, sessionId, outcome.messageId, keepChecking = stillActive)
+                            } ?: if (stillActive()) DeliveryCheck.Unverified else null
                             when (check) {
                                 null -> Unit
-                                DeliveryCheck.Delivered -> pending.clearIfCurrent()
-                                DeliveryCheck.Unverified -> if (pending.isCurrent()) {
-                                    restoreReplacement(key, draft.copy(unverifiedId = pending.messageId), mine)
+                                DeliveryCheck.Delivered -> pending?.clearIfCurrent()
+                                DeliveryCheck.Unverified -> if (stillActive()) {
+                                    restoreReplacement(key, draft.copy(unverifiedId = outcome.messageId), mine)
                                 }
                                 DeliveryCheck.NotFound, DeliveryCheck.SessionGone ->
-                                    if (pending.clearIfCurrent()) restoreReplacement(key, draft, mine)
+                                    if (pending == null || pending.clearIfCurrent()) restoreReplacement(key, draft, mine)
                             }
                         }
                     }

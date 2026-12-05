@@ -1386,6 +1386,95 @@ class FirstTurnTest {
     }
 
     @Test
+    fun aReplacementSendSupersededInFlightByFirstTurnRetryRestoresItsDraftAndUsesAFreshIdOnResend(): Unit = runBlocking {
+        val dropping = ScriptedDaemon("[]")
+        val held = CountDownLatch(1)
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["messageId"]?.jsonPrimitive?.content != "a1" }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val sessions = sessions(reconcileRetry = 100.milliseconds)
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+
+        assertEquals(Submitted.Sent, chat.submit(ORDINARY))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        sessions.turns.await { it.isEmpty() }
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        chat.status.await { it != ChatStatus.Ready }
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertEquals(ORDINARY, withTimeout(5_000) { chat.unsentTexts.first() })
+        val restored = withTimeoutOrNull(5_000) { chat.draft.first { it.items.size == 1 } }
+        assertEquals(listOf("notes.txt"), restored?.items?.map { it.name })
+
+        assertEquals(Submitted.Sent, chat.submit(ORDINARY))
+        after.awaitCalls("daemon.add_user_message", 1)
+
+        val lost = dropping.messageIds().first { it != "a1" }
+        val again = after.messageIds().single()
+        assertTrue("resending a superseded replacement must use a fresh messageId (lost=$lost, again=$again)", again != lost)
+    }
+
+    @Test
+    fun anOverlappingReplacementSendSupersededInFlightRestoresItsDraftAndUsesAFreshIdOnResend(): Unit = runBlocking {
+        val dropping = ScriptedDaemon("[]")
+        val held = CountDownLatch(1)
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["text"]?.jsonPrimitive?.content == ORDINARY }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val sessions = sessions(reconcileRetry = 100.milliseconds)
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+
+        assertEquals(Submitted.Sent, chat.submit(ORDINARY))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+
+        assertEquals(Submitted.Sent, chat.submit(FRESH))
+        dropping.awaitCalls("daemon.add_user_message", 2)
+        val freshId = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
+            .second.getValue("messageId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        chat.status.await { it != ChatStatus.Ready }
+        val after = ScriptedDaemon("""[{"id":"$freshId","role":"user","content":[{"type":"text","text":"$FRESH"}]}]""")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertEquals(ORDINARY, withTimeout(5_000) { chat.unsentTexts.first() })
+        val restored = withTimeoutOrNull(5_000) { chat.draft.first { it.items.size == 1 } }
+        assertEquals(listOf("notes.txt"), restored?.items?.map { it.name })
+
+        assertEquals(Submitted.Sent, chat.submit(ORDINARY))
+        after.awaitCalls("daemon.add_user_message", 1)
+
+        val lost = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == ORDINARY }
+            .second.getValue("messageId").jsonPrimitive.content
+        val again = after.messageIds().single()
+        assertTrue("resending a superseded replacement must use a fresh messageId (lost=$lost, again=$again)", again != lost)
+    }
+
+    @Test
     fun sendingWhileADefaultsRefreshIsPendingOmitsUnpickedFieldsFromInitialize() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(daemon))
