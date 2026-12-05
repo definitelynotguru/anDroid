@@ -802,36 +802,98 @@ class FirstTurnTest {
 
     @Test
     fun abortedLogOutDoesNotDeleteDraftsOnNextSameUserRefresh() = runBlocking {
-        val allowCommit = AtomicBoolean(true)
-        val store = FirstTurnStore(commitControlledContext(allowCommit))
-        val token1 = Credential.WorkOs(fakeJwt("user-harbor", "jti-1"), "refresh-1", Long.MAX_VALUE)
-        val token2 = Credential.WorkOs(fakeJwt("user-harbor", "jti-2"), "refresh-2", Long.MAX_VALUE)
-        store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
-        val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store, accountId = token1.accountId())
-        sessions.turns.await { it.size == 1 }
+        val server = mockwebserver3.MockWebServer()
+        server.start()
+        try {
+            val baseUrl = server.url("/").toString().removeSuffix("/")
+            val now = 1_790_000_000_000L
+            val allowCommit = AtomicBoolean(true)
+            val prefsContext = dev.parthd.android.RealisticPrefsContext(ApplicationProvider.getApplicationContext(), allowCommit)
+            val store = FirstTurnStore(prefsContext)
+            val token1 = Credential.WorkOs(fakeJwt("user-harbor", "jti-1"), "refresh-1", now + 30_000)
+            val token2Jwt = fakeJwt("user-harbor", "jti-2")
+            store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+            val storage = dev.parthd.android.AccountStorage(firstTurns = store, unread = dev.parthd.android.sessions.UnreadStorage.Memory())
+            val vault = object : dev.parthd.android.auth.CredentialVault {
+                var saved: Credential? = token1
+                override fun save(credential: Credential) { saved = credential }
+                override fun load(): Credential? = saved
+                override fun clear() { saved = null }
+            }
+            val client = okhttp3.OkHttpClient()
+            val tracker = dev.parthd.android.notify.Notifier.ServiceTracker(
+                object : dev.parthd.android.notify.Notifier.ServiceControl {
+                    override fun start() = Unit
+                    override fun stop(): Boolean = false
+                },
+            )
+            val accountSessions = dev.parthd.android.AccountSessions(
+                storage = storage,
+                factory = { accountId, credentials ->
+                    dev.parthd.android.AccountSession(
+                        accountId = accountId,
+                        context = ApplicationProvider.getApplicationContext(),
+                        upstreamCredentials = credentials,
+                        client = client,
+                        storage = storage,
+                        prefsStorage = object : dev.parthd.android.machines.MachinePrefsStorage {
+                            override fun load(): Map<String, dev.parthd.android.machines.MachinePrefs> = emptyMap()
+                            override fun save(machineId: String, prefs: dev.parthd.android.machines.MachinePrefs) = Unit
+                        },
+                        foreground = MutableStateFlow(false),
+                        serviceHeld = MutableStateFlow(false),
+                        serviceTracker = tracker,
+                        baseUrl = baseUrl,
+                    )
+                },
+            )
+            val auth = dev.parthd.android.auth.AuthController(
+                vault = vault,
+                workOs = dev.parthd.android.auth.WorkOsAuth(
+                    client,
+                    workOsBaseUrl = "$baseUrl/user_management",
+                    factoryBaseUrl = baseUrl,
+                    clock = { now },
+                    sleep = {},
+                ),
+                validate = {},
+                scope = scope,
+                clock = { now },
+                lifecycle = accountSessions,
+            )
+            val session = checkNotNull(accountSessions.current.value)
+            session.chats.turns.await { it.size == 1 }
 
-        allowCommit.set(false)
-        var signedOut = false
-        sessions.logOut(
-            stack = dev.parthd.android.NavStack(),
-            sidebar = dev.parthd.android.SidebarState(),
-            navigate = {},
-            signOut = {
-                if (sessions.close(purge = true)) {
-                    signedOut = true
-                    true
-                } else {
-                    false
-                }
-            },
-        )
-        assertEquals(false, signedOut)
+            allowCommit.set(false)
+            session.chats.logOut(
+                stack = dev.parthd.android.NavStack(),
+                sidebar = dev.parthd.android.SidebarState(),
+                navigate = {},
+                signOut = { auth.signOut() },
+            )
+            assertEquals(AuthState.SignedIn(token1), auth.state.value)
+            assertEquals(session, accountSessions.current.value)
 
-        allowCommit.set(true)
-        assertEquals(token1.accountId(), token2.accountId())
+            allowCommit.set(true)
+            server.enqueue(
+                mockwebserver3.MockResponse.Builder()
+                    .code(200)
+                    .body("""{"access_token":"$token2Jwt","refresh_token":"refresh-2"}""")
+                    .addHeader("Content-Type", "application/json")
+                    .build(),
+            )
+            val refreshed = session.credentials.freshCredential(forceRefresh = true) as Credential.WorkOs
+            assertEquals(token2Jwt, refreshed.accessToken)
+            assertEquals(AuthState.SignedIn(refreshed), auth.state.value)
+            assertEquals(session, accountSessions.current.value)
 
-        assertEquals("same-user refresh after aborted logout must keep drafts in memory", listOf(PROMPT), sessions.turns.value.map { it.text })
-        assertEquals("same-user refresh after aborted logout must keep drafts on disk", listOf(PROMPT), store.load().map { it.text })
+            assertEquals("same-user refresh after aborted logout must keep drafts in memory", listOf(PROMPT), session.chats.turns.value.map { it.text })
+            assertEquals("same-user refresh after aborted logout must keep drafts on disk", listOf(PROMPT), store.load().map { it.text })
+            session.close(purgeStorage = false)
+            Unit
+        } finally {
+            server.close()
+        }
     }
 
     @Test
@@ -2557,27 +2619,8 @@ class FirstTurnTest {
         return "$header.$payload."
     }
 
-    private fun commitControlledContext(allowCommit: AtomicBoolean): Context {
-        val base = ApplicationProvider.getApplicationContext<Context>()
-        val name = "first_turns_test_${System.nanoTime()}"
-        return object : ContextWrapper(base) {
-            override fun getSharedPreferences(ignored: String, mode: Int): SharedPreferences {
-                val real = base.getSharedPreferences(name, mode)
-                return object : SharedPreferences by real {
-                    override fun edit(): SharedPreferences.Editor {
-                        val editor = real.edit()
-                        return object : SharedPreferences.Editor by editor {
-                            override fun commit(): Boolean = if (allowCommit.get()) editor.commit() else false
-
-                            override fun apply() {
-                                if (allowCommit.get()) editor.apply()
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+    private fun commitControlledContext(allowCommit: AtomicBoolean): Context =
+        dev.parthd.android.RealisticPrefsContext(ApplicationProvider.getApplicationContext(), allowCommit)
 
     private companion object {
         const val PROMPT = "Fix the login race"

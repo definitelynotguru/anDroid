@@ -550,23 +550,133 @@ class AccountSessionTest {
         assertNull("credential returned after session close must be dropped", withTimeout(5_000) { pending.await() })
     }
 
+    @Test
+    fun androidAccountStorageRecoversExistingUnreadMarksAcrossUpgradeAndClearsOnSignOut(): Unit = runBlocking {
+        val prefsContext = RealisticPrefsContext(context, AtomicBoolean(true))
+        // Base f703b917 layout: unread marks live in the "unread" prefs file without an account tag.
+        prefsContext.getSharedPreferences("unread", Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet("sessions", setOf("box\ns1"))
+            .commit()
+        val storage = AccountStorage.android(prefsContext)
+        val (auth, sessions) = harness(SessionTestVault(Credential.ApiKey("key-alpha")), storage)
+        val session = checkNotNull(sessions.current.value)
+
+        assertEquals(
+            "upgrade from base unread file must keep existing unread marks for the restored account",
+            setOf(SessionKey("box", "s1")),
+            storage.unread.load(session.accountId),
+        )
+        assertTrue(auth.signOut())
+        assertEquals(
+            "sign-out must purge the legacy unread prefs file on disk",
+            emptySet<String>(),
+            prefsContext.restart().getSharedPreferences("unread", Context.MODE_PRIVATE).getStringSet("sessions", emptySet()),
+        )
+    }
+
+    @Test
+    fun signedOutUpgradeClearsLegacyUnreadFileAndBlocksLaterAdoption() {
+        val allowCommit = AtomicBoolean(true)
+        val prefsContext = RealisticPrefsContext(context, allowCommit)
+        prefsContext.getSharedPreferences("unread", Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet("sessions", setOf("box\ns1"))
+            .commit()
+
+        val storage = AccountStorage.android(prefsContext)
+        val (_, sessions) = harness(SessionTestVault(null), storage)
+
+        assertNull(sessions.current.value)
+        assertEquals(
+            "signed-out startup must purge legacy unread marks on disk",
+            emptySet<String>(),
+            prefsContext.restart().getSharedPreferences("unread", Context.MODE_PRIVATE).getStringSet("sessions", emptySet()),
+        )
+
+        // Even if the signed-out startup clear fails on disk, a later sign-in must not adopt untagged marks.
+        val blockedContext = RealisticPrefsContext(context, AtomicBoolean(true))
+        blockedContext.getSharedPreferences("unread", Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet("sessions", setOf("box\ns1"))
+            .commit()
+        val denyCommit = AtomicBoolean(false)
+        val blockedRestart = blockedContext.restart(allowCommit = denyCommit)
+        val blockedStorage = AccountStorage.android(blockedRestart)
+        val (blockedAuth, blockedSessions) = harness(SessionTestVault(null), blockedStorage)
+        blockedAuth.signInWithApiKey("key-beta")
+        val sessionB = runBlocking { withTimeout(5_000) { blockedSessions.current.first { it != null }!! } }
+        assertEquals(emptySet<SessionKey>(), blockedStorage.unread.load(sessionB.accountId))
+        sessionB.close(purgeStorage = false)
+    }
+
+    @Test
+    fun failedSignOutCommitLeavesMemoryAndDiskConsistentSoLaterUnreadWritePreservesDrafts(): Unit = runBlocking {
+        val allowCommit = AtomicBoolean(true)
+        val prefsContext = RealisticPrefsContext(context, allowCommit)
+        val storage = AccountStorage.android(prefsContext)
+        val alphaId = Credential.ApiKey("key-alpha").accountId()
+        storage.firstTurns.save(
+            listOf(FirstTurn("a1", "Fix the login race", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
+        )
+        storage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+        val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
+        val (auth, sessions) = harness(vault, storage)
+        val sessionA = checkNotNull(sessions.current.value)
+
+        allowCommit.set(false)
+        assertFalse(auth.signOut())
+        assertSame(sessionA, sessions.current.value)
+        assertEquals(
+            "failed sign-out commit must leave in-memory first turns consistent with disk",
+            listOf("Fix the login race"),
+            storage.firstTurns.load().map { it.text },
+        )
+
+        // Disk recovers and a later unread write flushes its SharedPreferences file.
+        allowCommit.set(true)
+        assertTrue(storage.unread.save(setOf(SessionKey("box", "s2")), accountId = alphaId))
+
+        // Process restart reads strictly from persisted disk snapshots.
+        val restartedStorage = AccountStorage.android(prefsContext.restart(AtomicBoolean(true)))
+        val (_, restarted) = harness(SessionTestVault(Credential.ApiKey("key-alpha")), restartedStorage)
+        assertEquals(
+            "a later unread write after an aborted logout must never erase pending first turns on disk",
+            listOf("Fix the login race"),
+            checkNotNull(restarted.current.value).chats.turns.value.map { it.text },
+        )
+        restarted.current.value?.close(purgeStorage = false)
+        sessionA.close(purgeStorage = false)
+        Unit
+    }
+
+    @Test
+    fun tokenRefreshWithFallbackHashTokenKeepsSessionCredentialsWorking() = runBlocking {
+        val initialJwt = jwt("""{"exp":1790000030}""")
+        val refreshedJwt = jwt("""{"exp":1790007200}""")
+        assertTrue("precondition: fallback hash identity changes across access tokens", Credential.WorkOs(initialJwt, "r1", 1).accountId() != Credential.WorkOs(refreshedJwt, "r2", 2).accountId())
+        val vault = SessionTestVault(Credential.WorkOs(initialJwt, "old-refresh", now + 30_000))
+        val (auth, sessions) = harness(vault)
+        val sessionA = checkNotNull(sessions.current.value)
+
+        enqueue(200, """{"access_token":"$refreshedJwt","refresh_token":"new-refresh"}""")
+        val first = sessionA.credentials.freshCredential(forceRefresh = false)
+        assertNotNull("refresh with fallback-hash token must return the refreshed credential", first)
+        assertEquals(refreshedJwt, (first as Credential.WorkOs).accessToken)
+
+        val second = sessionA.credentials.freshCredential(forceRefresh = false)
+        assertNotNull("later credential reads after fallback-hash refresh must still succeed", second)
+        assertEquals(refreshedJwt, (second as Credential.WorkOs).accessToken)
+        assertSame(sessionA, sessions.current.value)
+        sessionA.close(purgeStorage = false)
+        Unit
+    }
+
     private fun commitControlledContext(allowCommit: AtomicBoolean, prefsName: String = "account-session-commit-test"): Context {
-        val real = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-        real.edit().clear().commit()
-        val wrapped = object : SharedPreferences by real {
-            override fun edit(): SharedPreferences.Editor {
-                val delegate = real.edit()
-                return object : SharedPreferences.Editor by delegate {
-                    override fun remove(key: String?): SharedPreferences.Editor = apply { delegate.remove(key) }
-                    override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { delegate.putString(key, value) }
-                    override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply { delegate.putStringSet(key, values) }
-                    override fun clear(): SharedPreferences.Editor = apply { delegate.clear() }
-                    override fun commit(): Boolean = if (allowCommit.get()) delegate.commit() else false
-                }
-            }
-        }
+        val prefsContext = RealisticPrefsContext(context, allowCommit)
+        val single = prefsContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         return object : ContextWrapper(context) {
-            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = wrapped
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = single
         }
     }
 }

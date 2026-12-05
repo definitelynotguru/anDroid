@@ -66,6 +66,7 @@ class Notifier(
     private val tracker: ServiceTracker = ServiceTracker(service, debug),
     private val stopGraceMillis: Long = STOP_GRACE_MILLIS,
     private val localTurnMillis: Long = LOCAL_TURN_MILLIS,
+    private val waitForStopGrace: suspend () -> Unit = { delay(stopGraceMillis) },
 ) {
     /** Starts and stops [SessionsService]. Tests replace it. */
     interface ServiceControl {
@@ -170,7 +171,7 @@ class Notifier(
                     need.needed -> if (need.foreground) tracker.start()
                     else -> {
                         // A new turn or request within the grace period cancels this stop.
-                        delay(stopGraceMillis)
+                        waitForStopGrace()
                         tracker.stop()
                     }
                 }

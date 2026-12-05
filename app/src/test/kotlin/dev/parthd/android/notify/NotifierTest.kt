@@ -18,6 +18,7 @@ import dev.parthd.android.sessions.SessionsState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -410,6 +411,94 @@ class NotifierTest {
         assertEquals(listOf("start"), service.calls)
         idleFor(300)
         assertEquals(listOf("start", "stop"), service.calls)
+    }
+
+    @Test
+    fun closedAccountNotifierCollectorCannotStopNextAccountsService() {
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val dispatcher = executor.asCoroutineDispatcher()
+        val scopeA = CoroutineScope(SupervisorJob() + dispatcher)
+        val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val sharedService = RecordingService()
+        val sharedTracker = Notifier.ServiceTracker(sharedService)
+        val sessionsA = MutableStateFlow<SessionsState>(loaded(SessionStatus.Working))
+        val sessionsB = MutableStateFlow<SessionsState>(loaded(SessionStatus.Working))
+        val front = MutableStateFlow(true)
+        val enteredGrace = java.util.concurrent.CountDownLatch(1)
+        val releaseGrace = java.util.concurrent.CountDownLatch(1)
+        val startedA = java.util.concurrent.CountDownLatch(1)
+        val gatedService = object : Notifier.ServiceControl {
+            override fun start() {
+                sharedService.start()
+                startedA.countDown()
+            }
+
+            override fun stop(): Boolean = sharedService.stop()
+        }
+        val tracker = Notifier.ServiceTracker(gatedService)
+        try {
+            val notifierA = Notifier(
+                context = context,
+                scope = scopeA,
+                sessions = sessionsA,
+                broker = ApprovalsBroker(),
+                foreground = front,
+                loadSession = { _, _ -> },
+                releaseSession = { _, _ -> },
+                clock = { now },
+                service = gatedService,
+                tracker = tracker,
+                stopGraceMillis = 50,
+                localTurnMillis = 300,
+                waitForStopGrace = {
+                    enteredGrace.countDown()
+                    assertTrue("grace gate was never released", releaseGrace.await(5, TimeUnit.SECONDS))
+                },
+            )
+            assertTrue("account A never started service", startedA.await(5, TimeUnit.SECONDS))
+            sessionsA.value = loaded(SessionStatus.Idle)
+            assertTrue("account A collector never reached stop grace", enteredGrace.await(5, TimeUnit.SECONDS))
+
+            // Account A closes while its collector has already passed the grace wait and is about to stop the service.
+            notifierA.close()
+            assertEquals(listOf("start", "stop"), sharedService.calls)
+
+            // Account B starts the service on the shared tracker.
+            val notifierB = Notifier(
+                context = context,
+                scope = scopeB,
+                sessions = sessionsB,
+                broker = ApprovalsBroker(),
+                foreground = front,
+                loadSession = { _, _ -> },
+                releaseSession = { _, _ -> },
+                clock = { now },
+                service = gatedService,
+                tracker = tracker,
+                stopGraceMillis = 50,
+                localTurnMillis = 300,
+            )
+            idle()
+            assertEquals(listOf("start", "stop", "start"), sharedService.calls)
+
+            // Account A's collector resumes after grace and tries to stop; it must not stop Account B's service.
+            releaseGrace.countDown()
+            val drained = java.util.concurrent.CountDownLatch(1)
+            executor.execute { drained.countDown() }
+            assertTrue(drained.await(5, TimeUnit.SECONDS))
+
+            assertEquals(
+                "closed account A collector must not stop account B's active service",
+                listOf("start", "stop", "start"),
+                sharedService.calls,
+            )
+            notifierB.close()
+        } finally {
+            releaseGrace.countDown()
+            scopeA.cancel()
+            scopeB.cancel()
+            executor.shutdownNow()
+        }
     }
 
     private class RecordingService : Notifier.ServiceControl {

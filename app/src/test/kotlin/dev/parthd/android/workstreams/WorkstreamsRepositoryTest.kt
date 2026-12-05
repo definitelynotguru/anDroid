@@ -10,7 +10,12 @@ import dev.parthd.android.cloud.CloudFeed
 import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.FactoryRest
+import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.Workstream
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,8 +41,28 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import android.content.Context
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import org.robolectric.Shadows.shadowOf
+import dev.parthd.android.AccountSession
+import dev.parthd.android.AccountSessions
+import dev.parthd.android.AccountStorage
+import dev.parthd.android.auth.accountId
+import dev.parthd.android.chat.FirstTurn
+import dev.parthd.android.chat.FirstTurnPhase
+import dev.parthd.android.chat.FirstTurnStorage
+import dev.parthd.android.debug.Category
+import dev.parthd.android.debug.RecordingDebugLog
+import dev.parthd.android.machines.MachinePrefs
+import dev.parthd.android.machines.MachinePrefsStorage
+import dev.parthd.android.notify.Notifier
+import dev.parthd.android.sessions.UnreadStorage
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArrayList
@@ -101,6 +126,7 @@ private class Steps : AbstractExecutorService() {
     override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
 }
 
+@RunWith(RobolectricTestRunner::class)
 class WorkstreamsRepositoryTest {
     private val server = MockWebServer()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -137,6 +163,7 @@ class WorkstreamsRepositoryTest {
         stepped.cancel()
         observing.cancel()
         server.close()
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     private fun repo(
@@ -532,8 +559,92 @@ class WorkstreamsRepositoryTest {
         assertEquals(CloudState.Loading, feed.value)
     }
 
+    private fun holdingRelayServer(): MockWebServer {
+        val relay = MockWebServer()
+        relay.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return if (request.url.encodedPath == "/api/v0/computers") {
+                    val ws = relay.url("/").toString().removeSuffix("/").replace("http", "ws")
+                    json("""{"computers":[{"id":"box","name":"box","providerType":"byom","status":"active","relayClientUrl":"$ws/relay/box","remoteUser":"tester"}]}""")
+                } else {
+                    MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
+                            when (frame["method"]?.jsonPrimitive?.content) {
+                                "relay.authenticate" -> webSocket.send("""{"type":"relay.auth_ok","clientId":"client-1"}""")
+                                "daemon.authenticate" -> webSocket.send(
+                                    """{"jsonrpc":"2.0","type":"response","id":"${frame["id"]!!.jsonPrimitive.content}","result":{"userId":"user_1","orgId":"org_1"}}""",
+                                )
+                            }
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(code, null)
+                        }
+                    }).build()
+                }
+            }
+        }
+        relay.start()
+        return relay
+    }
+
+    private fun sessionHarness(
+        credential: Credential,
+        client: OkHttpClient,
+        debug: RecordingDebugLog,
+        storage: AccountStorage = AccountStorage.memory(),
+        serviceControl: Notifier.ServiceControl = object : Notifier.ServiceControl {
+            override fun start() = Unit
+            override fun stop(): Boolean = false
+        },
+        foreground: MutableStateFlow<Boolean> = MutableStateFlow(false),
+        restFor: ((String) -> FactoryRest)? = null,
+        now: () -> Long = { 1_790_000_000_000L },
+    ): Triple<AuthController, AccountSessions, Notifier.ServiceTracker> {
+        val baseUrl = server.url("/").toString().removeSuffix("/")
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val serviceHeld = MutableStateFlow(false)
+        val tracker = Notifier.ServiceTracker(serviceControl, debug)
+        val prefsStorage = object : MachinePrefsStorage {
+            override fun load(): Map<String, MachinePrefs> = emptyMap()
+            override fun save(machineId: String, prefs: MachinePrefs) = Unit
+        }
+        val sessions = AccountSessions(
+            storage = storage,
+            factory = { accountId, credentials ->
+                AccountSession(
+                    accountId = accountId,
+                    context = context,
+                    upstreamCredentials = credentials,
+                    client = client,
+                    storage = storage,
+                    prefsStorage = prefsStorage,
+                    foreground = foreground,
+                    serviceHeld = serviceHeld,
+                    serviceTracker = tracker,
+                    debug = debug,
+                    baseUrl = baseUrl,
+                    restFor = restFor ?: { FactoryRest(it, client, baseUrl) },
+                )
+            },
+            debug = debug,
+        )
+        val auth = AuthController(
+            vault = MemoryVault(credential),
+            workOs = WorkOsAuth(client, workOsBaseUrl = "$baseUrl/user_management", factoryBaseUrl = baseUrl, clock = now, sleep = {}),
+            validate = {},
+            scope = inline,
+            debug = debug,
+            clock = now,
+            lifecycle = sessions,
+        )
+        return Triple(auth, sessions, tracker)
+    }
+
     @Test
-    fun aThrowingListenerBeforeTheFeedStillStopsTheOldPassFromSending() {
+    fun aThrowingListenerBeforeTheFeedStillStopsTheOldPassFromSending() = runBlocking {
+        // Part 1: real AccountSession sign-out teardown fault (Notifier service stop throws before workstreams closes).
         val firstPages = AtomicInteger()
         respond = { request ->
             val title = if (request.headers["Authorization"] == "Bearer old") "Harbor" else "Lantern"
@@ -543,86 +654,261 @@ class WorkstreamsRepositoryTest {
                 json(page(orchestrator("o1", title)))
             }
         }
-        val lifecycle = TestLifecycle()
-        var armed = false
-        var active: WorkstreamsRepository? = null
-        val auth = account("old", lifecycle = lifecycle)
-        val oldRepo = WorkstreamsRepository(stepped, auth, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours)
-        active = oldRepo
-        lifecycle.onOut = {
-            runCatching { if (armed) throw IllegalStateException("earlier close failed") }
-            active?.close()
-            active = null
-            true
+        val page2Reached = CountDownLatch(1)
+        val releasePage2 = CountDownLatch(1)
+        val gatedClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.queryParameter("cursor") != null && req.headers["Authorization"] == "Bearer old") {
+                    page2Reached.countDown()
+                    check(releasePage2.await(5, TimeUnit.SECONDS)) { "page2 gate never released" }
+                }
+                chain.proceed(req)
+            }
+            .build()
+        val debug = RecordingDebugLog()
+        val armed = AtomicBoolean(false)
+        val throwingService = object : Notifier.ServiceControl {
+            override fun start() = Unit
+            override fun stop(): Boolean {
+                if (armed.get()) throw IllegalStateException("platform stopService failed")
+                return true
+            }
         }
-        lifecycle.onIn = { _, credentials ->
-            runCatching { if (armed) throw IllegalStateException("earlier init failed") }
-            active = WorkstreamsRepository(stepped, credentials, steppedClient, server.url("/").toString().removeSuffix("/"), interval = 1.hours).also { it.show() }
-        }
-        showAndAnswerPageOne(oldRepo)
+        val (auth, sessions, tracker) = sessionHarness(Credential.ApiKey("old"), gatedClient, debug, serviceControl = throwingService)
+        val oldSession = checkNotNull(sessions.current.value)
+        tracker.start()
+        oldSession.workstreams.show()
+        assertTrue("old account never reached page 2", page2Reached.await(5, TimeUnit.SECONDS))
 
-        armed = true
-        auth.signOut()
+        armed.set(true)
+        assertTrue(auth.signOut())
+        releasePage2.countDown()
+        assertEquals(CloudState.Loading, oldSession.workstreams.value)
+        assertTrue("AccountSession must record the isolated teardown failure", "account session close failed" in debug.messages(Category.Auth))
+
         auth.signInWithApiKey("new")
-        settle()
+        val nextSession = checkNotNull(sessions.current.value)
+        nextSession.workstreams.show()
+        val loaded = nextSession.workstreams.loaded()
+        assertEquals(listOf("Lantern" to listOf("a1")), loaded.map { it.title to it.agents.map { a -> a.id } })
+        assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks.toList())
+        nextSession.close(purgeStorage = false)
 
-        assertEquals(listOf("first Bearer old", "first Bearer new", "after2 Bearer new"), asks)
-        assertEquals(listOf("Lantern" to listOf("a1")), checkNotNull(active).settledList())
-        assertEquals(CloudState.Loading, oldRepo.value)
+        // Part 2: real AccountSession expiry teardown fault (first-turn pause save throws before workstreams closes).
+        asks.clear()
+        val relay = holdingRelayServer()
+        try {
+            val relayBase = relay.url("/").toString().removeSuffix("/")
+            val relayClient = OkHttpClient()
+            val expiryPages = AtomicInteger()
+            respond = { request ->
+                if (request.url.encodedPath.endsWith("/authenticate")) {
+                    json("""{"error":"invalid_grant"}""", code = 401)
+                } else {
+                    val title = if (request.headers["Authorization"] == "Bearer old-token") "Harbor" else "Lantern"
+                    if (request.url.queryParameter("cursor") == null) {
+                        json(page(agent("a1", "o1"), next = "after${expiryPages.incrementAndGet()}"))
+                    } else {
+                        json(page(orchestrator("o1", title)))
+                    }
+                }
+            }
+            val expiryPage2Reached = CountDownLatch(1)
+            val releaseExpiryPage2 = CountDownLatch(1)
+            val expiryClient = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    val req = chain.request()
+                    if (req.url.queryParameter("cursor") != null && req.headers["Authorization"] == "Bearer old-token") {
+                        expiryPage2Reached.countDown()
+                        check(releaseExpiryPage2.await(5, TimeUnit.SECONDS)) { "expiry page2 gate never released" }
+                    }
+                    chain.proceed(req)
+                }
+                .build()
+            val expiryDebug = RecordingDebugLog()
+            val expiryArmed = AtomicBoolean(false)
+            val throwingTurns = object : FirstTurnStorage {
+                private var saved = emptyList<FirstTurn>()
+                override fun load(): List<FirstTurn> = saved
+                override fun save(turns: List<FirstTurn>): Boolean {
+                    if (expiryArmed.get()) throw IllegalStateException("first-turn pause write failed")
+                    saved = turns
+                    return true
+                }
+            }
+            val expiryStorage = AccountStorage(firstTurns = throwingTurns, unread = UnreadStorage.Memory())
+            var now = 1_790_000_000_000L
+            val oldWorkOs = Credential.WorkOs("old-token", "old-refresh", now + 120_000)
+            val (expiryAuth, expirySessions, _) = sessionHarness(
+                oldWorkOs,
+                expiryClient,
+                expiryDebug,
+                storage = expiryStorage,
+                foreground = MutableStateFlow(true),
+                restFor = { FactoryRest(it, relayClient, relayBase) },
+                now = { now },
+            )
+            val expiredSession = checkNotNull(expirySessions.current.value)
+            withTimeout(5.seconds) { expiredSession.machines.readyConnections.first { "box" in it } }
+            assertTrue(expiredSession.chats.create("box", "/repo", firstMessage = "Draft"))
+            expiredSession.workstreams.show()
+            assertTrue("expiring account never reached page 2", expiryPage2Reached.await(5, TimeUnit.SECONDS))
+
+            now += 90_000
+            expiryArmed.set(true)
+            expiryAuth.freshCredential(forceRefresh = false)
+            releaseExpiryPage2.countDown()
+            delay(200)
+            assertTrue("expired session must be marked closed", expiredSession.isClosed)
+            assertEquals(CloudState.Loading, expiredSession.workstreams.value)
+            assertTrue("expiry must isolate chats teardown failure", "account session close failed" in expiryDebug.messages(Category.Auth))
+
+            expiryAuth.signInWithApiKey("new")
+            val afterExpiry = checkNotNull(expirySessions.current.value)
+            afterExpiry.workstreams.show()
+            assertEquals(listOf("Lantern" to listOf("a1")), afterExpiry.workstreams.loaded().map { it.title to it.agents.map { a -> a.id } })
+            assertEquals(listOf("first Bearer old-token", "first Bearer new", "after2 Bearer new"), asks.filterNot { it.startsWith("first null") })
+            afterExpiry.close(purgeStorage = false)
+        } finally {
+            relay.close()
+        }
+        Unit
     }
 
     @Test
-    fun aThrowingListenerBeforeTheFeedStillStopsTheOldPassFromPublishing() {
+    fun aThrowingListenerBeforeTheFeedStillStopsTheOldPassFromPublishing() = runBlocking {
         respond = { request ->
-            val title = if (request.headers["Authorization"] == "Bearer old") "Harbor" else "Lantern"
-            json(page(orchestrator("o1", title)))
-        }
-        val computed = AtomicBoolean(false)
-        val release = CompletableDeferred<Unit>()
-        val lifecycle = TestLifecycle()
-        var armed = false
-        var active: CloudFeed<List<String?>>? = null
-        val auth = account("old", lifecycle = lifecycle)
-        fun makeFeed(credentials: CredentialSource) = steppedFeed(credentials) { rest ->
-            val titles = rest.listMissionSessions().sessions.map { it.session.title }
-            if (titles == listOf("Harbor")) {
-                computed.set(true)
-                release.await()
+            if (request.url.encodedPath.endsWith("/authenticate")) {
+                json("""{"error":"invalid_grant"}""", code = 401)
+            } else {
+                val title = if (request.headers["Authorization"] == "Bearer old-token" || request.headers["Authorization"] == "Bearer old") "Harbor" else "Lantern"
+                json(page(orchestrator("o1", title)))
             }
-            titles
         }
-        val oldFeed = makeFeed(auth)
-        active = oldFeed
-        lifecycle.onOut = {
-            runCatching { if (armed) throw IllegalStateException("earlier close failed") }
-            active?.close()
-            active = null
-            true
+        // Part 1: sign-out with throwing Notifier.ServiceControl.stop() before workstreams closes.
+        val answered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gatedClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (chain.request().headers["Authorization"] == "Bearer old") {
+                    answered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS)) { "response gate never released" }
+                }
+                response
+            }
+            .build()
+        val debug = RecordingDebugLog()
+        val armed = AtomicBoolean(false)
+        val throwingService = object : Notifier.ServiceControl {
+            override fun start() = Unit
+            override fun stop(): Boolean {
+                if (armed.get()) throw IllegalStateException("platform stopService failed")
+                return true
+            }
         }
-        lifecycle.onIn = { _, credentials ->
-            runCatching { if (armed) throw IllegalStateException("earlier init failed") }
-            active = makeFeed(credentials).also { it.show() }
-        }
-        val seen = CopyOnWriteArrayList<CloudState<List<String?>>>()
-        val collector = inline.launch { oldFeed.state.collect { seen.add(it) } }
+        val (auth, sessions, tracker) = sessionHarness(Credential.ApiKey("old"), gatedClient, debug, serviceControl = throwingService)
+        val oldSession = checkNotNull(sessions.current.value)
+        tracker.start()
+        val seen = CopyOnWriteArrayList<CloudState<List<Workstream>>>()
+        val collector = inline.launch { oldSession.workstreams.state.collect { seen.add(it) } }
         try {
-            oldFeed.show()
-            while (!computed.get()) {
-                if (!calls.runNext()) check(coroutines.runNext()) { "the feed never computed the old answer" }
-            }
+            oldSession.workstreams.show()
+            assertTrue("old account answer never arrived", answered.await(5, TimeUnit.SECONDS))
 
-            armed = true
-            auth.signOut()
+            armed.set(true)
+            assertTrue(auth.signOut())
+            release.countDown()
+            delay(200)
+
+            assertTrue("AccountSession must record the isolated teardown failure", "account session close failed" in debug.messages(Category.Auth))
+            assertTrue(
+                "old account answer must never publish",
+                seen.none { state -> state is CloudState.Loaded && state.value.any { it.title == "Harbor" } },
+            )
             auth.signInWithApiKey("new")
-            release.complete(Unit)
-            settle()
-
-            assertTrue("old account answer must never publish", seen.none { it == CloudState.Loaded(listOf("Harbor")) })
-            assertEquals(CloudState.Loaded(listOf("Lantern")), checkNotNull(active).value)
-            assertEquals(listOf("first Bearer old", "first Bearer new"), asks)
+            val nextSession = checkNotNull(sessions.current.value)
+            nextSession.workstreams.show()
+            assertEquals(listOf("Lantern"), nextSession.workstreams.loaded().map { it.title })
+            assertEquals(listOf("first Bearer old", "first Bearer new"), asks.toList())
+            nextSession.close(purgeStorage = false)
         } finally {
+            release.countDown()
             collector.cancel()
         }
+
+        // Part 2: expiry with throwing FirstTurnStorage.save() before workstreams closes.
+        asks.clear()
+        val relay = holdingRelayServer()
+        val expiryAnswered = CountDownLatch(1)
+        val releaseExpiry = CountDownLatch(1)
+        val expiryClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (chain.request().headers["Authorization"] == "Bearer old-token") {
+                    expiryAnswered.countDown()
+                    check(releaseExpiry.await(5, TimeUnit.SECONDS)) { "expiry response gate never released" }
+                }
+                response
+            }
+            .build()
+        val expiryDebug = RecordingDebugLog()
+        val expiryArmed = AtomicBoolean(false)
+        val throwingTurns = object : FirstTurnStorage {
+            private var saved = emptyList<FirstTurn>()
+            override fun load(): List<FirstTurn> = saved
+            override fun save(turns: List<FirstTurn>): Boolean {
+                if (expiryArmed.get()) throw IllegalStateException("first-turn pause write failed")
+                saved = turns
+                return true
+            }
+        }
+        var now = 1_790_000_000_000L
+        val relayBase = relay.url("/").toString().removeSuffix("/")
+        val relayClient = OkHttpClient()
+        val (expiryAuth, expirySessions, _) = sessionHarness(
+            Credential.WorkOs("old-token", "old-refresh", now + 120_000),
+            expiryClient,
+            expiryDebug,
+            storage = AccountStorage(firstTurns = throwingTurns, unread = UnreadStorage.Memory()),
+            foreground = MutableStateFlow(true),
+            restFor = { FactoryRest(it, relayClient, relayBase) },
+            now = { now },
+        )
+        val expiredSession = checkNotNull(expirySessions.current.value)
+        val expirySeen = CopyOnWriteArrayList<CloudState<List<Workstream>>>()
+        val expiryCollector = inline.launch { expiredSession.workstreams.state.collect { expirySeen.add(it) } }
+        try {
+            withTimeout(5.seconds) { expiredSession.machines.readyConnections.first { "box" in it } }
+            assertTrue(expiredSession.chats.create("box", "/repo", firstMessage = "Draft"))
+            expiredSession.workstreams.show()
+            assertTrue("expiring account answer never arrived", expiryAnswered.await(5, TimeUnit.SECONDS))
+
+            now += 90_000
+            expiryArmed.set(true)
+            expiryAuth.freshCredential(forceRefresh = false)
+            releaseExpiry.countDown()
+            delay(200)
+
+            assertTrue("expired session must be marked closed", expiredSession.isClosed)
+            assertTrue("expiry must isolate chats teardown failure", "account session close failed" in expiryDebug.messages(Category.Auth))
+            assertTrue(
+                "expired account answer must never publish",
+                expirySeen.none { state -> state is CloudState.Loaded && state.value.any { it.title == "Harbor" } },
+            )
+            expiryAuth.signInWithApiKey("new")
+            val nextSession = checkNotNull(expirySessions.current.value)
+            nextSession.workstreams.show()
+            assertEquals(listOf("Lantern"), nextSession.workstreams.loaded().map { it.title })
+            assertEquals(listOf("first Bearer old-token", "first Bearer new"), asks.filterNot { it.startsWith("first null") })
+            nextSession.close(purgeStorage = false)
+        } finally {
+            releaseExpiry.countDown()
+            expiryCollector.cancel()
+            relay.close()
+        }
+        Unit
     }
 
     @Test
