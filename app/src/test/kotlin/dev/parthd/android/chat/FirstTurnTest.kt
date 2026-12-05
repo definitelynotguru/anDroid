@@ -74,7 +74,6 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
-import org.junit.Ignore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
@@ -1347,7 +1346,6 @@ class FirstTurnTest {
         assertTrue("the same text after another send is a new message, not the lost one's retry", again != lost)
     }
 
-    @Ignore("Open finding (ChatDeliveryOverlappingSendReuse.cfg / NoStaleIdReuseAfterOverlappingDurable): late ordinary send failure after an intervening durable send repopulates unanswered and reuses the stale messageId")
     @Test
     fun aRecoveredFirstPromptSentWhileAnOrdinarySendIsInFlightEndsThatSendsRetry(): Unit = runBlocking {
         val dropping = ScriptedDaemon("[]")
