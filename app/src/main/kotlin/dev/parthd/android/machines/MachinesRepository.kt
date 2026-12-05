@@ -377,10 +377,14 @@ class MachinesRepository(
         val credential = credentials.freshCredential(forceRefresh = false) ?: return
         debug.record(Category.Machines, "load started")
         try {
-            computers.value = restFor(credential.bearer).listComputers()
-            _loaded.value = true
-            _notice.value = null
-            debug.record(Category.Machines, "load ok", data = buildJsonObject { put("machines", computers.value.size) })
+            val loaded = restFor(credential.bearer).listComputers()
+            synchronized(closeLock) {
+                if (closed) return
+                computers.value = loaded
+                _loaded.value = true
+                _notice.value = null
+            }
+            debug.record(Category.Machines, "load ok", data = buildJsonObject { put("machines", loaded.size) })
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -422,7 +426,9 @@ class MachinesRepository(
 
     private suspend fun showNotice(text: String) {
         currentCoroutineContext().ensureActive()
-        _notice.value = text
+        synchronized(closeLock) {
+            if (!closed) _notice.value = text
+        }
     }
 
     private suspend fun open(machine: Machine, afterRefresh: Boolean = false) {

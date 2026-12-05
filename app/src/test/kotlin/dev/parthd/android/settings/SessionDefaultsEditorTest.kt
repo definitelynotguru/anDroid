@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -437,6 +438,22 @@ class SessionDefaultsEditorTest {
             dispatcher.release()
             editorScope.cancel()
         }
+    }
+
+    @Test
+    fun aStaleWriteAfterCloseSendsNothingAndKeepsStateEmpty() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val connections = MutableStateFlow(mapOf("a" to daemons.connect(daemon)))
+        val editor = SessionDefaultsEditor(scope, connections)
+        editor.load("a")
+        val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+
+        editor.close()
+        editor.write(loaded.source, DefaultsWrite(DefaultField.Autonomy, "low"))
+        delay(200)
+
+        assertEquals(emptyMap<String, MachineDefaults>(), editor.state.value)
+        assertEquals(0, daemon.calls.count { it.first == "daemon.update_session_defaults" })
     }
 
     private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {

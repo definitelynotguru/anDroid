@@ -118,7 +118,7 @@ interface FirstTurnStorage {
 
 /** Plain preferences, written synchronously with [android.content.SharedPreferences.Editor.commit] so callers can reject failed writes. */
 class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
-    constructor(context: Context) : this(context.getSharedPreferences("first_turns", Context.MODE_PRIVATE))
+    constructor(context: Context) : this(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
 
     override fun load(): List<FirstTurn> =
         prefs.getString(TURNS, null)?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }.orEmpty()
@@ -132,6 +132,7 @@ class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
     }
 
     internal companion object {
+        const val PREFS_NAME = "first_turns"
         const val TURNS = "turns"
         val serializer = ListSerializer(FirstTurn.serializer())
         val json = Json { ignoreUnknownKeys = true }

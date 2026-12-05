@@ -416,6 +416,24 @@ class SessionSearchTest {
         assertEquals(listOf("s1", "s9", "s2"), search.done { cachyos.searches() == 3 && it.matches.size == 3 }.matches.map { it.sessionId })
     }
 
+    @Test
+    fun aClosedSearchIgnoresSearchRetryAndDelayedDaemonAnswers() = runBlocking {
+        val held = CountDownLatch(1)
+        cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
+        val search = search("cachyos" to cachyos)
+        search.search("flaky")
+        withTimeout(5_000) { while (cachyos.searches() == 0) delay(10) }
+
+        search.close()
+        search.search("after")
+        search.retry()
+        held.countDown()
+        delay(200)
+
+        assertEquals(SearchState.Idle, search.state.value)
+        assertEquals(1, cachyos.searches())
+    }
+
     private companion object {
         const val SEARCH = "daemon.search_sessions"
     }

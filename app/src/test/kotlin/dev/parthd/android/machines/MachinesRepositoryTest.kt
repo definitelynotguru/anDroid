@@ -897,4 +897,28 @@ class MachinesRepositoryTest {
             repository.probeTargets(),
         )
     }
+
+    @Test
+    fun aLoadThatAnswersAsTheRepositoryClosesLeavesLoadedNoticeAndMachinesEmpty() = runBlocking {
+        val closedDuringLoad = CountDownLatch(1)
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (chain.request().url.encodedPath == "/api/v0/computers") {
+                    repository?.close()
+                    closedDuringLoad.countDown()
+                }
+                response
+            }
+            .build()
+        val repository = repository(MemoryPrefs(), client = client)
+
+        repository.setForeground(true)
+        assertTrue("load request never ran", closedDuringLoad.await(5, TimeUnit.SECONDS))
+        delay(200)
+        assertFalse(repository.loaded.value)
+        assertNull(repository.notice.value)
+        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+        assertEquals(emptyMap<String, dev.parthd.protocol.DaemonConnection>(), repository.readyConnections.value)
+    }
 }

@@ -65,12 +65,10 @@ class AccountStorage(
     }
 
     companion object {
-        private const val PREFS_NAME = "account_storage"
-
         // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
         @SuppressLint("UseKtx")
         fun android(context: Context): AccountStorage {
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val prefs = context.getSharedPreferences(FirstTurnStore.PREFS_NAME, Context.MODE_PRIVATE)
             return AccountStorage(
                 firstTurns = FirstTurnStore(prefs),
                 unread = UnreadStore(prefs),

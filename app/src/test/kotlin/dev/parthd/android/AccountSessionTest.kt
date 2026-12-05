@@ -504,6 +504,23 @@ class AccountSessionTest {
     }
 
     @Test
+    fun androidAccountStorageRecoversExistingFirstTurnsAcrossUpgradeAndClearsOnSignOut(): Unit = runBlocking {
+        val alphaId = Credential.ApiKey("key-alpha").accountId()
+        val legacyStore = FirstTurnStore(context)
+        legacyStore.save(
+            listOf(FirstTurn("a1", "Recover across upgrade", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
+        )
+        val storage = AccountStorage.android(context)
+        val (auth, sessions) = harness(SessionTestVault(Credential.ApiKey("key-alpha")), storage)
+        val session = checkNotNull(sessions.current.value)
+
+        assertEquals(listOf("Recover across upgrade"), session.chats.turns.value.map { it.text })
+        assertTrue(auth.signOut())
+        assertEquals(emptyList<FirstTurn>(), legacyStore.load())
+        assertEquals(emptyList<FirstTurn>(), storage.firstTurns.load())
+    }
+
+    @Test
     fun inFlightCredentialRefreshReturnsNullWhenSessionClosesConcurrently(): Unit = runBlocking {
         val alpha = Credential.ApiKey("key-alpha")
         val started = CompletableDeferred<Unit>()
