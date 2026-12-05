@@ -83,7 +83,7 @@ class ChatControllerTest {
         assertTrue(chat.send(text, attachments))
         withTimeout(5_000) { while (messageIds(daemon).isEmpty()) delay(10) }
         dropped.close(1001, "drop")
-        assertEquals(text, withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals(text, withTimeout(5_000) { chat.restoredDrafts.first().text })
         daemon.deferUntil = { _, _ -> null }
         withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
@@ -207,7 +207,7 @@ class ChatControllerTest {
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         assertTrue(chat.send("Fix the build"))
-        assertEquals("Fix the build", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals("Fix the build", withTimeout(5_000) { chat.restoredDrafts.first().text })
         daemon.failing = emptySet()
 
         assertTrue(chat.send("Fix the build"))
@@ -424,7 +424,7 @@ class ChatControllerTest {
         val refused = kotlinx.coroutines.CompletableDeferred<Pair<String, String>>()
         assertTrue(chat.send(" [resume the mission] ") { text, reason -> refused.complete(text to reason) })
         assertEquals("[resume the mission]" to "daemon.add_user_message refused", withTimeout(5_000) { refused.await() })
-        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(300) { chat.unsentTexts.first() })
+        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
         chat.close()
     }
 
@@ -437,7 +437,7 @@ class ChatControllerTest {
         chat.state.await { it.settings != null }
 
         assertTrue(chat.send(" Hello "))
-        assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first().text })
         val failed = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
         val id = first.calls.single { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
         val error = TranscriptItem.Error("error/$id", "daemon.add_user_message refused")
@@ -1831,7 +1831,7 @@ class ChatControllerTest {
         chat.addAttachments(held)
 
         assertEquals(Submitted.Sent, chat.submit("Hello"))
-        assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first().text })
         val restored = chat.draft.await { it.items.isNotEmpty() }
         assertEquals(held, restored.items)
         chat.close()
@@ -2083,7 +2083,7 @@ class ChatControllerTest {
         chat.draft.await { it.pending == 0 && it.items.size == 1 }
 
         assertEquals(Submitted.Sent, chat.submit("Hello"))
-        assertEquals("Hello", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first().text })
         val restored = chat.draft.await { it.items.isNotEmpty() }
         assertEquals(Skipped("a.zip", SkipReason.Unsupported), restored.skipped)
         chat.close()
