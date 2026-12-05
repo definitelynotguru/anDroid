@@ -147,8 +147,8 @@ class ChatController internal constructor(
     private val onRetryFirstTurn: (attempt: String, text: String, attachments: List<Attachment>) -> RetryStart = { _, _, _ -> RetryStart.NotReady },
     private val onDiscardFirstTurn: (attempt: String) -> Boolean = { true },
     private val onSendReplacement: ((text: String, attachments: List<Attachment>, skipped: Skipped?) -> Boolean)? = null,
-    /** The last send that got no answer, shared with [ChatSessions] so retries and late lookups agree on one id. */
-    private val unanswered: AtomicReference<UnansweredSend?> = AtomicReference(null),
+    /** Per-session retry slot, shared with [ChatSessions] so retries and late lookups agree on one owner. */
+    private val unanswered: UnansweredSlot = UnansweredSlot(),
     private val loadTimeout: Duration = LOAD_TIMEOUT,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
@@ -721,9 +721,13 @@ class ChatController internal constructor(
         val files = fileSources(attachments)
         val fingerprint = sendFingerprint(message, images, files)
         val durable = messageId != null
-        // Every send ends the unanswered retry. Only an ordinary send with the same content reuses its id; a durable attempt never does.
-        val cached = unanswered.getAndSet(null)
-        val earlier = if (durable) null else cached?.takeIf { it.fingerprint == fingerprint }?.messageId
+        val claim = if (durable) {
+            unanswered.endRetry()
+            null
+        } else {
+            unanswered.claim(fingerprint)
+        }
+        val earlier = claim?.reusedMessageId
         val id = messageId ?: earlier ?: UUID.randomUUID().toString()
         if (durable || earlier != null) {
             synchronized(settingsLock) {
@@ -760,7 +764,7 @@ class ChatController internal constructor(
             }
             var reason = ""
             var answered = true
-            var pending: UnansweredSend? = null
+            var pending: UnansweredSlot.Pending? = null
             val delivered = failInto(id, keep = true) {
                 try {
                     connection().call(DaemonMethods.AddUserMessage, params, requestId = requestId)
@@ -771,7 +775,7 @@ class ChatController internal constructor(
                     // Without an answer the daemon may have taken it, and it admits a messageId only once.
                     if (e !is DaemonError) {
                         answered = false
-                        if (!durable) pending = UnansweredSend(fingerprint, id).also { unanswered.set(it) }
+                        pending = claim?.recordUnanswered(id)
                     }
                     throw e
                 }
@@ -1420,7 +1424,7 @@ internal sealed interface SendOutcome {
     data class Refused(val reason: String) : SendOutcome
 
     /** No answer came, so the daemon may have the message. */
-    data class Unanswered(val reason: String, val pending: UnansweredSend? = null) : SendOutcome
+    data class Unanswered(val reason: String, val pending: UnansweredSlot.Pending? = null) : SendOutcome
 
     /** Stopped by sign-out or account switch before the RPC went out. */
     data object Cancelled : SendOutcome
@@ -1539,8 +1543,55 @@ private fun sendFingerprint(text: String, images: List<ImageSource>, files: List
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-/** One unanswered send attempt, compared by identity so a late check cannot touch a later send's retry state. */
-internal class UnansweredSend(val fingerprint: String, val messageId: String)
+internal class UnansweredSlot {
+    sealed interface Claim {
+        val reusedMessageId: String?
+        fun recordUnanswered(messageId: String): Pending?
+    }
+
+    sealed interface Pending {
+        val messageId: String
+        fun isCurrent(): Boolean
+        fun clearIfCurrent(): Boolean
+    }
+
+    private sealed interface State
+    private class ClaimToken : State
+
+    private class ClaimHandle(
+        private val slot: AtomicReference<State?>,
+        private val token: ClaimToken,
+        private val fingerprint: String,
+        override val reusedMessageId: String?,
+    ) : Claim {
+        override fun recordUnanswered(messageId: String): Pending? {
+            val next = PendingEntry(slot, fingerprint, messageId)
+            return if (slot.compareAndSet(token, next)) next else null
+        }
+    }
+
+    private class PendingEntry(
+        private val slot: AtomicReference<State?>,
+        val fingerprint: String,
+        override val messageId: String,
+    ) : State, Pending {
+        override fun isCurrent(): Boolean = slot.get() === this
+        override fun clearIfCurrent(): Boolean = slot.compareAndSet(this, null)
+    }
+
+    private val state = AtomicReference<State?>(null)
+
+    fun claim(fingerprint: String): Claim {
+        val token = ClaimToken()
+        val previous = state.getAndSet(token)
+        val earlier = (previous as? PendingEntry)?.takeIf { it.fingerprint == fingerprint }?.messageId
+        return ClaimHandle(state, token, fingerprint, earlier)
+    }
+
+    fun endRetry() {
+        state.set(null)
+    }
+}
 
 /**
  * A session the daemon made for a spec approved in a new chat. [firstMessage] is the prompt the
@@ -1638,7 +1689,7 @@ class ChatSessions(
     private val reconciling = mutableMapOf<String, Job>()
     private val retryAttachments = mutableMapOf<String, List<Attachment>>()
     private val refusedDrafts = mutableMapOf<Pair<String, String>, MutableList<RefusedDraft>>()
-    private val unanswered = mutableMapOf<Pair<String, String>, AtomicReference<UnansweredSend?>>()
+    private val unanswered = mutableMapOf<Pair<String, String>, UnansweredSlot>()
     private var flushJob: Job? = null
 
     private val _turns = MutableStateFlow<List<FirstTurn>>(emptyList())
@@ -2045,7 +2096,7 @@ class ChatSessions(
                 onRetryFirstTurn = { attempt, text, attachments -> retryFirstTurn(machineId, sessionId, attempt, text, attachments) },
                 onDiscardFirstTurn = ::discardTurn,
                 onSendReplacement = { text, attachments, skipped -> sendReplacement(machineId, sessionId, text, attachments, skipped) },
-                unanswered = unanswered.getOrPut(machineId to sessionId) { AtomicReference(null) },
+                unanswered = unanswered.getOrPut(machineId to sessionId) { UnansweredSlot() },
                 loadTimeout = loadTimeout,
             )
         }
@@ -2259,9 +2310,9 @@ class ChatSessions(
         skipped: Skipped?,
     ): Boolean {
         val key = machineId to sessionId
-        val (chat, mine, slot) = synchronized(open) {
+        val (chat, mine) = synchronized(open) {
             if (!signedIn) return false
-            Triple(hold(key), epoch, unanswered.getOrPut(key) { AtomicReference(null) })
+            hold(key) to epoch
         }
         var handedOff = false
         try {
@@ -2281,17 +2332,17 @@ class ChatSessions(
                         launchWork(mine) {
                             val check = withTimeoutOrNull(replacementLookupTimeout) {
                                 pollDelivery(machineId, sessionId, pending.messageId) {
-                                    synchronized(open) { epoch == mine } && slot.get() === pending
+                                    synchronized(open) { epoch == mine } && pending.isCurrent()
                                 }
-                            } ?: if (synchronized(open) { epoch == mine } && slot.get() === pending) DeliveryCheck.Unverified else null
+                            } ?: if (synchronized(open) { epoch == mine } && pending.isCurrent()) DeliveryCheck.Unverified else null
                             when (check) {
                                 null -> Unit
-                                DeliveryCheck.Delivered -> slot.compareAndSet(pending, null)
-                                DeliveryCheck.Unverified -> if (slot.get() === pending) {
+                                DeliveryCheck.Delivered -> pending.clearIfCurrent()
+                                DeliveryCheck.Unverified -> if (pending.isCurrent()) {
                                     restoreReplacement(key, draft.copy(unverifiedId = pending.messageId), mine)
                                 }
                                 DeliveryCheck.NotFound, DeliveryCheck.SessionGone ->
-                                    if (slot.compareAndSet(pending, null)) restoreReplacement(key, draft, mine)
+                                    if (pending.clearIfCurrent()) restoreReplacement(key, draft, mine)
                             }
                         }
                     }
