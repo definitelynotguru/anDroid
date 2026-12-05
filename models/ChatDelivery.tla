@@ -437,7 +437,7 @@ OrdinaryPostFinish ==
                           THEN unanswered
                           ELSE [unanswered EXCEPT ![ordRpc.sid] = ordRpc.id]
          /\ ordRestoredDraft' = IF AllowConcurrentOrdinary
-                                THEN [present |-> TRUE, originalId |-> ordRpc.id, retryId |-> None]
+                                THEN [present |-> TRUE, originalId |-> ordRpc.id, retryId |-> ordRpc.id]
                                 ELSE ordRestoredDraft
          /\ UNCHANGED chatLoadedIds
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,

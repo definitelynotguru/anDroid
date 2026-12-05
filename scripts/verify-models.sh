@@ -287,10 +287,9 @@ expect_fail() {
 }
 
 ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend StaleBackoffIsCancellable"
-CONCURRENT_COMPANION_INVS="TypeOK SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend StaleBackoffIsCancellable"
 ALL_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget"
 OVERLAP_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingDurable"
-CONCURRENT_COMPANION_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingOrdinary NoStaleIdReuseAfterOverlappingDurable"
+CONCURRENT_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingOrdinary NoStaleIdReuseAfterOverlappingDurable RestoredDraftRetryReusesOriginalId"
 NON_BUDGET_PROPS="EventualDeliveryOrRetry"
 BUDGET_ONLY_PROPS="OfflineTimeDoesNotSpendBudget"
 
@@ -303,9 +302,7 @@ expect_pass "ChatDeliveryLiveStartTimeout.cfg" 500 "${ALL_INVS}" "${ALL_PROPS}" 
 expect_pass "ChatDeliveryIssue181Companion.cfg" 1000 "${ALL_INVS}" "${NON_BUDGET_PROPS}" "companion pass on #181 config: safety and liveness with both offline sources on"
 expect_pass "ChatDeliveryPostAddReconcileLoopCompanion.cfg" 1000 "${ALL_INVS}" "${BUDGET_ONLY_PROPS}" "companion pass on post-add reconcile config: all invariants and budget property"
 expect_pass "ChatDeliveryOverlappingSendReuse.cfg" 10000 "${ALL_INVS}" "${OVERLAP_PROPS}" "overlapping durable and ordinary sends: all invariants, liveness, budget, no stale id reuse"
-expect_pass "ChatDeliveryConcurrentOrdinaryCompanion.cfg" 10000 "${CONCURRENT_COMPANION_INVS}" "${CONCURRENT_COMPANION_PROPS}" "concurrent ordinary sends with distinct claims: no stale id reuse, liveness, budget"
-
-expect_fail "ChatDeliveryConcurrentOrdinary.cfg" 13 "Action property RestoredDraftRetryReusesOriginalId is violated." "" "RestoredDraftRetryReusesOriginalId" "open finding (cba02f46): resending restored draft after superseding send allocates fresh id"
+expect_pass "ChatDeliveryConcurrentOrdinary.cfg" 50000 "${ALL_INVS}" "${CONCURRENT_PROPS}" "concurrent ordinary sends with distinct claims and restored-draft retry identity"
 expect_fail "ChatDeliveryIssue181.cfg" 13 "Action property PollDebitWithinConnectedStretch is violated." "" "PollDebitWithinConnectedStretch" "known open finding (#181): offline time after stretch end debited"
 expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "NoInfinitePostAddBackoffLoop" "open finding: unbounded post-add reconciliation loop"
 
@@ -315,4 +312,4 @@ expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 13 "Action property NoFailOnLost
 expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "NoInfiniteResumeBackoffLoop" "past mistake 5b478328~1 (83cd8243)"
 expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant StaleBackoffIsCancellable is violated." "StaleBackoffIsCancellable" "" "past mistake 44ac58f7~1 (92451163)"
 
-echo "All 16 model checks and 3 preflight self-tests matched expectations."
+echo "All 15 model checks and 3 preflight self-tests matched expectations."
