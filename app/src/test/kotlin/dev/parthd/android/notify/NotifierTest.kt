@@ -420,7 +420,6 @@ class NotifierTest {
         val scopeA = CoroutineScope(SupervisorJob() + dispatcher)
         val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val sharedService = RecordingService()
-        val sharedTracker = Notifier.ServiceTracker(sharedService)
         val sessionsA = MutableStateFlow<SessionsState>(loaded(SessionStatus.Working))
         val sessionsB = MutableStateFlow<SessionsState>(loaded(SessionStatus.Working))
         val front = MutableStateFlow(true)

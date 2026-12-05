@@ -125,10 +125,15 @@ class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
 
     // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
     @SuppressLint("UseKtx")
-    override fun save(turns: List<FirstTurn>): Boolean {
+    override fun save(turns: List<FirstTurn>): Boolean = synchronized(this) {
+        val previous = prefs.getString(TURNS, null)
         val editor = prefs.edit()
         if (turns.isEmpty()) editor.remove(TURNS) else editor.putString(TURNS, json.encodeToString(serializer, turns))
-        return editor.commit()
+        if (editor.commit()) return true
+        val rollback = prefs.edit()
+        if (previous == null) rollback.remove(TURNS) else rollback.putString(TURNS, previous)
+        rollback.commit()
+        false
     }
 
     internal companion object {

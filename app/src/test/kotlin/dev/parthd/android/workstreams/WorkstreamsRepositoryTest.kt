@@ -764,6 +764,7 @@ class WorkstreamsRepositoryTest {
             assertEquals(CloudState.Loading, expiredSession.workstreams.value)
             assertTrue("expiry must isolate chats teardown failure", "account session close failed" in expiryDebug.messages(Category.Auth))
 
+            expiryArmed.set(false)
             expiryAuth.signInWithApiKey("new")
             val afterExpiry = checkNotNull(expirySessions.current.value)
             afterExpiry.workstreams.show()
@@ -897,6 +898,7 @@ class WorkstreamsRepositoryTest {
                 "expired account answer must never publish",
                 expirySeen.none { state -> state is CloudState.Loaded && state.value.any { it.title == "Harbor" } },
             )
+            expiryArmed.set(false)
             expiryAuth.signInWithApiKey("new")
             val nextSession = checkNotNull(expirySessions.current.value)
             nextSession.workstreams.show()

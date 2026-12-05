@@ -168,11 +168,11 @@ class Notifier(
                 Need(sending > 0 || needsConnection(sessions, pending), front)
             }.distinctUntilChanged().collectLatest { need ->
                 when {
-                    need.needed -> if (need.foreground) tracker.start()
+                    need.needed -> if (need.foreground) startService()
                     else -> {
                         // A new turn or request within the grace period cancels this stop.
                         waitForStopGrace()
-                        tracker.stop()
+                        stopService()
                     }
                 }
             }
@@ -189,9 +189,11 @@ class Notifier(
      * in front, and the turn counts as work for [localTurnMillis].
      */
     fun turnStarted() {
-        if (synchronized(this) { closed }) return
-        sent.update { it + 1 }
-        if (foreground.value) tracker.start()
+        synchronized(this) {
+            if (closed) return
+            sent.update { it + 1 }
+            if (foreground.value) tracker.start()
+        }
         ownScope.launch {
             delay(localTurnMillis)
             sent.update { it - 1 }
@@ -210,7 +212,15 @@ class Notifier(
         }
         ownScope.cancel()
         for ((machineId, sessionId) in toRelease) releaseSession(machineId, sessionId)
-        tracker.stop()
+        synchronized(this) { tracker.stop() }
+    }
+
+    private fun startService() = synchronized(this) {
+        if (!closed) tracker.start()
+    }
+
+    private fun stopService() = synchronized(this) {
+        if (!closed) tracker.stop()
     }
 
     private fun update(now: Snapshot): Unit = synchronized(this) {

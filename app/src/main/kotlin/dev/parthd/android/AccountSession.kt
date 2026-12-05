@@ -1,6 +1,5 @@
 package dev.parthd.android
 
-import android.annotation.SuppressLint
 import android.content.Context
 import dev.parthd.android.auth.AccountLifecycle
 import dev.parthd.android.auth.Credential
@@ -49,61 +48,48 @@ import okhttp3.OkHttpClient
 class AccountStorage(
     val firstTurns: FirstTurnStorage,
     val unread: UnreadStorage,
-    private val clearAllTransaction: (() -> Boolean)? = null,
 ) {
+    fun adoptLegacyUnread(accountId: String) = unread.adoptLegacy(accountId)
+
     fun clearUnread(): Boolean = unread.save(emptySet())
 
-    fun clearAll(): Boolean {
-        clearAllTransaction?.let { return it() }
-        val previous = firstTurns.load()
-        if (!firstTurns.save(emptyList())) return false
-        if (!unread.save(emptySet())) {
-            if (previous.isNotEmpty()) firstTurns.save(previous)
+    fun clearAll(accountId: String? = null): Boolean {
+        val previousUnread = unread.load(accountId)
+        if (!unread.save(emptySet())) return false
+        val clearedTurns = try {
+            firstTurns.save(emptyList())
+        } catch (e: Exception) {
+            if (previousUnread.isNotEmpty()) unread.save(previousUnread, accountId)
+            throw e
+        }
+        if (!clearedTurns) {
+            if (previousUnread.isNotEmpty()) unread.save(previousUnread, accountId)
             return false
         }
         return true
     }
 
     companion object {
-        // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
-        @SuppressLint("UseKtx")
-        fun android(context: Context): AccountStorage {
-            val prefs = context.getSharedPreferences(FirstTurnStore.PREFS_NAME, Context.MODE_PRIVATE)
-            return AccountStorage(
-                firstTurns = FirstTurnStore(prefs),
-                unread = UnreadStore(prefs),
-                clearAllTransaction = {
-                    val editor = prefs.edit()
-                    editor.remove(FirstTurnStore.TURNS)
-                    editor.remove(UnreadStore.SESSIONS)
-                    editor.remove(UnreadStore.ACCOUNT)
-                    editor.commit()
-                },
-            )
-        }
+        fun android(context: Context): AccountStorage = AccountStorage(
+            firstTurns = FirstTurnStore(context),
+            unread = UnreadStore(context),
+        )
 
-        fun memory(): AccountStorage {
-            val firstTurns = FirstTurnStorage.Memory()
-            val unread = UnreadStorage.Memory()
-            return AccountStorage(
-                firstTurns = firstTurns,
-                unread = unread,
-                clearAllTransaction = { firstTurns.save(emptyList()) && unread.save(emptySet()) },
-            )
-        }
+        fun memory(): AccountStorage = AccountStorage(
+            firstTurns = FirstTurnStorage.Memory(),
+            unread = UnreadStorage.Memory(),
+        )
     }
 }
 
 private class SessionCredentials(
-    private val accountId: String,
     private val upstream: CredentialSource,
     private val isOpen: () -> Boolean,
 ) : CredentialSource {
     override suspend fun freshCredential(forceRefresh: Boolean): Credential? {
         if (!isOpen()) return null
         val credential = upstream.freshCredential(forceRefresh) ?: return null
-        if (!isOpen()) return null
-        return credential.takeIf { it.accountId() == accountId }
+        return credential.takeIf { isOpen() }
     }
 }
 
@@ -135,7 +121,7 @@ class AccountSession(
 
     val isClosed: Boolean get() = closed
 
-    val credentials: CredentialSource = SessionCredentials(accountId, upstreamCredentials) { !closed }
+    val credentials: CredentialSource = SessionCredentials(upstreamCredentials) { !closed }
 
     val approvals = ApprovalsBroker()
 
@@ -264,16 +250,17 @@ class AccountSession(
     /**
      * Closes every repository and cancels [scope] synchronously.
      * When [purgeStorage] is true (explicit sign-out), erasing persisted account storage must commit
-     * atomically before any state is modified; returns false without closing anything on failure.
+     * before any state is modified; returns false without closing anything on failure.
      */
     fun close(purgeStorage: Boolean): Boolean = synchronized(closeLock) {
         if (closed) return true
         if (purgeStorage) {
-            if (!chats.close(purge = true, commitPurge = { unread.close(purge = true, commitPurge = storage::clearAll) })) return false
+            if (!chats.close(purge = true, commitPurge = { unread.close(purge = true, commitPurge = { storage.clearAll(accountId) }) })) return false
         } else {
-            chats.close(purge = false)
+            safely("chats") { chats.close(purge = false) }
         }
         closed = true
+        safely("notifier") { notifier.close() }
         safely("workstreams") { workstreams.close() }
         safely("automations") { automations.close() }
         safely("session_defaults") { sessionDefaults.close() }
@@ -291,7 +278,6 @@ class AccountSession(
         safely("missions") { missions.close() }
         safely("machines") { machines.close() }
         safely("approvals") { approvals.close() }
-        safely("notifier") { notifier.close() }
         scope.cancel()
         true
     }
@@ -316,6 +302,7 @@ class AccountSessions(
 ) : AccountLifecycle {
     private val _current = MutableStateFlow<AccountSession?>(null)
     val current: StateFlow<AccountSession?> = _current.asStateFlow()
+    private var canAdoptLegacyUnread = true
 
     override fun onSignedIn(credential: Credential, credentials: CredentialSource) {
         val accountId = credential.accountId()
@@ -323,7 +310,10 @@ class AccountSessions(
         if (previous != null) {
             if (previous.accountId == accountId && !previous.isClosed) return
             previous.close(purgeStorage = false)
+        } else if (canAdoptLegacyUnread) {
+            storage.adoptLegacyUnread(accountId)
         }
+        canAdoptLegacyUnread = false
         _current.value = factory(accountId, credentials)
     }
 
@@ -332,13 +322,18 @@ class AccountSessions(
         if (active != null) {
             try {
                 if (!active.close(purgeStorage = true)) return false
+                canAdoptLegacyUnread = false
                 _current.value = null
                 return true
             } catch (e: Exception) {
-                if (active.isClosed) _current.value = null
+                if (active.isClosed) {
+                    canAdoptLegacyUnread = false
+                    _current.value = null
+                }
                 throw e
             }
         }
+        canAdoptLegacyUnread = false
         if (!storage.clearAll()) {
             debug.record(Category.Auth, "account storage sign-out commit failed")
             return false
@@ -347,12 +342,14 @@ class AccountSessions(
     }
 
     override fun onExpired() {
+        canAdoptLegacyUnread = false
         val active = _current.value ?: return
         active.close(purgeStorage = false)
         _current.value = null
     }
 
     override fun onRestoredSignedOut() {
+        canAdoptLegacyUnread = false
         storage.clearUnread()
     }
 }

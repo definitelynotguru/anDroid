@@ -16,6 +16,8 @@ interface UnreadStorage {
 
     fun save(unread: Set<SessionKey>, accountId: String? = null): Boolean
 
+    fun adoptLegacy(accountId: String) = Unit
+
     class Memory(private var saved: Set<SessionKey> = emptySet(), private var owner: String? = null) : UnreadStorage {
         override fun load(accountId: String?): Set<SessionKey> =
             if (accountId != null && owner != accountId) emptySet() else saved
@@ -24,6 +26,10 @@ interface UnreadStorage {
             saved = unread
             owner = if (unread.isEmpty()) null else accountId
             return true
+        }
+
+        override fun adoptLegacy(accountId: String) {
+            if (owner == null && saved.isNotEmpty()) owner = accountId
         }
     }
 }
@@ -40,19 +46,33 @@ class UnreadStore(private val prefs: SharedPreferences) : UnreadStorage {
         }.toSet()
     }
 
+    @SuppressLint("UseKtx")
+    override fun adoptLegacy(accountId: String) = synchronized(this) {
+        if (prefs.getString(ACCOUNT, null) != null) return
+        if (prefs.getStringSet(SESSIONS, null).isNullOrEmpty()) return
+        prefs.edit().putString(ACCOUNT, accountId).apply()
+    }
+
     // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
     @SuppressLint("UseKtx")
-    override fun save(unread: Set<SessionKey>, accountId: String?): Boolean {
+    override fun save(unread: Set<SessionKey>, accountId: String?): Boolean = synchronized(this) {
         val editor = prefs.edit()
         if (unread.isEmpty()) {
+            val previousSessions = prefs.getStringSet(SESSIONS, null)?.toSet()
+            val previousAccount = prefs.getString(ACCOUNT, null)
             editor.remove(SESSIONS)
             editor.remove(ACCOUNT)
-            return editor.commit()
+            if (editor.commit()) return true
+            val rollback = prefs.edit()
+            if (previousSessions != null) rollback.putStringSet(SESSIONS, previousSessions) else rollback.remove(SESSIONS)
+            if (previousAccount != null) rollback.putString(ACCOUNT, previousAccount) else rollback.remove(ACCOUNT)
+            rollback.commit()
+            return false
         }
         editor.putStringSet(SESSIONS, unread.map { it.machineId + SEPARATOR + it.sessionId }.toSet())
         if (accountId != null) editor.putString(ACCOUNT, accountId) else editor.remove(ACCOUNT)
         editor.apply()
-        return true
+        true
     }
 
     internal companion object {
