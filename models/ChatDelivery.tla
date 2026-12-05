@@ -218,7 +218,7 @@ ChatAttachReload(s) ==
     /\ chatStretch' = [chatStretch EXCEPT ![s] = readyStretch]
     /\ LET loaded == LoadedOrdIdsOf(daemonMessages[s])
        IN /\ chatLoadedIds' = [chatLoadedIds EXCEPT ![s] = loaded]
-          /\ ordState' \in IF s = ordSession /\ ordState = "RetryShown" /\ unanswered[s] /= None /\ unanswered[s] \in loaded
+          /\ ordState' \in IF s = ordSession /\ ordState = "RetryShown" /\ unanswered[s] \in {"ord1", "ord2"} /\ unanswered[s] \in loaded
                            THEN {"Delivered", "RetryShown"}
                            ELSE {ordState}
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, unanswered,
@@ -238,7 +238,7 @@ OrdinaryPost(s) ==
     /\ ordAttempts < 2
     /\ LET isNewLogical == (ordState = "NotSent") \/ ordRetryEnded
            nextLogical == IF isNewLogical THEN ordLogical + 1 ELSE ordLogical
-           reuse == (BugMode /= "no_unanswered_reuse_288377fb") /\ unanswered[s] /= None
+           reuse == (BugMode /= "no_unanswered_reuse_288377fb") /\ unanswered[s] \in {"ord1", "ord2"}
            mid == IF reuse THEN unanswered[s] ELSE OrdId(ordAttempts + 1)
        IN /\ ordSession' = s
           /\ ordLogical' = nextLogical
@@ -246,7 +246,7 @@ OrdinaryPost(s) ==
           /\ ordLogical2Id' = IF nextLogical = 2 THEN mid ELSE ordLogical2Id
           /\ ordRetryEnded' = FALSE
           /\ ordEndedWhileInFlight' = FALSE
-          /\ unanswered' = [unanswered EXCEPT ![s] = None]
+          /\ unanswered' = [unanswered EXCEPT ![s] = "claimed"]
           /\ ordAttempts' = ordAttempts + 1
           /\ IF reuse /\ mid \in chatLoadedIds[s] THEN
                /\ ordState' = "Delivered"
@@ -311,7 +311,7 @@ OrdinaryPostFinish ==
          /\ UNCHANGED <<chatLoadedIds, unanswered>>
        ELSE
          /\ ordState' = "RetryShown"
-         /\ unanswered' = IF BugMode = "no_unanswered_reuse_288377fb"
+         /\ unanswered' = IF BugMode = "no_unanswered_reuse_288377fb" \/ unanswered[ordRpc.sid] /= "claimed"
                           THEN unanswered
                           ELSE [unanswered EXCEPT ![ordRpc.sid] = ordRpc.id]
          /\ UNCHANGED chatLoadedIds
@@ -785,7 +785,7 @@ TypeOK ==
     /\ \A s \in AllSessions : chatStatus[s] \in {"Ready", "Connecting"}
     /\ \A s \in AllSessions : chatStretch[s] \in 0..(MaxFaults + 1)
     /\ \A s \in AllSessions : chatLoadedIds[s] \subseteq {"ord1", "ord2"}
-    /\ \A s \in AllSessions : unanswered[s] \in {None, "ord1", "ord2"}
+    /\ \A s \in AllSessions : unanswered[s] \in {None, "claimed", "ord1", "ord2"}
     /\ ordSession \in {None} \cup AllSessions
     /\ ordState \in {"NotSent", "InFlight", "RetryShown", "Delivered"}
     /\ ordAttempts \in 0..2
@@ -864,7 +864,7 @@ NoStaleIdReuseAfterOverlappingDurable ==
     [][~( /\ ordRetryEnded
           /\ ordEndedWhileInFlight
           /\ ordSession /= None
-          /\ unanswered[ordSession] /= None
+          /\ unanswered[ordSession] \in {"ord1", "ord2"}
           /\ ordLogical' = 2
           /\ ordLogical2Id' = unanswered[ordSession]
           /\ ordLogical2Id' = ordLogical1Id
@@ -882,7 +882,7 @@ NoReuseOfUnclearedUnansweredAfterDurable ==
     [][~( /\ ordRetryEnded
           /\ ftPhase = "Delivered"
           /\ ftSessionId /= None
-          /\ unanswered[ftSessionId] /= None
+          /\ unanswered[ftSessionId] \in {"ord1", "ord2"}
           /\ ordLogical' = 2
           /\ ordLogical2Id' = unanswered[ftSessionId]
           /\ ordLogical2Id' = ordLogical1Id

@@ -286,8 +286,8 @@ expect_fail() {
 }
 
 ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend StaleBackoffIsCancellable"
-OVERLAP_COMPANION_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost StaleBackoffIsCancellable"
 ALL_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget"
+OVERLAP_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingDurable"
 NON_BUDGET_PROPS="EventualDeliveryOrRetry"
 BUDGET_ONLY_PROPS="OfflineTimeDoesNotSpendBudget"
 
@@ -299,11 +299,10 @@ expect_pass "ChatDeliveryOrdinary.cfg" 100 "${ALL_INVS}" "${ALL_PROPS}" "current
 expect_pass "ChatDeliveryLiveStartTimeout.cfg" 500 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: live-start timeout under persistent errors"
 expect_pass "ChatDeliveryIssue181Companion.cfg" 1000 "${ALL_INVS}" "${NON_BUDGET_PROPS}" "companion pass on #181 config: safety and liveness with both offline sources on"
 expect_pass "ChatDeliveryPostAddReconcileLoopCompanion.cfg" 1000 "${ALL_INVS}" "${BUDGET_ONLY_PROPS}" "companion pass on post-add reconcile config: all invariants and budget property"
-expect_pass "ChatDeliveryOverlappingSendReuseCompanion.cfg" 1000 "${OVERLAP_COMPANION_INVS}" "${ALL_PROPS}" "companion pass on overlapping-send config: unaffected invariants, liveness, budget"
+expect_pass "ChatDeliveryOverlappingSendReuse.cfg" 10000 "${ALL_INVS}" "${OVERLAP_PROPS}" "overlapping durable and ordinary sends: all invariants, liveness, budget, no stale id reuse"
 
 expect_fail "ChatDeliveryIssue181.cfg" 13 "Action property PollDebitWithinConnectedStretch is violated." "" "PollDebitWithinConnectedStretch" "known open finding (#181): offline time after stretch end debited"
 expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "NoInfinitePostAddBackoffLoop" "open finding: unbounded post-add reconciliation loop"
-expect_fail "ChatDeliveryOverlappingSendReuse.cfg" 13 "Action property NoStaleIdReuseAfterOverlappingDurable is violated." "" "NoStaleIdReuseAfterOverlappingDurable" "open finding: late ordinary failure after overlapping durable retry reuses stale id"
 
 expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDistinctWireIdDuplicateOnRetry is violated." "NoDistinctWireIdDuplicateOnRetry" "" "past mistake 288377fb~1 (001d39e7)"
 expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 13 "Action property NoReuseOfUnclearedUnansweredAfterDurable is violated." "" "NoReuseOfUnclearedUnansweredAfterDurable" "past mistake 8690eb3b~1 (2ce8f31f)"
@@ -311,4 +310,4 @@ expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 13 "Action property NoFailOnLost
 expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "NoInfiniteResumeBackoffLoop" "past mistake 5b478328~1 (83cd8243)"
 expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant StaleBackoffIsCancellable is violated." "StaleBackoffIsCancellable" "" "past mistake 44ac58f7~1 (92451163)"
 
-echo "All 15 model checks and 3 preflight self-tests matched expectations."
+echo "All 14 model checks and 3 preflight self-tests matched expectations."
