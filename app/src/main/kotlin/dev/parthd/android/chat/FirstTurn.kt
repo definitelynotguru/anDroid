@@ -132,7 +132,7 @@ class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
         if (editor.commit()) return true
         val rollback = prefs.edit()
         if (previous == null) rollback.remove(TURNS) else rollback.putString(TURNS, previous)
-        rollback.commit()
+        rollback.apply()
         false
     }
 

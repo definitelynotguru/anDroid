@@ -66,7 +66,7 @@ class UnreadStore(private val prefs: SharedPreferences) : UnreadStorage {
             val rollback = prefs.edit()
             if (previousSessions != null) rollback.putStringSet(SESSIONS, previousSessions) else rollback.remove(SESSIONS)
             if (previousAccount != null) rollback.putString(ACCOUNT, previousAccount) else rollback.remove(ACCOUNT)
-            rollback.commit()
+            rollback.apply()
             return false
         }
         editor.putStringSet(SESSIONS, unread.map { it.machineId + SEPARATOR + it.sessionId }.toSet())
