@@ -1475,6 +1475,286 @@ class FirstTurnTest {
     }
 
     @Test
+    fun resendingRestoredOrdinaryDraftAfterOverlappingOrdinarySendReusesOriginalId(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["text"]?.jsonPrimitive?.content == ORDINARY }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        send(ORDINARY)
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == ORDINARY }
+            .second.getValue("messageId").jsonPrimitive.content
+
+        send(FRESH)
+        dropping.awaitCalls("daemon.add_user_message", 2)
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        assertComposer(ORDINARY, "superseded ordinary send restores its draft to the composer")
+
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        val retriedId = after.messageIds().single()
+        assertEquals(
+            "resending a restored draft whose delivery is uncertain must reuse its original messageId so the daemon dedups it",
+            lostId,
+            retriedId,
+        )
+
+        send(ORDINARY)
+        after.awaitCalls("daemon.add_user_message", 2)
+        val unrelatedId = after.messageIds()[1]
+        assertNotEquals("a newly typed message with the same text must use a fresh messageId", lostId, unrelatedId)
+    }
+
+    @Test
+    fun resendingRestoredOrdinaryDraftAlreadyReloadedAfterOverlappingOrdinarySendSendsNothing(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["text"]?.jsonPrimitive?.content == ORDINARY }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        send(ORDINARY)
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == ORDINARY }
+            .second.getValue("messageId").jsonPrimitive.content
+
+        send(FRESH)
+        dropping.awaitCalls("daemon.add_user_message", 2)
+        val freshId = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
+            .second.getValue("messageId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        assertComposer(ORDINARY, "superseded ordinary send restores its draft to the composer")
+
+        val after = ScriptedDaemon(
+            """[{"id":"$lostId","role":"user","content":[{"type":"text","text":"$ORDINARY"}]},{"id":"$freshId","role":"user","content":[{"type":"text","text":"$FRESH"}]}]""",
+        )
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        delay(300)
+        assertEquals(
+            "resending a restored draft whose original id is already in the loaded transcript must send no second message to the daemon",
+            0,
+            after.count("daemon.add_user_message"),
+        )
+    }
+
+    @Test
+    fun resendingRestoredOrdinaryDraftAfterOverlappingDurableFirstTurnReusesOriginalId(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["messageId"]?.jsonPrimitive?.content != "a1" }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        assertComposer(PROMPT, "refused first prompt starts in composer")
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        compose.waitForIdle()
+
+        assertTrue(chat.send(ORDINARY))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        live.turns.await { it.isEmpty() }
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        assertComposer(ORDINARY, "ordinary send superseded by durable first turn restores its draft to the composer")
+
+        val after = ScriptedDaemon("""[{"id":"a1","role":"user","content":[{"type":"text","text":"$PROMPT"}]}]""")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        val retriedId = after.messageIds().single()
+        assertEquals(
+            "resending a restored draft superseded by a durable first turn must reuse its original messageId",
+            lostId,
+            retriedId,
+        )
+
+        send(ORDINARY)
+        after.awaitCalls("daemon.add_user_message", 2)
+        val unrelatedId = after.messageIds()[1]
+        assertNotEquals("a newly typed message with the same text must use a fresh messageId", lostId, unrelatedId)
+    }
+
+    @Test
+    fun resendingRestoredUnverifiedReplacementDraftAfterOverlappingOrdinarySendReusesOriginalId(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["text"]?.jsonPrimitive?.content == ORDINARY }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        assertComposer(PROMPT, "refused first prompt starts in composer")
+
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        clearAndType(ORDINARY)
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == ORDINARY }
+            .second.getValue("messageId").jsonPrimitive.content
+
+        send(FRESH)
+        dropping.awaitCalls("daemon.add_user_message", 2)
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        chat.status.await { it != ChatStatus.Ready }
+
+        val after = ScriptedDaemon(
+            """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(after))
+        after.awaitCalls("daemon.get_session_messages", 1)
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertComposer(ORDINARY, "unverified superseded replacement restores its draft to the composer")
+        val restoredFiles = withTimeoutOrNull(5_000) { chat.draft.first { it.items.size == 1 } }
+        assertEquals(listOf("notes.txt"), restoredFiles?.items?.map { it.name })
+        chat.state.await { state -> state.items.any { it is TranscriptItem.Error && it.message == ChatSessions.NOT_VERIFIED } }
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        val retriedId = after.messageIds().single()
+        assertEquals(
+            "resending a restored unverified replacement draft must reuse its original messageId so the daemon dedups it",
+            lostId,
+            retriedId,
+        )
+
+        send(ORDINARY)
+        after.awaitCalls("daemon.add_user_message", 2)
+        val unrelatedId = after.messageIds()[1]
+        assertNotEquals("a newly typed message after resending must use a fresh messageId", lostId, unrelatedId)
+    }
+
+    @Test
+    fun resendingRestoredUnverifiedReplacementDraftAfterOverlappingDurableFirstTurnReusesOriginalId(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["messageId"]?.jsonPrimitive?.content != "a1" }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        assertComposer(PROMPT, "refused first prompt starts in composer")
+
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        clearAndType(ORDINARY)
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        live.turns.await { it.isEmpty() }
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        chat.status.await { it != ChatStatus.Ready }
+
+        val after = ScriptedDaemon(
+            """[{"id":"a1","role":"user","content":[{"type":"text","text":"$PROMPT"}]}]""",
+            loadExtra = ""","hasOlderMessages":true""",
+            errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
+        )
+        connections.value = mapOf("box" to daemons.connect(after))
+        after.awaitCalls("daemon.get_session_messages", 1)
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertComposer(ORDINARY, "unverified replacement superseded by durable first turn restores its draft to the composer")
+        val restoredFiles = withTimeoutOrNull(5_000) { chat.draft.first { it.items.size == 1 } }
+        assertEquals(listOf("notes.txt"), restoredFiles?.items?.map { it.name })
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        val retriedId = after.messageIds().single()
+        assertEquals(
+            "resending a restored unverified replacement draft superseded by durable first turn must reuse its original messageId",
+            lostId,
+            retriedId,
+        )
+
+        send(ORDINARY)
+        after.awaitCalls("daemon.add_user_message", 2)
+        val unrelatedId = after.messageIds()[1]
+        assertNotEquals("a newly typed message after resending must use a fresh messageId", lostId, unrelatedId)
+    }
+
+    @Test
     fun sendingWhileADefaultsRefreshIsPendingOmitsUnpickedFieldsFromInitialize() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(daemon))
