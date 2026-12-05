@@ -75,6 +75,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
+import org.junit.Ignore
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
@@ -1334,6 +1335,46 @@ class FirstTurnTest {
         val (durable, again) = after.messageIds()
         assertEquals("a1", durable)
         assertTrue("the same text after another send is a new message, not the lost one's retry", again != lost)
+    }
+
+    @Ignore("Open finding (ChatDeliveryOverlappingSendReuse.cfg / NoStaleIdReuseAfterOverlappingDurable): late ordinary send failure after an intervening durable send repopulates unanswered and reuses the stale messageId")
+    @Test
+    fun aRecoveredFirstPromptSentWhileAnOrdinarySendIsInFlightEndsThatSendsRetry(): Unit = runBlocking {
+        val dropping = ScriptedDaemon("[]")
+        val held = CountDownLatch(1)
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["messageId"]?.jsonPrimitive?.content != "a1" }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val sessions = sessions()
+        val chat = sessions.open("box", "s1")
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertTrue(chat.send(ORDINARY))
+        dropping.awaitCalls("daemon.add_user_message", 1)
+
+        assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
+        sessions.turns.await { it.isEmpty() }
+
+        firstConn.close()
+        held.countDown()
+        assertEquals(ORDINARY, withTimeout(5_000) { chat.unsentTexts.first() })
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        after.awaitCalls("daemon.load_session", 1)
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertTrue(chat.send(ORDINARY))
+        after.awaitCalls("daemon.add_user_message", 1)
+
+        val lost = dropping.messageIds().first { it != "a1" }
+        val again = after.messageIds().single()
+        assertTrue(
+            "the same text after an intervening durable send is a new message, not the earlier in-flight send's retry (lost=$lost, again=$again)",
+            again != lost,
+        )
     }
 
     @Test
