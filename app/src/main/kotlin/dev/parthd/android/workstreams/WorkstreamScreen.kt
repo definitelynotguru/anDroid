@@ -111,7 +111,7 @@ internal fun WorkstreamScreen(
                     workstream != null -> {
                         // An agent that left the list since its tab was picked hands the screen back to the orchestrator.
                         val selected = workstream.agents.firstOrNull { it.id == tab } ?: workstream.orchestrator
-                        Tabs(workstream, selected.id) { tab = it }
+                        key(workstream.id) { Tabs(workstream, selected.id) { tab = it } }
                         Box(Modifier.fillMaxWidth().weight(1f)) {
                             if (selected.id == workstream.id) {
                                 OrchestratorPane(workstream, reachOf, chatMachine, now, onOpen) { machineId ->

@@ -197,10 +197,12 @@ fun NewSessionScreen(
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             // Anchor the hero and editor to viewport height alone so wrapping chips grow downward without shifting the editor.
             val topOffset = ((maxHeight - 460.dp) / 2).coerceAtLeast(0.dp)
+            @Suppress("UnkeyedEntityState")
+            val scroll = rememberScrollState()
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(start = 12.dp, top = 24.dp + topOffset, end = 12.dp, bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

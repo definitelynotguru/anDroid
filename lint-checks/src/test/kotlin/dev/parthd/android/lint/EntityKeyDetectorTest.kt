@@ -66,6 +66,19 @@ class EntityKeyDetectorTest {
         """,
     ).indented()
 
+    private val foundationStubs: TestFile = kotlin(
+        """
+        package androidx.compose.foundation
+
+        import androidx.compose.runtime.Composable
+
+        class ScrollState
+
+        @Composable
+        fun rememberScrollState(initial: Int = 0): ScrollState = ScrollState()
+        """,
+    ).indented()
+
     private val lazyStubs: TestFile = kotlin(
         """
         package androidx.compose.foundation.lazy
@@ -118,7 +131,7 @@ class EntityKeyDetectorTest {
     private fun check(vararg files: TestFile) = lint()
         .allowMissingSdk()
         .issues(EntityKeyDetector.ISSUE)
-        .files(composeStubs, saveableStubs, textInputStubs, lazyStubs, domainStubs, appStubs, *files)
+        .files(composeStubs, saveableStubs, foundationStubs, textInputStubs, lazyStubs, domainStubs, appStubs, *files)
         .run()
 
     @Test
@@ -600,5 +613,97 @@ class EntityKeyDetectorTest {
                 """,
             ).indented(),
         ).expectClean()
+    }
+
+    @Test
+    fun checksChainedPrivateCallersForKeyedAndUnkeyedLinks() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.machines
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.saveable.rememberSaveable
+                import androidx.compose.runtime.setValue
+                import dev.parthd.android.model.MachineUi
+
+                @Composable
+                fun KeyedChainHost(ui: MachineUi) {
+                    key(ui.machine.id) { KeyedMiddle(ui) }
+                }
+
+                @Composable
+                private fun KeyedMiddle(ui: MachineUi) {
+                    KeyedLeaf(ui)
+                    KeyedLeaf(ui)
+                }
+
+                @Composable
+                private fun KeyedLeaf(ui: MachineUi) {
+                    var open by rememberSaveable { mutableStateOf(false) }
+                }
+
+                @Composable
+                fun PartialChainHost(ui: MachineUi) {
+                    key(ui.machine.id) { PartialMiddle(ui) }
+                    PartialMiddle(ui)
+                }
+
+                @Composable
+                private fun PartialMiddle(ui: MachineUi) {
+                    PartialLeaf(ui)
+                }
+
+                @Composable
+                private fun PartialLeaf(ui: MachineUi) {
+                    var open by rememberSaveable { mutableStateOf(false) }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/machines/test.kt:40: Error: rememberSaveable holds state while ui.machine.id is in scope without key(ui.machine.id). Wrap it in key(ui.machine.id) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                var open by rememberSaveable { mutableStateOf(false) }
+                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun flagsUnkeyedRememberScrollStateAndAcceptsKeyed() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.key
+
+                @Composable
+                fun PanelUnkeyed(machineId: String, sessionId: String) {
+                    val scroll = rememberScrollState()
+                }
+
+                @Composable
+                fun PanelKeyed(machineId: String, sessionId: String) {
+                    key(machineId, sessionId) {
+                        val scroll = rememberScrollState()
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:9: Error: rememberScrollState holds state while machineId, sessionId is in scope without key(machineId, sessionId). Wrap it in key(machineId, sessionId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                val scroll = rememberScrollState()
+                             ~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
     }
 }

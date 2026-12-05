@@ -228,6 +228,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             name == "remember" && pkg == COMPOSE_RUNTIME_PKG && createsMutableUiState(call) -> StateCallKind.REMEMBER_MUTABLE
             name == "rememberTextFieldState" && pkg == COMPOSE_TEXT_INPUT_PKG -> StateCallKind.REMEMBER_HELPER
             name == "rememberLazyListState" && pkg == COMPOSE_LAZY_PKG -> StateCallKind.REMEMBER_HELPER
+            name == "rememberScrollState" && pkg == COMPOSE_FOUNDATION_PKG -> StateCallKind.REMEMBER_HELPER
             else -> null
         }
     }
@@ -326,39 +327,43 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
     ): Boolean {
         val targetPsi = target.javaPsi
         if (!visited.add(targetPsi)) return false
-        val file: UFile = target.getContainingUFile() ?: return false
-        val callSites = ArrayList<UCallExpression>()
-        file.accept(object : AbstractUastVisitor() {
-            override fun visitCallExpression(node: UCallExpression): Boolean {
-                if (node.methodName == target.name && node.resolve()?.isEquivalentTo(targetPsi) == true) {
-                    callSites += node
+        try {
+            val file: UFile = target.getContainingUFile() ?: return false
+            val callSites = ArrayList<UCallExpression>()
+            file.accept(object : AbstractUastVisitor() {
+                override fun visitCallExpression(node: UCallExpression): Boolean {
+                    if (node.methodName == target.name && node.resolve()?.isEquivalentTo(targetPsi) == true) {
+                        callSites += node
+                    }
+                    return false
+                }
+            })
+            if (callSites.isEmpty()) return false
+
+            for (site in callSites) {
+                val caller = site.getParentOfType<UMethod>(strict = true) ?: return false
+                val argExpr = site.getArgumentForParameter(paramIndex) ?: return false
+                val argText = normalizeExpr(argExpr.sourcePsi?.text)
+                if (argText.isEmpty()) return false
+
+                val mappedParts = requiredParts.map { part ->
+                    if (part == rootName) argText else argText + part.removePrefix(rootName)
+                }
+                val enclosingKeys = collectEnclosingKeyArgs(context, site, caller)
+                if (isSatisfiedByKeys(argText, mappedParts, enclosingKeys)) continue
+
+                if (context.evaluator.isPrivate(caller)) {
+                    val callerParamIndex = caller.uastParameters.indexOfFirst { it.name == argText }
+                    if (callerParamIndex >= 0 && allPrivateCallSitesKeyed(context, caller, callerParamIndex, argText, mappedParts, visited)) {
+                        continue
+                    }
                 }
                 return false
             }
-        })
-        if (callSites.isEmpty()) return false
-
-        for (site in callSites) {
-            val caller = site.getParentOfType<UMethod>(strict = true) ?: return false
-            val argExpr = site.getArgumentForParameter(paramIndex) ?: return false
-            val argText = normalizeExpr(argExpr.sourcePsi?.text)
-            if (argText.isEmpty()) return false
-
-            val mappedParts = requiredParts.map { part ->
-                if (part == rootName) argText else argText + part.removePrefix(rootName)
-            }
-            val enclosingKeys = collectEnclosingKeyArgs(context, site, caller)
-            if (isSatisfiedByKeys(argText, mappedParts, enclosingKeys)) continue
-
-            if (context.evaluator.isPrivate(caller)) {
-                val callerParamIndex = caller.uastParameters.indexOfFirst { it.name == argText }
-                if (callerParamIndex >= 0 && allPrivateCallSitesKeyed(context, caller, callerParamIndex, argText, mappedParts, visited)) {
-                    continue
-                }
-            }
-            return false
+            return true
+        } finally {
+            visited.remove(targetPsi)
         }
-        return true
     }
 
     private fun isDescendantOf(element: UElement, ancestor: UElement): Boolean {
@@ -404,6 +409,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         private const val COMPOSABLE_FQN = "androidx.compose.runtime.Composable"
         private const val COMPOSE_RUNTIME_PKG = "androidx.compose.runtime"
         private const val COMPOSE_SAVEABLE_PKG = "androidx.compose.runtime.saveable"
+        private const val COMPOSE_FOUNDATION_PKG = "androidx.compose.foundation"
         private const val COMPOSE_TEXT_INPUT_PKG = "androidx.compose.foundation.text.input"
         private const val COMPOSE_LAZY_PKG = "androidx.compose.foundation.lazy"
         private const val DOMAIN_PACKAGE_PREFIX = "dev.parthd."
@@ -474,7 +480,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         val ISSUE: Issue = Issue.create(
             id = "UnkeyedEntityState",
             briefDescription = "Compose state not keyed by entity identity",
-            explanation = "Mutable Compose state (`rememberSaveable`, `remember`, `rememberTextFieldState`, `rememberLazyListState`) " +
+            explanation = "Mutable Compose state (`rememberSaveable`, `remember`, `rememberTextFieldState`, `rememberLazyListState`, `rememberScrollState`) " +
                 "declared while an entity identity (`machineId`, `sessionId`, `requestId`, `orchestratorId`, or an entity model carrying one) " +
                 "is in scope leaks picks, answers, or drafts when the composable switches to another entity or restores from saved state. " +
                 "Wrap the entity body in `key(<entityId>) { ... }` instead of relying on positional `rememberSaveable` inputs (which `SaveableStateHolder` " +
