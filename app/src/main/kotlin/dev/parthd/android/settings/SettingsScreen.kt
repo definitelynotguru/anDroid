@@ -226,7 +226,11 @@ internal fun GeneralScreen(
         BottomSheet(
             field != null && loaded != null,
             onDismiss = { open = null },
-            scroll = if (field != DefaultField.Model) key(machineId) { rememberScrollState() } else null,
+            scroll = if (field != DefaultField.Model) {
+                { key(machineId) { rememberScrollState() } }
+            } else {
+                null
+            },
         ) {
             if (field == null || loaded == null) return@BottomSheet
             key(machineId) {

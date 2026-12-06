@@ -455,9 +455,19 @@ fun NewSessionScreen(
     val settings = chosen
     val shown = picker ?: lastPicker
     // Hosts StartPicker.Machine itself, so switching machines cannot tear down the sheet's exit animation.
-    @Suppress("UnkeyedEntityState")
-    val sheetScroll = if ((shown as? StartPicker.Setting)?.picker?.let(::pickerScrolls) ?: true) rememberScrollState() else null
-    BottomSheet(picker != null, onDismiss = { picker = null }, scroll = sheetScroll) {
+    BottomSheet(
+        picker != null,
+        onDismiss = { picker = null },
+        scroll = if ((shown as? StartPicker.Setting)?.picker?.let(::pickerScrolls) ?: true) {
+            {
+                @Suppress("UnkeyedEntityState")
+                val sheetScroll = rememberScrollState()
+                sheetScroll
+            }
+        } else {
+            null
+        },
+    ) {
         when (shown) {
             StartPicker.Machine -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(stringResource(R.string.new_session_machine))
