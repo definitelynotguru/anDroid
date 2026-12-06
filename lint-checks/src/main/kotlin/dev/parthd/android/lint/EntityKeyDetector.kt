@@ -269,8 +269,8 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             seen: MutableSet<Pair<String, Set<String>>>,
         ) {
             if (!path.add(currentMethod.id)) return
-            if (!seen.add(currentMethod.id to keysProvidedBelow)) return
             try {
+                if (!seen.add(currentMethod.id to keysProvidedBelow)) return
                 for (site in incomingCalls[currentMethod.id].orEmpty()) {
                     if (site.suppressed) continue
                     val caller = methodsById[site.callerId] ?: continue

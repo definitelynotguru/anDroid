@@ -1056,4 +1056,132 @@ class EntityKeyDetectorTest {
             """.trimIndent(),
         )
     }
+
+    @Test
+    fun flagsDiamondWithTwoKeyedPathsThenUnkeyedPathThroughSameHelper() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableIntStateOf
+                import androidx.compose.runtime.remember
+                import androidx.compose.runtime.setValue
+
+                @Composable
+                private fun DiamondLeaf() {
+                    var count by remember { mutableIntStateOf(0) }
+                }
+
+                @Composable
+                private fun DiamondMid1() {
+                    DiamondLeaf()
+                }
+
+                @Composable
+                private fun DiamondMid2() {
+                    DiamondLeaf()
+                }
+
+                @Composable
+                private fun DiamondMid3() {
+                    DiamondLeaf()
+                }
+
+                @Composable
+                private fun DiamondHub(tag: String) {
+                    key(tag) { DiamondMid1() }
+                    key(tag) { DiamondMid2() }
+                    DiamondMid3()
+                }
+
+                @Composable
+                fun DiamondHostUnkeyed(requestId: String) {
+                    DiamondHub(requestId)
+                }
+
+                @Composable
+                fun DiamondHostKeyed(requestId: String) {
+                    key(requestId) {
+                        DiamondHub(requestId)
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:39: Error: DiamondHub holds state (remember in DiamondLeaf) while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                DiamondHub(requestId)
+                ~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun terminatesOnRecursiveGraphAndFlagsUnkeyedCalls() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableIntStateOf
+                import androidx.compose.runtime.remember
+                import androidx.compose.runtime.setValue
+
+                @Composable
+                private fun SelfRec(depth: Int) {
+                    var step by remember { mutableIntStateOf(0) }
+                    if (depth > 0) SelfRec(depth - 1)
+                }
+
+                @Composable
+                private fun RecLeaf() {
+                    var count by remember { mutableIntStateOf(0) }
+                }
+
+                @Composable
+                private fun MutualA(depth: Int) {
+                    if (depth > 0) MutualB(depth - 1)
+                }
+
+                @Composable
+                private fun MutualB(depth: Int) {
+                    RecLeaf()
+                    if (depth > 0) MutualA(depth - 1)
+                }
+
+                @Composable
+                fun RecHostUnkeyed(requestId: String) {
+                    SelfRec(2)
+                    MutualA(2)
+                }
+
+                @Composable
+                fun RecHostKeyed(requestId: String) {
+                    key(requestId) {
+                        SelfRec(2)
+                        MutualA(2)
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:34: Error: SelfRec holds state (remember) while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                SelfRec(2)
+                ~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:35: Error: MutualA holds state (remember in RecLeaf) while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching or restoring another entity starts fresh. [UnkeyedEntityState]
+                MutualA(2)
+                ~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
 }
