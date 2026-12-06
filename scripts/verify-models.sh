@@ -163,6 +163,7 @@ INVARIANTS
     SingleSessionNoGhost
     DeliveredMeansDaemonHasIt
     FreshIdForNewLogicalSend
+    NoLookupDraftLost
     StaleBackoffIsCancellable
 
 PROPERTIES
@@ -286,7 +287,7 @@ expect_fail() {
   echo "FAIL-AS-EXPECTED  ${cfg} (${label}) -- ${expected_pattern}"
 }
 
-ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend StaleBackoffIsCancellable"
+ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend NoLookupDraftLost StaleBackoffIsCancellable"
 ALL_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget"
 OVERLAP_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingDurable"
 CONCURRENT_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingOrdinary NoStaleIdReuseAfterOverlappingDurable RestoredDraftRetryReusesOriginalId"
@@ -311,5 +312,8 @@ expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 13 "Action property NoReu
 expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 13 "Action property NoFailOnLostInitWithDaemonSession is violated." "" "NoFailOnLostInitWithDaemonSession" "past mistake a66efdd5~1 (ede8b0cd)"
 expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "NoInfiniteResumeBackoffLoop" "past mistake 5b478328~1 (83cd8243)"
 expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant StaleBackoffIsCancellable is violated." "StaleBackoffIsCancellable" "" "past mistake 44ac58f7~1 (92451163)"
+expect_fail "Past_Review2_FingerprintFallback.cfg" 12 "Invariant FreshIdForNewLogicalSend is violated." "FreshIdForNewLogicalSend" "" "review-2 item 1: payload fingerprint reuse fallback after abandoning restored draft"
+expect_fail "Past_Review2_SharedLookupSlot.cfg" 12 "Invariant NoLookupDraftLost is violated." "NoLookupDraftLost" "" "review-2 item 3: shared lookup slot discards B's pending lookup when A retries"
+expect_fail "Past_Review2_BExcluded.cfg" 13 "Action property NoBExcludedFromReuse is violated." "" "NoBExcludedFromReuse" "review-2 item 4: B excluded from restored-draft retry identity"
 
-echo "All 15 model checks and 3 preflight self-tests matched expectations."
+echo "All 18 model checks and 3 preflight self-tests matched expectations."
