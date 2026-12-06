@@ -3,39 +3,87 @@ package dev.parthd.android
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+internal enum class CommitMode {
+    SUCCEED,
+    FAIL_BEFORE_WRITE,
+    FAIL_AFTER_WRITE,
+}
 
 /**
- * Models Android's SharedPreferencesImpl failure semantics: commit() mutates the in-memory map
- * before reporting disk failure, and a later apply() or commit() flushes the full in-memory map
- * to [disks]. Construct a second [RealisticPrefsContext] with the same [disks] to simulate restart.
+ * Models Android's SharedPreferencesImpl failure and async-apply semantics:
+ * - commit() mutates the in-memory map synchronously, then succeeds, fails before writing to
+ *   [disks], or writes to [disks] and still returns false.
+ * - apply() mutates the in-memory map synchronously and queues the disk write until [flushApplies]
+ *   runs (or a later commit() writes the full in-memory map).
+ * Construct a second [RealisticPrefsContext] via [restart] to simulate process death without
+ * flushing queued apply() writes, reloading strictly from [disks].
  */
 internal class RealisticPrefsContext(
     base: Context,
-    private val allowCommit: AtomicBoolean,
+    private val mode: () -> CommitMode,
     val disks: MutableMap<String, MutableMap<String, Any?>> = linkedMapOf(),
 ) : ContextWrapper(base) {
+    constructor(
+        base: Context,
+        allowCommit: AtomicBoolean,
+        disks: MutableMap<String, MutableMap<String, Any?>> = linkedMapOf(),
+    ) : this(base, { if (allowCommit.get()) CommitMode.SUCCEED else CommitMode.FAIL_BEFORE_WRITE }, disks)
+
+    constructor(
+        base: Context,
+        commitMode: AtomicReference<CommitMode>,
+        disks: MutableMap<String, MutableMap<String, Any?>> = linkedMapOf(),
+    ) : this(base, { commitMode.get() }, disks)
+
     private val open = linkedMapOf<String, RealisticSharedPreferences>()
 
     override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
         val key = name ?: ""
         return synchronized(open) {
             open.getOrPut(key) {
-                RealisticSharedPreferences(disks.getOrPut(key) { linkedMapOf() }, allowCommit)
+                RealisticSharedPreferences(disks.getOrPut(key) { linkedMapOf() }, this.mode)
             }
         }
     }
 
-    fun restart(allowCommit: AtomicBoolean = this.allowCommit): RealisticPrefsContext =
+    /** Drains queued async apply() writes across all open preference files. */
+    fun flushApplies() {
+        val snapshot = synchronized(open) { open.values.toList() }
+        snapshot.forEach { it.flushApplies() }
+    }
+
+    fun restart(allowCommit: AtomicBoolean): RealisticPrefsContext =
         RealisticPrefsContext(baseContext, allowCommit, disks)
+
+    fun restart(commitMode: AtomicReference<CommitMode>): RealisticPrefsContext =
+        RealisticPrefsContext(baseContext, commitMode, disks)
+
+    fun restart(): RealisticPrefsContext =
+        RealisticPrefsContext(baseContext, mode, disks)
 }
 
 private class RealisticSharedPreferences(
     private val disk: MutableMap<String, Any?>,
-    private val allowCommit: AtomicBoolean,
+    private val mode: () -> CommitMode,
 ) : SharedPreferences {
     private val lock = Any()
     private val memory: MutableMap<String, Any?> = copyMap(disk)
+    private val pendingApplies = ArrayDeque<MutableMap<String, Any?>>()
+
+    fun flushApplies() {
+        synchronized(lock) {
+            while (pendingApplies.isNotEmpty()) {
+                val next = pendingApplies.removeFirst()
+                if (mode() != CommitMode.FAIL_BEFORE_WRITE) {
+                    writeDiskLocked(next)
+                }
+            }
+        }
+    }
 
     override fun getAll(): MutableMap<String, *> = synchronized(lock) { copyMap(memory) }
 
@@ -64,6 +112,11 @@ private class RealisticSharedPreferences(
     override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 
     override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+    private fun writeDiskLocked(source: Map<String, Any?>) {
+        disk.clear()
+        disk.putAll(copyMap(source))
+    }
 
     private inner class EditorImpl : SharedPreferences.Editor {
         private var clearAll = false
@@ -103,19 +156,25 @@ private class RealisticSharedPreferences(
 
         override fun commit(): Boolean = synchronized(lock) {
             applyToMemoryLocked()
-            if (!allowCommit.get()) return false
-            disk.clear()
-            disk.putAll(copyMap(memory))
-            true
+            when (mode()) {
+                CommitMode.SUCCEED -> {
+                    pendingApplies.clear()
+                    writeDiskLocked(memory)
+                    true
+                }
+                CommitMode.FAIL_BEFORE_WRITE -> false
+                CommitMode.FAIL_AFTER_WRITE -> {
+                    pendingApplies.clear()
+                    writeDiskLocked(memory)
+                    false
+                }
+            }
         }
 
         override fun apply() {
             synchronized(lock) {
                 applyToMemoryLocked()
-                if (allowCommit.get()) {
-                    disk.clear()
-                    disk.putAll(copyMap(memory))
-                }
+                pendingApplies.addLast(copyMap(memory))
             }
         }
 

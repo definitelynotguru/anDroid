@@ -691,6 +691,177 @@ class AccountSessionTest {
         Unit
     }
 
+    @Test
+    fun refreshReturningDifferentSubExpiresSessionAndNeverExposesNewCredentialToOldAccount(): Unit = runBlocking {
+        val alphaJwt = jwt("""{"sub":"user-alpha","exp":1790000030}""")
+        val betaJwt = jwt("""{"sub":"user-beta","exp":1790007200}""")
+        val vault = SessionTestVault(Credential.WorkOs(alphaJwt, "refresh-alpha", now + 30_000))
+        val (auth, sessions) = harness(vault)
+        val sessionA = checkNotNull(sessions.current.value)
+
+        enqueue(200, """{"access_token":"$betaJwt","refresh_token":"refresh-beta"}""")
+        val returned = sessionA.credentials.freshCredential(forceRefresh = false)
+
+        assertNull("refresh returning a different sub must never return B's credential to A", returned)
+        assertTrue("session A must close when refresh returns a different sub", sessionA.isClosed)
+        assertFalse("session A scope must cancel on sub mismatch", sessionA.scope.isActive)
+        assertNull("current session must be cleared on sub mismatch", sessions.current.value)
+        assertNull("vault must be cleared on sub mismatch", vault.load())
+        assertEquals(AuthState.Error("Your session expired. Sign in again."), auth.state.value)
+        assertNull("later credential reads by A must stay null", sessionA.credentials.freshCredential(forceRefresh = true))
+    }
+
+    @Test
+    fun failedPurgeAtSignedOutStartupRefusesSignInUntilPurgeSucceedsThenOpensCleanly(): Unit = runBlocking {
+        val seedMode = java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED)
+        val seedContext = RealisticPrefsContext(context, seedMode)
+        // Base pre-upgrade disk state: untagged unread mark and untagged first turn.
+        seedContext.getSharedPreferences("unread", Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet("sessions", setOf("box\ns1"))
+            .commit()
+        FirstTurnStore(seedContext).save(
+            listOf(FirstTurn("a1", "Legacy draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = null)),
+        )
+
+        val mode = java.util.concurrent.atomic.AtomicReference(CommitMode.FAIL_BEFORE_WRITE)
+        val launchedContext = seedContext.restart(mode)
+        val storage = AccountStorage.android(launchedContext)
+        val vault = SessionTestVault(null)
+        val (auth, sessions) = harness(vault, storage)
+        assertNull(sessions.current.value)
+
+        // While purge fails before write, B sign-in must be refused with Error and leave vault empty.
+        auth.signInWithApiKey("key-beta")
+        val firstError = withTimeout(5_000) { auth.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
+        assertTrue("sign-in must fail when foreign/legacy purge fails, got $firstError", firstError is AuthState.Error)
+        assertNull("session must not open when purge fails", sessions.current.value)
+        assertNull("vault must not save B when purge fails", vault.load())
+
+        // Even if commit writes then returns false, B sign-in must still be refused.
+        mode.set(CommitMode.FAIL_AFTER_WRITE)
+        auth.signInWithApiKey("key-beta")
+        val secondError = withTimeout(5_000) { auth.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
+        assertTrue("sign-in must still fail when commit returns false after write, got $secondError", secondError is AuthState.Error)
+        assertNull(sessions.current.value)
+        assertNull(vault.load())
+
+        // Once disk commits succeed, retry opens B cleanly and restart adopts nothing legacy.
+        mode.set(CommitMode.SUCCEED)
+        auth.signInWithApiKey("key-beta")
+        val sessionB = withTimeout(5_000) { sessions.current.first { it != null }!! }
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("key-beta")), auth.state.value)
+        assertEquals(emptyList<FirstTurn>(), sessionB.chats.turns.value)
+        assertEquals(emptySet<SessionKey>(), storage.unread.load(sessionB.accountId))
+        sessionB.close(purgeStorage = false)
+
+        val restartedStorage = AccountStorage.android(launchedContext.restart(java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED)))
+        val (_, restartedSessions) = harness(SessionTestVault(checkNotNull(vault.load())), restartedStorage)
+        val restoredB = checkNotNull(restartedSessions.current.value)
+        assertEquals(emptyList<FirstTurn>(), restoredB.chats.turns.value)
+        assertEquals(emptySet<SessionKey>(), restartedStorage.unread.load(restoredB.accountId))
+        restoredB.close(purgeStorage = false)
+        Unit
+    }
+
+    @Test
+    fun signOutRollsForwardWhenStorageCommitFailsAndNextAccountNeverSeesOldData(): Unit = runBlocking {
+        for (failureMode in listOf(CommitMode.FAIL_BEFORE_WRITE, CommitMode.FAIL_AFTER_WRITE)) {
+            val mode = java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED)
+            val prefsContext = RealisticPrefsContext(context, mode)
+            val storage = AccountStorage.android(prefsContext)
+            val alphaId = checkNotNull(Credential.ApiKey("key-alpha").accountId())
+            storage.firstTurns.save(
+                listOf(FirstTurn("a1", "Alpha secret draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
+            )
+            storage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+            prefsContext.flushApplies()
+
+            val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
+            val (auth, sessions) = harness(vault, storage)
+            val sessionA = checkNotNull(sessions.current.value)
+            assertEquals(listOf("Alpha secret draft"), sessionA.chats.turns.value.map { it.text })
+
+            // Failed purge during sign-out still signs A out, closes session, and clears vault.
+            mode.set(failureMode)
+            auth.signOut()
+            assertNull("$failureMode: sign-out must close session", sessions.current.value)
+            assertTrue("$failureMode: session A must be closed", sessionA.isClosed)
+            assertFalse("$failureMode: session A scope must be cancelled", sessionA.scope.isActive)
+            assertNull("$failureMode: vault must be cleared", vault.load())
+            assertEquals("$failureMode: auth must publish SignedOut", AuthState.SignedOut, auth.state.value)
+
+            // B cannot open while purge still fails.
+            auth.signInWithApiKey("key-beta")
+            val blocked = withTimeout(5_000) { auth.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
+            assertTrue("$failureMode: B must be refused while purge fails, got $blocked", blocked is AuthState.Error)
+            assertNull(sessions.current.value)
+            assertNull(vault.load())
+
+            // Disk recovers: B signs in, purges A's leftovers durably, and restart sees nothing of A.
+            mode.set(CommitMode.SUCCEED)
+            auth.signInWithApiKey("key-beta")
+            val sessionB = withTimeout(5_000) { sessions.current.first { it != null }!! }
+            assertEquals(emptyList<FirstTurn>(), sessionB.chats.turns.value)
+            assertEquals(emptySet<SessionKey>(), storage.unread.load(sessionB.accountId))
+            sessionB.close(purgeStorage = false)
+
+            val restartedStorage = AccountStorage.android(prefsContext.restart(java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED)))
+            val (_, restartedSessions) = harness(SessionTestVault(checkNotNull(vault.load())), restartedStorage)
+            val restoredB = checkNotNull(restartedSessions.current.value)
+            assertEquals("$failureMode: B after restart must never see A's first turns", emptyList<FirstTurn>(), restoredB.chats.turns.value)
+            assertEquals("$failureMode: B after restart must never see A's unread marks", emptySet<SessionKey>(), restartedStorage.unread.load(restoredB.accountId))
+            restoredB.close(purgeStorage = false)
+        }
+    }
+
+    @Test
+    fun vaultRestoreOfAAfterFailedSignInByBAdoptsNothingForeign(): Unit = runBlocking {
+        val alphaId = checkNotNull(Credential.ApiKey("key-alpha").accountId())
+        val betaId = checkNotNull(Credential.ApiKey("key-beta").accountId())
+        val seedContext = RealisticPrefsContext(context, java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED))
+        val seedStorage = AccountStorage.android(seedContext)
+        seedStorage.firstTurns.save(
+            listOf(
+                FirstTurn("a1", "Alpha own draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId),
+                FirstTurn("b1", "Beta foreign draft", "box", "/repo", phase = FirstTurnPhase.Refused("s2", "busy"), accountId = betaId),
+            ),
+        )
+        seedStorage.unread.save(setOf(SessionKey("box", "s2")), accountId = betaId)
+        seedContext.flushApplies()
+
+        // Process 1: vault holds A, commit fails -> restore stays signed out, vault keeps A.
+        val failMode = java.util.concurrent.atomic.AtomicReference(CommitMode.FAIL_BEFORE_WRITE)
+        val p1Context = seedContext.restart(failMode)
+        val vault = SessionTestVault(Credential.ApiKey("key-alpha"))
+        val (auth1, sessions1) = harness(vault, AccountStorage.android(p1Context))
+        assertEquals("failed restore must stay SignedOut", AuthState.SignedOut, auth1.state.value)
+        assertNull("failed restore must not open session A", sessions1.current.value)
+        assertEquals("failed restore must keep A in vault", Credential.ApiKey("key-alpha"), vault.load())
+
+        // B attempts sign-in in Process 1 and fails -> vault must still hold A, never B.
+        auth1.signInWithApiKey("key-beta")
+        val failedB = withTimeout(5_000) { auth1.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
+        assertTrue("B sign-in must fail while commit fails, got $failedB", failedB is AuthState.Error)
+        assertNull(sessions1.current.value)
+        assertEquals("failed sign-in by B must not overwrite A in vault", Credential.ApiKey("key-alpha"), vault.load())
+
+        // Process 2: disk recovers and vault restores A -> foreign B records are durably removed.
+        val p2Context = p1Context.restart(java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED))
+        val p2Storage = AccountStorage.android(p2Context)
+        val (auth2, sessions2) = harness(vault, p2Storage)
+        assertEquals(AuthState.SignedIn(Credential.ApiKey("key-alpha")), auth2.state.value)
+        val restoredA = checkNotNull(sessions2.current.value)
+        assertEquals(listOf("Alpha own draft"), restoredA.chats.turns.value.map { it.text })
+        assertEquals(emptySet<SessionKey>(), p2Storage.unread.load(restoredA.accountId))
+        restoredA.close(purgeStorage = false)
+
+        // Disk check after another restart: foreign B records are durably gone.
+        val p3Storage = AccountStorage.android(p2Context.restart(java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED)))
+        assertEquals(listOf("Alpha own draft"), p3Storage.firstTurns.load().map { it.text })
+        assertEquals(emptySet<SessionKey>(), p3Storage.unread.load(betaId))
+    }
+
     private fun commitControlledContext(allowCommit: AtomicBoolean, prefsName: String = "account-session-commit-test"): Context {
         val prefsContext = RealisticPrefsContext(context, allowCommit)
         val single = prefsContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)

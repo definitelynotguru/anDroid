@@ -27,6 +27,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.IOException
@@ -580,6 +581,40 @@ class AuthControllerTest {
         assertFalse(auth.signOut())
         assertEquals(AuthState.SignedIn(Credential.ApiKey("next-key")), auth.state.value)
         assertEquals(3, debug.messages(Category.Auth).count { it == "account lifecycle failed" })
+    }
+
+    @Test
+    fun workOsTokenWithoutSubIsRejectedAtSignInAndAtRefresh() = runBlocking {
+        // Part 1: sign-in with token missing sub (even when email is present) is rejected.
+        val noSubEmailJwt = jwt("""{"email":"alice@example.com","org_id":"org_A","exp":1790003600}""")
+        val signInVault = MemoryVault()
+        val signInAuth = controller(signInVault, validate = {})
+        enqueue(200, deviceAuthorization)
+        enqueue(200, """{"access_token":"$noSubEmailJwt","refresh_token":"refresh-no-sub"}""")
+
+        signInAuth.signInWithFactory()
+        val signInOutcome = signInAuth.settle()
+        assertTrue("WorkOS sign-in without sub must fail with Error, got $signInOutcome", signInOutcome is AuthState.Error)
+        assertNull("vault must stay empty when sign-in token lacks sub", signInVault.saved)
+
+        // Part 2: refresh returning token missing sub (even when email is present) expires the session.
+        val validJwt = jwt("""{"sub":"user_1","exp":1790000030}""")
+        val refreshVault = MemoryVault(Credential.WorkOs(validJwt, "refresh-1", now + 30_000))
+        var expiredCount = 0
+        val refreshAuth = controller(
+            refreshVault,
+            lifecycle = object : AccountLifecycle {
+                override fun onExpired() {
+                    expiredCount++
+                }
+            },
+        )
+        enqueue(200, """{"access_token":"$noSubEmailJwt","refresh_token":"refresh-2"}""")
+
+        assertNull("refresh returning token without sub must return null", refreshAuth.freshCredential(forceRefresh = false))
+        assertEquals(AuthState.Error("Your session expired. Sign in again."), refreshAuth.state.value)
+        assertNull("vault must be cleared when refresh token lacks sub", refreshVault.saved)
+        assertEquals("lifecycle.onExpired must run when refresh token lacks sub", 1, expiredCount)
     }
 
     @Test
