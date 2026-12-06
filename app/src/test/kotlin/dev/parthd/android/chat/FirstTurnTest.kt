@@ -335,7 +335,7 @@ class FirstTurnTest {
 
         sessions.create("box", "/a", firstMessage = PROMPT)
         daemon.awaitCalls("daemon.initialize_session", 1)
-        assertTrue(sessions.close(purge = true))
+        sessions.close(purge = true)
         delay(1_500)
         unblock.countDown()
         val started = daemon.calls.first { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
@@ -419,7 +419,7 @@ class FirstTurnTest {
         sessions.create("box", "/a", firstMessage = PROMPT)
         sessions.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
 
-        assertTrue(sessions.close(purge = true))
+        sessions.close(purge = true)
         assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
         assertEquals(emptyList<FirstTurn>(), stored.load())
     }
@@ -532,19 +532,25 @@ class FirstTurnTest {
     }
 
     @Test
-    fun aFailedDiskCommitOnSignOutDoesNotSilentlyClaimCleanupSucceeded() = runBlocking {
+    fun aFailedDiskCommitOnSignOutStillClosesInMemorySessionAndDropsTurns() = runBlocking {
         val allowCommit = AtomicBoolean(true)
-        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val prefsContext = dev.parthd.android.RealisticPrefsContext(ApplicationProvider.getApplicationContext(), allowCommit)
+        val store = FirstTurnStore(prefsContext)
         store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
         val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
 
         allowCommit.set(false)
-        assertEquals(false, sessions.close(purge = true))
+        sessions.close(purge = true)
 
         assertEquals(
-            "when sign-out disk commit fails, memory must not silently claim the turn was deleted while disk still holds it",
-            store.load().size,
-            sessions.turns.value.size,
+            "sign-out always closes the in-memory session even when disk purge fails",
+            emptyList<FirstTurn>(),
+            sessions.turns.value,
+        )
+        assertEquals(
+            "disk still holds the unpurged turn until next open's prepare() purges it",
+            1,
+            FirstTurnStore(prefsContext.restart(AtomicBoolean(true))).load().size,
         )
     }
 
@@ -672,7 +678,7 @@ class FirstTurnTest {
 
     @Test
     fun credentialExpiryAndSameUserReSignInKeepsFirstTurns() = runBlocking {
-        val alpha = Credential.ApiKey("key-alpha").accountId()
+        val alpha = checkNotNull(Credential.ApiKey("key-alpha").accountId())
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         connections.value = mapOf("box" to daemons.connect(daemon))
         val first = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
@@ -680,7 +686,7 @@ class FirstTurnTest {
         first.create("box", "/a", firstMessage = PROMPT)
         first.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Refused }
 
-        assertTrue(first.close(purge = false))
+        first.close(purge = false)
         val again = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
 
         assertEquals("credential expiry and same-user re-sign-in must keep first turns", listOf(PROMPT), stored.load().map { it.text })
@@ -689,9 +695,9 @@ class FirstTurnTest {
 
     @Test
     fun signingInAsADifferentAccountDropsThePreviousAccountsFirstTurns() = runBlocking {
-        val alpha = Credential.ApiKey("key-alpha").accountId()
-        val beta = Credential.ApiKey("key-beta").accountId()
-        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val alpha = checkNotNull(Credential.ApiKey("key-alpha").accountId())
+        val beta = checkNotNull(Credential.ApiKey("key-beta").accountId())
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy")).copy(accountId = alpha)))
         val first = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
         assertEquals(1, first.turns.value.size)
 
@@ -801,7 +807,7 @@ class FirstTurnTest {
     }
 
     @Test
-    fun abortedLogOutDoesNotDeleteDraftsOnNextSameUserRefresh() = runBlocking {
+    fun failedSignOutCommitRollsForwardAndSealsOldSessionCredentials() = runBlocking {
         val server = mockwebserver3.MockWebServer()
         server.start()
         try {
@@ -811,7 +817,6 @@ class FirstTurnTest {
             val prefsContext = dev.parthd.android.RealisticPrefsContext(ApplicationProvider.getApplicationContext(), allowCommit)
             val store = FirstTurnStore(prefsContext)
             val token1 = Credential.WorkOs(fakeJwt("user-harbor", "jti-1"), "refresh-1", now + 30_000)
-            val token2Jwt = fakeJwt("user-harbor", "jti-2")
             store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
             val storage = dev.parthd.android.AccountStorage(firstTurns = store, unread = dev.parthd.android.sessions.UnreadStorage.Memory())
             val vault = object : dev.parthd.android.auth.CredentialVault {
@@ -871,26 +876,12 @@ class FirstTurnTest {
                 navigate = {},
                 signOut = { auth.signOut() },
             )
-            assertEquals(AuthState.SignedIn(token1), auth.state.value)
-            assertEquals(session, accountSessions.current.value)
-
-            allowCommit.set(true)
-            server.enqueue(
-                mockwebserver3.MockResponse.Builder()
-                    .code(200)
-                    .body("""{"access_token":"$token2Jwt","refresh_token":"refresh-2"}""")
-                    .addHeader("Content-Type", "application/json")
-                    .build(),
-            )
-            val refreshed = session.credentials.freshCredential(forceRefresh = true) as Credential.WorkOs
-            assertEquals(token2Jwt, refreshed.accessToken)
-            assertEquals(AuthState.SignedIn(refreshed), auth.state.value)
-            assertEquals(session, accountSessions.current.value)
-
-            assertEquals("same-user refresh after aborted logout must keep drafts in memory", listOf(PROMPT), session.chats.turns.value.map { it.text })
-            assertEquals("same-user refresh after aborted logout must keep drafts on disk", listOf(PROMPT), store.load().map { it.text })
-            session.close(purgeStorage = false)
-            Unit
+            assertEquals(AuthState.SignedOut, auth.state.value)
+            assertEquals(null, accountSessions.current.value)
+            assertEquals(null, vault.load())
+            assertTrue(session.isClosed)
+            assertEquals(null, session.credentials.freshCredential(forceRefresh = true))
+            assertEquals(emptyList<FirstTurn>(), session.chats.turns.value)
         } finally {
             server.close()
         }
@@ -966,7 +957,7 @@ class FirstTurnTest {
         assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
         daemon.awaitCalls("daemon.load_session", 1)
 
-        assertTrue(sessions.close(purge = true))
+        sessions.close(purge = true)
         loadHold.countDown()
         delay(300)
 
@@ -1077,32 +1068,27 @@ class FirstTurnTest {
     }
 
     @Test
-    fun logOutRefusesToSignOutWhenFirstTurnCleanupCommitFails() {
+    fun logOutStillSignsOutWhenFirstTurnCleanupCommitFails() {
         val allowCommit = AtomicBoolean(true)
-        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val prefsContext = dev.parthd.android.RealisticPrefsContext(ApplicationProvider.getApplicationContext(), allowCommit)
+        val store = FirstTurnStore(prefsContext)
         store.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
         val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = store)
 
         allowCommit.set(false)
         var signedOut = false
-        var cleanupFailed = false
         sessions.logOut(
             stack = dev.parthd.android.NavStack(),
             sidebar = dev.parthd.android.SidebarState(),
             navigate = {},
-            onCleanupFailed = { cleanupFailed = true },
             signOut = {
-                if (sessions.close(purge = true)) {
-                    signedOut = true
-                    true
-                } else {
-                    false
-                }
+                sessions.close(purge = true)
+                signedOut = true
             },
         )
-        assertTrue("cleanup failure must be reported visibly", cleanupFailed)
-        assertEquals("signOut must not run when disk cleanup fails", false, signedOut)
-        assertEquals("disk still holds the uncleaned turn", 1, store.load().size)
+        assertTrue("signOut must still run when disk cleanup fails", signedOut)
+        assertEquals("in-memory session turns are cleared on sign-out", emptyList<FirstTurn>(), sessions.turns.value)
+        assertEquals("disk still holds the uncleaned turn until next open's prepare()", 1, FirstTurnStore(prefsContext.restart(AtomicBoolean(true))).load().size)
     }
 
     @Test
@@ -1220,12 +1206,12 @@ class FirstTurnTest {
 
     @Test
     fun credentialExpiryHidesFirstTurnsUntilTheSameUserSignsInAgain() = runBlocking {
-        val alpha = Credential.ApiKey("key-alpha").accountId()
-        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy"))))
+        val alpha = checkNotNull(Credential.ApiKey("key-alpha").accountId())
+        stored.save(listOf(turn("a1", FirstTurnPhase.Refused("s1", "busy")).copy(accountId = alpha)))
         val first = ChatSessions(scope, connections, syntheticCredentials, broker, firstTurns = stored, accountId = alpha)
         first.turns.await { it.size == 1 }
 
-        assertTrue(first.close(purge = false))
+        first.close(purge = false)
         assertEquals("an expired credential publishes no first turns", emptyList<FirstTurn>(), first.turns.value)
         assertEquals("the drafts stay on disk", listOf(PROMPT), stored.load().map { it.text })
 
@@ -1287,7 +1273,8 @@ class FirstTurnTest {
     @Test
     fun signOutErasesADeliveredFirstTurnWhoseRemovalHasNotReachedDiskYet() = runBlocking {
         val allowCommit = AtomicBoolean(true)
-        val store = FirstTurnStore(commitControlledContext(allowCommit))
+        val prefsContext = dev.parthd.android.RealisticPrefsContext(ApplicationProvider.getApplicationContext(), allowCommit)
+        val store = FirstTurnStore(prefsContext)
         val daemon = ScriptedDaemon("[]")
         daemon.beforeAnswer = { method -> if (method == "daemon.add_user_message") allowCommit.set(false) }
         connections.value = mapOf("box" to daemons.connect(daemon))
@@ -1296,11 +1283,19 @@ class FirstTurnTest {
         assertTrue(sessions.create("box", "/a", firstMessage = PROMPT))
         daemon.awaitCalls("daemon.add_user_message", 1)
         sessions.turns.await { it.isEmpty() }
-        assertEquals("precondition: the delivered turn is still on disk", 1, store.load().size)
+        assertEquals(
+            "precondition: the delivered turn is still on disk",
+            1,
+            FirstTurnStore(prefsContext.restart(AtomicBoolean(true))).load().size,
+        )
 
         allowCommit.set(true)
-        assertTrue(sessions.close(purge = true))
-        assertEquals("sign-out leaves no first turn on disk", emptyList<FirstTurn>(), store.load())
+        sessions.close(purge = true)
+        assertEquals(
+            "sign-out leaves no first turn on disk",
+            emptyList<FirstTurn>(),
+            FirstTurnStore(prefsContext.restart(AtomicBoolean(true))).load(),
+        )
     }
 
     @Test

@@ -1888,7 +1888,7 @@ class FilesTabTest {
     private val events = CopyOnWriteArrayList<String>()
 
     /** Home's Log out, as MainActivity hands it over. */
-    private fun logOut() = chats.logOut(stack, sidebar, ::navigate) { events += SIGNED_OUT; true }
+    private fun logOut() = chats.logOut(stack, sidebar, ::navigate) { events += SIGNED_OUT }
 
     private fun navigate(next: NavStack) {
         stack = stack.moveTo(next, closeChat = { machineId, sessionId ->

@@ -106,6 +106,21 @@ interface FirstTurnStorage {
 
     fun save(turns: List<FirstTurn>): Boolean
 
+    /** Durably removes records foreign to [accountId]; adopts untagged legacy records only when [adoptLegacy] is true. */
+    fun prepare(accountId: String, adoptLegacy: Boolean): Boolean {
+        val kept = load().mapNotNull { turn ->
+            when (turn.accountId) {
+                accountId -> turn
+                null -> if (adoptLegacy) turn.copy(accountId = accountId) else null
+                else -> null
+            }
+        }
+        return save(kept)
+    }
+
+    /** Durably removes untagged legacy records while keeping account-tagged expiry drafts. */
+    fun purgeUntagged(): Boolean = save(load().filter { it.accountId != null })
+
     class Memory(private var saved: List<FirstTurn> = emptyList()) : FirstTurnStorage {
         override fun load(): List<FirstTurn> = saved
 
@@ -126,19 +141,25 @@ class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
     // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
     @SuppressLint("UseKtx")
     override fun save(turns: List<FirstTurn>): Boolean = synchronized(this) {
-        val previous = prefs.getString(TURNS, null)
         val editor = prefs.edit()
         if (turns.isEmpty()) editor.remove(TURNS) else editor.putString(TURNS, json.encodeToString(serializer, turns))
-        if (editor.commit()) return true
-        val rollback = prefs.edit()
-        if (previous == null) rollback.remove(TURNS) else rollback.putString(TURNS, previous)
-        rollback.apply()
-        false
+        // Force SharedPreferencesImpl.commitToMemory() to mark changesMade=true when retrying after a failed commit().
+        editor.putLong(WRITE_SEQ, prefs.getLong(WRITE_SEQ, 0L) + 1L)
+        editor.commit()
+    }
+
+    override fun prepare(accountId: String, adoptLegacy: Boolean): Boolean = synchronized(this) {
+        super.prepare(accountId, adoptLegacy)
+    }
+
+    override fun purgeUntagged(): Boolean = synchronized(this) {
+        super.purgeUntagged()
     }
 
     internal companion object {
         const val PREFS_NAME = "first_turns"
         const val TURNS = "turns"
+        private const val WRITE_SEQ = "write_seq"
         val serializer = ListSerializer(FirstTurn.serializer())
         val json = Json { ignoreUnknownKeys = true }
     }

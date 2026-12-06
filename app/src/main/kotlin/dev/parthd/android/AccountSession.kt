@@ -49,24 +49,11 @@ class AccountStorage(
     val firstTurns: FirstTurnStorage,
     val unread: UnreadStorage,
 ) {
-    fun adoptLegacyUnread(accountId: String) = unread.adoptLegacy(accountId)
-
-    fun clearUnread(): Boolean = unread.save(emptySet())
-
-    fun clearAll(accountId: String? = null): Boolean {
-        val previousUnread = unread.load(accountId)
-        if (!unread.save(emptySet())) return false
-        val clearedTurns = try {
-            firstTurns.save(emptyList())
-        } catch (e: Exception) {
-            if (previousUnread.isNotEmpty()) unread.save(previousUnread, accountId)
-            throw e
-        }
-        if (!clearedTurns) {
-            if (previousUnread.isNotEmpty()) unread.save(previousUnread, accountId)
-            return false
-        }
-        return true
+    /** Durably removes records foreign to [accountId]; adopts untagged legacy records only on vault restore. */
+    fun prepareForAccount(accountId: String, adoptLegacy: Boolean): Boolean {
+        val unreadReady = unread.prepare(accountId, adoptLegacy)
+        val turnsReady = firstTurns.prepare(accountId, adoptLegacy)
+        return unreadReady && turnsReady
     }
 
     companion object {
@@ -103,7 +90,7 @@ class AccountSession(
     context: Context,
     upstreamCredentials: CredentialSource,
     client: OkHttpClient,
-    private val storage: AccountStorage,
+    storage: AccountStorage,
     prefsStorage: MachinePrefsStorage,
     foreground: StateFlow<Boolean>,
     serviceHeld: StateFlow<Boolean>,
@@ -247,39 +234,26 @@ class AccountSession(
         scope.launch { serviceHeld.collect(machines::setHeld) }
     }
 
-    /**
-     * Closes every repository and cancels [scope] synchronously.
-     * When [purgeStorage] is true (explicit sign-out), erasing persisted account storage must commit
-     * before any state is modified; returns false without closing anything on failure.
-     */
-    fun close(purgeStorage: Boolean): Boolean = synchronized(closeLock) {
-        if (closed) return true
-        if (purgeStorage) {
-            if (!chats.close(purge = true, commitPurge = { unread.close(purge = true, commitPurge = { storage.clearAll(accountId) }) })) return false
-        } else {
-            safely("chats") { chats.close(purge = false) }
+    /** Closes every repository and cancels [scope] synchronously; storage purge is best effort. */
+    fun close(purgeStorage: Boolean) {
+        synchronized(closeLock) {
+            if (closed) return
+            closed = true
+            safely("notifier") { notifier.close() }
+            safely("chats") { chats.close(purge = purgeStorage) }
+            safely("workstreams") { workstreams.close() }
+            safely("automations") { automations.close() }
+            safely("session_defaults") { sessionDefaults.close() }
+            safely("new_mission") { newMission.close() }
+            safely("search") { search.close() }
+            safely("folders") { folders.close() }
+            safely("unread") { unread.close(purge = true) }
+            safely("sessions") { sessions.close() }
+            safely("missions") { missions.close() }
+            safely("machines") { machines.close() }
+            safely("approvals") { approvals.close() }
+            scope.cancel()
         }
-        closed = true
-        safely("notifier") { notifier.close() }
-        safely("workstreams") { workstreams.close() }
-        safely("automations") { automations.close() }
-        safely("session_defaults") { sessionDefaults.close() }
-        safely("new_mission") { newMission.close() }
-        safely("search") { search.close() }
-        safely("folders") { folders.close() }
-        if (!purgeStorage) {
-            safely("unread") {
-                if (!unread.close(purge = true, failClosed = false)) {
-                    debug.record(Category.Auth, "unread close purge failed")
-                }
-            }
-        }
-        safely("sessions") { sessions.close() }
-        safely("missions") { missions.close() }
-        safely("machines") { machines.close() }
-        safely("approvals") { approvals.close() }
-        scope.cancel()
-        true
     }
 
     private fun childScope(dispatcher: CoroutineDispatcher) =
@@ -302,54 +276,73 @@ class AccountSessions(
 ) : AccountLifecycle {
     private val _current = MutableStateFlow<AccountSession?>(null)
     val current: StateFlow<AccountSession?> = _current.asStateFlow()
-    private var canAdoptLegacyUnread = true
 
-    override fun onSignedIn(credential: Credential, credentials: CredentialSource) {
-        val accountId = credential.accountId()
+    override fun onSignedIn(
+        credential: Credential,
+        credentials: CredentialSource,
+        restored: Boolean,
+        commitAuth: () -> Unit,
+    ): Boolean {
+        val accountId = credential.accountId() ?: return false
         val previous = _current.value
         if (previous != null) {
-            if (previous.accountId == accountId && !previous.isClosed) return
-            previous.close(purgeStorage = false)
-        } else if (canAdoptLegacyUnread) {
-            storage.adoptLegacyUnread(accountId)
-        }
-        canAdoptLegacyUnread = false
-        _current.value = factory(accountId, credentials)
-    }
-
-    override fun onSignOut(): Boolean {
-        val active = _current.value
-        if (active != null) {
-            try {
-                if (!active.close(purgeStorage = true)) return false
-                canAdoptLegacyUnread = false
-                _current.value = null
+            if (previous.accountId == accountId && !previous.isClosed) {
+                commitAuth()
                 return true
-            } catch (e: Exception) {
-                if (active.isClosed) {
-                    canAdoptLegacyUnread = false
-                    _current.value = null
-                }
-                throw e
+            }
+            try {
+                previous.close(purgeStorage = false)
+            } finally {
+                _current.value = null
             }
         }
-        canAdoptLegacyUnread = false
-        if (!storage.clearAll()) {
-            debug.record(Category.Auth, "account storage sign-out commit failed")
-            return false
+        val prepared = try {
+            storage.prepareForAccount(accountId, adoptLegacy = restored)
+        } catch (e: Exception) {
+            debug.record(Category.Auth, "account storage prepare failed", error = e)
+            false
         }
+        if (!prepared) return false
+        commitAuth()
+        _current.value = factory(accountId, credentials)
         return true
     }
 
+    override fun onSignOut() {
+        val active = _current.value
+        if (active != null) {
+            try {
+                active.close(purgeStorage = true)
+            } finally {
+                _current.value = null
+            }
+            return
+        }
+        bestEffort("unread") { storage.unread.save(emptySet()) }
+        bestEffort("first_turns") { storage.firstTurns.save(emptyList()) }
+    }
+
     override fun onExpired() {
-        canAdoptLegacyUnread = false
         val active = _current.value ?: return
-        active.close(purgeStorage = false)
-        _current.value = null
+        try {
+            active.close(purgeStorage = false)
+        } finally {
+            _current.value = null
+        }
     }
 
     override fun onRestoredSignedOut() {
-        canAdoptLegacyUnread = false
-        storage.clearUnread()
+        bestEffort("unread") { storage.unread.save(emptySet()) }
+        bestEffort("first_turns") { storage.firstTurns.purgeUntagged() }
+    }
+
+    private inline fun bestEffort(store: String, block: () -> Boolean) {
+        try {
+            if (!block()) {
+                debug.record(Category.Auth, "account storage cleanup commit failed", data = buildJsonObject { put("store", store) })
+            }
+        } catch (e: Exception) {
+            debug.record(Category.Auth, "account storage cleanup failed", data = buildJsonObject { put("store", store) }, error = e)
+        }
     }
 }

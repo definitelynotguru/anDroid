@@ -182,7 +182,7 @@ class AuthControllerTest {
             sleeping.complete(Unit)
             resumePolling.await()
         })
-        val scoped = jwt("""{"org_id":"org_A","exp":1790003600}""")
+        val scoped = jwt("""{"sub":"user_1","org_id":"org_A","exp":1790003600}""")
         enqueue(200, deviceAuthorization)
         enqueue(400, """{"error":"authorization_pending"}""")
         enqueue(200, """{"access_token":"$scoped","refresh_token":"refresh-scoped"}""")
@@ -215,7 +215,7 @@ class AuthControllerTest {
                 finishValidation.await()
             }
         })
-        val scoped = jwt("""{"org_id":"org_A","exp":1790003600}""")
+        val scoped = jwt("""{"sub":"user_1","org_id":"org_A","exp":1790003600}""")
         enqueue(200, deviceAuthorization)
         enqueue(200, """{"access_token":"$scoped","refresh_token":"refresh-scoped"}""")
 
@@ -258,16 +258,16 @@ class AuthControllerTest {
 
     @Test
     fun anExpiringWorkOsTokenIsRefreshedAndSaved() = runBlocking {
-        val encoder = Base64.getUrlEncoder().withoutPadding()
-        val next = "h.${encoder.encodeToString("""{"exp":1790007200}""".toByteArray())}.s"
-        val old = Credential.WorkOs("old-access", "old-refresh", now + 30_000)
+        val oldAccess = jwt("""{"sub":"user_1","exp":1790000030}""")
+        val next = jwt("""{"sub":"user_1","exp":1790007200}""")
+        val old = Credential.WorkOs(oldAccess, "old-refresh", now + 30_000)
         val vault = MemoryVault(old)
         val auth = controller(vault)
         enqueue(200, """{"access_token":"$next","refresh_token":"new-refresh"}""")
 
         val fresh = auth.freshCredential(forceRefresh = false)
 
-        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000, localAccountId = old.accountId())
+        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000)
         assertEquals(expected, fresh)
         assertEquals(expected, vault.saved)
         assertEquals(AuthState.SignedIn(expected), auth.state.value)
@@ -276,7 +276,7 @@ class AuthControllerTest {
     @Test
     fun aRevokedRefreshTokenSignsOutWithAMessage() = runBlocking {
         for (status in listOf(400, 401)) {
-            val old = Credential.WorkOs("old-access", "old-refresh", now - 1)
+            val old = Credential.WorkOs(jwt("""{"sub":"user_1","exp":1789999999}"""), "old-refresh", now - 1)
             val vault = MemoryVault(old)
             val auth = controller(vault)
             val statesAtClear = mutableListOf<AuthState>()
@@ -293,7 +293,7 @@ class AuthControllerTest {
 
     @Test
     fun aRefreshThatFailsForNowKeepsTheSession() = runBlocking {
-        val old = Credential.WorkOs("old-access", "old-refresh", now + 30_000)
+        val old = Credential.WorkOs(jwt("""{"sub":"user_1","exp":1790000030}"""), "old-refresh", now + 30_000)
         val vault = MemoryVault(old)
         val auth = controller(vault)
         enqueue(429, """{"error":"rate_limited"}""")
@@ -389,7 +389,7 @@ class AuthControllerTest {
             },
             validate = { validated += it },
         )
-        val scoped = jwt("""{"org_id":"org_A","exp":1790003600}""")
+        val scoped = jwt("""{"sub":"user_1","org_id":"org_A","exp":1790003600}""")
         enqueue(200, deviceAuthorization)
         enqueue(400, """{"error":"authorization_pending"}""")
         enqueue(200, """{"access_token":"$scoped","refresh_token":"refresh-scoped"}""")
@@ -415,16 +415,16 @@ class AuthControllerTest {
 
     @Test
     fun forcingARefreshRenewsATokenThatIsStillGood() = runBlocking {
-        val cached = Credential.WorkOs("old-access", "old-refresh", now + 600_000)
+        val cached = Credential.WorkOs(jwt("""{"sub":"user_1","exp":1790000600}"""), "old-refresh", now + 600_000)
         val vault = MemoryVault(cached)
         val auth = controller(vault)
-        val next = jwt("""{"exp":1790007200}""")
+        val next = jwt("""{"sub":"user_1","exp":1790007200}""")
 
         assertEquals(cached, auth.freshCredential(forceRefresh = false))
         assertEquals(0, server.requestCount)
 
         enqueue(200, """{"access_token":"$next","refresh_token":"new-refresh"}""")
-        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000, localAccountId = cached.accountId())
+        val expected = Credential.WorkOs(next, "new-refresh", 1_790_007_200_000)
         assertEquals(expected, auth.freshCredential(forceRefresh = true))
         assertEquals(expected, vault.saved)
         assertEquals(AuthState.SignedIn(expected), auth.state.value)
@@ -467,8 +467,9 @@ class AuthControllerTest {
 
     @Test
     fun loggingOutDuringARefreshDropsTheRefreshedToken() = runBlocking {
-        val next = jwt("""{"exp":1790007200}""")
-        val vault = MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 600_000))
+        val oldAccess = jwt("""{"sub":"user_1","exp":1790000600}""")
+        val next = jwt("""{"sub":"user_1","exp":1790007200}""")
+        val vault = MemoryVault(Credential.WorkOs(oldAccess, "old-refresh", now + 600_000))
         val auth = controller(vault)
         val reply = HeldReply(200, """{"access_token":"$next","refresh_token":"new-refresh"}""")
 
@@ -485,13 +486,14 @@ class AuthControllerTest {
 
     @Test
     fun aRefreshThatEndsAfterSigningInAgainLeavesTheNewSessionAlone() = runBlocking {
-        val next = jwt("""{"exp":1790007200}""")
+        val oldAccess = jwt("""{"sub":"user_1","exp":1790000600}""")
+        val next = jwt("""{"sub":"user_1","exp":1790007200}""")
         val replies = listOf(
             401 to """{"error":"invalid_grant"}""",
             200 to """{"access_token":"$next","refresh_token":"new-refresh"}""",
         )
         for ((status, body) in replies) {
-            val vault = MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 600_000))
+            val vault = MemoryVault(Credential.WorkOs(oldAccess, "old-refresh", now + 600_000))
             val auth = controller(vault, validate = {})
             val reply = HeldReply(status, body)
 
@@ -513,22 +515,24 @@ class AuthControllerTest {
     fun everyChangeOfAccountReachesAListenerBeforeTheCallReturnsAndARefreshDoesNot() = runBlocking {
         val heard = Collections.synchronizedList(mutableListOf<String>())
         val lifecycle = object : AccountLifecycle {
-            override fun onSignedIn(credential: Credential, credentials: CredentialSource) {
+            override fun onSignedIn(credential: Credential, credentials: CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                commitAuth()
                 heard += "in"
+                return true
             }
 
             override fun onExpired() {
                 heard += "expired"
             }
 
-            override fun onSignOut(): Boolean {
+            override fun onSignOut() {
                 heard += "out"
-                return true
             }
         }
-        val auth = controller(MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 30_000)), lifecycle = lifecycle)
+        val oldAccess = jwt("""{"sub":"user_1","exp":1790000030}""")
+        val auth = controller(MemoryVault(Credential.WorkOs(oldAccess, "old-refresh", now + 30_000)), lifecycle = lifecycle)
 
-        enqueue(200, """{"access_token":"${jwt("""{"exp":1790007200}""")}","refresh_token":"new-refresh"}""")
+        enqueue(200, """{"access_token":"${jwt("""{"sub":"user_1","exp":1790007200}""")}","refresh_token":"new-refresh"}""")
         auth.freshCredential(forceRefresh = false)
         assertEquals("a refresh keeps the account", listOf("in"), heard)
 
@@ -551,20 +555,22 @@ class AuthControllerTest {
         val debug = RecordingDebugLog()
         var armed = false
         val lifecycle = object : AccountLifecycle {
-            override fun onSignedIn(credential: Credential, credentials: CredentialSource) {
+            override fun onSignedIn(credential: Credential, credentials: CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                commitAuth()
                 if (armed) throw IllegalStateException("lifecycle boom")
+                return true
             }
 
             override fun onExpired() {
                 if (armed) throw IllegalStateException("lifecycle boom")
             }
 
-            override fun onSignOut(): Boolean {
+            override fun onSignOut() {
                 if (armed) throw IllegalStateException("lifecycle boom")
-                return true
             }
         }
-        val auth = controller(MemoryVault(Credential.WorkOs("old-access", "old-refresh", now + 30_000)), debug = debug, lifecycle = lifecycle)
+        val oldAccess = jwt("""{"sub":"user_1","exp":1790000030}""")
+        val auth = controller(MemoryVault(Credential.WorkOs(oldAccess, "old-refresh", now + 30_000)), debug = debug, lifecycle = lifecycle)
         armed = true
 
         now = 1_790_007_200_000
@@ -578,8 +584,8 @@ class AuthControllerTest {
         assertEquals(AuthState.SignedIn(Credential.ApiKey("next-key")), auth.state.value)
         assertFalse("a failing lifecycle must not log sign-in failed", "sign-in failed" in debug.messages(Category.Auth))
 
-        assertFalse(auth.signOut())
-        assertEquals(AuthState.SignedIn(Credential.ApiKey("next-key")), auth.state.value)
+        auth.signOut()
+        assertEquals(AuthState.SignedOut, auth.state.value)
         assertEquals(3, debug.messages(Category.Auth).count { it == "account lifecycle failed" })
     }
 

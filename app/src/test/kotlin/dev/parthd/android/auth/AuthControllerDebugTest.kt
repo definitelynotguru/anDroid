@@ -78,26 +78,32 @@ class AuthControllerDebugTest {
         assertTrue(debug.entries.none { it.message.contains("good-key-123456") })
     }
 
+    private fun jwt(payload: String, sig: String) =
+        "h.${java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray())}.$sig"
+
     @Test
     fun aRestoredSessionIsJournaledWithItsKindAndItsSecretsRegistered() {
         val debug = RecordingDebugLog()
-        val credential = Credential.WorkOs("access-token-123456", "refresh-token-123456", 1_790_003_600_000)
+        val access = jwt("""{"sub":"user_1","exp":1790003600}""", "access-token-123456")
+        val credential = Credential.WorkOs(access, "refresh-token-123456", 1_790_003_600_000)
         controller(Vault(credential), debug)
 
         val restored = debug.entries.single { it.message == "session restored" }
         assertEquals("workos", restored.data?.get("kind")?.jsonPrimitive?.content)
-        assertTrue(debug.secrets.contains("access-token-123456"))
+        assertTrue(debug.secrets.contains(access))
         assertTrue(debug.secrets.contains("refresh-token-123456"))
     }
 
     @Test
     fun aForcedRefreshIsJournaledWithItsOutcome() = runBlocking {
         val debug = RecordingDebugLog()
-        val credential = Credential.WorkOs("access-token-123456", "refresh-token-123456", 1_790_003_600_000)
+        val access = jwt("""{"sub":"user_1","exp":1790003600}""", "access-token-123456")
+        val freshAccess = jwt("""{"sub":"user_1","exp":1790007200}""", "fresh-access-123456")
+        val credential = Credential.WorkOs(access, "refresh-token-123456", 1_790_003_600_000)
         val auth = controller(Vault(credential), debug)
         server.enqueue(
             MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body(
-                """{"access_token":"fresh-access-123456","refresh_token":"fresh-refresh-123456","expires_in":3600}""",
+                """{"access_token":"$freshAccess","refresh_token":"fresh-refresh-123456","expires_in":3600}""",
             ).build(),
         )
 
@@ -106,7 +112,7 @@ class AuthControllerDebugTest {
         assertTrue(refreshed is Credential.WorkOs)
         assertTrue(debug.messages(Category.Auth).contains("token refresh started"))
         assertTrue(debug.messages(Category.Auth).contains("token refreshed"))
-        assertTrue(debug.secrets.contains("fresh-access-123456"))
+        assertTrue(debug.secrets.contains(freshAccess))
         assertTrue(debug.secrets.contains("fresh-refresh-123456"))
     }
 }

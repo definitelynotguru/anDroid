@@ -178,9 +178,6 @@ class MainActivity : ComponentActivity() {
                             stack,
                             sidebar,
                             navigate,
-                            onCleanupFailed = {
-                                Toast.makeText(this@MainActivity, R.string.home_log_out_cleanup_failed, Toast.LENGTH_LONG).show()
-                            },
                             taskId = myTaskId,
                             signOut = app::signOut,
                         )
@@ -707,17 +704,13 @@ internal fun ChatSessions.logOut(
     stack: NavStack,
     sidebar: SidebarState,
     navigate: (NavStack) -> Unit,
-    onCleanupFailed: () -> Unit = {},
     taskId: Int = 0,
-    signOut: () -> Boolean,
+    signOut: () -> Unit,
 ) {
     sidebar.closeDrawer()
     val session = (stack.top as? Screen.Session)?.open
     if (session != null && !mayLeave(session, SessionExit.LogOut, taskId)) return
-    if (!signOut()) {
-        onCleanupFailed()
-        return
-    }
+    signOut()
     navigate(NavStack())
 }
 

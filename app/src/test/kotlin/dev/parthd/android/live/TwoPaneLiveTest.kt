@@ -145,7 +145,7 @@ class TwoPaneLiveTest {
                 chats.close(machineId, sessionId)
             }, clearSearch = {})
         }
-        val logOut = { chats.logOut(stack, sidebar, navigate) { events += SIGNED_OUT; true } }
+        val logOut = { chats.logOut(stack, sidebar, navigate) { events += SIGNED_OUT } }
         stack = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live log out"))))
         // The library's init provider does not run under Robolectric.
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())

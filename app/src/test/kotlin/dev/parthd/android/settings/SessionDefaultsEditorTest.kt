@@ -54,13 +54,14 @@ class SessionDefaultsEditorTest {
             validate = {},
             scope = scope,
             lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
-                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource) {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                    commitAuth()
                     editor = SessionDefaultsEditor(scope, MutableStateFlow(mapOf("a" to connection)))
+                    return true
                 }
 
-                override fun onSignOut(): Boolean {
+                override fun onSignOut() {
                     editor?.close()
-                    return true
                 }
             },
         )
@@ -105,16 +106,17 @@ class SessionDefaultsEditorTest {
             validate = {},
             scope = scope,
             lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
-                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource) {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                    commitAuth()
                     val created = SessionDefaultsEditor(scope, connections)
                     current = created
                     if (!first) signedIn.complete(created)
                     first = false
+                    return true
                 }
 
-                override fun onSignOut(): Boolean {
+                override fun onSignOut() {
                     current?.close()
-                    return true
                 }
             },
         )

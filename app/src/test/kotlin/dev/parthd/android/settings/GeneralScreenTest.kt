@@ -392,17 +392,18 @@ class GeneralScreenTest {
             validate = {},
             scope = scope,
             lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
-                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource) {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                    commitAuth()
                     val created = SessionDefaultsEditor(scope, connections)
                     active.value = created
                     if (!first) signedIn.complete(created)
                     first = false
+                    return true
                 }
 
-                override fun onSignOut(): Boolean {
+                override fun onSignOut() {
                     active.value?.close()
                     active.value = null
-                    return true
                 }
             },
         )

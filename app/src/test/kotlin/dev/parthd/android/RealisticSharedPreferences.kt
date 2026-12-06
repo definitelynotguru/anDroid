@@ -155,7 +155,9 @@ private class RealisticSharedPreferences(
         }
 
         override fun commit(): Boolean = synchronized(lock) {
-            applyToMemoryLocked()
+            val changed = applyToMemoryLocked()
+            // SharedPreferencesImpl skips writeToFile() and returns true when memory did not change and no apply() is pending.
+            if (!changed && pendingApplies.isEmpty()) return true
             when (mode()) {
                 CommitMode.SUCCEED -> {
                     pendingApplies.clear()
@@ -173,18 +175,33 @@ private class RealisticSharedPreferences(
 
         override fun apply() {
             synchronized(lock) {
-                applyToMemoryLocked()
-                pendingApplies.addLast(copyMap(memory))
+                if (applyToMemoryLocked()) {
+                    pendingApplies.addLast(copyMap(memory))
+                }
             }
         }
 
-        private fun applyToMemoryLocked() {
-            if (clearAll) memory.clear()
-            for ((k, v) in staged) {
-                if (v == null) memory.remove(k)
-                else if (v is Set<*>) memory[k] = v.toCollection(linkedSetOf())
-                else memory[k] = v
+        private fun applyToMemoryLocked(): Boolean {
+            var changed = false
+            if (clearAll && memory.isNotEmpty()) {
+                memory.clear()
+                changed = true
             }
+            for ((k, v) in staged) {
+                if (v == null) {
+                    if (k in memory) {
+                        memory.remove(k)
+                        changed = true
+                    }
+                } else {
+                    val next = if (v is Set<*>) v.toCollection(linkedSetOf()) else v
+                    if (k !in memory || memory[k] != next) {
+                        memory[k] = next
+                        changed = true
+                    }
+                }
+            }
+            return changed
         }
     }
 

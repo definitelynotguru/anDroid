@@ -26,10 +26,20 @@ fun interface CredentialSource {
 }
 
 interface AccountLifecycle {
-    fun onSignedIn(credential: Credential, credentials: CredentialSource) {}
+    /**
+     * Durably removes foreign persisted records and opens the session for [credential].
+     * Calls [commitAuth] after storage is isolated and before constructing the session so auth
+     * state is committed only on success, yet is already [AuthState.SignedIn] when session
+     * coroutines start. Returns false without calling [commitAuth] if isolation fails.
+     */
+    fun onSignedIn(
+        credential: Credential,
+        credentials: CredentialSource,
+        restored: Boolean = false,
+        commitAuth: () -> Unit = {},
+    ): Boolean = true.also { commitAuth() }
 
-    /** Invoked under [AuthController]'s session lock before vault clear; returning false aborts sign-out. */
-    fun onSignOut(): Boolean = true
+    fun onSignOut() {}
 
     fun onExpired() {}
 
@@ -51,19 +61,7 @@ class AuthController(
     private val clock: () -> Long = System::currentTimeMillis,
     private val lifecycle: AccountLifecycle = AccountLifecycle.None,
 ) : CredentialSource {
-    private val _state: MutableStateFlow<AuthState> = run {
-        val restored = vault.load()
-        if (restored == null) {
-            debug.record(Category.Auth, "no saved session to restore")
-        } else {
-            registerSecrets(restored)
-            debug.record(Category.Auth, "session restored", data = buildJsonObject {
-                put("kind", kindOf(restored))
-                if (restored is Credential.WorkOs) put("expiresAtMillis", restored.expiresAtMillis)
-            })
-        }
-        MutableStateFlow(reduceAuth(AuthState.SignedOut, AuthEvent.Restored(restored)))
-    }
+    private val _state = MutableStateFlow<AuthState>(AuthState.SignedOut)
     val state: StateFlow<AuthState> = _state.asStateFlow()
 
     private var attempt: Job? = null
@@ -72,9 +70,34 @@ class AuthController(
 
     init {
         synchronized(sessionLock) {
-            when (val initial = _state.value) {
-                is AuthState.SignedIn -> notifyLifecycle("restored") { lifecycle.onSignedIn(initial.credential, this) }
-                else -> notifyLifecycle("restored_signed_out") { lifecycle.onRestoredSignedOut() }
+            val loaded = vault.load()
+            val valid = if (loaded != null && loaded.accountId() == null) {
+                debug.record(Category.Auth, "saved session missing account identity")
+                vault.clear()
+                null
+            } else {
+                loaded
+            }
+            if (valid != null) {
+                val opened = try {
+                    lifecycle.onSignedIn(valid, this, restored = true) {
+                        registerSecrets(valid)
+                        debug.record(Category.Auth, "session restored", data = buildJsonObject {
+                            put("kind", kindOf(valid))
+                            if (valid is Credential.WorkOs) put("expiresAtMillis", valid.expiresAtMillis)
+                        })
+                        _state.value = reduceAuth(AuthState.SignedOut, AuthEvent.Restored(valid))
+                    }
+                } catch (e: Exception) {
+                    debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "restored") }, error = e)
+                    false
+                }
+                if (!opened && _state.value !is AuthState.SignedIn) {
+                    debug.record(Category.Auth, "session restore refused: storage cleanup failed")
+                }
+            } else {
+                debug.record(Category.Auth, "no saved session to restore")
+                notifyLifecycle("restored_signed_out") { lifecycle.onRestoredSignedOut() }
             }
         }
     }
@@ -97,6 +120,14 @@ class AuthController(
         same
     }
 
+    private fun expireSession(current: Credential) {
+        ifStillSignedIn(current) {
+            notifyLifecycle("expired") { lifecycle.onExpired() }
+            vault.clear()
+            send(AuthEvent.Expired("Your session expired. Sign in again."))
+        }
+    }
+
     fun signInWithFactory() {
         debug.record(Category.Auth, "sign-in started", data = buildJsonObject { put("method", "factory") })
         start { emit ->
@@ -115,8 +146,11 @@ class AuthController(
             )
             debug.record(Category.Auth, "waiting for approval")
             val approved = workOs.awaitApproval(authorization) { emit(AuthEvent.IntervalChanged(it)) }
+            val approvedId = approved.accountId() ?: throw SignInException(MISSING_ACCOUNT_IDENTITY)
             emit(AuthEvent.Working)
-            workOs.withOrganization(approved)
+            val scoped = workOs.withOrganization(approved)
+            if (scoped.accountId() != approvedId) throw SignInException(MISSING_ACCOUNT_IDENTITY)
+            scoped
         }
     }
 
@@ -134,23 +168,13 @@ class AuthController(
         send(AuthEvent.Cancelled)
     }
 
-    fun signOut(): Boolean = synchronized(sessionLock) {
+    fun signOut() = synchronized(sessionLock) {
         debug.record(Category.Auth, "logout")
-        val cleaned = try {
-            lifecycle.onSignOut()
-        } catch (e: Exception) {
-            debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "sign_out") }, error = e)
-            false
-        }
-        if (!cleaned) {
-            debug.record(Category.Auth, "logout aborted: session cleanup failed")
-            return false
-        }
+        notifyLifecycle("sign_out") { lifecycle.onSignOut() }
         attempt?.cancel()
         // Cleared synchronously before SignedOut is published, so a process death after Log out cannot restore the session.
         vault.clear()
         send(AuthEvent.SignedOut)
-        true
     }
 
     override suspend fun freshCredential(forceRefresh: Boolean): Credential? = refreshLock.withLock {
@@ -159,7 +183,17 @@ class AuthController(
         if (!forceRefresh && clock() < current.expiresAtMillis - REFRESH_MARGIN_MILLIS) return current
         debug.record(Category.Auth, "token refresh started", data = buildJsonObject { put("forced", forceRefresh) })
         try {
-            val next = workOs.refresh(current.refreshToken).withStableAccountIdFrom(current)
+            val next = workOs.refresh(current.refreshToken)
+            val nextId = next.accountId()
+            if (nextId == null || nextId != current.accountId()) {
+                debug.record(
+                    Category.Auth,
+                    "token refresh rejected",
+                    data = buildJsonObject { put("reason", if (nextId == null) "missing_sub" else "sub_mismatch") },
+                )
+                expireSession(current)
+                return null
+            }
             val kept = ifStillSignedIn(current) {
                 registerSecrets(next)
                 vault.save(next)
@@ -169,11 +203,7 @@ class AuthController(
             if (kept) next else null
         } catch (e: RefreshRejectedException) {
             debug.record(Category.Auth, "token refresh rejected", data = buildJsonObject { put("status", e.status) })
-            ifStillSignedIn(current) {
-                notifyLifecycle("expired") { lifecycle.onExpired() }
-                vault.clear()
-                send(AuthEvent.Expired("Your session expired. Sign in again."))
-            }
+            expireSession(current)
             null
         } catch (e: IOException) {
             // Offline or a 5xx: keep the old token, the next call retries.
@@ -193,13 +223,24 @@ class AuthController(
             val self = currentCoroutineContext().job
             try {
                 val credential = obtain { event -> fromAttempt(self) { send(event) } }
+                if (credential.accountId() == null) throw SignInException(MISSING_ACCOUNT_IDENTITY)
                 validate(credential)
                 fromAttempt(self) {
-                    registerSecrets(credential)
-                    vault.save(credential)
-                    debug.record(Category.Auth, "sign-in succeeded", data = buildJsonObject { put("kind", kindOf(credential)) })
-                    send(AuthEvent.Succeeded(credential))
-                    notifyLifecycle("signed_in") { lifecycle.onSignedIn(credential, this@AuthController) }
+                    val opened = try {
+                        lifecycle.onSignedIn(credential, this@AuthController, restored = false) {
+                            registerSecrets(credential)
+                            vault.save(credential)
+                            debug.record(Category.Auth, "sign-in succeeded", data = buildJsonObject { put("kind", kindOf(credential)) })
+                            send(AuthEvent.Succeeded(credential))
+                        }
+                    } catch (e: Exception) {
+                        debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "signed_in") }, error = e)
+                        state.value is AuthState.SignedIn
+                    }
+                    if (!opened && state.value !is AuthState.SignedIn) {
+                        debug.record(Category.Auth, "sign-in failed", data = buildJsonObject { put("message", STORAGE_CLEANUP_FAILED) })
+                        send(AuthEvent.Failed(STORAGE_CLEANUP_FAILED))
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -242,6 +283,8 @@ class AuthController(
     companion object {
         /** The CLI refreshes when the token has under 60 s left. */
         const val REFRESH_MARGIN_MILLIS = 60_000L
+        private const val MISSING_ACCOUNT_IDENTITY = "Factory sign-in returned a token without a user identity."
+        private const val STORAGE_CLEANUP_FAILED = "Could not clear previous account data on this phone. Try again."
 
         fun messageFor(e: Exception): String = when (e) {
             is SignInException -> e.message ?: "Sign-in failed."

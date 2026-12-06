@@ -63,7 +63,7 @@ class AnDroidApp : Application() {
     private val serviceHeld = MutableStateFlow(false)
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    fun signOut(): Boolean = auth.signOut()
+    fun signOut() = auth.signOut()
 
     fun setServiceHeld(held: Boolean) {
         serviceHeld.value = held

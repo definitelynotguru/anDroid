@@ -16,7 +16,8 @@ interface UnreadStorage {
 
     fun save(unread: Set<SessionKey>, accountId: String? = null): Boolean
 
-    fun adoptLegacy(accountId: String) = Unit
+    /** Durably removes records foreign to [accountId]; adopts untagged legacy records only when [adoptLegacy] is true. */
+    fun prepare(accountId: String, adoptLegacy: Boolean): Boolean
 
     class Memory(private var saved: Set<SessionKey> = emptySet(), private var owner: String? = null) : UnreadStorage {
         override fun load(accountId: String?): Set<SessionKey> =
@@ -28,8 +29,15 @@ interface UnreadStorage {
             return true
         }
 
-        override fun adoptLegacy(accountId: String) {
-            if (owner == null && saved.isNotEmpty()) owner = accountId
+        override fun prepare(accountId: String, adoptLegacy: Boolean): Boolean {
+            if (owner == accountId) return true
+            if (owner == null && adoptLegacy && saved.isNotEmpty()) {
+                owner = accountId
+                return true
+            }
+            saved = emptySet()
+            owner = null
+            return true
         }
     }
 }
@@ -46,11 +54,23 @@ class UnreadStore(private val prefs: SharedPreferences) : UnreadStorage {
         }.toSet()
     }
 
+    // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
     @SuppressLint("UseKtx")
-    override fun adoptLegacy(accountId: String) = synchronized(this) {
-        if (prefs.getString(ACCOUNT, null) != null) return
-        if (prefs.getStringSet(SESSIONS, null).isNullOrEmpty()) return
-        prefs.edit().putString(ACCOUNT, accountId).apply()
+    override fun prepare(accountId: String, adoptLegacy: Boolean): Boolean = synchronized(this) {
+        val owner = prefs.getString(ACCOUNT, null)
+        val sessions = prefs.getStringSet(SESSIONS, null)?.toSet()
+        val keep = !sessions.isNullOrEmpty() && (owner == accountId || (owner == null && adoptLegacy))
+        val editor = prefs.edit()
+        if (keep) {
+            editor.putStringSet(SESSIONS, sessions)
+            editor.putString(ACCOUNT, accountId)
+        } else {
+            editor.remove(SESSIONS)
+            editor.remove(ACCOUNT)
+        }
+        // Force SharedPreferencesImpl.commitToMemory() to mark changesMade=true when retrying after a failed commit().
+        editor.putLong(WRITE_SEQ, prefs.getLong(WRITE_SEQ, 0L) + 1L)
+        editor.commit()
     }
 
     // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
@@ -58,16 +78,10 @@ class UnreadStore(private val prefs: SharedPreferences) : UnreadStorage {
     override fun save(unread: Set<SessionKey>, accountId: String?): Boolean = synchronized(this) {
         val editor = prefs.edit()
         if (unread.isEmpty()) {
-            val previousSessions = prefs.getStringSet(SESSIONS, null)?.toSet()
-            val previousAccount = prefs.getString(ACCOUNT, null)
             editor.remove(SESSIONS)
             editor.remove(ACCOUNT)
-            if (editor.commit()) return true
-            val rollback = prefs.edit()
-            if (previousSessions != null) rollback.putStringSet(SESSIONS, previousSessions) else rollback.remove(SESSIONS)
-            if (previousAccount != null) rollback.putString(ACCOUNT, previousAccount) else rollback.remove(ACCOUNT)
-            rollback.apply()
-            return false
+            editor.putLong(WRITE_SEQ, prefs.getLong(WRITE_SEQ, 0L) + 1L)
+            return editor.commit()
         }
         editor.putStringSet(SESSIONS, unread.map { it.machineId + SEPARATOR + it.sessionId }.toSet())
         if (accountId != null) editor.putString(ACCOUNT, accountId) else editor.remove(ACCOUNT)
@@ -78,6 +92,7 @@ class UnreadStore(private val prefs: SharedPreferences) : UnreadStorage {
     internal companion object {
         const val SESSIONS = "sessions"
         const val ACCOUNT = "unread_account"
+        private const val WRITE_SEQ = "write_seq"
         const val SEPARATOR = '\n'
     }
 }
@@ -154,27 +169,16 @@ class UnreadSessions(
         current.copy(open = current.open.takeUnless { it == key }, marks = current.marks.leftWorking(key, listed?.updatedAt)).read()
     }
 
-    fun close(
-        purge: Boolean = true,
-        failClosed: Boolean = true,
-        commitPurge: () -> Boolean = { storage.save(emptySet()) },
-    ): Boolean {
-        val committed = synchronized(saveLock) {
-            if (failClosed) {
-                if (purge && !commitPurge()) return false
-                saveClosed = true
-                true
-            } else {
-                saveClosed = true
-                if (purge) commitPurge() else true
-            }
-        }
+    fun close(purge: Boolean = true) {
         synchronized(stateLock) {
             val next = snapshot.value.copy(closed = true, marks = ReadMarks())
             snapshot.value = next
             _state.value = next.shown
         }
-        return committed
+        synchronized(saveLock) {
+            saveClosed = true
+            if (purge) storage.save(emptySet())
+        }
     }
 
     private inline fun mutate(transform: (Snapshot) -> Snapshot) {

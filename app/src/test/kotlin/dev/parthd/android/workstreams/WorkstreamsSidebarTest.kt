@@ -122,14 +122,15 @@ class WorkstreamsSidebarTest {
         val auth = auth(
             Credential.ApiKey("harbor-key"),
             lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
-                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource) {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                    commitAuth()
                     active = feed(credentials)
+                    return true
                 }
 
-                override fun onSignOut(): Boolean {
+                override fun onSignOut() {
                     active?.close()
                     active = null
-                    return true
                 }
             },
         )
@@ -150,14 +151,15 @@ class WorkstreamsSidebarTest {
         val auth = auth(
             null,
             lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
-                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource) {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                    commitAuth()
                     active.value = feed(credentials)
+                    return true
                 }
 
-                override fun onSignOut(): Boolean {
+                override fun onSignOut() {
                     active.value?.close()
                     active.value = null
-                    return true
                 }
             },
         )

@@ -1700,18 +1700,13 @@ class ChatSessions(
         removed.forEach(Job::cancel)
     }
 
-    /** When [purge] is true, fails closed if [commitPurge] returns false; when false, pauses turns on disk for same-user re-sign-in. */
-    fun close(purge: Boolean, commitPurge: () -> Boolean = { firstTurns.save(emptyList()) }): Boolean {
-        val (chats, listeners, pausedToSave) = synchronized(open) {
-            if (closed) return true
-            val pausedToSave = if (purge) {
-                // Memory can be empty while disk still holds a record whose removal failed to commit.
-                if (!commitPurge()) {
-                    debug.record(Category.Sessions, "first turns sign-out commit failed")
-                    return false
-                }
+    /** Closes all chats and clears memory; when [purge] is true, attempts best-effort disk erasure, else pauses turns for same-user re-sign-in. */
+    fun close(purge: Boolean) {
+        val (chats, listeners, toSave) = synchronized(open) {
+            if (closed) return
+            val toSave = if (purge) {
                 allTurns = emptyList()
-                null
+                emptyList()
             } else {
                 val paused = allTurns.map { it.afterRestart() }
                 if (paused != allTurns) {
@@ -1739,29 +1734,18 @@ class ChatSessions(
             shown.clear()
             holds.clear()
             _created.value = null
-            Triple(open.values.toList().also { open.clear() }, detachedListeners, pausedToSave)
+            Triple(open.values.toList().also { open.clear() }, detachedListeners, toSave)
         }
         listeners.forEach(Job::cancel)
         chats.forEach(ChatController::close)
-        if (pausedToSave != null && !firstTurns.save(pausedToSave)) {
-            debug.record(Category.Sessions, "first turns suspend save failed")
+        if (toSave != null && !firstTurns.save(toSave)) {
+            debug.record(Category.Sessions, if (purge) "first turns sign-out commit failed" else "first turns suspend save failed")
         }
-        return true
     }
 
-    /** Called under [open]. Scopes persisted turns to [accountId], dropping only foreign accounts' records. */
+    /** Called under [open]. Keeps only turns tagged for [accountId] (legacy adoption runs at vault restore before opening). */
     private fun applyAccountLocked() {
-        val normalized = if (accountId == null) {
-            allTurns
-        } else {
-            allTurns.mapNotNull { turn ->
-                when (turn.accountId) {
-                    null -> turn.copy(accountId = accountId)
-                    accountId -> turn
-                    else -> null
-                }
-            }
-        }
+        val normalized = if (accountId == null) allTurns else allTurns.filter { it.accountId == accountId }
         val changed = normalized != allTurns
         allTurns = normalized
         if (changed || normalized.any { it.phase is FirstTurnPhase.Unknown }) {
@@ -2560,7 +2544,7 @@ class ChatSessions(
 
     private fun visibleTurnsLocked(): List<FirstTurn> {
         val account = accountId ?: return allTurns
-        return allTurns.filter { it.accountId == null || it.accountId == account }
+        return allTurns.filter { it.accountId == account }
     }
 
     private data class RetryContext(val chat: ChatController, val delivering: FirstTurn, val previous: FirstTurn)
