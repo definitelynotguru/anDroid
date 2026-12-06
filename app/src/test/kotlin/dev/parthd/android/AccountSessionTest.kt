@@ -941,4 +941,92 @@ class AccountSessionTest {
         val restartedStorage = AccountStorage.android(prefsContext.restart(java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED)))
         assertEquals(listOf("Alice refused draft"), restartedStorage.firstTurns.load().map { it.text })
     }
+
+    @Test
+    fun failedSignInByBPreservesExpiredAsDraftsInMemoryAndAcrossRestart(): Unit = runBlocking {
+        val alphaJwt = jwt("""{"sub":"user-alpha","exp":1790000030}""")
+        val allowTurns = AtomicBoolean(true)
+        val unreadContext = RealisticPrefsContext(context, AtomicBoolean(true))
+        val turnsContext = RealisticPrefsContext(context, allowTurns)
+        val storage = AccountStorage(firstTurns = FirstTurnStore(turnsContext), unread = UnreadStore(unreadContext))
+        val vault = SessionTestVault(Credential.WorkOs(alphaJwt, "refresh-alpha", now + 30_000))
+        val alphaId = checkNotNull(vault.load()?.accountId())
+        storage.firstTurns.save(
+            listOf(FirstTurn("a1", "Alice expired draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
+        )
+
+        val (auth, sessions) = harness(vault, storage)
+        assertEquals(listOf("Alice expired draft"), checkNotNull(sessions.current.value).chats.turns.value.map { it.text })
+
+        // Alice's credential expires: unread is cleared cleanly and her draft stays on disk.
+        enqueue(401, """{"error":"invalid_grant"}""")
+        assertNull(auth.freshCredential(forceRefresh = false))
+        assertNull(sessions.current.value)
+
+        // Bob attempts sign-in while first-turn commit fails: SharedPreferences memory drops Alice's draft, disk still holds it.
+        allowTurns.set(false)
+        auth.signInWithApiKey("key-beta")
+        val failedBob = withTimeout(5_000) { auth.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
+        assertTrue("Bob sign-in must fail when first-turn prepare fails, got $failedBob", failedBob is AuthState.Error)
+        assertNull(sessions.current.value)
+
+        // Disk recovers and Alice signs back in on the same process: her draft must survive in memory and after restart.
+        allowTurns.set(true)
+        assertTrue(sessions.onSignedIn(Credential.WorkOs(jwt("""{"sub":"user-alpha","exp":1790009999}"""), "refresh-2", Long.MAX_VALUE), auth))
+        val restoredAlice = checkNotNull(sessions.current.value)
+        assertEquals("Alice's draft must survive in memory after Bob's failed prepare", listOf("Alice expired draft"), restoredAlice.chats.turns.value.map { it.text })
+        restoredAlice.close(purgeStorage = false)
+
+        val restartedTurns = FirstTurnStore(turnsContext.restart(AtomicBoolean(true))).load()
+        assertEquals("Alice's draft must survive on disk after Bob's failed prepare", listOf("Alice expired draft"), restartedTurns.map { it.text })
+    }
+
+    @Test
+    fun failedSignInByBPreservesAsUnreadMarksInMemoryAndAcrossRestart(): Unit = runBlocking {
+        val alphaId = checkNotNull(Credential.ApiKey("key-alpha").accountId())
+        val seedContext = RealisticPrefsContext(context, AtomicBoolean(true))
+        val seedStorage = AccountStorage.android(seedContext)
+        seedStorage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+        seedStorage.firstTurns.save(
+            listOf(FirstTurn("a1", "Alice saved draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
+        )
+        seedContext.flushApplies()
+
+        val allowCommit = AtomicBoolean(false)
+        val launchedContext = seedContext.restart(allowCommit)
+        val storage = AccountStorage.android(launchedContext)
+        val sessions = AccountSessions(
+            storage = storage,
+            factory = { accountId, credentials ->
+                AccountSession(
+                    accountId = accountId,
+                    context = context,
+                    upstreamCredentials = credentials,
+                    client = client,
+                    storage = storage,
+                    prefsStorage = SessionTestPrefs(),
+                    foreground = MutableStateFlow(false),
+                    serviceHeld = MutableStateFlow(false),
+                    serviceTracker = Notifier.ServiceTracker(RecordingServiceControl()),
+                    baseUrl = baseUrl,
+                )
+            },
+        )
+
+        // Bob attempts to open while disk commits fail: unread.prepare(beta) removes Alice's marks in prefs memory and returns false.
+        assertFalse(sessions.onSignedIn(Credential.ApiKey("key-beta"), CredentialSource { Credential.ApiKey("key-beta") }, restored = false))
+        assertNull(sessions.current.value)
+
+        // Disk recovers and Alice signs in on the same process: her unread mark and draft must survive in memory and after restart.
+        allowCommit.set(true)
+        assertTrue(sessions.onSignedIn(Credential.ApiKey("key-alpha"), CredentialSource { Credential.ApiKey("key-alpha") }, restored = false))
+        val sessionA = checkNotNull(sessions.current.value)
+        assertEquals("Alice's unread mark must survive in memory after Bob's failed prepare", setOf(SessionKey("box", "s1")), storage.unread.load(alphaId))
+        assertEquals("Alice's draft must survive in memory after Bob's failed prepare", listOf("Alice saved draft"), sessionA.chats.turns.value.map { it.text })
+        sessionA.close(purgeStorage = false)
+
+        val restartedStorage = AccountStorage.android(launchedContext.restart(AtomicBoolean(true)))
+        assertEquals("Alice's unread mark must survive on disk after Bob's failed prepare", setOf(SessionKey("box", "s1")), restartedStorage.unread.load(alphaId))
+        assertEquals("Alice's draft must survive on disk after Bob's failed prepare", listOf("Alice saved draft"), restartedStorage.firstTurns.load().map { it.text })
+    }
 }
