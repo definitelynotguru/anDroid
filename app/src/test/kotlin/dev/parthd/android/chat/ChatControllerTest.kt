@@ -202,6 +202,29 @@ class ChatControllerTest {
     }
 
     @Test
+    fun submittingEditedTextWithStaleRetryAttemptUsesAFreshId() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        val held = CountDownLatch(1)
+        daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val dropped = checkNotNull(daemon.socket)
+        assertTrue(chat.send("Fix the build"))
+        withTimeout(5_000) { while (messageIds(daemon).isEmpty()) delay(10) }
+        val lostId = messageIds(daemon).single()
+        dropped.close(1001, "drop")
+        val restored = withTimeout(5_000) { chat.restoredDrafts.first() }
+        daemon.deferUntil = { _, _ -> null }
+        withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertEquals(Submitted.Sent, chat.submit("Fix the build now", retryAttempt = restored.retry))
+        withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
+        assertEquals(2, messageIds(daemon).distinct().size)
+        assertTrue(messageIds(daemon)[1] != lostId)
+    }
+
+    @Test
     fun sendingAgainAMessageTheDaemonRefusedGetsANewMessageId() = runBlocking {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)

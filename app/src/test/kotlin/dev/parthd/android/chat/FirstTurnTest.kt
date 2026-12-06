@@ -1791,6 +1791,193 @@ class FirstTurnTest {
     }
 
     @Test
+    fun removingAndReselectingRestoredAttachmentOnlyDraftUsesAFreshId(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, params ->
+            held.takeIf { method == "daemon.add_user_message" && params["text"]?.jsonPrimitive?.content.isNullOrEmpty() }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content.isNullOrEmpty() }
+            .second.getValue("messageId").jsonPrimitive.content
+
+        send(FRESH)
+        dropping.awaitCalls("daemon.add_user_message", 2)
+        val freshId = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
+            .second.getValue("messageId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        val restoredAttachment = chat.draft.await { it.items.size == 1 }.items.single()
+        compose.waitForIdle()
+
+        val after = ScriptedDaemon(
+            """[{"id":"$lostId","role":"user","content":[{"type":"document","source":{"type":"text","mediaType":"text/plain","data":"hello","name":"notes.txt"}}]},{"id":"$freshId","role":"user","content":[{"type":"text","text":"$FRESH"}]}]""",
+        )
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { state -> state.items.any { it.key == lostId } }
+        compose.waitForIdle()
+
+        chat.removeAttachment(restoredAttachment.id)
+        chat.draft.await { it.items.isEmpty() }
+        compose.waitForIdle()
+
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        delay(300)
+        assertEquals(
+            "removing a restored attachment and picking the file again must send a new message even when the original id was reloaded",
+            1,
+            after.count("daemon.add_user_message"),
+        )
+        val newId = after.messageIds().single()
+        assertNotEquals("reselected attachment-only send must use a fresh messageId", lostId, newId)
+    }
+
+    @Test
+    fun replacingRestoredRetryWithAnotherRestoredDraftClearsUnansweredSlot(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        send(ORDINARY)
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
+
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        chat.prefill(FRESH)
+        assertComposer("$FRESH\n\n$ORDINARY", "second restored draft merges into composer and replaces prior retry")
+
+        clearAndType(ORDINARY)
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        val freshId = after.messageIds().single()
+        assertNotEquals("replacing a composer retry must clear its unanswered slot so a later send gets a fresh id", lostId, freshId)
+    }
+
+    @Test
+    fun firstTurnArrivalOverRestoredAttachmentRetryClearsUnansweredSlot(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("""[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""", loadExtra = ""","hasOlderMessages":true""")
+        dropping.deferUntil = { method, _ ->
+            held.takeIf { method == "daemon.add_user_message" || method == "daemon.get_session_messages" }
+        }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        stored.save(listOf(turn("a1", FirstTurnPhase.Unknown("s1", created = true, resume = false))))
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        dropping.awaitCalls("daemon.get_session_messages", 1)
+        compose.waitForIdle()
+
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        chat.draft.await { it.items.size == 1 }
+        compose.waitForIdle()
+
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        assertComposer(PROMPT, "refused first turn takes over blank text composer while attachment remains")
+
+        chat.discardFirstTurn("a1")
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        val freshId = after.messageIds().single()
+        assertNotEquals("first-turn takeover of a composer retry must clear its unanswered slot", lostId, freshId)
+    }
+
+    @Test
+    fun editingRestoredOrdinaryDraftWithoutClearingUsesAFreshId(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        send(ORDINARY)
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
+
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput(" updated")
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        val editedId = after.messageIds().single()
+        assertNotEquals("editing a restored draft without clearing must use a fresh messageId", lostId, editedId)
+    }
+
+    @Test
     fun sendingWhileADefaultsRefreshIsPendingOmitsUnpickedFieldsFromInitialize() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(daemon))
