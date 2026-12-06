@@ -91,18 +91,14 @@ class ChatSessionsTest {
         val daemon = ScriptedDaemon("[]")
         daemon.beforeAnswer = { method -> if (method == "daemon.initialize_session") answer.await(5, TimeUnit.SECONDS) }
         connections.value = mapOf("box" to daemons.connect(daemon))
-        val signedIn = MutableStateFlow(true)
-        val clearing = scope.launch { sessions.clearWhenSignedOut(signedIn) }
-
         sessions.create("box", "/a", firstMessage = PROMPT)
         delay(200)
-        signedIn.value = false
+        sessions.close(purge = true)
         delay(200)
         answer.countDown()
         delay(300)
         assertEquals(null, sessions.created.value)
         assertEquals(emptyList<FirstTurn>(), sessions.turns.value)
-        clearing.cancel()
     }
 
     @Test

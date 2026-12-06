@@ -39,7 +39,7 @@ sealed interface CloudState<out T> {
 private data class Core<T>(
     val version: Long = 0L,
     val shown: Int = 0,
-    val signedIn: Boolean = true,
+    val closed: Boolean = false,
     val requestCount: Long = 0L,
     val refreshedBy: Long = 0L,
     val pass: Job? = null,
@@ -48,10 +48,10 @@ private data class Core<T>(
 )
 
 /**
- * One read from Factory's REST API with the signed-in credential, asked every [interval] while
+ * One read from Factory's REST API with the account session's credential, asked every [interval] while
  * any caller is between [show] and its matching hide, and at once on [show] and [refresh].
- * Hiding the last caller or a change of account at [credentials] ends the load in flight before
- * that call returns. From then on that load admits no new logical call and publishes nothing.
+ * Hiding the last caller or calling [close] ends the load in flight before that call returns.
+ * From then on that load admits no new logical call and publishes nothing.
  * A logical call it had already admitted is cancelled best effort, but it may still reach the server.
  * A load publishes an answer by committing it under [lock]. [state] and [refreshing] only wake collectors.
  */
@@ -93,17 +93,14 @@ open class CloudFeed<T>(
     /** Wakes a waiting pass after [show] or [refresh]. Published monotonically outside [lock]. */
     private val requests = MutableStateFlow(0L)
 
-    init {
-        credentials.onAccountChanged(::accountChanged)
-    }
-
     /** Asks at once, then every [interval] until every caller has called the result. Calling a result again does nothing. */
     fun show(): () -> Unit {
         val (req, started) = synchronized(lock) {
             val current = core.get()
+            if (current.closed) return {}
             val nextReq = current.requestCount + 1
             val nextShown = current.shown + 1
-            val fresh = if (nextShown == 1 && current.signedIn) newPass() else null
+            val fresh = if (nextShown == 1) newPass() else null
             commit(current.copy(requestCount = nextReq, shown = nextShown, pass = fresh ?: current.pass))
             nextReq to fresh
         }
@@ -116,6 +113,7 @@ open class CloudFeed<T>(
     private fun hide() {
         val (stopped, lastHide) = synchronized(lock) {
             val current = core.get()
+            if (current.closed || current.shown == 0) return
             val nextShown = current.shown - 1
             if (nextShown == 0) {
                 val old = current.pass
@@ -133,6 +131,7 @@ open class CloudFeed<T>(
     fun refresh() {
         val (req, startedRefreshing) = synchronized(lock) {
             val current = core.get()
+            if (current.closed) return
             val nextReq = current.requestCount + 1
             val active = current.pass != null
             commit(
@@ -148,25 +147,23 @@ open class CloudFeed<T>(
         publishRequests(req)
     }
 
-    /** Ends the pass and clears the answer at every change of account, so one account's list never reaches the next. */
-    private fun accountChanged(signedIn: Boolean) {
-        val (stopped, started) = synchronized(lock) {
+    fun close() {
+        val stopped = synchronized(lock) {
             val current = core.get()
+            if (current.closed) return
             val old = current.pass
-            val fresh = if (signedIn && current.shown > 0) newPass() else null
             commit(
                 current.copy(
-                    signedIn = signedIn,
-                    pass = fresh,
+                    closed = true,
+                    pass = null,
                     state = CloudState.Loading,
                     refreshing = false,
                 ),
             )
-            old to fresh
+            old
         }
         stopped?.cancel()
         notifyObservers()
-        started?.start()
     }
 
     /** The caller starts it after releasing [lock], since a dispatcher may run it on the spot. */

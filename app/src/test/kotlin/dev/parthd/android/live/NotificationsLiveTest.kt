@@ -181,7 +181,6 @@ class NotificationsLiveTest {
                 sessions = sessions.state,
                 broker = live.broker,
                 foreground = MutableStateFlow(false),
-                signedIn = MutableStateFlow(true),
                 loadSession = { machineId, sessionId ->
                     loads += machineId to sessionId
                     chats.openInBackground(machineId, sessionId)

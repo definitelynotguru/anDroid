@@ -341,7 +341,6 @@
     <string name="first_turn_check_failed">Could not confirm whether the session started. %1$s</string>
     <string name="first_turn_checking_session">Checking whether your previous message was sent.</string>
     <string name="first_turn_discard">Discard</string>
-    <string name="home_log_out_cleanup_failed">Could not clear saved messages on this phone. Try again.</string>
 
     <string name="signin_tagline">Drive Droid on your own machines and Droid Computers.</string>
     <string name="signin_with_factory">Sign in with Factory</string>

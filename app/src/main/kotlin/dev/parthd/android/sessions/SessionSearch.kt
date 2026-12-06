@@ -19,7 +19,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -164,8 +163,8 @@ class SessionSearch(
     /** A session never moves to another host, so each is looked up once. Guarded by [lock]. */
     private val hosts = HashMap<String, SessionHost>()
 
-    /** Counts sign-outs, so a lookup still reading when [hosts] was cleared does not refill it. Guarded by [lock]. */
-    private var signOuts = 0L
+    /** Guarded by [lock]. */
+    private var closed = false
 
     /**
      * Titles renamed this sign-in, by machine and session id, laid over hosted answers until one shows
@@ -191,6 +190,7 @@ class SessionSearch(
 
     /** [machineIds] limits the search to those machines; null searches every one. Main thread. */
     fun search(query: String, machineIds: Set<String>? = null) {
+        if (synchronized(lock) { closed }) return
         val text = query.trim()
         if (text.isEmpty()) {
             clear()
@@ -202,22 +202,25 @@ class SessionSearch(
 
     /** Asks every machine again for the query shown now. Main thread. */
     fun retry() {
+        if (synchronized(lock) { closed }) return
         val (text, machineIds) = asked ?: return
         start(text, machineIds)
     }
 
-    /** Clears the search each time [signedIn] is false, so one account's query and matches never reach the next. Collect on the main thread. */
-    suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
-        signedIn.collect {
-            if (it) return@collect
-            clear()
-            synchronized(lock) {
-                hidden.clear()
-                hosts.clear()
-                titles.clear()
-                signOuts++
-            }
+    fun close() {
+        val active = synchronized(lock) {
+            closed = true
+            generation++
+            asked = null
+            askedOn.clear()
+            hidden.clear()
+            hosts.clear()
+            titles.clear()
+            cloud = Cloud.Off
+            _state.value = SearchState.Idle
+            running.also { running = null }
         }
+        active?.cancel()
     }
 
     /** Shows [title] on the session's match now, and later when its machine shows the hosted answer again. Any thread. */
@@ -426,8 +429,8 @@ class SessionSearch(
     }
 
     private suspend fun hostOf(hosted: HostedSessionSearch, sessionId: String): SessionHost? = try {
-        val (cached, epoch) = synchronized(lock) { hosts[sessionId] to signOuts }
-        cached ?: hosted.hostOf(sessionId).also { synchronized(lock) { if (signOuts == epoch) hosts[sessionId] = it } }
+        val cached = synchronized(lock) { if (closed) return null else hosts[sessionId] }
+        cached ?: hosted.hostOf(sessionId).also { synchronized(lock) { if (!closed) hosts[sessionId] = it } }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

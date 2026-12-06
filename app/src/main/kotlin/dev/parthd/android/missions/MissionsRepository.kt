@@ -75,37 +75,56 @@ class MissionsRepository(
     val refreshing: StateFlow<Boolean> = combine(owing, connections) { owing, ready -> owing.any { it in ready } }
         .stateIn(scope, SharingStarted.Eagerly, false)
 
-    val state: StateFlow<MissionsState> = combine(connections, lists, names) { ready, known, names ->
-        val answered = ready.keys.filter { known[it]?.missions != null }
-        val rows = answered
-            .flatMap { id -> known.getValue(id).let { missionRows(id, names[id] ?: id, it.missions.orEmpty(), it.missionsAtMs) } }
-            .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId })
-        when {
-            ready.isEmpty() -> MissionsState.NoMachine
-            // Rows from answered machines show at once, but "No missions yet" waits for every machine's first poll.
-            rows.isEmpty() && ready.keys.any { it !in known } -> MissionsState.Loading
-            // A machine is known before it answers only when its poll failed, so "No missions yet" would not be true.
-            rows.isEmpty() && answered.size < ready.size -> MissionsState.Failed
-            else -> MissionsState.Loaded(rows)
-        }
-    }.stateIn(scope, SharingStarted.Eagerly, MissionsState.NoMachine)
+    @Volatile
+    private var closed = false
+    private val _state = MutableStateFlow<MissionsState>(MissionsState.NoMachine)
+    val state: StateFlow<MissionsState> = _state
+    private val _waits = MutableStateFlow<Map<Pair<String, String>, WorkerWait>>(emptyMap())
 
     /** What each session waits on the user for, by machine and session, from the opened sessions list. */
-    val waits: StateFlow<Map<Pair<String, String>, WorkerWait>> = combine(connections, lists) { ready, known ->
-        ready.keys.flatMap { id ->
-            known[id]?.opened.orEmpty().mapNotNull { session ->
-                // The list has no request times, so an approval wins over a question since it blocks a tool run.
-                val wait = when {
-                    session.pendingPermissionRequestCount > 0 -> WorkerWait.Approval
-                    session.pendingAskUserRequestCount > 0 -> WorkerWait.Question
-                    else -> null
-                }
-                wait?.let { (id to session.sessionId) to it }
-            }
-        }.toMap()
-    }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
+    val waits: StateFlow<Map<Pair<String, String>, WorkerWait>> = _waits
+
+    fun close() {
+        closed = true
+        synchronized(owing) { owing.value = emptySet() }
+        synchronized(controls) { controls.clear() }
+        lists.value = emptyMap()
+        _state.value = MissionsState.NoMachine
+        _waits.value = emptyMap()
+    }
 
     init {
+        scope.launch {
+            combine(connections, lists, names) { ready, known, names ->
+                val answered = ready.keys.filter { known[it]?.missions != null }
+                val rows = answered
+                    .flatMap { id -> known.getValue(id).let { missionRows(id, names[id] ?: id, it.missions.orEmpty(), it.missionsAtMs) } }
+                    .sortedWith(compareByDescending<MissionRow> { it.updatedAt }.thenBy { it.sessionId })
+                when {
+                    ready.isEmpty() -> MissionsState.NoMachine
+                    // Rows from answered machines show at once, but "No missions yet" waits for every machine's first poll.
+                    rows.isEmpty() && ready.keys.any { it !in known } -> MissionsState.Loading
+                    // A machine is known before it answers only when its poll failed, so "No missions yet" would not be true.
+                    rows.isEmpty() && answered.size < ready.size -> MissionsState.Failed
+                    else -> MissionsState.Loaded(rows)
+                }
+            }.collect { next -> if (!closed) _state.value = next }
+        }
+        scope.launch {
+            combine(connections, lists) { ready, known ->
+                ready.keys.flatMap { id ->
+                    known[id]?.opened.orEmpty().mapNotNull { session ->
+                        // The list has no request times, so an approval wins over a question since it blocks a tool run.
+                        val wait = when {
+                            session.pendingPermissionRequestCount > 0 -> WorkerWait.Approval
+                            session.pendingAskUserRequestCount > 0 -> WorkerWait.Question
+                            else -> null
+                        }
+                        wait?.let { (id to session.sessionId) to it }
+                    }
+                }.toMap()
+            }.collect { next -> if (!closed) _waits.value = next }
+        }
         scope.launch {
             connections.collect { ready ->
                 for (id in watches.keys - ready.keys) {

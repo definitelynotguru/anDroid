@@ -36,9 +36,10 @@ object Snapshots {
         }
     }
 
-    fun machines(repo: MachinesRepository): SnapshotSection = SnapshotSection {
+    fun machines(repo: () -> MachinesRepository?): SnapshotSection = SnapshotSection {
+        val current = repo() ?: return@SnapshotSection buildJsonArray {}
         buildJsonArray {
-            repo.machines.value.forEach { ui ->
+            current.machines.value.forEach { ui ->
                 add(
                     buildJsonObject {
                         put("name", ui.machine.name)
@@ -47,7 +48,7 @@ object Snapshots {
                         put("mode", ui.machine.mode.name)
                         put("status", ui.status.name)
                         // The relay URL carries no token; the token rides in the authenticate frame.
-                        when (val endpoint = repo.endpointOf(ui.machine.id)) {
+                        when (val endpoint = current.endpointOf(ui.machine.id)) {
                             is Endpoint.Relay -> {
                                 put("endpoint", endpoint.url)
                                 put("endpointKind", "relay")
@@ -64,10 +65,11 @@ object Snapshots {
         }
     }
 
-    fun prefs(repo: MachinesRepository): SnapshotSection = SnapshotSection {
+    fun prefs(repo: () -> MachinesRepository?): SnapshotSection = SnapshotSection {
+        val current = repo() ?: return@SnapshotSection buildJsonArray {}
         buildJsonArray {
-            repo.machines.value.forEach { ui ->
-                val prefs = repo.prefsFor(ui.machine.id)
+            current.machines.value.forEach { ui ->
+                val prefs = current.prefsFor(ui.machine.id)
                 add(
                     buildJsonObject {
                         put("id", ui.machine.id)
@@ -79,10 +81,11 @@ object Snapshots {
         }
     }
 
-    fun app(repo: MachinesRepository): SnapshotSection = SnapshotSection {
+    fun app(repo: () -> MachinesRepository?): SnapshotSection = SnapshotSection {
+        val current = repo()
         buildJsonObject {
-            put("loaded", repo.loaded.value)
-            put("notice", repo.notice.value)
+            put("loaded", current?.loaded?.value ?: false)
+            put("notice", current?.notice?.value)
             // The process lifecycle may not answer off the main thread; skip instead of failing.
             runCatching { ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
                 .onSuccess { put("foreground", it) }

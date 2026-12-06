@@ -357,20 +357,18 @@ class HostedSearchTest {
         val cloud = usual
         val held = CountDownLatch(1)
         cloud.heldLookups = mapOf("c1" to held)
-        val signedIn = MutableStateFlow(true)
-        val search = search(MutableStateFlow(emptyMap()), cloud)
-        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(signedIn) }
-        search.search("flaky")
+        val oldSearch = search(MutableStateFlow(emptyMap()), cloud)
+        oldSearch.search("flaky")
         withTimeout(5_000) { while ("c1" !in cloud.lookups) delay(10) }
 
-        signedIn.value = false
-        search.state.await { it == SearchState.Idle }
+        oldSearch.close()
+        assertEquals(SearchState.Idle, oldSearch.state.value)
         held.countDown()
         delay(300)
 
-        signedIn.value = true
-        search.search("flaky")
-        search.done { it.matches.size == 3 }
+        val nextSearch = search(MutableStateFlow(emptyMap()), cloud)
+        nextSearch.search("flaky")
+        nextSearch.done { it.matches.size == 3 }
         assertEquals(2, cloud.lookups.count { it == "c1" })
     }
 
@@ -404,34 +402,30 @@ class HostedSearchTest {
 
     @Test
     fun aRenameBeforeSignOutDoesNotReachTheNextAccountsHostedAnswer() = runBlocking {
-        val signedIn = MutableStateFlow(true)
-        val search = search(MutableStateFlow(emptyMap()), usual)
-        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(signedIn) }
-        search.search("flaky")
-        search.done { it.matches.size == 3 }
-        search.renamed("aevum", "c1", "Renamed deploy")
+        val oldSearch = search(MutableStateFlow(emptyMap()), usual)
+        oldSearch.search("flaky")
+        oldSearch.done { it.matches.size == 3 }
+        oldSearch.renamed("aevum", "c1", "Renamed deploy")
 
-        signedIn.value = false
-        search.state.await { it == SearchState.Idle }
-        signedIn.value = true
-        search.search("flaky")
-        assertEquals("Deploy notes", search.done { it.matches.size == 3 }.matches.single { it.sessionId == "c1" }.title)
+        oldSearch.close()
+        assertEquals(SearchState.Idle, oldSearch.state.value)
+        val nextSearch = search(MutableStateFlow(emptyMap()), usual)
+        nextSearch.search("flaky")
+        assertEquals("Deploy notes", nextSearch.done { it.matches.size == 3 }.matches.single { it.sessionId == "c1" }.title)
     }
 
     @Test
     fun aSessionArchivedBeforeSignOutShowsInTheNextAccountsHostedAnswer() = runBlocking {
-        val signedIn = MutableStateFlow(true)
-        val search = search(MutableStateFlow(emptyMap()), usual)
-        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(signedIn) }
-        search.archived("aevum", "c1", "2026-11-03T10:00:00Z")
-        search.search("flaky")
-        assertEquals(listOf("c4", "c2"), search.done { it.matches.size == 2 }.matches.map { it.sessionId })
+        val oldSearch = search(MutableStateFlow(emptyMap()), usual)
+        oldSearch.archived("aevum", "c1", "2026-11-03T10:00:00Z")
+        oldSearch.search("flaky")
+        assertEquals(listOf("c4", "c2"), oldSearch.done { it.matches.size == 2 }.matches.map { it.sessionId })
 
-        signedIn.value = false
-        search.state.await { it == SearchState.Idle }
-        signedIn.value = true
-        search.search("flaky")
-        assertEquals(listOf("c1", "c4", "c2"), search.done { it.matches.size == 3 }.matches.map { it.sessionId })
+        oldSearch.close()
+        assertEquals(SearchState.Idle, oldSearch.state.value)
+        val nextSearch = search(MutableStateFlow(emptyMap()), usual)
+        nextSearch.search("flaky")
+        assertEquals(listOf("c1", "c4", "c2"), nextSearch.done { it.matches.size == 3 }.matches.map { it.sessionId })
     }
 
     @Test
@@ -439,25 +433,24 @@ class HostedSearchTest {
         val cloud = usual
         val gate = CountDownLatch(1)
         cloud.gate = gate
-        val signedIn = MutableStateFlow(true)
-        val search = search(MutableStateFlow(emptyMap()), cloud)
-        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(signedIn) }
-        search.search("flaky")
+        val oldSearch = search(MutableStateFlow(emptyMap()), cloud)
+        oldSearch.search("flaky")
         withTimeout(5_000) { while (cloud.queries.isEmpty()) delay(10) }
 
-        signedIn.value = false
-        search.state.await { it == SearchState.Idle }
-        signedIn.value = true
+        oldSearch.close()
+        assertEquals(SearchState.Idle, oldSearch.state.value)
+        val nextSearch = search(MutableStateFlow(emptyMap()), cloud)
         cloud.gate = null
         cloud.answer = hits(Triple("c4", "Next account", 1_000L))
-        search.search("other")
-        search.done { it.matches.size == 1 }
+        nextSearch.search("other")
+        nextSearch.done { it.matches.size == 1 }
         gate.countDown()
         delay(300)
 
-        val done = search.done { it.query == "other" }
+        val done = nextSearch.done { it.query == "other" }
         assertEquals(listOf("c4" to "Next account"), done.matches.map { it.sessionId to it.title })
         assertEquals(emptyList<String>(), cloud.lookups.filter { it != "c4" })
+        assertEquals(SearchState.Idle, oldSearch.state.value)
     }
 
     @Test

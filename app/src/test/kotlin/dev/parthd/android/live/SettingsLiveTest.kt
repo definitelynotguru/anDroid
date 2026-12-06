@@ -90,7 +90,7 @@ class SettingsLiveTest {
     }
 
     private fun show(live: LiveDaemon, name: String, prepare: ComposeContentTestRule.() -> Unit = {}): SessionDefaultsEditor {
-        val editor = SessionDefaultsEditor(scope, live.connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, live.connections)
         live.screenshot(compose, name, prepare = {
             waitUntil(LOAD_MS) { editor.state.value[LIVE_MACHINE] is MachineDefaults.Loaded }
             waitForIdle()
@@ -163,7 +163,7 @@ class SettingsLiveTest {
         restore(live, "autonomyLevel", before)
         val liveBox = MachineUi(Machine(LIVE_MACHINE, "Live box", Kind.BYOM, "", "", listOf(live.folder.path), null, ConnectionMode.RELAY), MachineStatus.Online)
         val chats = ChatSessions(scope, live.connections, live.credentials, live.broker)
-        val editor = SessionDefaultsEditor(scope, live.connections, syntheticCredentials)
+        val editor = SessionDefaultsEditor(scope, live.connections)
         var inSettings by mutableStateOf(false)
         var started: InitializeSessionResult? = null
         compose.setContent {

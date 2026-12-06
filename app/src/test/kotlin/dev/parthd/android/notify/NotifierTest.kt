@@ -6,6 +6,7 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import dev.parthd.android.AnDroidApp
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
@@ -17,6 +18,7 @@ import dev.parthd.android.sessions.SessionsState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -43,26 +45,28 @@ class NotifierTest {
     private val daemons = DaemonHarness(broker)
     private val sessions = MutableStateFlow<SessionsState>(SessionsState.Loaded(emptyList()))
     private val foreground = MutableStateFlow(false)
-    private val signedIn = MutableStateFlow(true)
     private val loads = mutableListOf<Pair<String, String>>()
     private val releases = mutableListOf<Pair<String, String>>()
     private val service = RecordingService()
+    private val serviceTracker = Notifier.ServiceTracker(service)
     private var now = 0L
 
-    private val notifier = Notifier(
+    private fun newNotifier(notifierScope: CoroutineScope = scope) = Notifier(
         context = context,
-        scope = scope,
+        scope = notifierScope,
         sessions = sessions,
         broker = broker,
         foreground = foreground,
-        signedIn = signedIn,
         loadSession = { machineId, sessionId -> loads += machineId to sessionId },
         releaseSession = { machineId, sessionId -> releases += machineId to sessionId },
         clock = { now },
         service = service,
+        tracker = serviceTracker,
         stopGraceMillis = 200,
         localTurnMillis = 300,
     )
+
+    private val notifier = newNotifier()
 
     @Before
     fun grant() {
@@ -100,6 +104,24 @@ class NotifierTest {
         assertEquals("req-1", response.getValue("id").jsonPrimitive.content)
         assertEquals("proceed_once", response.getValue("result").jsonObject.getValue("selectedOption").jsonPrimitive.content)
         idle()
+        assertTrue(active(Notifier.INPUT_ID).isEmpty())
+    }
+
+    @Test
+    fun alertActionReceiverDismissesNotificationWhenSignedOutWithoutSendingAnAnswer() {
+        val daemon = ScriptedDaemon("[]")
+        runBlocking { daemons.connect(daemon) }
+        sessions.value = loaded(SessionStatus.WaitingForYou)
+        daemon.request("req-1", "daemon.request_permission", EXEC)
+
+        val posted = awaitNotification(Notifier.INPUT_ID)
+        val approve = shadowOf(posted.actions[1].actionIntent).savedIntent
+        val app = ApplicationProvider.getApplicationContext<AnDroidApp>()
+        assertNull(app.session.value)
+
+        AlertActionReceiver().onReceive(app, approve)
+
+        assertNull(daemon.responses.poll(300, TimeUnit.MILLISECONDS))
         assertTrue(active(Notifier.INPUT_ID).isEmpty())
     }
 
@@ -218,7 +240,7 @@ class NotifierTest {
 
         foreground.value = false
         idle()
-        signedIn.value = false
+        notifier.close()
         idle()
         assertEquals(3, loads.size)
         assertEquals(listOf("box" to SESSION, "box" to SESSION, "box" to SESSION), releases)
@@ -248,14 +270,19 @@ class NotifierTest {
         idle()
         assertEquals(listOf("box" to SESSION), loads)
 
-        signedIn.value = false
+        notifier.close()
         idle()
         assertTrue(active(Notifier.FINISHED_ID).isEmpty())
         assertEquals(listOf("start", "stop"), service.calls)
 
-        signedIn.value = true
-        idle()
-        assertEquals(listOf("box" to SESSION, "box" to SESSION), loads)
+        val nextScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            newNotifier(nextScope)
+            idle()
+            assertEquals(listOf("box" to SESSION, "box" to SESSION), loads)
+        } finally {
+            nextScope.cancel()
+        }
     }
 
     @Test
@@ -384,6 +411,93 @@ class NotifierTest {
         assertEquals(listOf("start"), service.calls)
         idleFor(300)
         assertEquals(listOf("start", "stop"), service.calls)
+    }
+
+    @Test
+    fun closedAccountNotifierCollectorCannotStopNextAccountsService() {
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val dispatcher = executor.asCoroutineDispatcher()
+        val scopeA = CoroutineScope(SupervisorJob() + dispatcher)
+        val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val sharedService = RecordingService()
+        val sessionsA = MutableStateFlow<SessionsState>(loaded(SessionStatus.Working))
+        val sessionsB = MutableStateFlow<SessionsState>(loaded(SessionStatus.Working))
+        val front = MutableStateFlow(true)
+        val enteredGrace = java.util.concurrent.CountDownLatch(1)
+        val releaseGrace = java.util.concurrent.CountDownLatch(1)
+        val startedA = java.util.concurrent.CountDownLatch(1)
+        val gatedService = object : Notifier.ServiceControl {
+            override fun start() {
+                sharedService.start()
+                startedA.countDown()
+            }
+
+            override fun stop(): Boolean = sharedService.stop()
+        }
+        val tracker = Notifier.ServiceTracker(gatedService)
+        try {
+            val notifierA = Notifier(
+                context = context,
+                scope = scopeA,
+                sessions = sessionsA,
+                broker = ApprovalsBroker(),
+                foreground = front,
+                loadSession = { _, _ -> },
+                releaseSession = { _, _ -> },
+                clock = { now },
+                service = gatedService,
+                tracker = tracker,
+                stopGraceMillis = 50,
+                localTurnMillis = 300,
+                waitForStopGrace = {
+                    enteredGrace.countDown()
+                    assertTrue("grace gate was never released", releaseGrace.await(5, TimeUnit.SECONDS))
+                },
+            )
+            assertTrue("account A never started service", startedA.await(5, TimeUnit.SECONDS))
+            sessionsA.value = loaded(SessionStatus.Idle)
+            assertTrue("account A collector never reached stop grace", enteredGrace.await(5, TimeUnit.SECONDS))
+
+            // Account A closes while its collector has already passed the grace wait and is about to stop the service.
+            notifierA.close()
+            assertEquals(listOf("start", "stop"), sharedService.calls)
+
+            // Account B starts the service on the shared tracker.
+            val notifierB = Notifier(
+                context = context,
+                scope = scopeB,
+                sessions = sessionsB,
+                broker = ApprovalsBroker(),
+                foreground = front,
+                loadSession = { _, _ -> },
+                releaseSession = { _, _ -> },
+                clock = { now },
+                service = gatedService,
+                tracker = tracker,
+                stopGraceMillis = 50,
+                localTurnMillis = 300,
+            )
+            idle()
+            assertEquals(listOf("start", "stop", "start"), sharedService.calls)
+
+            // Account A's collector resumes after grace and tries to stop; it must not stop Account B's service.
+            releaseGrace.countDown()
+            val drained = java.util.concurrent.CountDownLatch(1)
+            executor.execute { drained.countDown() }
+            assertTrue(drained.await(5, TimeUnit.SECONDS))
+
+            assertEquals(
+                "closed account A collector must not stop account B's active service",
+                listOf("start", "stop", "start"),
+                sharedService.calls,
+            )
+            notifierB.close()
+        } finally {
+            releaseGrace.countDown()
+            scopeA.cancel()
+            scopeB.cancel()
+            executor.shutdownNow()
+        }
     }
 
     private class RecordingService : Notifier.ServiceControl {
