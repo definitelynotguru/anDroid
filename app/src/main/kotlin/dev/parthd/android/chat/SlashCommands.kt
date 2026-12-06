@@ -109,7 +109,13 @@ sealed interface SlashNotice {
 
 /** [notice] when set, else the command menu while the cursor is in a leading `/` token. */
 @Composable
-internal fun SlashMenu(draft: TextFieldState, commands: List<CustomCommand>?, skills: List<SkillInfo>?, notice: SlashNotice? = null) {
+internal fun SlashMenu(
+    draft: TextFieldState,
+    commands: List<CustomCommand>?,
+    skills: List<SkillInfo>?,
+    notice: SlashNotice? = null,
+    onEdit: () -> Unit = {},
+) {
     if (notice != null) {
         MenuFrame {
             Line(
@@ -145,6 +151,7 @@ internal fun SlashMenu(draft: TextFieldState, commands: List<CustomCommand>?, sk
                             replace(0, length, text)
                             placeCursorBeforeCharAt(cursor)
                         }
+                        onEdit()
                     }
                 }
             }

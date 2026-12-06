@@ -142,13 +142,11 @@ class ChatControllerTest {
         // The reload shows the message went through, so its error goes.
         chat.state.await { state -> state.items.none { it is TranscriptItem.Error } }
 
-        // Retyping the same text without a restored attempt must send a new message even when reload shows the earlier one.
         assertTrue(chat.send("Fix the build"))
         withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
         val secondId = messageIds(daemon)[1]
         assertTrue("retyping the same text after reload must send a new message with a fresh id", secondId != lostId)
 
-        // Resending the restored attempt whose original id is already in the loaded transcript sends nothing.
         assertEquals(Submitted.Sent, chat.submit("Fix the build", retryAttempt = restored.retry))
         delay(300)
         assertEquals(2, messageIds(daemon).size)
@@ -191,12 +189,10 @@ class ChatControllerTest {
         val restored = sendIntoADrop(daemon, chat, "Fix the build", picked())
         val lostId = messageIds(daemon).single()
 
-        // Picked again without a restored attempt is a new message with a fresh id.
         assertTrue(chat.send("Fix the build", picked()))
         withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
         assertTrue("re-picking the same file must use a fresh id", messageIds(daemon)[1] != lostId)
 
-        // Resending the restored draft through its RetryAttempt reuses the original id.
         assertEquals(1, chat.draft.value.items.size)
         assertEquals(Submitted.Sent, chat.submit("Fix the build", retryAttempt = restored.retry))
         withTimeout(5_000) { while (messageIds(daemon).size < 3) delay(10) }

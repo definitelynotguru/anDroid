@@ -117,7 +117,7 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
 
 /** The file list while the cursor is in an `@` token; it reports that token's query to [onQuery]. */
 @Composable
-internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onQuery: (String?) -> Unit) {
+internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onEdit: () -> Unit = {}, onQuery: (String?) -> Unit) {
     val selection = draft.selection
     val token = if (selection.collapsed) composerToken(draft.text, selection.start) as? ComposerToken.Mention else null
     LaunchedEffect(token?.query) { onQuery(token?.query) }
@@ -139,6 +139,7 @@ internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onQuery: 
                         replace(0, length, text)
                         placeCursorBeforeCharAt(cursor)
                     }
+                    onEdit()
                 }
             }
         }

@@ -2011,7 +2011,6 @@ class FirstTurnTest {
         held.countDown()
         assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
 
-        // Leave the chat, reconnect with the daemon already holding lostId, and reopen.
         screenController = null
         compose.waitForIdle()
         live.close("box", "s1")
@@ -2117,7 +2116,6 @@ class FirstTurnTest {
             assertEquals(lostIdA, restoredA.retry?.messageId)
             chat.status.await { it == ChatStatus.Ready }
 
-            // Send B and drop its socket so B enters replacement delivery lookup.
             chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
             chat.draft.await { it.items.size == 1 }
             assertEquals(Submitted.Sent, chat.submit(FRESH))
@@ -2128,36 +2126,23 @@ class FirstTurnTest {
             sendGateB.countDown()
             chat.state.await { state -> state.items.any { it.key == "error/$lostIdB" } }
 
-            // Reconnect and hold B's delivery lookup while retrying A.
             val pollGate = CountDownLatch(1)
-            val reconnected = if (unverified) {
-                ScriptedDaemon(
-                    """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
-                    loadExtra = ""","hasOlderMessages":true""",
-                    errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
-                )
-            } else {
-                ScriptedDaemon("[]")
-            }
-            val loadCount = AtomicInteger()
-            reconnected.deferUntil = { method, _ ->
-                if (unverified) {
-                    pollGate.takeIf { method == "daemon.get_session_messages" }
-                } else {
-                    // First load_session attaches the chat; the second is B's pollDelivery lookup.
-                    pollGate.takeIf { method == "daemon.load_session" && loadCount.incrementAndGet() >= 2 }
+            val reconnected = ScriptedDaemon(
+                """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
+                loadExtra = ""","hasOlderMessages":true""",
+                errors = if (unverified) mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}""") else emptyMap(),
+            )
+            if (!unverified) {
+                reconnected.answerFor = { method, _ ->
+                    if (method == "daemon.get_session_messages") """{"messages":[],"hasMore":false}""" else null
                 }
             }
+            reconnected.deferUntil = { method, _ -> pollGate.takeIf { method == "daemon.get_session_messages" } }
             try {
                 connections.value = mapOf("box" to daemons.connect(reconnected))
                 chat.status.await { it == ChatStatus.Ready }
-                if (unverified) {
-                    reconnected.awaitCalls("daemon.get_session_messages", 1)
-                } else {
-                    reconnected.awaitCalls("daemon.load_session", 2)
-                }
+                reconnected.awaitCalls("daemon.get_session_messages", 1)
 
-                // Retry A while B's lookup is still running.
                 assertEquals(Submitted.Sent, chat.submit(ORDINARY, retryAttempt = restoredA.retry))
                 reconnected.awaitCalls("daemon.add_user_message", 1)
                 assertEquals("retrying A must reuse A's messageId", lostIdA, reconnected.messageIds().single())
@@ -2165,7 +2150,6 @@ class FirstTurnTest {
                 pollGate.countDown()
             }
 
-            // B's lookup must still complete and restore B's draft and attachment.
             val restoredB = withTimeoutOrNull(3_000) { chat.restoredDrafts.first() }
             assertNotNull("retrying A must not discard B's pending lookup (unverified=$unverified)", restoredB)
             assertEquals(FRESH, restoredB?.text)
@@ -2550,7 +2534,6 @@ class FirstTurnTest {
             chat.status.await { it == ChatStatus.Ready }
             reconnected.awaitCalls("daemon.get_session_messages", 1)
 
-            // Typing and re-picking the same file before the lookup restores the attempt is a new send.
             chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
             chat.draft.await { it.items.size == 1 }
             assertEquals(Submitted.Sent, chat.submit(FRESH))
@@ -2565,7 +2548,6 @@ class FirstTurnTest {
             pollGate.countDown()
         }
 
-        // The held lookup still finishes and restores its own attempt; resending that attempt reuses lostId.
         val restored = withTimeoutOrNull(3_000) { chat.restoredDrafts.first() }
         assertNotNull("held lookup must still restore its draft after another send", restored)
         assertEquals(lostId, restored?.retry?.messageId)
