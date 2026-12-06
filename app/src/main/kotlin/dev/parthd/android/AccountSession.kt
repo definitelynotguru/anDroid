@@ -50,11 +50,8 @@ class AccountStorage(
     val unread: UnreadStorage,
 ) {
     /** Durably removes records foreign to [accountId]; adopts untagged legacy records only on vault restore. */
-    fun prepareForAccount(accountId: String, adoptLegacy: Boolean): Boolean {
-        val unreadReady = unread.prepare(accountId, adoptLegacy)
-        val turnsReady = firstTurns.prepare(accountId, adoptLegacy)
-        return unreadReady && turnsReady
-    }
+    fun prepareForAccount(accountId: String, adoptLegacy: Boolean): Boolean =
+        unread.prepare(accountId, adoptLegacy) && firstTurns.prepare(accountId, adoptLegacy)
 
     companion object {
         fun android(context: Context): AccountStorage = AccountStorage(

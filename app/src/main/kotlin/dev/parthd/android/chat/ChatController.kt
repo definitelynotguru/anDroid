@@ -1634,6 +1634,7 @@ class ChatSessions(
     private val refusedDrafts = mutableMapOf<Pair<String, String>, MutableList<RefusedDraft>>()
     private val unanswered = mutableMapOf<Pair<String, String>, AtomicReference<UnansweredSend?>>()
     private var flushJob: Job? = null
+    private var storeDirty = false
 
     private val _turns = MutableStateFlow<List<FirstTurn>>(emptyList())
 
@@ -1706,11 +1707,13 @@ class ChatSessions(
             if (closed) return
             val toSave = if (purge) {
                 allTurns = emptyList()
+                storeDirty = false
                 emptyList()
             } else {
                 val paused = allTurns.map { it.afterRestart() }
-                if (paused != allTurns) {
+                if (paused != allTurns || storeDirty) {
                     allTurns = paused
+                    storeDirty = false
                     paused
                 } else {
                     null
@@ -1749,7 +1752,10 @@ class ChatSessions(
         val changed = normalized != allTurns
         allTurns = normalized
         if (changed || normalized.any { it.phase is FirstTurnPhase.Unknown }) {
-            if (!firstTurns.save(normalized)) {
+            if (firstTurns.save(normalized)) {
+                storeDirty = false
+            } else {
+                storeDirty = true
                 debug.record(Category.Sessions, "first turns account sync save failed")
                 scheduleFlushLocked()
             }
@@ -2486,9 +2492,11 @@ class ChatSessions(
     private fun settleLocked(next: List<FirstTurn>) {
         allTurns = next
         if (firstTurns.save(next)) {
+            storeDirty = false
             flushJob?.cancel()
             flushJob = null
         } else {
+            storeDirty = true
             debug.record(Category.Sessions, "first turns save failed")
             scheduleFlushLocked()
         }
@@ -2506,9 +2514,11 @@ class ChatSessions(
     /** Called under [open]. Persists [next] before exposing it. Returns false without mutating on disk write failure. */
     private fun persistStrictLocked(next: List<FirstTurn>): Boolean {
         if (!firstTurns.save(next)) {
+            storeDirty = true
             debug.record(Category.Sessions, "first turns save failed")
             return false
         }
+        storeDirty = false
         flushJob?.cancel()
         flushJob = null
         allTurns = next
@@ -2526,6 +2536,7 @@ class ChatSessions(
                 val done = synchronized(open) {
                     if (closed) return@synchronized true
                     if (firstTurns.save(allTurns)) {
+                        storeDirty = false
                         flushJob = null
                         true
                     } else {

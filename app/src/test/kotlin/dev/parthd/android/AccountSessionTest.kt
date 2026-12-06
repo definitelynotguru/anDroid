@@ -866,4 +866,79 @@ class AccountSessionTest {
         assertEquals(emptySet<SessionKey>(), p3Storage.unread.load(betaId))
     }
 
+    @Test
+    fun failedUnreadPrepareOnDifferentAccountSignInPreservesExpiredUsersDrafts(): Unit = runBlocking {
+        val alphaJwt = jwt("""{"sub":"user-alpha","exp":1790000030}""")
+        val allowUnread = AtomicBoolean(true)
+        val allowTurns = AtomicBoolean(true)
+        val unreadContext = RealisticPrefsContext(context, allowUnread)
+        val turnsContext = RealisticPrefsContext(context, allowTurns)
+        val storage = AccountStorage(firstTurns = FirstTurnStore(turnsContext), unread = UnreadStore(unreadContext))
+        val vault = SessionTestVault(Credential.WorkOs(alphaJwt, "refresh-alpha", now + 30_000))
+        val alphaId = checkNotNull(vault.load()?.accountId())
+        storage.firstTurns.save(
+            listOf(FirstTurn("a1", "Alice expired draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
+        )
+        storage.unread.save(setOf(SessionKey("box", "s1")), accountId = alphaId)
+        unreadContext.flushApplies()
+
+        val (auth, sessions) = harness(vault, storage)
+        assertEquals(listOf("Alice expired draft"), checkNotNull(sessions.current.value).chats.turns.value.map { it.text })
+
+        // Alice's credential expires: drafts remain on disk for same-user recovery.
+        enqueue(401, """{"error":"invalid_grant"}""")
+        assertNull(auth.freshCredential(forceRefresh = false))
+        assertNull(sessions.current.value)
+
+        // Bob tries to sign in while unread commit fails and first-turn commit succeeds: sign-in fails and Alice's draft survives.
+        allowUnread.set(false)
+        auth.signInWithApiKey("key-beta")
+        val failedBob = withTimeout(5_000) { auth.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
+        assertTrue("Bob sign-in must fail when unread prepare fails, got $failedBob", failedBob is AuthState.Error)
+        assertNull(sessions.current.value)
+
+        // Storage recovers and Alice signs back in: her draft is still intact.
+        allowUnread.set(true)
+        assertTrue(sessions.onSignedIn(Credential.WorkOs(jwt("""{"sub":"user-alpha","exp":1790009999}"""), "refresh-2", Long.MAX_VALUE), auth))
+        val restoredAlice = checkNotNull(sessions.current.value)
+        assertEquals(listOf("Alice expired draft"), restoredAlice.chats.turns.value.map { it.text })
+        restoredAlice.close(purgeStorage = false)
+    }
+
+    @Test
+    fun failedDiscardBeforeExpiryDoesNotDeleteDraftWhenSameUserSignsBackIn(): Unit = runBlocking {
+        val alphaJwt = jwt("""{"sub":"user-alpha","exp":1790000030}""")
+        val mode = java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED)
+        val prefsContext = RealisticPrefsContext(context, mode)
+        val storage = AccountStorage.android(prefsContext)
+        val vault = SessionTestVault(Credential.WorkOs(alphaJwt, "refresh-alpha", now + 30_000))
+        val alphaId = checkNotNull(vault.load()?.accountId())
+        storage.firstTurns.save(
+            listOf(FirstTurn("a1", "Alice refused draft", "box", "/repo", phase = FirstTurnPhase.Refused("s1", "busy"), accountId = alphaId)),
+        )
+
+        val (auth, sessions) = harness(vault, storage)
+        val sessionA = checkNotNull(sessions.current.value)
+        assertEquals(listOf("Alice refused draft"), sessionA.chats.turns.value.map { it.text })
+
+        // Discard fails before writing to disk; UI keeps the draft.
+        mode.set(CommitMode.FAIL_BEFORE_WRITE)
+        assertFalse(sessionA.chats.discardTurn("a1"))
+        assertEquals(listOf("Alice refused draft"), sessionA.chats.turns.value.map { it.text })
+
+        // Credential expires on the same process before disk recovers.
+        enqueue(401, """{"error":"invalid_grant"}""")
+        assertNull(auth.freshCredential(forceRefresh = false))
+        assertNull(sessions.current.value)
+
+        // Disk recovers and Alice signs back in on the same process: draft must survive in memory and on disk.
+        mode.set(CommitMode.SUCCEED)
+        assertTrue(sessions.onSignedIn(Credential.WorkOs(jwt("""{"sub":"user-alpha","exp":1790009999}"""), "refresh-2", Long.MAX_VALUE), auth))
+        val sessionA2 = checkNotNull(sessions.current.value)
+        assertEquals(listOf("Alice refused draft"), sessionA2.chats.turns.value.map { it.text })
+        sessionA2.close(purgeStorage = false)
+
+        val restartedStorage = AccountStorage.android(prefsContext.restart(java.util.concurrent.atomic.AtomicReference(CommitMode.SUCCEED)))
+        assertEquals(listOf("Alice refused draft"), restartedStorage.firstTurns.load().map { it.text })
+    }
 }
