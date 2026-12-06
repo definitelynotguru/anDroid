@@ -9,11 +9,11 @@ This skill checks the chat delivery protocol in `models/ChatDelivery.tla` with T
 
 ## Sync commit
 
-- Last confirmed in step with code at commit `79a65cb0aecfbb67e76576a65dc0eeea08f86cf9`.
+- Last confirmed in step with code at commit `756ef4d7e1cac0133fcc8beb15c34da718786064`.
 - Check for drift before trusting a pass. Run:
 
 ```bash
-git diff 79a65cb0aecfbb67e76576a65dc0eeea08f86cf9 -- \
+git diff 756ef4d7e1cac0133fcc8beb15c34da718786064 -- \
   app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt \
   app/src/main/kotlin/dev/parthd/android/chat/ChatScreen.kt \
   app/src/main/kotlin/dev/parthd/android/chat/FirstTurn.kt \
@@ -33,10 +33,10 @@ git diff 79a65cb0aecfbb67e76576a65dc0eeea08f86cf9 -- \
 
 ## Current open findings
 
-Two configs reproduce open bugs on `79a65cb0aecfbb67e76576a65dc0eeea08f86cf9`. `scripts/verify-models.sh` asserts each fails on a scenario-specific TLA+ property stating that finding's defining condition (so TLC itself decides without trace text matching), and runs a companion passing config on each finding's exact configuration to check every other general property.
+Two configs reproduce open bugs on `756ef4d7e1cac0133fcc8beb15c34da718786064`. `scripts/verify-models.sh` asserts each fails on a scenario-specific TLA+ property stating that finding's defining condition (so TLC itself decides without trace text matching), and runs a companion passing config on each finding's exact configuration to check every other general property.
 
 1. **Issue `#181` (`ChatDeliveryIssue181.cfg`, `PollDebitWithinConnectedStretch`, violating `OfflineTimeDoesNotSpendBudget`; companion `ChatDeliveryIssue181Companion.cfg`).** Offline time after the ready stretch ends is charged to the start-check budget. `pollDelivery` debits wall-clock `started.elapsedNow()` once after `pollWhileReady` returns (`ChatController.kt:2563-2569`), so any monotonic time elapsed between socket disconnect (`DaemonConnection.kt:196-204`) and that debit is subtracted from `remaining`. This occurs both when `WorkOsAuth.execute` blocks in synchronous `it.body.string()` after HTTP headers arrive (`WorkOsAuth.kt:179-180`) while `coroutineScope` waits (`ChatController.kt:2445`), and across the asynchronous scheduling gap between disconnect, `watcher` cancellation (`ChatController.kt:2447-2478`), worker unwind, and `started.elapsedNow()`. Both `PollDebitWithinConnectedStretch` and `OfflineTimeDoesNotSpendBudget` compare the actual `PollDebit` result `pollBudget'` against the connected-only counterfactual `BudgetAfter(pollBudget, pollConnectedTicks, 0)` from the same budget function. Recording a monotonic stretch-end mark when the ready stretch ends and debiting only through that mark fixes both paths at once.
-2. **Unbounded post-add reconciliation loop (`ChatDeliveryPostAddReconcileLoop.cfg`, `NoInfinitePostAddBackoffLoop`, violating `EventualDeliveryOrRetry`; companion `ChatDeliveryPostAddReconcileLoopCompanion.cfg`).** When a first turn's `add_user_message` reply is lost, `finishDelivery` enters `FirstTurnPhase.Unknown(sessionId, created = true)` with `resume = false` (`ChatController.kt:2337-2343`). `reconcile` passes `connectedTimeout = loadTimeout.takeIf { unknown.resume }` (`ChatController.kt:2588`), which is `null`. Non-terminal `load_session` errors retry forever (`ChatController.kt:2532-2553`) with no timeout and no Retry button (`ChatScreen.kt:443-470` offers Discard only).
+2. **Unbounded post-add reconciliation loop (`ChatDeliveryPostAddReconcileLoop.cfg`, `NoInfinitePostAddBackoffLoop`, violating `EventualDeliveryOrRetry`; companion `ChatDeliveryPostAddReconcileLoopCompanion.cfg`).** When a first turn's `add_user_message` reply is lost, `finishDelivery` enters `FirstTurnPhase.Unknown(sessionId, created = true)` with `resume = false` (`ChatController.kt:2337-2343`). `reconcile` passes `connectedTimeout = loadTimeout.takeIf { unknown.resume }` (`ChatController.kt:2588`), which is `null`. Non-terminal `load_session` errors retry forever (`ChatController.kt:2532-2553`) with no timeout and no Retry button (`ChatScreen.kt:460-487` offers Discard only).
 
 When one of these findings is fixed in Kotlin:
 
@@ -80,7 +80,7 @@ Inspect failures directly from the TLC counterexample trace by matching each `<A
 
 ## Coverage record
 
-Each TLA+ action mirrors one atomic step on commit `79a65cb0`.
+Each TLA+ action mirrors one atomic step on commit `756ef4d7`.
 
 | TLA+ action | Kotlin file | Function and lines | Atomic boundary |
 |---|---|---|---|
@@ -90,11 +90,11 @@ Each TLA+ action mirrors one atomic step on commit `79a65cb0`.
 | `ChatAttachReload` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatController.attach` (1083-1150) | `synchronized(settingsLock)` replaces transcript and clears delivered error rows (1132-1147), then sets `ChatStatus.Ready` (1150); see stated abstraction below |
 | `OrdinaryPost` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatController.send` (710-717), `ChatController.post` (720-764), `UnansweredSlot` (1586-1638) | Synchronous pre-launch section calling `unanswered.claim(fingerprint)` (738) to consume any matching retry and install a fresh claim token, transcript short-circuit (752-756), and queueing RPC |
 | `OrdinaryOverlapPost` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatController.sendDraft` (554-575), `ChatController.post` (720-764), `UnansweredSlot.claim` (1623-1628) | Second ordinary send starting while first is in flight, claiming `unanswered` with its own distinct `ClaimToken` and queueing a concurrent RPC |
-| `OrdinaryResendRestoredDraft` | `app/src/main/kotlin/dev/parthd/android/chat/ChatScreen.kt`, `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatScreen` `onSend` (577-595), `ChatController.submit` (493-501), `ChatController.post` (720-764) | Resending an unchanged `RestoredDraft` passes its `RetryAttempt` to `post`, matching `fingerprint` to reuse the original `messageId` (740) and short-circuiting if already in loaded transcript (752-756) without reading a stale `UnansweredSlot` |
+| `OrdinaryResendRestoredDraft` | `app/src/main/kotlin/dev/parthd/android/chat/ChatScreen.kt`, `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatScreen` `onSend` (594-621), `ChatController.submit` (493-501), `ChatController.post` (720-764) | Resending an unchanged `RestoredDraft` (matching both text and restored attachment IDs) passes its `RetryAttempt` to `post`, matching `fingerprint` to reuse the original `messageId` (740) and short-circuiting if already in loaded transcript (752-756) without reading a stale `UnansweredSlot` |
 | `DaemonHandleOrdinarySend` | Environment (`daemon.add_user_message`) | RPC invoked at `ChatController.kt:780` | Single daemon deduplicated message store or `DaemonError` |
 | `DaemonHandleOrdinaryB` | Environment (`daemon.add_user_message`) | Concurrent RPC invoked at `ChatController.kt:780` | Single daemon deduplicated message store or `DaemonError` for overlapping ordinary send |
 | `OrdinaryRpcTimeout` | `protocol/src/main/kotlin/dev/parthd/protocol/DaemonConnection.kt` | `DaemonConnection.exchange` `CallTimeoutException` (164) | Per-call timeout firing on ordinary `add_user_message` without closing the socket |
-| `OrdinaryPostFinish` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt`, `app/src/main/kotlin/dev/parthd/android/chat/ChatScreen.kt` | `ChatController.post` async completion (778-798), `restoreDraft` (972-977), `UnansweredSlot.Claim.recordUnanswered` (1606-1609), `ChatScreen` `restoredDrafts.collect` (227-237) | Catch/completion publishing a retry only via CAS against its own claim token on non-`DaemonError` failure (786-789) and restoring `RestoredDraft` carrying `RetryAttempt(id, fingerprint)` (795-797) without republishing into `UnansweredSlot` |
+| `OrdinaryPostFinish` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt`, `app/src/main/kotlin/dev/parthd/android/chat/ChatScreen.kt` | `ChatController.post` async completion (778-798), `restoreDraft` (972-977), `UnansweredSlot.Claim.recordUnanswered` (1606-1609), `ChatScreen` `replaceRestoredRetry` / `restoredDrafts.collect` (228-250) | Catch/completion publishing a retry only via CAS against its own claim token on non-`DaemonError` failure (786-789) and restoring `RestoredDraft` carrying `RetryAttempt(id, fingerprint)` (795-797) without republishing into `UnansweredSlot`; replacing, merging, editing, or changing attachments clears `restoredRetry` and discards any pending slot entry |
 | `OrdinaryPostBFinish` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatController.post` async completion (778-798), `UnansweredSlot.Claim.recordUnanswered` (1606-1609) | Completion of overlapping ordinary send publishing only via CAS against its own claim token |
 | `FirstTurnCreate` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt`, `app/src/main/kotlin/dev/parthd/android/chat/FirstTurn.kt` | `ChatSessions.create` (2154-2173), `FirstTurnPhase.Creating` (`FirstTurn.kt:36`) | `synchronized(open)` persists `Creating(sessionId)` before launching `start` |
 | `FirstTurnStartSend` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatSessions.start` (2246-2267), `initialize` (2730-2752) | Offline/auth fast-fail to `Failed` or sending `daemon.initialize_session`; see stated abstraction below |
