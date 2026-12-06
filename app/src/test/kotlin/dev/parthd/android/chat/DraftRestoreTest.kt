@@ -3,24 +3,34 @@ package dev.parthd.android.chat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.DaemonConnection
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import ru.noties.jlatexmath.JLatexMathAndroid
 
 @RunWith(RobolectricTestRunner::class)
 class DraftRestoreTest {
@@ -51,5 +61,48 @@ class DraftRestoreTest {
         compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
 
         assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("Half a thought")).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun removingAndReaddingSameRestoredAttachmentBeforeCollectorRunsUsesAFreshId(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        val connections = MutableStateFlow<Map<String, DaemonConnection>>(mapOf("box" to firstConn))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
+        chat.draft.await { it.items.size == 1 }
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        withTimeout(5_000) { while (dropping.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        val lostId = dropping.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        val restoredAttachment = chat.draft.await { it.items.size == 1 }.items.single()
+        compose.waitForIdle()
+
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        // Under StandardTestDispatcher (as on AndroidUiDispatcher.Main), StateFlow conflates remove+add before a flow collector runs.
+        chat.removeAttachment(restoredAttachment.id)
+        chat.addAttachments(listOf(restoredAttachment))
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        withTimeout(5_000) { while (after.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
+        val freshId = after.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
+        assertNotEquals("removing and re-adding a restored attachment must invalidate retry identity synchronously", lostId, freshId)
     }
 }

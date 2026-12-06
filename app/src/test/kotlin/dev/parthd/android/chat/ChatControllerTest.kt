@@ -76,17 +76,19 @@ class ChatControllerTest {
         daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
 
     /** Sends [text], then drops the socket before the daemon's answer, and waits for the reconnect's reload. */
-    private suspend fun sendIntoADrop(daemon: ScriptedDaemon, chat: ChatController, text: String, attachments: List<Attachment> = emptyList()) {
+    private suspend fun sendIntoADrop(daemon: ScriptedDaemon, chat: ChatController, text: String, attachments: List<Attachment> = emptyList()): RestoredDraft {
         val held = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
         val dropped = checkNotNull(daemon.socket)
         assertTrue(chat.send(text, attachments))
         withTimeout(5_000) { while (messageIds(daemon).isEmpty()) delay(10) }
         dropped.close(1001, "drop")
-        assertEquals(text, withTimeout(5_000) { chat.restoredDrafts.first().text })
+        val restored = withTimeout(5_000) { chat.restoredDrafts.first() }
+        assertEquals(text, restored.text)
         daemon.deferUntil = { _, _ -> null }
         withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
+        return restored
     }
 
     @Test
@@ -110,12 +112,16 @@ class ChatControllerTest {
         val daemon = ScriptedDaemon("[]")
         val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
-        sendIntoADrop(daemon, chat, "Fix the build")
+        val restored = sendIntoADrop(daemon, chat, "Fix the build")
+        val lostId = messageIds(daemon).single()
 
         assertTrue(chat.send("Fix the build"))
-
         withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
-        assertEquals(1, messageIds(daemon).distinct().size)
+        assertTrue("retyping the same text without a restored attempt must use a fresh id", messageIds(daemon)[1] != lostId)
+
+        assertEquals(Submitted.Sent, chat.submit("Fix the build", retryAttempt = restored.retry))
+        withTimeout(5_000) { while (messageIds(daemon).size < 3) delay(10) }
+        assertEquals(lostId, messageIds(daemon)[2])
         chat.state.await { state -> state.items.none { it is TranscriptItem.Error } }
         Unit
     }
@@ -130,17 +136,23 @@ class ChatControllerTest {
         }
         val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
-        sendIntoADrop(daemon, chat, "Fix the build")
+        val restored = sendIntoADrop(daemon, chat, "Fix the build")
+        val lostId = messageIds(daemon).single()
         chat.state.await { state -> state.items.any { it is TranscriptItem.UserMessage && !it.pending } }
         // The reload shows the message went through, so its error goes.
         chat.state.await { state -> state.items.none { it is TranscriptItem.Error } }
 
+        // Retyping the same text without a restored attempt must send a new message even when reload shows the earlier one.
         assertTrue(chat.send("Fix the build"))
+        withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
+        val secondId = messageIds(daemon)[1]
+        assertTrue("retyping the same text after reload must send a new message with a fresh id", secondId != lostId)
 
+        // Resending the restored attempt whose original id is already in the loaded transcript sends nothing.
+        assertEquals(Submitted.Sent, chat.submit("Fix the build", retryAttempt = restored.retry))
         delay(300)
-        assertEquals(1, messageIds(daemon).size)
+        assertEquals(2, messageIds(daemon).size)
         val state = chat.state.value
-        assertEquals(listOf("Fix the build"), state.items.filterIsInstance<TranscriptItem.UserMessage>().map { it.text })
         assertTrue(state.items.none { it is TranscriptItem.Error })
     }
 
@@ -176,13 +188,19 @@ class ChatControllerTest {
         val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         fun picked() = listOf(Attachment.Document("notes", "notes.txt", DocumentKind.Text, "Ship it".toByteArray()))
-        sendIntoADrop(daemon, chat, "Fix the build", picked())
+        val restored = sendIntoADrop(daemon, chat, "Fix the build", picked())
+        val lostId = messageIds(daemon).single()
 
-        // Picked again, so the resend holds a new attachment with the same bytes.
+        // Picked again without a restored attempt is a new message with a fresh id.
         assertTrue(chat.send("Fix the build", picked()))
-
         withTimeout(5_000) { while (messageIds(daemon).size < 2) delay(10) }
-        assertEquals(1, messageIds(daemon).distinct().size)
+        assertTrue("re-picking the same file must use a fresh id", messageIds(daemon)[1] != lostId)
+
+        // Resending the restored draft through its RetryAttempt reuses the original id.
+        assertEquals(1, chat.draft.value.items.size)
+        assertEquals(Submitted.Sent, chat.submit("Fix the build", retryAttempt = restored.retry))
+        withTimeout(5_000) { while (messageIds(daemon).size < 3) delay(10) }
+        assertEquals(lostId, messageIds(daemon)[2])
     }
 
     @Test
