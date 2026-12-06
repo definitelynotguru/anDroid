@@ -135,17 +135,19 @@ interface FirstTurnStorage {
 class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
     constructor(context: Context) : this(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
 
-    override fun load(): List<FirstTurn> =
-        prefs.getString(TURNS, null)?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }.orEmpty()
+    // SharedPreferencesImpl keeps failed commit() edits in memory, so load() and prepare() read only this last-committed snapshot.
+    private var committed: List<FirstTurn> = readFromPrefs()
+
+    override fun load(): List<FirstTurn> = synchronized(this) { committed }
 
     // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
     @SuppressLint("UseKtx")
     override fun save(turns: List<FirstTurn>): Boolean = synchronized(this) {
         val editor = prefs.edit()
         if (turns.isEmpty()) editor.remove(TURNS) else editor.putString(TURNS, json.encodeToString(serializer, turns))
-        // Force SharedPreferencesImpl.commitToMemory() to mark changesMade=true when retrying after a failed commit().
-        editor.putLong(WRITE_SEQ, prefs.getLong(WRITE_SEQ, 0L) + 1L)
-        editor.commit()
+        val ok = editor.commit()
+        if (ok) committed = turns.toList()
+        ok
     }
 
     override fun prepare(accountId: String, adoptLegacy: Boolean): Boolean = synchronized(this) {
@@ -156,10 +158,12 @@ class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
         super.purgeUntagged()
     }
 
+    private fun readFromPrefs(): List<FirstTurn> =
+        prefs.getString(TURNS, null)?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }.orEmpty()
+
     internal companion object {
         const val PREFS_NAME = "first_turns"
         const val TURNS = "turns"
-        private const val WRITE_SEQ = "write_seq"
         val serializer = ListSerializer(FirstTurn.serializer())
         val json = Json { ignoreUnknownKeys = true }
     }

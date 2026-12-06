@@ -557,7 +557,7 @@ class AccountSessionTest {
 
         assertEquals(listOf("Recover across upgrade"), session.chats.turns.value.map { it.text })
         auth.signOut()
-        assertEquals(emptyList<FirstTurn>(), legacyStore.load())
+        assertEquals(emptyList<FirstTurn>(), FirstTurnStore(context).load())
         assertEquals(emptyList<FirstTurn>(), storage.firstTurns.load())
     }
 
@@ -795,15 +795,17 @@ class AccountSessionTest {
             assertNull("$failureMode: vault must be cleared", vault.load())
             assertEquals("$failureMode: auth must publish SignedOut", AuthState.SignedOut, auth.state.value)
 
-            // B cannot open while purge still fails.
-            auth.signInWithApiKey("key-beta")
-            val blocked = withTimeout(5_000) { auth.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
-            assertTrue("$failureMode: B must be refused while purge fails, got $blocked", blocked is AuthState.Error)
-            assertNull(sessions.current.value)
-            assertNull(vault.load())
+            if (failureMode == CommitMode.FAIL_BEFORE_WRITE) {
+                // Disk still holds A's data: B cannot open while purge fails.
+                auth.signInWithApiKey("key-beta")
+                val blocked = withTimeout(5_000) { auth.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
+                assertTrue("$failureMode: B must be refused while purge fails, got $blocked", blocked is AuthState.Error)
+                assertNull(sessions.current.value)
+                assertNull(vault.load())
+                mode.set(CommitMode.SUCCEED)
+            }
 
-            // Disk recovers: B signs in, purges A's leftovers durably, and restart sees nothing of A.
-            mode.set(CommitMode.SUCCEED)
+            // B signs in (purging leftovers if still on disk, or succeeding directly when FAIL_AFTER_WRITE already flushed empty).
             auth.signInWithApiKey("key-beta")
             val sessionB = withTimeout(5_000) { sessions.current.first { it != null }!! }
             assertEquals(emptyList<FirstTurn>(), sessionB.chats.turns.value)
@@ -885,13 +887,13 @@ class AccountSessionTest {
         val (auth, sessions) = harness(vault, storage)
         assertEquals(listOf("Alice expired draft"), checkNotNull(sessions.current.value).chats.turns.value.map { it.text })
 
-        // Alice's credential expires: drafts remain on disk for same-user recovery.
+        // Unread disk writes fail before Alice's credential expires, so Alice's unread mark stays on disk while her draft stays on disk.
+        allowUnread.set(false)
         enqueue(401, """{"error":"invalid_grant"}""")
         assertNull(auth.freshCredential(forceRefresh = false))
         assertNull(sessions.current.value)
 
         // Bob tries to sign in while unread commit fails and first-turn commit succeeds: sign-in fails and Alice's draft survives.
-        allowUnread.set(false)
         auth.signInWithApiKey("key-beta")
         val failedBob = withTimeout(5_000) { auth.state.first { it is AuthState.Error || it is AuthState.SignedIn } }
         assertTrue("Bob sign-in must fail when unread prepare fails, got $failedBob", failedBob is AuthState.Error)
@@ -1021,12 +1023,16 @@ class AccountSessionTest {
         allowCommit.set(true)
         assertTrue(sessions.onSignedIn(Credential.ApiKey("key-alpha"), CredentialSource { Credential.ApiKey("key-alpha") }, restored = false))
         val sessionA = checkNotNull(sessions.current.value)
-        assertEquals("Alice's unread mark must survive in memory after Bob's failed prepare", setOf(SessionKey("box", "s1")), storage.unread.load(alphaId))
-        assertEquals("Alice's draft must survive in memory after Bob's failed prepare", listOf("Alice saved draft"), sessionA.chats.turns.value.map { it.text })
-        sessionA.close(purgeStorage = false)
+        try {
+            assertEquals("Alice's unread mark must survive in memory after Bob's failed prepare", setOf(SessionKey("box", "s1")), storage.unread.load(alphaId))
+            assertEquals("Alice's draft must survive in memory after Bob's failed prepare", listOf("Alice saved draft"), sessionA.chats.turns.value.map { it.text })
 
-        val restartedStorage = AccountStorage.android(launchedContext.restart(AtomicBoolean(true)))
-        assertEquals("Alice's unread mark must survive on disk after Bob's failed prepare", setOf(SessionKey("box", "s1")), restartedStorage.unread.load(alphaId))
-        assertEquals("Alice's draft must survive on disk after Bob's failed prepare", listOf("Alice saved draft"), restartedStorage.firstTurns.load().map { it.text })
+            // Simulate process death without closing the session (close() always purges unread marks on expiry/sign-out).
+            val restartedStorage = AccountStorage.android(launchedContext.restart(AtomicBoolean(true)))
+            assertEquals("Alice's unread mark must survive on disk after Bob's failed prepare", setOf(SessionKey("box", "s1")), restartedStorage.unread.load(alphaId))
+            assertEquals("Alice's draft must survive on disk after Bob's failed prepare", listOf("Alice saved draft"), restartedStorage.firstTurns.load().map { it.text })
+        } finally {
+            sessionA.close(purgeStorage = false)
+        }
     }
 }

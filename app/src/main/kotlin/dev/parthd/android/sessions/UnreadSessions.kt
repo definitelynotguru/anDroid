@@ -46,31 +46,32 @@ interface UnreadStorage {
 class UnreadStore(private val prefs: SharedPreferences) : UnreadStorage {
     constructor(context: Context) : this(context.getSharedPreferences("unread", Context.MODE_PRIVATE))
 
-    override fun load(accountId: String?): Set<SessionKey> {
-        if (accountId != null && prefs.getString(ACCOUNT, null) != accountId) return emptySet()
-        return prefs.getStringSet(SESSIONS, null).orEmpty().mapNotNull { entry ->
-            val parts = entry.split(SEPARATOR, limit = 2)
-            if (parts.size == 2) SessionKey(parts[0], parts[1]) else null
-        }.toSet()
+    private data class Snapshot(val sessions: Set<SessionKey>, val accountId: String?)
+
+    // SharedPreferencesImpl keeps failed commit() edits in memory, so load() and prepare() read only this last-committed snapshot.
+    private var committed: Snapshot = readFromPrefs()
+
+    override fun load(accountId: String?): Set<SessionKey> = synchronized(this) {
+        if (accountId != null && committed.accountId != accountId) emptySet() else committed.sessions
     }
 
     // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
     @SuppressLint("UseKtx")
     override fun prepare(accountId: String, adoptLegacy: Boolean): Boolean = synchronized(this) {
-        val owner = prefs.getString(ACCOUNT, null)
-        val sessions = prefs.getStringSet(SESSIONS, null)?.toSet()
-        val keep = !sessions.isNullOrEmpty() && (owner == accountId || (owner == null && adoptLegacy))
+        val keep = committed.sessions.isNotEmpty() &&
+            (committed.accountId == accountId || (committed.accountId == null && adoptLegacy))
+        val next = if (keep) Snapshot(committed.sessions, accountId) else Snapshot(emptySet(), null)
         val editor = prefs.edit()
-        if (keep) {
-            editor.putStringSet(SESSIONS, sessions)
+        if (next.sessions.isNotEmpty()) {
+            editor.putStringSet(SESSIONS, encode(next.sessions))
             editor.putString(ACCOUNT, accountId)
         } else {
             editor.remove(SESSIONS)
             editor.remove(ACCOUNT)
         }
-        // Force SharedPreferencesImpl.commitToMemory() to mark changesMade=true when retrying after a failed commit().
-        editor.putLong(WRITE_SEQ, prefs.getLong(WRITE_SEQ, 0L) + 1L)
-        editor.commit()
+        val ok = editor.commit()
+        if (ok) committed = next
+        ok
     }
 
     // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
@@ -80,19 +81,31 @@ class UnreadStore(private val prefs: SharedPreferences) : UnreadStorage {
         if (unread.isEmpty()) {
             editor.remove(SESSIONS)
             editor.remove(ACCOUNT)
-            editor.putLong(WRITE_SEQ, prefs.getLong(WRITE_SEQ, 0L) + 1L)
-            return editor.commit()
+            val ok = editor.commit()
+            if (ok) committed = Snapshot(emptySet(), null)
+            return ok
         }
-        editor.putStringSet(SESSIONS, unread.map { it.machineId + SEPARATOR + it.sessionId }.toSet())
+        editor.putStringSet(SESSIONS, encode(unread))
         if (accountId != null) editor.putString(ACCOUNT, accountId) else editor.remove(ACCOUNT)
         editor.apply()
+        committed = Snapshot(unread.toSet(), accountId)
         true
     }
+
+    private fun readFromPrefs(): Snapshot {
+        val sessions = prefs.getStringSet(SESSIONS, null).orEmpty().mapNotNull { entry ->
+            val parts = entry.split(SEPARATOR, limit = 2)
+            if (parts.size == 2) SessionKey(parts[0], parts[1]) else null
+        }.toSet()
+        return Snapshot(sessions, if (sessions.isEmpty()) null else prefs.getString(ACCOUNT, null))
+    }
+
+    private fun encode(sessions: Set<SessionKey>): Set<String> =
+        sessions.mapTo(linkedSetOf()) { it.machineId + SEPARATOR + it.sessionId }
 
     internal companion object {
         const val SESSIONS = "sessions"
         const val ACCOUNT = "unread_account"
-        private const val WRITE_SEQ = "write_seq"
         const val SEPARATOR = '\n'
     }
 }

@@ -181,11 +181,12 @@ class UnreadTest {
     fun marksSurviveARestartAndSigningOutClearsThem() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val list = MutableStateFlow(loaded(session(status = Working)))
-        val first = UnreadSessions(scope, list, MutableStateFlow(true), UnreadStore(context))
+        val store = UnreadStore(context)
+        val first = UnreadSessions(scope, list, MutableStateFlow(true), store)
         first.await(s1, Working)
         list.value = loaded(session(status = Idle))
         first.await(s1, Unread)
-        awaitSaved(UnreadStore(context), setOf(s1))
+        awaitSaved(store, setOf(s1))
 
         val restarted = UnreadSessions(scope, MutableStateFlow(loaded(session(status = Idle))), MutableStateFlow(true), UnreadStore(context))
         restarted.await(s1, Unread)

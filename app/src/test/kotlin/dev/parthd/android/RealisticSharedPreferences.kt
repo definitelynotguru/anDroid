@@ -13,31 +13,36 @@ internal enum class CommitMode {
     FAIL_AFTER_WRITE,
 }
 
+private class DiskFile(
+    var exists: Boolean = false,
+    val entries: MutableMap<String, Any?> = linkedMapOf(),
+)
+
 /**
- * Models Android's SharedPreferencesImpl failure and async-apply semantics:
- * - commit() mutates the in-memory map synchronously, then succeeds, fails before writing to
- *   [disks], or writes to [disks] and still returns false.
- * - apply() mutates the in-memory map synchronously and queues the disk write until [flushApplies]
- *   runs (or a later commit() writes the full in-memory map).
+ * Models AOSP SharedPreferencesImpl generation, failure, and async-apply semantics:
+ * - commitToMemory() mutates memory synchronously and increments memoryStateGeneration only when
+ *   values changed.
+ * - writeToFile() writes whenever the file does not yet exist or diskStateGeneration <
+ *   memoryStateGeneration (so an unchanged retry after a failed disk write still writes).
+ * - apply() mutates memory synchronously and queues the write until [flushApplies] runs (or a
+ *   later commit() drains the queue).
  * Construct a second [RealisticPrefsContext] via [restart] to simulate process death without
- * flushing queued apply() writes, reloading strictly from [disks].
+ * flushing queued apply() writes, reloading strictly from persisted disk files.
  */
-internal class RealisticPrefsContext(
+internal class RealisticPrefsContext private constructor(
     base: Context,
     private val mode: () -> CommitMode,
-    val disks: MutableMap<String, MutableMap<String, Any?>> = linkedMapOf(),
+    private val disks: MutableMap<String, DiskFile>,
 ) : ContextWrapper(base) {
     constructor(
         base: Context,
         allowCommit: AtomicBoolean,
-        disks: MutableMap<String, MutableMap<String, Any?>> = linkedMapOf(),
-    ) : this(base, { if (allowCommit.get()) CommitMode.SUCCEED else CommitMode.FAIL_BEFORE_WRITE }, disks)
+    ) : this(base, { if (allowCommit.get()) CommitMode.SUCCEED else CommitMode.FAIL_BEFORE_WRITE }, linkedMapOf())
 
     constructor(
         base: Context,
         commitMode: AtomicReference<CommitMode>,
-        disks: MutableMap<String, MutableMap<String, Any?>> = linkedMapOf(),
-    ) : this(base, { commitMode.get() }, disks)
+    ) : this(base, { commitMode.get() }, linkedMapOf())
 
     private val open = linkedMapOf<String, RealisticSharedPreferences>()
 
@@ -45,7 +50,7 @@ internal class RealisticPrefsContext(
         val key = name ?: ""
         return synchronized(open) {
             open.getOrPut(key) {
-                RealisticSharedPreferences(disks.getOrPut(key) { linkedMapOf() }, this.mode)
+                RealisticSharedPreferences(disks.getOrPut(key) { DiskFile() }, this.mode)
             }
         }
     }
@@ -57,30 +62,34 @@ internal class RealisticPrefsContext(
     }
 
     fun restart(allowCommit: AtomicBoolean): RealisticPrefsContext =
-        RealisticPrefsContext(baseContext, allowCommit, disks)
+        RealisticPrefsContext(baseContext, { if (allowCommit.get()) CommitMode.SUCCEED else CommitMode.FAIL_BEFORE_WRITE }, disks)
 
     fun restart(commitMode: AtomicReference<CommitMode>): RealisticPrefsContext =
-        RealisticPrefsContext(baseContext, commitMode, disks)
+        RealisticPrefsContext(baseContext, { commitMode.get() }, disks)
 
     fun restart(): RealisticPrefsContext =
         RealisticPrefsContext(baseContext, mode, disks)
 }
 
 private class RealisticSharedPreferences(
-    private val disk: MutableMap<String, Any?>,
+    private val disk: DiskFile,
     private val mode: () -> CommitMode,
 ) : SharedPreferences {
+    private data class QueuedWrite(
+        val generation: Long,
+        val snapshot: MutableMap<String, Any?>,
+    )
+
     private val lock = Any()
-    private val memory: MutableMap<String, Any?> = copyMap(disk)
-    private val pendingApplies = ArrayDeque<MutableMap<String, Any?>>()
+    private val memory: MutableMap<String, Any?> = copyMap(disk.entries)
+    private var memoryStateGeneration = 0L
+    private var diskStateGeneration = 0L
+    private val pendingApplies = ArrayDeque<QueuedWrite>()
 
     fun flushApplies() {
         synchronized(lock) {
             while (pendingApplies.isNotEmpty()) {
-                val next = pendingApplies.removeFirst()
-                if (mode() != CommitMode.FAIL_BEFORE_WRITE) {
-                    writeDiskLocked(next)
-                }
+                writeToDiskLocked(pendingApplies.removeFirst(), isFromSyncCommit = false)
             }
         }
     }
@@ -113,9 +122,22 @@ private class RealisticSharedPreferences(
 
     override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
 
-    private fun writeDiskLocked(source: Map<String, Any?>) {
-        disk.clear()
-        disk.putAll(copyMap(source))
+    private fun writeToDiskLocked(write: QueuedWrite, isFromSyncCommit: Boolean): Boolean {
+        if (disk.exists) {
+            val needsWrite = if (diskStateGeneration < write.generation) {
+                isFromSyncCommit || memoryStateGeneration == write.generation
+            } else {
+                false
+            }
+            if (!needsWrite) return true
+        }
+        val commitMode = mode()
+        if (commitMode == CommitMode.FAIL_BEFORE_WRITE) return false
+        disk.entries.clear()
+        disk.entries.putAll(copyMap(write.snapshot))
+        disk.exists = true
+        diskStateGeneration = write.generation
+        return commitMode == CommitMode.SUCCEED
     }
 
     private inner class EditorImpl : SharedPreferences.Editor {
@@ -155,38 +177,24 @@ private class RealisticSharedPreferences(
         }
 
         override fun commit(): Boolean = synchronized(lock) {
-            val changed = applyToMemoryLocked()
-            // SharedPreferencesImpl skips writeToFile() and returns true when memory did not change and no apply() is pending.
-            if (!changed && pendingApplies.isEmpty()) return true
-            when (mode()) {
-                CommitMode.SUCCEED -> {
-                    pendingApplies.clear()
-                    writeDiskLocked(memory)
-                    true
-                }
-                CommitMode.FAIL_BEFORE_WRITE -> false
-                CommitMode.FAIL_AFTER_WRITE -> {
-                    pendingApplies.clear()
-                    writeDiskLocked(memory)
-                    false
-                }
-            }
+            val write = commitToMemoryLocked()
+            pendingApplies.clear()
+            writeToDiskLocked(write, isFromSyncCommit = true)
         }
 
         override fun apply() {
             synchronized(lock) {
-                if (applyToMemoryLocked()) {
-                    pendingApplies.addLast(copyMap(memory))
-                }
+                pendingApplies.addLast(commitToMemoryLocked())
             }
         }
 
-        private fun applyToMemoryLocked(): Boolean {
+        private fun commitToMemoryLocked(): QueuedWrite {
             var changed = false
             if (clearAll && memory.isNotEmpty()) {
                 memory.clear()
                 changed = true
             }
+            clearAll = false
             for ((k, v) in staged) {
                 if (v == null) {
                     if (k in memory) {
@@ -201,7 +209,9 @@ private class RealisticSharedPreferences(
                     }
                 }
             }
-            return changed
+            staged.clear()
+            if (changed) memoryStateGeneration++
+            return QueuedWrite(memoryStateGeneration, copyMap(memory))
         }
     }
 
