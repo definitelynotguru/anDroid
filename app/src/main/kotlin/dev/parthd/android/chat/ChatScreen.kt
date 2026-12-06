@@ -103,6 +103,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
 /** The chat column caps at desktop's width. */
@@ -224,15 +225,27 @@ fun ChatScreen(
     }
     val draft = rememberTextFieldState()
     var restoredRetry by rememberSaveable(stateSaver = ComposerRetrySaver) { mutableStateOf<ComposerRetry?>(null) }
+    fun replaceRestoredRetry(next: ComposerRetry?) {
+        val previous = restoredRetry
+        restoredRetry = next
+        if (previous != null && previous.attempt.messageId != next?.attempt?.messageId) {
+            controller.discardRetry(previous.attempt.messageId)
+        }
+    }
     LaunchedEffect(controller) {
         controller.restoredDrafts.collect { restored ->
             val current = draft.text.toString()
+            val currentAttachments = controller.draft.value.items.map(Attachment::id)
+            val restoredAttachments = restored.attachments.map(Attachment::id)
             val merged = if (restored.text.isNotEmpty()) restoredDraft(current, restored.text) else current
-            val retry = restored.retry?.takeIf { current.isBlank() }
+            val retry = restored.retry?.takeIf { current.isBlank() && currentAttachments == restoredAttachments }
             if (merged != current) {
                 draft.setTextAndPlaceCursorAtEnd(merged)
             }
-            restoredRetry = retry?.let { ComposerRetry(merged, it) }
+            replaceRestoredRetry(retry?.let { ComposerRetry(merged, restoredAttachments, it) })
+            if (restored.retry != null && retry == null) {
+                controller.discardRetry(restored.retry.messageId)
+            }
         }
     }
     val firstTurn by controller.firstTurn.collectAsStateWithLifecycle()
@@ -243,12 +256,16 @@ fun ChatScreen(
     var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
     // Emptying the composer lets go of the refused message at once, so it shows as its own row while the user types something else.
     LaunchedEffect(controller, draft) {
-        snapshotFlow { draft.text.toString() }.collect { current ->
-            if (current.isBlank()) firstTurnInComposer = null
+        merge(
+            snapshotFlow { draft.text.toString() },
+            controller.draft.map { it.items.map(Attachment::id) }.distinctUntilChanged(),
+        ).collect {
+            val currentText = draft.text.toString()
+            val currentAttachments = controller.draft.value.items.map(Attachment::id)
+            if (currentText.isBlank()) firstTurnInComposer = null
             val active = restoredRetry
-            if (active != null && current != active.text) {
-                restoredRetry = null
-                controller.discardRetry(active.attempt.messageId)
+            if (active != null && (currentText != active.text || currentAttachments != active.attachmentIds)) {
+                replaceRestoredRetry(null)
             }
         }
     }
@@ -264,7 +281,7 @@ fun ChatScreen(
         if (draft.text.isBlank()) {
             draft.setTextAndPlaceCursorAtEnd(waiting.text)
             firstTurnInComposer = waiting.attempt
-            restoredRetry = null
+            replaceRestoredRetry(null)
         } else {
             firstTurnInComposer = null
         }
@@ -578,16 +595,22 @@ fun ChatScreen(
                         val text = draft.text.toString()
                         // Only the refused message's own text retries it. An edit can replace the whole text without the composer ever being seen empty.
                         val retrying = firstTurn?.takeIf { it.attempt == firstTurnInComposer && it.text == text }?.attempt
-                        val retryAttempt = if (retrying == null) restoredRetry?.takeIf { it.text == text }?.attempt else null
+                        val retryAttempt = if (retrying == null) {
+                            restoredRetry?.takeIf {
+                                it.text == text && it.attachmentIds == controller.draft.value.items.map(Attachment::id)
+                            }?.attempt
+                        } else {
+                            null
+                        }
                         when (controller.submit(text, retrying, retryAttempt)) {
                             Submitted.Sent -> {
                                 saveFailed = false
-                                restoredRetry = null
+                                if (retryAttempt == null) replaceRestoredRetry(null) else restoredRetry = null
                                 draft.clearText()
                             }
                             Submitted.OpenContext -> {
                                 saveFailed = false
-                                restoredRetry = null
+                                replaceRestoredRetry(null)
                                 draft.clearText()
                                 contextOpen = true
                             }
@@ -1051,11 +1074,11 @@ internal fun formatDuration(ms: Long): String {
     }
 }
 
-private data class ComposerRetry(val text: String, val attempt: RetryAttempt)
+private data class ComposerRetry(val text: String, val attachmentIds: List<String>, val attempt: RetryAttempt)
 
 private val ComposerRetrySaver = listSaver<ComposerRetry?, String>(
-    save = { it?.let { listOf(it.text, it.attempt.messageId, it.attempt.fingerprint) } ?: emptyList() },
-    restore = { if (it.size == 3) ComposerRetry(it[0], RetryAttempt(it[1], it[2])) else null },
+    save = { it?.let { listOf(it.text, it.attempt.messageId, it.attempt.fingerprint) + it.attachmentIds } ?: emptyList() },
+    restore = { if (it.size >= 3) ComposerRetry(it[0], it.drop(3), RetryAttempt(it[1], it[2])) else null },
 )
 
 /** Queued photos scroll inside this, so the transcript keeps its room. */
