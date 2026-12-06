@@ -271,8 +271,6 @@ fun NewSessionScreen(
                             }
                         }
                     }
-                    // Draft and editor focus intentionally survive target machine switches; status is always Idle here.
-                    @Suppress("UnkeyedEntityState")
                     Composer(
                         draft = draft,
                         prompt = ComposerPrompt.Task,
@@ -458,7 +456,8 @@ fun NewSessionScreen(
     val shown = picker ?: lastPicker
     // Hosts StartPicker.Machine itself, so switching machines cannot tear down the sheet's exit animation.
     @Suppress("UnkeyedEntityState")
-    BottomSheet(picker != null, onDismiss = { picker = null }, scrollable = (shown as? StartPicker.Setting)?.picker?.let(::pickerScrolls) ?: true) {
+    val sheetScroll = if ((shown as? StartPicker.Setting)?.picker?.let(::pickerScrolls) ?: true) rememberScrollState() else null
+    BottomSheet(picker != null, onDismiss = { picker = null }, scroll = sheetScroll) {
         when (shown) {
             StartPicker.Machine -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(stringResource(R.string.new_session_machine))

@@ -226,6 +226,8 @@ private fun StatusLine(mode: StatusMode, queued: Int, rotate: Boolean) {
         else -> emptyArray()
     }
     val animate = LocalAnimate.current
+    // Visual status-phrase rotation index, not entity state.
+    @Suppress("UnkeyedEntityState")
     var index by remember(mode) { mutableIntStateOf(-1) }
     LaunchedEffect(mode, rotate, animate) {
         if (!animate || !rotate || phrases.isEmpty()) return@LaunchedEffect

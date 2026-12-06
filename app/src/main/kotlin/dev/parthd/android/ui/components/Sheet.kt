@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,6 +55,11 @@ private val sheetEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
  */
 @Composable
 fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scrollable: Boolean = true, content: @Composable ColumnScope.() -> Unit) {
+    BottomSheet(visible, onDismiss, if (scrollable) rememberScrollState() else null, content)
+}
+
+@Composable
+fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: ScrollState?, content: @Composable ColumnScope.() -> Unit) {
     val colors = FactoryTheme.colors
     val shown = remember { MutableTransitionState(false) }
     shown.targetState = visible
@@ -85,7 +91,7 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scrollable: Boolean = t
                     .border(1.dp, colors.borderOuter, shape)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                    .then(if (scroll != null) Modifier.verticalScroll(scroll) else Modifier),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 content = content,
             )

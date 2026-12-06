@@ -1,6 +1,7 @@
 package dev.parthd.android.settings
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,7 +94,7 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    Page(stringResource(R.string.settings_title), onBack) {
+    Page(stringResource(R.string.settings_title), onBack, rememberScrollState()) {
         Row(
             Modifier
                 .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -172,7 +173,8 @@ internal fun GeneralScreen(
     Box(Modifier.fillMaxSize()) {
         // Page scroll covers the whole screen (account plus machine picker), so switching machines keeps scroll in place.
         @Suppress("UnkeyedEntityState")
-        Page(stringResource(R.string.settings_general), onBack) {
+        val scroll = rememberScrollState()
+        Page(stringResource(R.string.settings_general), onBack, scroll) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Heading(stringResource(R.string.settings_your_account))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -221,9 +223,13 @@ internal fun GeneralScreen(
         }
         val field = open?.takeIf { loaded != null && it.first == loaded.source.id && editable }?.second
         // The model list scrolls under its own pinned search, so its sheet must not scroll too.
-        key(machineId) {
-            BottomSheet(field != null && loaded != null, onDismiss = { open = null }, scrollable = field != DefaultField.Model) {
-                if (field == null || loaded == null) return@BottomSheet
+        BottomSheet(
+            field != null && loaded != null,
+            onDismiss = { open = null },
+            scroll = if (field != DefaultField.Model) key(machineId) { rememberScrollState() } else null,
+        ) {
+            if (field == null || loaded == null) return@BottomSheet
+            key(machineId) {
                 DefaultPicker(field, loaded) { write ->
                     open = null
                     if (write.value != loaded.value(field)) onWrite(loaded.source, write)
@@ -238,7 +244,7 @@ fun AppearanceScreen(settings: AppSettings, dark: Boolean, onPickPreset: (String
     val colors = FactoryTheme.colors
     val current = settings.appearance.preset(dark)
     var listing by rememberSaveable { mutableStateOf(false) }
-    Page(stringResource(R.string.settings_appearance), onBack) {
+    Page(stringResource(R.string.settings_appearance), onBack, rememberScrollState()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Heading(stringResource(if (dark) R.string.settings_dark_theme else R.string.settings_light_theme))
             val label = stringResource(R.string.settings_preset_field, current.label)
@@ -285,10 +291,10 @@ fun AppearanceScreen(settings: AppSettings, dark: Boolean, onPickPreset: (String
 }
 
 @Composable
-private fun Page(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun Page(title: String, onBack: () -> Unit, scroll: ScrollState, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().background(FactoryTheme.colors.page).safeDrawingPadding()) {
         MissionTopBar(title, onBack)
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(bottom = 16.dp)) {
             // A wide window keeps the rows at a reading width, as desktop's settings pane does.
             Column(Modifier.widthIn(max = 720.dp), content = content)
         }
