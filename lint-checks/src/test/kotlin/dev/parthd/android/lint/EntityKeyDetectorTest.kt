@@ -86,12 +86,45 @@ class EntityKeyDetectorTest {
         import androidx.compose.runtime.Composable
 
         class LazyListState
+        interface LazyListScope {
+            fun item(key: Any? = null, content: @Composable () -> Unit)
+        }
 
         @Composable
         fun rememberLazyListState(
             initialFirstVisibleItemIndex: Int = 0,
             initialFirstVisibleItemScrollOffset: Int = 0,
         ): LazyListState = LazyListState()
+
+        @Composable
+        fun LazyColumn(content: LazyListScope.() -> Unit) {}
+
+        fun <T> LazyListScope.items(
+            items: List<T>,
+            key: ((item: T) -> Any)? = null,
+            itemContent: @Composable (item: T) -> Unit,
+        ) {}
+        """,
+    ).indented()
+
+    private val layoutStubs: TestFile = kotlin(
+        """
+        package androidx.compose.foundation.layout
+
+        import androidx.compose.runtime.Composable
+
+        interface ColumnScope
+        interface RowScope
+        interface BoxScope
+
+        @Composable
+        fun Column(content: @Composable ColumnScope.() -> Unit) {}
+
+        @Composable
+        fun Row(content: @Composable RowScope.() -> Unit) {}
+
+        @Composable
+        fun Box(content: @Composable BoxScope.() -> Unit) {}
         """,
     ).indented()
 
@@ -179,7 +212,7 @@ class EntityKeyDetectorTest {
     private fun check(vararg files: TestFile) = lint()
         .allowMissingSdk()
         .issues(EntityKeyDetector.ISSUE)
-        .files(composeStubs, saveableStubs, foundationStubs, textInputStubs, lazyStubs, uiStubs, domainStubs, appStubs, *files)
+        .files(composeStubs, saveableStubs, foundationStubs, textInputStubs, lazyStubs, layoutStubs, uiStubs, domainStubs, appStubs, *files)
         .run()
 
     @Test
@@ -1183,5 +1216,198 @@ class EntityKeyDetectorTest {
             2 errors, 0 warnings
             """.trimIndent(),
         )
+    }
+
+    @Test
+    fun flagsProjectCaptureComposableAndCrossinlineEscapes() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableIntStateOf
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.remember
+                import androidx.compose.runtime.setValue
+
+                private object CaptureHolder {
+                    var slot: (@Composable () -> Unit)? = null
+                }
+
+                @Composable
+                private fun CaptureField(content: @Composable () -> Unit) {
+                    CaptureHolder.slot = content
+                }
+
+                @Composable
+                private fun CaptureState(content: @Composable () -> Unit) {
+                    val saved = remember { mutableStateOf(content) }
+                    CaptureHolder.slot = saved.value
+                }
+
+                @Composable
+                private fun CaptureForwarded(content: @Composable () -> Unit) {
+                    CaptureField(content)
+                }
+
+                private inline fun CaptureCrossinline(crossinline content: @Composable () -> Unit) {
+                    CaptureHolder.slot = { content() }
+                }
+
+                @Composable
+                private inline fun CaptureComposableCrossinline(crossinline content: @Composable () -> Unit) {
+                    CaptureHolder.slot = { content() }
+                }
+
+                @Composable
+                fun HostCaptureField(requestId: String) {
+                    key(requestId) {
+                        CaptureField {
+                            var count by remember { mutableIntStateOf(0) }
+                        }
+                    }
+                    CaptureHolder.slot?.invoke()
+                }
+
+                @Composable
+                fun HostCaptureState(requestId: String) {
+                    key(requestId) {
+                        CaptureState {
+                            var count by remember { mutableIntStateOf(0) }
+                        }
+                    }
+                    CaptureHolder.slot?.invoke()
+                }
+
+                @Composable
+                fun HostCaptureForwarded(requestId: String) {
+                    key(requestId) {
+                        CaptureForwarded {
+                            var count by remember { mutableIntStateOf(0) }
+                        }
+                    }
+                    CaptureHolder.slot?.invoke()
+                }
+
+                @Composable
+                fun HostCaptureCrossinline(requestId: String) {
+                    key(requestId) {
+                        CaptureCrossinline {
+                            var count by remember { mutableIntStateOf(0) }
+                        }
+                    }
+                    CaptureHolder.slot?.invoke()
+                }
+
+                @Composable
+                fun HostCaptureComposableCrossinline(requestId: String) {
+                    key(requestId) {
+                        CaptureComposableCrossinline {
+                            var count by remember { mutableIntStateOf(0) }
+                        }
+                    }
+                    CaptureHolder.slot?.invoke()
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/CaptureHolder.kt:44: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                        var count by remember { mutableIntStateOf(0) }
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/CaptureHolder.kt:54: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                        var count by remember { mutableIntStateOf(0) }
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/CaptureHolder.kt:64: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                        var count by remember { mutableIntStateOf(0) }
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/CaptureHolder.kt:74: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                        var count by remember { mutableIntStateOf(0) }
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/CaptureHolder.kt:84: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                        var count by remember { mutableIntStateOf(0) }
+                                     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            5 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun acceptsComposeLayoutsLazyItemsBranchesAndInPlaceProjectWrappers() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.Box
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.lazy.LazyColumn
+                import androidx.compose.foundation.lazy.items
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableIntStateOf
+                import androidx.compose.runtime.remember
+                import androidx.compose.runtime.setValue
+
+                @Composable
+                private fun DirectWrapper(content: @Composable () -> Unit) {
+                    content()
+                }
+
+                @Composable
+                private fun LayoutWrapper(content: @Composable () -> Unit) {
+                    Column {
+                        content()
+                    }
+                }
+
+                @Composable
+                fun KeyedComposeControls(requestId: String, entries: List<String>, show: Boolean, mode: Int) {
+                    key(requestId) {
+                        Column {
+                            var a by remember { mutableIntStateOf(0) }
+                            Row {
+                                var b by remember { mutableIntStateOf(0) }
+                            }
+                            Box {
+                                var c by remember { mutableIntStateOf(0) }
+                            }
+                            if (show) {
+                                var d by remember { mutableIntStateOf(0) }
+                            } else {
+                                when (mode) {
+                                    0 -> {
+                                        var e by remember { mutableIntStateOf(0) }
+                                    }
+                                    else -> {
+                                        var f by remember { mutableIntStateOf(0) }
+                                    }
+                                }
+                            }
+                            LazyColumn {
+                                item {
+                                    var g by remember { mutableIntStateOf(0) }
+                                }
+                                items(entries) { _ ->
+                                    var h by remember { mutableIntStateOf(0) }
+                                }
+                            }
+                            DirectWrapper {
+                                var i by remember { mutableIntStateOf(0) }
+                            }
+                            LayoutWrapper {
+                                var j by remember { mutableIntStateOf(0) }
+                            }
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
     }
 }

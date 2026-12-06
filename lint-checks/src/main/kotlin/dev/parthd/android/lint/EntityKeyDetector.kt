@@ -19,9 +19,11 @@ import com.intellij.psi.PsiModifier
 import com.intellij.psi.PsiParameter
 import com.intellij.psi.PsiType
 import java.util.EnumSet
+import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtNullableType
 import org.jetbrains.kotlin.psi.KtParameter
 import org.jetbrains.kotlin.psi.KtProperty
+import org.jetbrains.uast.UBinaryExpression
 import org.jetbrains.uast.UBlockExpression
 import org.jetbrains.uast.UCallExpression
 import org.jetbrains.uast.UClass
@@ -29,6 +31,7 @@ import org.jetbrains.uast.UElement
 import org.jetbrains.uast.UExpression
 import org.jetbrains.uast.UExpressionList
 import org.jetbrains.uast.ULambdaExpression
+import org.jetbrains.uast.ULiteralExpression
 import org.jetbrains.uast.ULocalVariable
 import org.jetbrains.uast.UMethod
 import org.jetbrains.uast.UNamedExpression
@@ -37,6 +40,8 @@ import org.jetbrains.uast.UParenthesizedExpression
 import org.jetbrains.uast.UQualifiedReferenceExpression
 import org.jetbrains.uast.UReferenceExpression
 import org.jetbrains.uast.UReturnExpression
+import org.jetbrains.uast.USimpleNameReferenceExpression
+import org.jetbrains.uast.UastBinaryOperator
 import org.jetbrains.uast.getParentOfType
 import org.jetbrains.uast.skipParenthesizedExprDown
 import org.jetbrains.uast.toUElement
@@ -84,13 +89,29 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         val scopeBlock: UBlockExpression?,
     )
 
+    private data class ProjectParam(
+        val methodId: String,
+        val paramIndex: Int,
+    )
+
+    private sealed interface LambdaHop {
+        data object AlwaysInPlace : LambdaHop
+        data class Project(val param: ProjectParam) : LambdaHop
+        data object Escaping : LambdaHop
+    }
+
+    private data class KeyLayer(
+        val keys: Set<String>,
+        val requiredParams: Set<ProjectParam>,
+    )
+
     private data class StateCallRecord(
         val kind: StateCallKind,
         val callName: String,
         val location: Location,
         val suppressed: Boolean,
         val activeScopes: List<ScopeKey>,
-        val enclosingKeys: Set<String>,
+        val keyLayers: List<KeyLayer>,
         val positionalArgs: Set<String>,
     )
 
@@ -101,7 +122,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         val location: Location,
         val suppressed: Boolean,
         val activeScopes: List<ScopeKey>,
-        val enclosingKeys: Set<String>,
+        val keyLayers: List<KeyLayer>,
         val argTexts: List<String?>,
     )
 
@@ -110,6 +131,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         val name: String,
         val isPrivate: Boolean,
         val paramNames: List<String>,
+        val inPlaceParamDeps: Map<Int, Set<ProjectParam>>,
         val stateCalls: List<StateCallRecord>,
         val childCalls: List<ChildCallRecord>,
     )
@@ -140,7 +162,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                 val kind = classifyStateCall(context, node)
                 if (kind != null) {
                     val active = activeScopesAt(node, scopes)
-                    val enclosingKeys = collectEnclosingKeyArgs(context, node, method)
+                    val keyLayers = collectKeyLayers(context, node, method)
                     val suppressed = context.driver.isSuppressed(context, ISSUE, node)
                     stateCalls += StateCallRecord(
                         kind = kind,
@@ -148,7 +170,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                         location = context.getLocation(node),
                         suppressed = suppressed,
                         activeScopes = active,
-                        enclosingKeys = enclosingKeys,
+                        keyLayers = keyLayers,
                         positionalArgs = collectPositionalInputArgs(node),
                     )
                     return false
@@ -169,7 +191,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                     location = context.getLocation(node),
                     suppressed = context.driver.isSuppressed(context, ISSUE, node),
                     activeScopes = activeScopesAt(node, scopes),
-                    enclosingKeys = collectEnclosingKeyArgs(context, node, method),
+                    keyLayers = collectKeyLayers(context, node, method),
                     argTexts = argTexts,
                 )
                 return false
@@ -183,6 +205,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             name = method.name,
             isPrivate = context.evaluator.isPrivate(method),
             paramNames = method.uastParameters.map { it.name },
+            inPlaceParamDeps = analyzeInPlaceParams(context, method, body),
             stateCalls = stateCalls,
             childCalls = childCalls,
         )
@@ -190,6 +213,15 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun analyzeProject(context: Context) {
         if (methodsById.isEmpty()) return
+
+        val candidateDeps = methodsById.values.flatMap { m ->
+            m.inPlaceParamDeps.entries.map { ProjectParam(m.id, it.key) to it.value }
+        }.toMap()
+        val inPlaceParams = HashSet(candidateDeps.keys)
+        while (inPlaceParams.removeIf { p -> candidateDeps[p].orEmpty().any { it !in inPlaceParams } }) {}
+
+        fun resolveKeys(layers: List<KeyLayer>): Set<String> =
+            layers.filter { it.requiredParams.all { p -> p in inPlaceParams } }.flatMapTo(HashSet()) { it.keys }
 
         val incomingCalls = HashMap<String, MutableList<ChildCallRecord>>()
         for (method in methodsById.values) {
@@ -228,7 +260,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                     val argText = site.argTexts.getOrNull(paramIndex) ?: return false
                     val mappedParts = mapParts(rootName, remainingParts, argText)
                     val callerRoot = argText.substringBefore('.')
-                    val stillRemaining = unsatisfiedParts(argText, callerRoot, mappedParts, site.enclosingKeys)
+                    val stillRemaining = unsatisfiedParts(argText, callerRoot, mappedParts, resolveKeys(site.keyLayers))
                     if (stillRemaining.isEmpty()) continue
 
                     if (caller.isPrivate) {
@@ -274,7 +306,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                 for (site in incomingCalls[currentMethod.id].orEmpty()) {
                     if (site.suppressed) continue
                     val caller = methodsById[site.callerId] ?: continue
-                    val effectiveKeys = site.enclosingKeys + translateKeysForCaller(keysProvidedBelow, currentMethod.paramNames, site.argTexts)
+                    val effectiveKeys = resolveKeys(site.keyLayers) + translateKeysForCaller(keysProvidedBelow, currentMethod.paramNames, site.argTexts)
                     if (site.activeScopes.isNotEmpty()) {
                         val unsatisfied = unsatisfiedScopesAt(caller, site.activeScopes, effectiveKeys)
                         if (unsatisfied.isNotEmpty()) {
@@ -300,8 +332,9 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         for (method in methodsById.values) {
             for (st in method.stateCalls) {
                 if (st.suppressed) continue
+                val enclosingKeys = resolveKeys(st.keyLayers)
                 if (st.activeScopes.isNotEmpty()) {
-                    val unsatisfied = unsatisfiedScopesAt(method, st.activeScopes, st.enclosingKeys)
+                    val unsatisfied = unsatisfiedScopesAt(method, st.activeScopes, enclosingKeys)
                     if (unsatisfied.isNotEmpty()) {
                         val keyExpr = unsatisfied.flatMap { it.requiredParts }.distinct().joinToString(", ")
                         val passedAsPositionalInput = unsatisfied.all { scope ->
@@ -314,7 +347,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                         originMethod = method,
                         stateCall = st,
                         currentMethod = method,
-                        keysProvidedBelow = st.enclosingKeys,
+                        keysProvidedBelow = enclosingKeys,
                         path = HashSet(),
                         seen = HashSet(),
                     )
@@ -366,11 +399,13 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
     private fun isComposablePsi(context: JavaContext, method: PsiMethod): Boolean =
         context.evaluator.getAnnotation(method, COMPOSABLE_FQN) != null
 
-    private fun isProjectComposable(context: JavaContext, method: PsiMethod): Boolean {
+    private fun isExternalPackage(context: JavaContext, method: PsiMethod): Boolean {
         val pkg = context.evaluator.getPackage(method)?.qualifiedName.orEmpty()
-        if (pkg.isNotEmpty() && EXTERNAL_PKG_PREFIXES.any { pkg == it || pkg.startsWith("$it.") }) return false
-        return isComposablePsi(context, method)
+        return pkg.isNotEmpty() && EXTERNAL_PKG_PREFIXES.any { pkg == it || pkg.startsWith("$it.") }
     }
+
+    private fun isProjectComposable(context: JavaContext, method: PsiMethod): Boolean =
+        !isExternalPackage(context, method) && isComposablePsi(context, method)
 
     private fun methodId(context: JavaContext, method: PsiMethod): String? {
         val owner = method.containingClass?.qualifiedName ?: return null
@@ -504,81 +539,232 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         }
     }
 
-    private fun collectEnclosingKeyArgs(context: JavaContext, element: UElement, boundary: UMethod): Set<String> {
-        val args = HashSet<String>()
+    private fun collectKeyLayers(context: JavaContext, element: UElement, boundary: UMethod): List<KeyLayer> {
+        val layers = ArrayList<KeyLayer>()
+        walkEnclosingLambdas(context, element, boundary) { call, pendingParams ->
+            val keys = HashSet<String>()
+            addKeyArgs(call, keys)
+            if (keys.isNotEmpty()) layers += KeyLayer(keys = keys, requiredParams = pendingParams.toSet())
+        }
+        return layers
+    }
+
+    private fun walkEnclosingLambdas(
+        context: JavaContext,
+        element: UElement,
+        boundary: UMethod,
+        onKey: ((UCallExpression, Set<ProjectParam>) -> Unit)? = null,
+    ): Set<ProjectParam>? {
+        val deps = HashSet<ProjectParam>()
         var child: UElement = element
         var current: UElement? = element.uastParent
         while (current != null && current !== boundary) {
-            if (current is UMethod || current is UClass) break
+            if (current is UMethod || current is UClass) return null
             if (child is ULambdaExpression) {
-                val call = enclosingCallForLambdaArgument(child) ?: break
+                val call = enclosingCallForArgument(child) ?: return null
                 if (isComposeKeyCall(context, call)) {
-                    if (!isKeyBlockArgument(context, call, child)) break
-                    addKeyArgs(call, args)
-                } else if (!executesLambdaInPlace(context, call, child)) {
-                    break
+                    if (!isKeyBlockArgument(context, call, child)) return null
+                    onKey?.invoke(call, deps)
+                } else {
+                    when (val hop = classifyLambdaHop(context, call, child)) {
+                        LambdaHop.AlwaysInPlace -> {}
+                        is LambdaHop.Project -> deps += hop.param
+                        LambdaHop.Escaping -> return null
+                    }
                 }
                 child = call
                 current = call.uastParent
                 continue
             }
-            if (current is UCallExpression && isComposeKeyCall(context, current)) {
-                child = current
-                current = current.uastParent
-                continue
-            }
             child = current
             current = current.uastParent
         }
-        return args
+        return if (current === boundary) deps else null
     }
 
-    private fun enclosingCallForLambdaArgument(lambda: ULambdaExpression): UCallExpression? {
-        var current: UElement = lambda
-        var parent: UElement? = lambda.uastParent
+    private fun analyzeInPlaceParams(context: JavaContext, method: UMethod, body: UExpression): Map<Int, Set<ProjectParam>> {
+        if (isExternalPackage(context, method.javaPsi)) return emptyMap()
+        class ParamState(val index: Int, val param: UParameter) {
+            var used = false
+            var disqualified = false
+            val deps = HashSet<ProjectParam>()
+        }
+
+        val candidates = method.uastParameters.mapIndexedNotNull { index, param ->
+            if (!isFunctionType(param.type)) return@mapIndexedNotNull null
+            val psiParam = param.javaPsi as? PsiParameter
+            if (psiParam != null && isNoInlineOrCrossInline(context, psiParam)) return@mapIndexedNotNull null
+            ParamState(index, param)
+        }
+        if (candidates.isEmpty()) return emptyMap()
+
+        fun matchCandidate(resolved: com.intellij.psi.PsiElement?): ParamState? {
+            if (resolved == null) return null
+            val nav = resolved.navigationElement
+            return candidates.firstOrNull { it.param.javaPsi == resolved || (it.param.sourcePsi != null && it.param.sourcePsi == nav) }
+        }
+
+        fun recordUse(site: UElement, state: ParamState, extra: ProjectParam? = null) {
+            val enclosingDeps = walkEnclosingLambdas(context, site, method)
+            if (enclosingDeps == null) {
+                state.disqualified = true
+            } else {
+                state.deps += enclosingDeps
+                if (extra != null) state.deps += extra
+                state.used = true
+            }
+        }
+
+        body.accept(object : AbstractUastVisitor() {
+            override fun visitCallExpression(node: UCallExpression): Boolean {
+                if (node.methodName != "invoke") return false
+                val receiverRef = node.receiver?.skipParenthesizedExprDown() as? UReferenceExpression ?: return false
+                val state = matchCandidate(receiverRef.resolve()) ?: return false
+                if (!state.disqualified) recordUse(node, state)
+                return false
+            }
+
+            override fun visitSimpleNameReferenceExpression(node: USimpleNameReferenceExpression): Boolean {
+                val state = matchCandidate(node.resolve()) ?: return false
+                if (state.disqualified) return false
+                var expr: UElement = node
+                var parent: UElement? = node.uastParent
+                while (parent is UParenthesizedExpression) {
+                    expr = parent
+                    parent = parent.uastParent
+                }
+                if (parent is UBinaryExpression && parent.operator in NULL_CHECK_OPERATORS) {
+                    val other = if (parent.leftOperand === expr) parent.rightOperand else parent.leftOperand
+                    if ((other.skipParenthesizedExprDown() as? ULiteralExpression)?.isNull == true) return false
+                }
+                val invocation: UElement? = when {
+                    parent is UCallExpression && parent.methodName == "invoke" && sameUast(parent.receiver?.skipParenthesizedExprDown(), node) -> parent
+                    parent is UCallExpression && parent.receiver == null && parent.methodIdentifier?.sourcePsi == node.sourcePsi -> parent
+                    parent is UQualifiedReferenceExpression &&
+                        sameUast(parent.receiver.skipParenthesizedExprDown(), node) &&
+                        (parent.selector.skipParenthesizedExprDown() as? UCallExpression)?.methodName == "invoke" -> parent
+                    else -> null
+                }
+                if (invocation != null) {
+                    recordUse(invocation, state)
+                    return false
+                }
+                val call = enclosingCallForArgument(node)
+                if (call != null) {
+                    when (val hop = classifyLambdaHop(context, call, node)) {
+                        LambdaHop.AlwaysInPlace -> recordUse(call, state)
+                        is LambdaHop.Project -> recordUse(call, state, hop.param)
+                        LambdaHop.Escaping -> state.disqualified = true
+                    }
+                    return false
+                }
+                state.disqualified = true
+                return false
+            }
+        })
+
+        return candidates.filter { !it.disqualified && it.used }.associate { it.index to it.deps }
+    }
+
+    private fun enclosingCallForArgument(argExpr: UExpression): UCallExpression? {
+        var current: UElement = argExpr
+        var parent: UElement? = argExpr.uastParent
         while (parent is UParenthesizedExpression || parent is UNamedExpression) {
             current = parent
             parent = parent.uastParent
         }
         val call = parent as? UCallExpression ?: return null
-        return call.takeIf { it.valueArguments.any { arg -> arg === current || unwrapArg(arg) === lambda } }
+        return call.takeIf { it.valueArguments.any { arg -> sameUast(arg, current) || sameUast(unwrapArg(arg), argExpr) } }
     }
 
     private fun isKeyBlockArgument(context: JavaContext, keyCall: UCallExpression, lambda: ULambdaExpression): Boolean {
         val resolved = keyCall.resolve()
         if (resolved != null) {
-            val param = findParameterForLambda(context, keyCall, resolved, lambda)
+            val param = findParameterForArg(context, keyCall, resolved, lambda)
             if (param != null) {
-                return param.name == "block" || param == resolved.parameterList.parameters.lastOrNull()
+                return param.name == "block" || param == lastNonSyntheticParam(resolved)
             }
         }
-        return keyCall.valueArguments.lastOrNull()?.let(::unwrapArg) === lambda
+        return sameUast(keyCall.valueArguments.lastOrNull()?.let(::unwrapArg), lambda)
     }
 
-    private fun executesLambdaInPlace(context: JavaContext, call: UCallExpression, lambda: ULambdaExpression): Boolean {
-        val resolved = call.resolve() ?: return false
-        if (isComposablePsi(context, resolved)) return true
-        val param = findParameterForLambda(context, call, resolved, lambda)
-        if (context.evaluator.isInline(resolved)) {
-            return param == null || !context.evaluator.isNoInline(param)
+    private fun classifyLambdaHop(context: JavaContext, call: UCallExpression, argExpr: UExpression): LambdaHop {
+        val resolved = call.resolve() ?: return LambdaHop.Escaping
+        val param = findParameterForArg(context, call, resolved, argExpr)
+        if (isComposeInPlaceApi(context, resolved, param)) {
+            return LambdaHop.AlwaysInPlace
+        }
+        if (param != null && isNoInlineOrCrossInline(context, param)) {
+            return LambdaHop.Escaping
+        }
+        if (isProjectComposable(context, resolved)) {
+            if (param == null) return LambdaHop.Escaping
+            val paramIndex = resolved.parameterList.parameters.indexOf(param)
+            if (paramIndex < 0) return LambdaHop.Escaping
+            val calleeId = methodId(context, resolved) ?: return LambdaHop.Escaping
+            return LambdaHop.Project(ProjectParam(calleeId, paramIndex))
+        }
+        if (isComposablePsi(context, resolved)) {
+            return LambdaHop.Escaping
         }
         val pkg = context.evaluator.getPackage(resolved)?.qualifiedName.orEmpty()
         if (pkg in KOTLIN_STDLIB_INLINE_PACKAGES && resolved.name in KOTLIN_STDLIB_INLINE_FUNCTIONS) {
-            return true
+            return LambdaHop.AlwaysInPlace
         }
-        val owner = resolved.containingClass?.qualifiedName.orEmpty()
-        if (owner.startsWith("androidx.compose.") && owner.endsWith("Scope")) return true
-        return false
+        if (context.evaluator.isInline(resolved)) {
+            return if (param != null) LambdaHop.AlwaysInPlace else LambdaHop.Escaping
+        }
+        return LambdaHop.Escaping
     }
 
-    private fun findParameterForLambda(
+    private fun isComposeInPlaceApi(context: JavaContext, resolved: PsiMethod, param: PsiParameter?): Boolean {
+        if (param == null) return false
+        val pkg = context.evaluator.getPackage(resolved)?.qualifiedName.orEmpty()
+        val owner = resolved.containingClass?.qualifiedName.orEmpty()
+        val matched = (pkg.isNotEmpty() && "$pkg.${resolved.name}" in COMPOSE_IN_PLACE_APIS) ||
+            (owner.isNotEmpty() && "$owner.${resolved.name}" in COMPOSE_IN_PLACE_APIS)
+        return matched && (param.name in COMPOSE_CONTENT_PARAM_NAMES || param == lastNonSyntheticParam(resolved))
+    }
+
+    private fun lastNonSyntheticParam(method: PsiMethod): PsiParameter? =
+        method.parameterList.parameters.lastOrNull { param ->
+            !param.name.startsWith('$') &&
+                (param.type as? PsiClassType)?.resolve()?.qualifiedName != "androidx.compose.runtime.Composer"
+        }
+
+    private fun isNoInlineOrCrossInline(context: JavaContext, param: PsiParameter): Boolean {
+        if (context.evaluator.isNoInline(param) || context.evaluator.isCrossInline(param)) return true
+        val ktParam = param.navigationElement as? KtParameter ?: return false
+        return ktParam.hasModifier(KtTokens.NOINLINE_KEYWORD) || ktParam.hasModifier(KtTokens.CROSSINLINE_KEYWORD)
+    }
+
+    private fun isFunctionType(type: PsiType): Boolean {
+        val canonical = type.canonicalText
+        return canonical.startsWith("kotlin.jvm.functions.Function") || canonical.startsWith("kotlin.Function")
+    }
+
+    private fun sameUast(a: UElement?, b: UElement?): Boolean {
+        if (a == null || b == null) return false
+        if (a === b) return true
+        val aPsi = a.sourcePsi
+        val bPsi = b.sourcePsi
+        return aPsi != null && aPsi == bPsi
+    }
+
+    private fun findParameterForArg(
         context: JavaContext,
         call: UCallExpression,
         resolved: PsiMethod,
-        lambda: ULambdaExpression,
+        argExpr: UExpression,
     ): PsiParameter? {
         val mapping = context.evaluator.computeArgumentMapping(call, resolved)
-        return mapping.entries.firstOrNull { (expr, _) -> unwrapArg(expr) === lambda }?.value
+        mapping.entries.firstOrNull { (expr, _) -> sameUast(unwrapArg(expr), argExpr) }?.value?.let { return it }
+        val params = resolved.parameterList.parameters
+        for (idx in params.indices) {
+            val mapped = call.getArgumentForParameter(idx) ?: continue
+            if (sameUast(unwrapArg(mapped), argExpr)) return params[idx]
+        }
+        return null
     }
 
     private fun unwrapArg(arg: UExpression): UExpression {
@@ -674,8 +860,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
     }
 
     private fun isIgnoredParameterType(type: PsiType): Boolean {
-        val canonical = type.canonicalText
-        if (canonical.startsWith("kotlin.jvm.functions.Function") || canonical.startsWith("kotlin.Function")) return true
+        if (isFunctionType(type)) return true
         val psiClass = (type as? PsiClassType)?.resolve() ?: return false
         val qname = psiClass.qualifiedName ?: return false
         return qname in IGNORED_PARAM_TYPES
@@ -718,6 +903,46 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             "kotlin.text",
             "kotlin.ranges",
             "kotlin.io",
+        )
+        private val COMPOSE_IN_PLACE_APIS = setOf(
+            "androidx.compose.runtime.CompositionLocalProvider",
+            "androidx.compose.foundation.layout.Column",
+            "androidx.compose.foundation.layout.Row",
+            "androidx.compose.foundation.layout.Box",
+            "androidx.compose.foundation.layout.BoxWithConstraints",
+            "androidx.compose.foundation.layout.FlowRow",
+            "androidx.compose.foundation.layout.FlowColumn",
+            "androidx.compose.foundation.lazy.LazyColumn",
+            "androidx.compose.foundation.lazy.LazyRow",
+            "androidx.compose.foundation.lazy.items",
+            "androidx.compose.foundation.lazy.itemsIndexed",
+            "androidx.compose.foundation.lazy.LazyListScope.item",
+            "androidx.compose.foundation.lazy.LazyListScope.items",
+            "androidx.compose.foundation.lazy.LazyListScope.stickyHeader",
+            "androidx.compose.foundation.lazy.grid.LazyVerticalGrid",
+            "androidx.compose.foundation.lazy.grid.LazyHorizontalGrid",
+            "androidx.compose.foundation.lazy.grid.items",
+            "androidx.compose.foundation.lazy.grid.itemsIndexed",
+            "androidx.compose.foundation.lazy.grid.LazyGridScope.item",
+            "androidx.compose.foundation.lazy.grid.LazyGridScope.items",
+            "androidx.compose.foundation.text.selection.SelectionContainer",
+            "androidx.compose.animation.AnimatedVisibility",
+            "androidx.compose.animation.AnimatedContent",
+            "androidx.compose.animation.Crossfade",
+            "androidx.compose.ui.layout.Layout",
+            "androidx.compose.ui.window.Dialog",
+            "androidx.compose.ui.window.Popup",
+        )
+        private val COMPOSE_CONTENT_PARAM_NAMES = setOf(
+            "content",
+            "itemContent",
+            "block",
+        )
+        private val NULL_CHECK_OPERATORS = setOf(
+            UastBinaryOperator.EQUALS,
+            UastBinaryOperator.NOT_EQUALS,
+            UastBinaryOperator.IDENTITY_EQUALS,
+            UastBinaryOperator.IDENTITY_NOT_EQUALS,
         )
         private val KOTLIN_STDLIB_INLINE_FUNCTIONS = setOf(
             "let",
