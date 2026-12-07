@@ -615,7 +615,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             }
         }
 
-        body.accept(object : AbstractUastVisitor() {
+        val visitor = object : AbstractUastVisitor() {
             override fun visitCallExpression(node: UCallExpression): Boolean {
                 if (node.methodName != "invoke") return false
                 val receiverRef = node.receiver?.skipParenthesizedExprDown() as? UReferenceExpression ?: return false
@@ -661,7 +661,11 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
                 state.disqualified = true
                 return false
             }
-        })
+        }
+        body.accept(visitor)
+        for (param in method.uastParameters) {
+            param.uastInitializer?.accept(visitor)
+        }
 
         return candidates.filter { !it.disqualified && it.used }.associate { it.index to it.deps }
     }
@@ -719,10 +723,11 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     private fun isComposeInPlaceApi(context: JavaContext, resolved: PsiMethod, param: PsiParameter?): Boolean {
         if (param == null) return false
+        val name = resolved.name.substringBefore('-')
         val pkg = context.evaluator.getPackage(resolved)?.qualifiedName.orEmpty()
         val owner = resolved.containingClass?.qualifiedName.orEmpty()
-        val matched = (pkg.isNotEmpty() && "$pkg.${resolved.name}" in COMPOSE_IN_PLACE_APIS) ||
-            (owner.isNotEmpty() && "$owner.${resolved.name}" in COMPOSE_IN_PLACE_APIS)
+        val matched = (pkg.isNotEmpty() && "$pkg.$name" in COMPOSE_IN_PLACE_APIS) ||
+            (owner.isNotEmpty() && "$owner.$name" in COMPOSE_IN_PLACE_APIS)
         return matched && (param.name in COMPOSE_CONTENT_PARAM_NAMES || param == lastNonSyntheticParam(resolved))
     }
 
@@ -906,6 +911,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
         )
         private val COMPOSE_IN_PLACE_APIS = setOf(
             "androidx.compose.runtime.CompositionLocalProvider",
+            "androidx.compose.runtime.saveable.SaveableStateHolder.SaveableStateProvider",
             "androidx.compose.foundation.layout.Column",
             "androidx.compose.foundation.layout.Row",
             "androidx.compose.foundation.layout.Box",
@@ -925,6 +931,8 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             "androidx.compose.foundation.lazy.grid.itemsIndexed",
             "androidx.compose.foundation.lazy.grid.LazyGridScope.item",
             "androidx.compose.foundation.lazy.grid.LazyGridScope.items",
+            "androidx.compose.foundation.text.BasicTextField",
+            "androidx.compose.foundation.text.BasicSecureTextField",
             "androidx.compose.foundation.text.selection.SelectionContainer",
             "androidx.compose.animation.AnimatedVisibility",
             "androidx.compose.animation.AnimatedContent",
@@ -937,6 +945,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
             "content",
             "itemContent",
             "block",
+            "decorator",
         )
         private val NULL_CHECK_OPERATORS = setOf(
             UastBinaryOperator.EQUALS,

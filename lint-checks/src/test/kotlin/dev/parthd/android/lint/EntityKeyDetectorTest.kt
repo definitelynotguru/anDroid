@@ -43,6 +43,11 @@ class EntityKeyDetectorTest {
 
         interface Saver<Original, Saveable : Any>
 
+        interface SaveableStateHolder {
+            @Composable
+            fun SaveableStateProvider(key: Any, content: @Composable () -> Unit)
+        }
+
         @Composable
         fun <T : Any> rememberSaveable(
             vararg inputs: Any?,
@@ -61,8 +66,47 @@ class EntityKeyDetectorTest {
 
         class TextFieldState(initialText: String = "")
 
+        fun interface TextFieldDecorator {
+            @Composable
+            fun Decoration(innerTextField: @Composable () -> Unit)
+        }
+
+        @JvmInline
+        value class TextObfuscationMode(val value: Int) {
+            companion object {
+                val Hidden = TextObfuscationMode(2)
+            }
+        }
+
         @Composable
         fun rememberTextFieldState(initialText: String = ""): TextFieldState = TextFieldState(initialText)
+        """,
+    ).indented()
+
+    private val textStubs: TestFile = kotlin(
+        """
+        package androidx.compose.foundation.text
+
+        import androidx.compose.foundation.ScrollState
+        import androidx.compose.foundation.text.input.TextFieldDecorator
+        import androidx.compose.foundation.text.input.TextFieldState
+        import androidx.compose.foundation.text.input.TextObfuscationMode
+        import androidx.compose.runtime.Composable
+
+        @Composable
+        fun BasicTextField(
+            state: TextFieldState,
+            decorator: TextFieldDecorator? = null,
+            scrollState: ScrollState = ScrollState(),
+        ) {}
+
+        @Composable
+        fun BasicSecureTextField(
+            state: TextFieldState,
+            decorator: TextFieldDecorator? = null,
+            textObfuscationMode: TextObfuscationMode = TextObfuscationMode.Hidden,
+            scrollState: ScrollState = ScrollState(),
+        ) {}
         """,
     ).indented()
 
@@ -212,7 +256,7 @@ class EntityKeyDetectorTest {
     private fun check(vararg files: TestFile) = lint()
         .allowMissingSdk()
         .issues(EntityKeyDetector.ISSUE)
-        .files(composeStubs, saveableStubs, foundationStubs, textInputStubs, lazyStubs, layoutStubs, uiStubs, domainStubs, appStubs, *files)
+        .files(composeStubs, saveableStubs, foundationStubs, textInputStubs, textStubs, lazyStubs, layoutStubs, uiStubs, domainStubs, appStubs, *files)
         .run()
 
     @Test
@@ -1404,6 +1448,146 @@ class EntityKeyDetectorTest {
                                 var j by remember { mutableIntStateOf(0) }
                             }
                         }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
+    fun flagsDefaultArgumentLambdaEscapes() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.getValue
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableIntStateOf
+                import androidx.compose.runtime.remember
+                import androidx.compose.runtime.setValue
+
+                private object DefaultCaptureHolder {
+                    var slot: (@Composable () -> Unit)? = null
+                }
+
+                @Composable
+                private fun DefaultStoreWrapper(
+                    content: @Composable () -> Unit,
+                    capture: Unit = run { DefaultCaptureHolder.slot = content },
+                ) {
+                    content()
+                }
+
+                @Composable
+                private fun DefaultAliasWrapper(
+                    content: @Composable () -> Unit,
+                    alias: @Composable () -> Unit = content,
+                ) {
+                    content()
+                }
+
+                @Composable
+                private fun DefaultLambdaWrapper(
+                    content: @Composable () -> Unit,
+                    deferred: () -> Unit = { DefaultCaptureHolder.slot = content },
+                ) {
+                    content()
+                }
+
+                @Composable
+                fun HostDefaultStore(requestId: String) {
+                    key(requestId) {
+                        DefaultStoreWrapper(
+                            content = {
+                                var count by remember { mutableIntStateOf(0) }
+                            },
+                        )
+                    }
+                    DefaultCaptureHolder.slot?.invoke()
+                }
+
+                @Composable
+                fun HostDefaultAlias(requestId: String) {
+                    key(requestId) {
+                        DefaultAliasWrapper(
+                            content = {
+                                var count by remember { mutableIntStateOf(0) }
+                            },
+                        )
+                    }
+                }
+
+                @Composable
+                fun HostDefaultLambda(requestId: String) {
+                    key(requestId) {
+                        DefaultLambdaWrapper(
+                            content = {
+                                var count by remember { mutableIntStateOf(0) }
+                            },
+                        )
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/DefaultCaptureHolder.kt:43: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                            var count by remember { mutableIntStateOf(0) }
+                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/DefaultCaptureHolder.kt:55: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                            var count by remember { mutableIntStateOf(0) }
+                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/DefaultCaptureHolder.kt:66: Error: remember holds mutable state while requestId is in scope without key(requestId). Wrap it in key(requestId) { ... } so switching entities resets this state and its children. [UnkeyedEntityState]
+                            var count by remember { mutableIntStateOf(0) }
+                                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            3 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun acceptsSaveableStateProviderAndTextFieldDecoratorsUnderKey() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.text.BasicSecureTextField
+                import androidx.compose.foundation.text.BasicTextField
+                import androidx.compose.foundation.text.input.TextFieldState
+                import androidx.compose.runtime.Composable
+                import androidx.compose.runtime.key
+                import androidx.compose.runtime.mutableStateOf
+                import androidx.compose.runtime.remember
+                import androidx.compose.runtime.saveable.SaveableStateHolder
+
+                @Composable
+                fun KeyedComposeApis(requestId: String, holder: SaveableStateHolder, state: TextFieldState) {
+                    key(requestId) {
+                        holder.SaveableStateProvider("pane") {
+                            remember { mutableStateOf(0) }
+                        }
+                    }
+                    key(requestId) {
+                        BasicTextField(
+                            state = state,
+                            decorator = { inner ->
+                                remember { mutableStateOf(0) }
+                                inner()
+                            },
+                        )
+                    }
+                    key(requestId) {
+                        BasicSecureTextField(
+                            state = state,
+                            decorator = { inner ->
+                                remember { mutableStateOf(0) }
+                                inner()
+                            },
+                        )
                     }
                 }
                 """,
