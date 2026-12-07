@@ -2286,6 +2286,88 @@ class FirstTurnTest {
     }
 
     @Test
+    fun unseenRestoredDraftsSurviveLeavingAndReopeningChat(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        var screenController by mutableStateOf<ChatController?>(live.open("box", "s-back-restore"))
+        var screenKey by mutableStateOf(0)
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent {
+            FactoryTheme {
+                screenController?.let { active ->
+                    key(screenKey) { ChatScreen(active, null, onBack = {}) }
+                }
+            }
+        }
+        val firstChat = checkNotNull(screenController)
+        firstChat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        firstChat.attachLater({ listOf(PickedFile("a.txt", "text/plain", 5L) { "alpha".toByteArray() }) })
+        firstChat.draft.await { it.items.size == 1 }
+        send(ORDINARY)
+        dropping.awaitCalls("daemon.add_user_message", 1)
+
+        firstChat.attachLater({ listOf(PickedFile("b.txt", "text/plain", 4L) { "beta".toByteArray() }) })
+        firstChat.draft.await { it.items.size == 1 }
+        send(FRESH)
+        dropping.awaitCalls("daemon.add_user_message", 2)
+
+        val calls = dropping.calls.filter { it.first == "daemon.add_user_message" }
+        val lostIdA = calls.first { it.second["text"]?.jsonPrimitive?.content == ORDINARY }.second.getValue("messageId").jsonPrimitive.content
+        val lostIdB = calls.first { it.second["text"]?.jsonPrimitive?.content == FRESH }.second.getValue("messageId").jsonPrimitive.content
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        compose.waitUntil(5_000) { composer().isNotEmpty() }
+        firstChat.state.await { state -> state.items.any { it.key == "error/$lostIdA" } && state.items.any { it.key == "error/$lostIdB" } }
+        compose.waitForIdle()
+
+        val firstText = composer()
+        val secondText = if (firstText == ORDINARY) FRESH else ORDINARY
+        val secondId = if (firstText == ORDINARY) lostIdB else lostIdA
+        val secondFile = if (firstText == ORDINARY) "b.txt" else "a.txt"
+
+        // Queue a third unseen draft (as Stop does when draining queued messages into an occupied composer).
+        firstChat.restoreDraft(RestoredDraft("Review notes.txt", listOf(Attachment.Document("doc-1", "notes.txt", DocumentKind.Text, "notes".toByteArray()))))
+        compose.waitForIdle()
+
+        // Leave chat while the first draft is shown and the second and third drafts sit unseen in restoredDrafts.
+        screenController = null
+        compose.waitForIdle()
+        live.close("box", "s-back-restore")
+
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        val reopened = live.open("box", "s-back-restore")
+        screenKey++
+        screenController = reopened
+        reopened.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        assertComposer(secondText, "unseen restored retry draft must survive leaving and reopening the chat")
+        compose.waitUntil(5_000) { reopened.draft.value.items.map { it.name } == listOf(secondFile) }
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        assertEquals("unseen restored retry draft must keep its original messageId across reopen", secondId, after.messageIds().single())
+
+        assertComposer("Review notes.txt", "queued Stop draft behind it must appear in order after reopen")
+        compose.waitUntil(5_000) { reopened.draft.value.items.map { it.name } == listOf("notes.txt") }
+
+        screenController = null
+        compose.waitForIdle()
+        live.close("box", "s-back-restore")
+    }
+
+    @Test
     fun selectingAlreadyPresentSuggestionKeepsRestoredRetryId(): Unit = runBlocking {
         val answers = mapOf(
             "daemon.list_commands" to """{"commands":[{"name":"greet","description":"Say hi"},{"name":"greet-all","description":"Say hi to everyone"}]}""",
