@@ -146,12 +146,7 @@ internal fun SlashMenu(
                 }
                 item(key = "${group(command.source)}/${command.name}") {
                     CommandRow(command) {
-                        val (text, cursor) = replaceToken(draft.text.toString(), token, "/${command.name}")
-                        draft.edit {
-                            replace(0, length, text)
-                            placeCursorBeforeCharAt(cursor)
-                        }
-                        onEdit()
+                        applyTokenReplacement(draft, token, "/${command.name}", onEdit)
                     }
                 }
             }

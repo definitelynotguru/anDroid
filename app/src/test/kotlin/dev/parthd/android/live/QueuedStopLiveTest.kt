@@ -55,7 +55,7 @@ class QueuedStopLiveTest {
         val requestId = queue(chat, QUEUED, image)
         println("LIVE queued load before stop: ${queuedMessages(live, id)}")
 
-        val back = async { withTimeoutOrNull(STOP_MS) { chat.restoredDrafts.first().text } }
+        val back = async { withTimeoutOrNull(STOP_MS) { chat.restoredDrafts.first { it.isNotEmpty() }; chat.takeRestoredDraft()?.text } }
         chat.stop()
         val text = back.await()
         val emptied = withTimeoutOrNull(STOP_MS) { chat.state.first { it.queued.isEmpty() } } != null
@@ -79,7 +79,7 @@ class QueuedStopLiveTest {
         val broken = Attachment.Image(UUID.randomUUID().toString(), ByteArray(4096) { (it * 7).toByte() }, 640, 480, byteArrayOf())
         val requestId = queue(chat, HANDED_BACK, broken)
 
-        val back = withTimeoutOrNull(TURN_MS) { chat.restoredDrafts.first().text }
+        val back = withTimeoutOrNull(TURN_MS) { chat.restoredDrafts.first { it.isNotEmpty() }; chat.takeRestoredDraft()?.text }
         val emptied = withTimeoutOrNull(STOP_MS) { chat.state.first { it.queued.isEmpty() } } != null
         withTimeoutOrNull(TURN_MS) { chat.state.first { !it.working } }
         delay(1_000)

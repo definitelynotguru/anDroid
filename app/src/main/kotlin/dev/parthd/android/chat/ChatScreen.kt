@@ -230,19 +230,6 @@ fun ChatScreen(
         val dispose = controller.onAttachmentEdit { restoredRetry = null }
         onDispose(dispose)
     }
-    LaunchedEffect(controller) {
-        controller.restoredDrafts.collect { restored ->
-            val current = draft.text.toString()
-            val currentAttachments = controller.draft.value.items.map(Attachment::id)
-            val restoredAttachments = restored.attachments.map(Attachment::id)
-            val merged = if (restored.text.isNotEmpty()) restoredDraft(current, restored.text) else current
-            val retry = restored.retry?.takeIf { current.isBlank() && currentAttachments == restoredAttachments }
-            if (merged != current) {
-                draft.setTextAndPlaceCursorAtEnd(merged)
-            }
-            restoredRetry = retry
-        }
-    }
     val firstTurn by controller.firstTurn.collectAsStateWithLifecycle()
     val unknownFirstTurn by controller.unknownFirstTurn.collectAsStateWithLifecycle()
     var saveFailed by rememberSaveable { mutableStateOf(false) }
@@ -254,6 +241,17 @@ fun ChatScreen(
             restoredRetry = null
             if (current.isBlank()) firstTurnInComposer = null
         }
+    }
+    val pendingRestored by controller.restoredDrafts.collectAsStateWithLifecycle()
+    val composerEmpty = draft.text.isEmpty() && attached.items.isEmpty() && attached.pending == 0 && restoredRetry == null && firstTurnInComposer == null
+    LaunchedEffect(controller, composerEmpty, pendingRestored) {
+        if (!composerEmpty || pendingRestored.isEmpty()) return@LaunchedEffect
+        if (draft.text.isNotEmpty() || restoredRetry != null || firstTurnInComposer != null) return@LaunchedEffect
+        val restored = controller.takeRestoredDraft() ?: return@LaunchedEffect
+        if (restored.text.isNotEmpty()) {
+            draft.setTextAndPlaceCursorAtEnd(restored.text)
+        }
+        restoredRetry = restored.retry
     }
     LaunchedEffect(firstTurn) {
         val waiting = firstTurn ?: run {

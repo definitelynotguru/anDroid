@@ -144,6 +144,12 @@ class FirstTurnTest {
 
     private fun composer() = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
 
+    private suspend fun ChatController.takeNextRestored(timeoutMs: Long = 5_000): RestoredDraft? =
+        withTimeoutOrNull(timeoutMs) {
+            restoredDrafts.first { it.isNotEmpty() }
+            takeRestoredDraft()
+        }
+
     private fun assertComposer(expected: String, message: String) {
         runCatching { compose.waitUntil(5_000) { composer() == expected } }
         assertEquals(message, expected, composer())
@@ -1379,7 +1385,7 @@ class FirstTurnTest {
         dropping.awaitCalls("daemon.add_user_message", 1)
         firstConn.close()
         held.countDown()
-        assertEquals(ORDINARY, withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals(ORDINARY, chat.takeNextRestored()?.text)
         val after = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(after))
         after.awaitCalls("daemon.load_session", 1)
@@ -1418,7 +1424,7 @@ class FirstTurnTest {
 
         firstConn.close()
         held.countDown()
-        assertEquals(ORDINARY, withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals(ORDINARY, chat.takeNextRestored()?.text)
         val after = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(after))
         after.awaitCalls("daemon.load_session", 1)
@@ -1465,7 +1471,7 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(after))
         chat.status.await { it == ChatStatus.Ready }
 
-        assertEquals(ORDINARY, withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals(ORDINARY, chat.takeNextRestored()?.text)
         val restored = withTimeoutOrNull(5_000) { chat.draft.first { it.items.size == 1 } }
         assertEquals(listOf("notes.txt"), restored?.items?.map { it.name })
 
@@ -1510,7 +1516,7 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(after))
         chat.status.await { it == ChatStatus.Ready }
 
-        assertEquals(ORDINARY, withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals(ORDINARY, chat.takeNextRestored()?.text)
         val restored = withTimeoutOrNull(5_000) { chat.draft.first { it.items.size == 1 } }
         assertEquals(listOf("notes.txt"), restored?.items?.map { it.name })
 
@@ -1874,7 +1880,8 @@ class FirstTurnTest {
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
-        val restoredAttachment = chat.draft.await { it.items.size == 1 }.items.single()
+        compose.waitUntil(5_000) { chat.draft.value.items.size == 1 }
+        val restoredAttachment = chat.draft.value.items.single()
         compose.waitForIdle()
 
         val after = ScriptedDaemon(
@@ -1906,7 +1913,7 @@ class FirstTurnTest {
     }
 
     @Test
-    fun replacingRestoredRetryWithAnotherRestoredDraftClearsUnansweredSlot(): Unit = runBlocking {
+    fun prefillingWhileComposerHoldsARestoredDraftQueuesItUntilCleared(): Unit = runBlocking {
         val held = CountDownLatch(1)
         val dropping = ScriptedDaemon("[]")
         dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
@@ -1934,14 +1941,18 @@ class FirstTurnTest {
         compose.waitForIdle()
 
         chat.prefill(FRESH)
-        assertComposer("$FRESH\n\n$ORDINARY", "second restored draft merges into composer and replaces prior retry")
+        compose.waitForIdle()
+        assertComposer(ORDINARY, "prefill waits in queue while the composer holds a restored draft")
+
+        compose.onAllNodes(hasSetTextAction())[0].performTextClearance()
+        assertComposer(FRESH, "clearing the shown draft reveals the next queued draft")
 
         clearAndType(ORDINARY)
         compose.onNode(hasContentDescription("Send")).performClick()
         compose.waitForIdle()
         after.awaitCalls("daemon.add_user_message", 1)
         val freshId = after.messageIds().single()
-        assertNotEquals("replacing a composer retry must clear its unanswered slot so a later send gets a fresh id", lostId, freshId)
+        assertNotEquals("clearing and retyping after a queued draft appears must use a fresh id", lostId, freshId)
     }
 
     @Test
@@ -1972,7 +1983,7 @@ class FirstTurnTest {
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
-        chat.draft.await { it.items.size == 1 }
+        compose.waitUntil(5_000) { chat.draft.value.items.size == 1 }
         compose.waitForIdle()
 
         val after = ScriptedDaemon("[]")
@@ -2376,7 +2387,7 @@ class FirstTurnTest {
             droppingB.deferUntil = { method, _ -> sendGateB.takeIf { method == "daemon.add_user_message" } }
             val connB = daemons.connect(droppingB)
             connections.value = mapOf("box" to connB)
-            val restoredA = withTimeout(5_000) { chat.restoredDrafts.first() }
+            val restoredA = checkNotNull(chat.takeNextRestored())
             assertEquals(ORDINARY, restoredA.text)
             assertEquals(lostIdA, restoredA.retry?.messageId)
             chat.status.await { it == ChatStatus.Ready }
@@ -2415,7 +2426,7 @@ class FirstTurnTest {
                 pollGate.countDown()
             }
 
-            val restoredB = withTimeoutOrNull(3_000) { chat.restoredDrafts.first() }
+            val restoredB = chat.takeNextRestored(3_000)
             assertNotNull("retrying A must not discard B's pending lookup (unverified=$unverified)", restoredB)
             assertEquals(FRESH, restoredB?.text)
             assertEquals(listOf("notes.txt"), restoredB?.attachments?.map { it.name })
@@ -2605,7 +2616,7 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(after))
         after.awaitCalls("daemon.get_session_messages", 1)
         val reopened = live.open("box", "s1")
-        val restored = withTimeout(5_000) { reopened.restoredDrafts.first() }
+        val restored = checkNotNull(reopened.takeNextRestored())
         val restoredFiles = reopened.draft.await { it.items.isNotEmpty() }.items.map { it.name }
         assertEquals(FRESH, restored.text)
         assertEquals(listOf("notes.txt"), restoredFiles)
@@ -2652,7 +2663,7 @@ class FirstTurnTest {
             connections.value = mapOf("box" to daemons.connect(after))
             after.awaitCalls("daemon.load_session", 1)
             val reopened = live.open("box", sessionId)
-            val text = withTimeoutOrNull(1_500) { reopened.restoredDrafts.first().text }
+            val text = reopened.takeNextRestored(1_500)?.text
             val files = withTimeoutOrNull(1_500) { reopened.draft.first { it.items.isNotEmpty() }.items.mapNotNull { it.name } }.orEmpty()
             live.close("box", sessionId)
             return text to files
@@ -2680,7 +2691,7 @@ class FirstTurnTest {
         live.close("box", "s-delivered")
         val reopened = live.open("box", "s-delivered")
         reopened.status.await { it == ChatStatus.Ready }
-        assertNull("a delivered replacement restores no text on reopen", withTimeoutOrNull(300) { reopened.restoredDrafts.first().text })
+        assertNull("a delivered replacement restores no text on reopen", reopened.takeNextRestored(300)?.text)
         assertEquals("a delivered replacement restores no files on reopen", emptyList<String>(), reopened.draft.value.items.map { it.name })
     }
 
@@ -2716,7 +2727,7 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(after))
         after.awaitCalls("daemon.get_session_messages", 1)
         val reopened = live.open("box", "s1")
-        val restored = withTimeout(5_000) { reopened.restoredDrafts.first() }
+        val restored = checkNotNull(reopened.takeNextRestored())
         assertEquals(FRESH, restored.text)
         assertEquals(listOf("notes.txt"), reopened.draft.await { it.items.isNotEmpty() }.items.mapNotNull { it.name })
         reopened.status.await { it == ChatStatus.Ready }
@@ -2760,7 +2771,7 @@ class FirstTurnTest {
 
         val reopened = live.open("box", "s1")
         reopened.status.await { it == ChatStatus.Ready }
-        assertNull("poll DeliveryCheck.Delivered restores no text", withTimeoutOrNull(300) { reopened.restoredDrafts.first().text })
+        assertNull("poll DeliveryCheck.Delivered restores no text", reopened.takeNextRestored(300)?.text)
         assertEquals("poll DeliveryCheck.Delivered restores no files", emptyList<String>(), reopened.draft.value.items.map { it.name })
     }
 
@@ -2813,7 +2824,7 @@ class FirstTurnTest {
             pollGate.countDown()
         }
 
-        val restored = withTimeoutOrNull(3_000) { chat.restoredDrafts.first() }
+        val restored = chat.takeNextRestored(3_000)
         assertNotNull("held lookup must still restore its draft after another send", restored)
         assertEquals(lostId, restored?.retry?.messageId)
         chat.draft.await { it.items.size == 1 }
@@ -3029,7 +3040,7 @@ class FirstTurnTest {
 
         val reopened = live.open("box", "s1")
         reopened.status.await { it == ChatStatus.Ready }
-        assertEquals(FRESH, withTimeoutOrNull(2_000) { reopened.restoredDrafts.first().text })
+        assertEquals(FRESH, reopened.takeNextRestored(2_000)?.text)
         val errors = reopened.state.value.items.filterIsInstance<TranscriptItem.Error>().map { it.message }
         assertTrue("expected NOT_VERIFIED notice in reopened chat, got $errors", ChatSessions.NOT_VERIFIED in errors)
     }
@@ -3069,7 +3080,7 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(reconnected))
         val reopened = live.open("box", "s1")
         reopened.status.await { it == ChatStatus.Ready }
-        val restored = withTimeoutOrNull(2_000) { reopened.restoredDrafts.first() }
+        val restored = reopened.takeNextRestored(2_000)
         assertEquals(FRESH, restored?.text)
         assertEquals(listOf("notes.txt"), reopened.draft.await { it.items.size == 1 }.items.map { it.name })
         val errors = reopened.state.value.items.filterIsInstance<TranscriptItem.Error>().map { it.message }
@@ -3511,7 +3522,7 @@ class FirstTurnTest {
         connections.value = mapOf("box" to daemons.connect(reconnected))
         try {
             reconnected.awaitCalls("daemon.load_session", 1)
-            assertEquals(FRESH, withTimeoutOrNull(2_000) { openChat.restoredDrafts.first().text })
+            assertEquals(FRESH, openChat.takeNextRestored(2_000)?.text)
             reconnected.deferUntil = { _, _ -> null }
             holdReconnectLoad.countDown()
             openChat.status.await { it == ChatStatus.Ready }

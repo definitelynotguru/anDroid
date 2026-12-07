@@ -67,6 +67,16 @@ internal fun replaceToken(text: String, token: ComposerToken, replacement: Strin
     return inserted + after to (before + replacement).length + 1
 }
 
+internal fun applyTokenReplacement(draft: TextFieldState, token: ComposerToken, replacement: String, onEdit: () -> Unit) {
+    val before = draft.text.toString()
+    val (text, cursor) = replaceToken(before, token, replacement)
+    draft.edit {
+        if (text != before) replace(0, length, text)
+        placeCursorBeforeCharAt(cursor)
+    }
+    if (text != before) onEdit()
+}
+
 internal const val MENTION_LIMIT = 20
 private const val SEARCH_DELAY_MS = 150L
 
@@ -134,12 +144,7 @@ internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onEdit: (
         LazyColumn(Modifier.heightIn(max = 280.dp), state = list) {
             items(matches?.files.orEmpty(), key = { it }) { path ->
                 PathRow(path) {
-                    val (text, cursor) = replaceToken(draft.text.toString(), token, "@$path")
-                    draft.edit {
-                        replace(0, length, text)
-                        placeCursorBeforeCharAt(cursor)
-                    }
-                    onEdit()
+                    applyTokenReplacement(draft, token, "@$path", onEdit)
                 }
             }
         }

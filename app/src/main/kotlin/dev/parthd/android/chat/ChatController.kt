@@ -241,10 +241,11 @@ class ChatController internal constructor(
     val legacyOverrides: StateFlow<List<String>> =
         legacy.byMachine.map { it[machineId] }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
-    private val _restoredDrafts = Channel<RestoredDraft>(Channel.UNLIMITED)
+    private val restoredLock = Any()
+    private val _restoredDrafts = MutableStateFlow<List<RestoredDraft>>(emptyList())
 
-    /** Each draft returned to the composer, carrying its uncertain attempt identity when one applies. */
-    val restoredDrafts: Flow<RestoredDraft> = _restoredDrafts.receiveAsFlow()
+    /** Restored drafts waiting to enter the composer, in arrival order. */
+    val restoredDrafts: StateFlow<List<RestoredDraft>> = _restoredDrafts.asStateFlow()
 
     val changes = ChangesController(sessionId, ::connection, scope, debug)
 
@@ -682,7 +683,7 @@ class ChatController internal constructor(
 
     /** Puts [text] in the composer, as a refused send does. */
     fun prefill(text: String) {
-        _restoredDrafts.trySend(RestoredDraft(text))
+        restoreDraft(RestoredDraft(text))
     }
 
     /**
@@ -976,10 +977,35 @@ class ChatController internal constructor(
     ): Deferred<SendOutcome>? = post(text, attachments, retry = retry, beforeSend = beforeSend) { _, _, _ -> }
 
     internal fun restoreDraft(draft: RestoredDraft) {
-        restore(draft.attachments, draft.skipped)
-        if (draft.text.isNotEmpty() || draft.retry != null) {
-            _restoredDrafts.trySend(draft)
+        if (draft.text.isEmpty() && draft.attachments.isEmpty() && draft.skipped == null && draft.retry == null) return
+        _restoredDrafts.update { it + draft }
+    }
+
+    /**
+     * Takes the next waiting restored draft and restores its attachments into [draft],
+     * or returns null when none wait or attachments are already present or being picked.
+     */
+    internal fun takeRestoredDraft(): RestoredDraft? = synchronized(restoredLock) {
+        val next = _restoredDrafts.value.firstOrNull() ?: return null
+        var applied = false
+        _draft.update { draft ->
+            if (draft.items.isNotEmpty() || draft.pending > 0) {
+                applied = false
+                draft
+            } else {
+                applied = true
+                if (next.attachments.isEmpty() && next.skipped == null) {
+                    draft
+                } else {
+                    val (kept, over) = fitted(next.attachments)
+                    val notice = listOfNotNull(next.skipped, over).reduce(Skipped::plus)
+                    draft.copy(items = kept, skipped = notice.takeUnless { it.none })
+                }
+            }
         }
+        if (!applied) return null
+        _restoredDrafts.update { it.drop(1) }
+        next
     }
 
     internal fun restoreAttachments(attachments: List<Attachment>, skipped: Skipped? = null) = restore(attachments, skipped)
@@ -1878,7 +1904,7 @@ class ChatSessions(
             Triple(created, waiting?.let { retryAttachments.remove(it.attempt) }, refusedDrafts.remove(key))
         }
         held?.let(chat::restoreAttachments)
-        refused?.asReversed()?.forEach { restoreDraft(chat, it) }
+        refused?.forEach { restoreDraft(chat, it) }
         return chat
     }
 

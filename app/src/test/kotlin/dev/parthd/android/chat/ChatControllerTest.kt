@@ -83,7 +83,7 @@ class ChatControllerTest {
         assertTrue(chat.send(text, attachments))
         withTimeout(5_000) { while (messageIds(daemon).isEmpty()) delay(10) }
         dropped.close(1001, "drop")
-        val restored = withTimeout(5_000) { chat.restoredDrafts.first() }
+        val restored = withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }; checkNotNull(chat.takeRestoredDraft()) }
         assertEquals(text, restored.text)
         daemon.deferUntil = { _, _ -> null }
         withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
@@ -227,7 +227,7 @@ class ChatControllerTest {
         withTimeout(5_000) { while (messageIds(daemon).isEmpty()) delay(10) }
         val lostId = messageIds(daemon).single()
         dropped.close(1001, "drop")
-        val restored = withTimeout(5_000) { chat.restoredDrafts.first() }
+        val restored = withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }; checkNotNull(chat.takeRestoredDraft()) }
         daemon.deferUntil = { _, _ -> null }
         withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
@@ -244,7 +244,7 @@ class ChatControllerTest {
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connect(daemon))), credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         assertTrue(chat.send("Fix the build"))
-        assertEquals("Fix the build", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Fix the build", withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }; chat.takeRestoredDraft()?.text })
         daemon.failing = emptySet()
 
         assertTrue(chat.send("Fix the build"))
@@ -461,7 +461,7 @@ class ChatControllerTest {
         val refused = kotlinx.coroutines.CompletableDeferred<Pair<String, String>>()
         assertTrue(chat.send(" [resume the mission] ") { text, reason -> refused.complete(text to reason) })
         assertEquals("[resume the mission]" to "daemon.add_user_message refused", withTimeout(5_000) { refused.await() })
-        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertEquals(null, kotlinx.coroutines.withTimeoutOrNull(300) { chat.restoredDrafts.first { it.isNotEmpty() }.first().text })
         chat.close()
     }
 
@@ -474,7 +474,7 @@ class ChatControllerTest {
         chat.state.await { it.settings != null }
 
         assertTrue(chat.send(" Hello "))
-        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }; chat.takeRestoredDraft()?.text })
         val failed = chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
         val id = first.calls.single { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
         val error = TranscriptItem.Error("error/$id", "daemon.add_user_message refused")
@@ -1868,7 +1868,7 @@ class ChatControllerTest {
         chat.addAttachments(held)
 
         assertEquals(Submitted.Sent, chat.submit("Hello"))
-        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }; chat.takeRestoredDraft()?.text })
         val restored = chat.draft.await { it.items.isNotEmpty() }
         assertEquals(held, restored.items)
         chat.close()
@@ -1924,13 +1924,20 @@ class ChatControllerTest {
         val daemon = ScriptedDaemon("[]", failing = setOf("daemon.add_user_message"))
         val chat = readyChat(daemon)
         chat.state.await { it.settings != null }
-        val refused = List(10) { text("r$it", "r$it.txt", "refused") }
-        chat.addAttachments(List(10) { text("n$it", "n$it.txt", "newer") })
+        val refused = List(12) { text("r$it", "r$it.txt", "refused") }
+        val newer = List(10) { text("n$it", "n$it.txt", "newer") }
+        chat.addAttachments(newer)
 
-        assertTrue(chat.send("Ten", refused))
-        val draft = chat.draft.await { it.skipped != null }
-        assertEquals(refused, draft.items)
-        assertEquals(Skipped(List(10) { SkippedFile("n$it.txt", SkipReason.OverLimit) }), draft.skipped)
+        assertTrue(chat.send("Twelve", refused))
+        chat.restoredDrafts.await { it.isNotEmpty() }
+        assertEquals(newer, chat.draft.value.items)
+        assertNull(chat.takeRestoredDraft())
+
+        newer.forEach { chat.removeAttachment(it.id) }
+        assertEquals("Twelve", checkNotNull(chat.takeRestoredDraft()).text)
+        val draft = chat.draft.value
+        assertEquals(refused.take(MAX_ATTACHMENTS), draft.items)
+        assertEquals(Skipped(listOf(SkippedFile("r10.txt", SkipReason.OverLimit), SkippedFile("r11.txt", SkipReason.OverLimit))), draft.skipped)
         chat.close()
     }
 
@@ -1998,8 +2005,13 @@ class ChatControllerTest {
         chat.draft.await { it.pending == 0 && it.items.size == MAX_ATTACHMENTS }
 
         assertTrue(chat.send("One more", listOf(text("r", "r.txt", "refused"))))
-        val draft = chat.draft.await { it.skipped?.files.orEmpty().any { file -> file.reason == SkipReason.OverLimit } }
-        assertEquals(Skipped(listOf(SkippedFile("a.zip", SkipReason.Unsupported), SkippedFile("n9.txt", SkipReason.OverLimit))), draft.skipped)
+        chat.restoredDrafts.await { it.isNotEmpty() }
+        assertEquals(MAX_ATTACHMENTS, chat.draft.value.items.size)
+        assertEquals(Skipped(listOf(SkippedFile("a.zip", SkipReason.Unsupported))), chat.draft.value.skipped)
+
+        chat.draft.value.items.forEach { chat.removeAttachment(it.id) }
+        assertEquals("One more", checkNotNull(chat.takeRestoredDraft()).text)
+        assertEquals(listOf("r.txt"), chat.draft.value.items.map { (it as Attachment.Document).name })
         chat.close()
     }
 
@@ -2120,7 +2132,7 @@ class ChatControllerTest {
         chat.draft.await { it.pending == 0 && it.items.size == 1 }
 
         assertEquals(Submitted.Sent, chat.submit("Hello"))
-        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Hello", withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }; chat.takeRestoredDraft()?.text })
         val restored = chat.draft.await { it.items.isNotEmpty() }
         assertEquals(Skipped("a.zip", SkipReason.Unsupported), restored.skipped)
         chat.close()

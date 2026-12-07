@@ -58,7 +58,7 @@ class QueuedDiscardTest {
 
         chat.stop()
 
-        assertEquals("From desktop\n\nQueued from the phone", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("From desktop\n\nQueued from the phone", chat.takeNextRestored()?.text)
         chat.state.await { it.queued.isEmpty() }
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.close()
@@ -77,7 +77,7 @@ class QueuedDiscardTest {
 
         chat.stop()
 
-        assertEquals("First\n\nSecond", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("First\n\nSecond", chat.takeNextRestored()?.text)
         assertEquals(listOf("i1", "i2"), chat.draft.await { it.items.size == 2 }.items.map { it.id })
         chat.close()
     }
@@ -94,7 +94,7 @@ class QueuedDiscardTest {
         chat.stop()
 
         chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         chat.close()
     }
 
@@ -107,7 +107,7 @@ class QueuedDiscardTest {
         daemon.notify(discarded(listOf("r-desk", "r-loop", phone), listOf("r-desk" to "From desktop", phone to "Queued from the phone")))
 
         chat.state.await { it.queued.isEmpty() }
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         assertEquals(emptyList<Attachment>(), chat.draft.value.items)
         chat.close()
     }
@@ -121,12 +121,12 @@ class QueuedDiscardTest {
         daemon.notify("""{"type":"queued_message_handed_back","requestId":"$phone","text":"Look at this"}""")
         daemon.notify("""{"type":"queued_messages_discarded","text":"Look at this","requestId":"$phone","drainedRequestIds":[],"messages":[]}""")
 
-        assertEquals("Look at this", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Look at this", chat.takeNextRestored()?.text)
         chat.state.await { it.queued.isEmpty() }
         daemon.notify(IDLE)
         chat.state.await { !it.working }
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         chat.close()
     }
 
@@ -138,7 +138,7 @@ class QueuedDiscardTest {
         daemon.notify("""{"type":"queued_message_handed_back","requestId":"r-desk","text":"From desktop"}""")
 
         chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         chat.close()
     }
 
@@ -164,7 +164,7 @@ class QueuedDiscardTest {
 
         chat.stop()
 
-        assertEquals("Queued from the phone", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Queued from the phone", chat.takeNextRestored()?.text)
         chat.state.await { it.queued.isEmpty() }
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.close()
@@ -182,7 +182,7 @@ class QueuedDiscardTest {
 
         chat.stop()
 
-        assertEquals("Sent as the turn started", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Sent as the turn started", chat.takeNextRestored()?.text)
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.state.await { !pendingRow("Sent as the turn started")(it) }
         chat.close()
@@ -196,7 +196,7 @@ class QueuedDiscardTest {
 
         daemon.notify("""{"type":"queued_message_handed_back","requestId":"$phone","text":"Look at this"}""")
 
-        assertEquals("Look at this", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Look at this", chat.takeNextRestored()?.text)
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.state.await { !pendingRow("Look at this")(it) }
         chat.close()
@@ -216,7 +216,7 @@ class QueuedDiscardTest {
 
         connections.value = mapOf("box" to daemons.connect(second))
 
-        assertEquals("Queued from the phone", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Queued from the phone", chat.takeNextRestored()?.text)
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.state.await { it.queued.isEmpty() }
         chat.close()
@@ -247,7 +247,7 @@ class QueuedDiscardTest {
 
         chat.stop()
 
-        assertEquals("Queued from the phone", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Queued from the phone", chat.takeNextRestored()?.text)
         chat.state.await { it.queued.isEmpty() }
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.close()
@@ -272,7 +272,7 @@ class QueuedDiscardTest {
         second.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
 
         chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         assertEquals(emptyList<Attachment>(), chat.draft.value.items)
         chat.close()
     }
@@ -311,10 +311,10 @@ class QueuedDiscardTest {
         chat.state.await { state -> state.items.any { it.key.startsWith("error/interrupt/") } }
         reading.countDown()
 
-        assertEquals("Queued from the phone", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Queued from the phone", chat.takeNextRestored()?.text)
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.state.await { it.queued.isEmpty() && !it.working }
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         assertEquals(listOf(image), chat.draft.value.items)
         chat.close()
     }
@@ -338,7 +338,7 @@ class QueuedDiscardTest {
         daemon.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
 
         chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         assertEquals(emptyList<Attachment>(), chat.draft.value.items)
         chat.close()
     }
@@ -358,7 +358,7 @@ class QueuedDiscardTest {
         daemon.notify(discarded(listOf(phone), listOf(phone to "Queued from the phone")))
 
         chat.state.await { it.queued.isEmpty() }
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         assertEquals(emptyList<Attachment>(), chat.draft.value.items)
         assertTrue(daemon.calls.none { it.first == "daemon.interrupt_session" })
         chat.close()
@@ -389,9 +389,9 @@ class QueuedDiscardTest {
         chat.status.await { it == ChatStatus.Ready }
         release.complete(Unit)
 
-        assertEquals("Queued from the phone", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Queued from the phone", chat.takeNextRestored()?.text)
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         assertEquals(2, daemon.calls.count { it.first == "daemon.load_session" })
         chat.close()
     }
@@ -432,9 +432,9 @@ class QueuedDiscardTest {
         }
         checkNotNull(daemon.socket).close(1000, "drop")
 
-        assertEquals("Queued from the phone", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Queued from the phone", chat.takeNextRestored()?.text)
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300)?.text)
         chat.close()
     }
 
@@ -449,7 +449,7 @@ class QueuedDiscardTest {
 
         daemon.notify("""{"type":"queued_message_handed_back","requestId":"$phone","text":"Look at this"}""")
 
-        assertEquals("Look at this", withTimeout(5_000) { chat.restoredDrafts.first().text })
+        assertEquals("Look at this", chat.takeNextRestored()?.text)
         assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
         chat.close()
     }
@@ -465,11 +465,19 @@ class QueuedDiscardTest {
 
         chat.stop()
 
-        assertEquals(listOf(image), chat.draft.await { it.items.isNotEmpty() }.items)
+        val restored = checkNotNull(chat.takeNextRestored())
+        assertEquals("", restored.text)
+        assertEquals(listOf(image), chat.draft.value.items)
         chat.state.await { it.queued.isEmpty() }
-        assertNull(withTimeoutOrNull(300) { chat.restoredDrafts.first().text })
+        assertNull(chat.takeNextRestored(300))
         chat.close()
     }
+    private suspend fun ChatController.takeNextRestored(timeoutMs: Long = 5_000): RestoredDraft? =
+        withTimeoutOrNull(timeoutMs) {
+            restoredDrafts.first { it.isNotEmpty() }
+            takeRestoredDraft()
+        }
+
     private suspend fun ready(daemon: ScriptedDaemon): ChatController {
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }

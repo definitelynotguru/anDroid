@@ -86,7 +86,8 @@ class DraftRestoreTest {
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
-        val restoredAttachment = chat.draft.await { it.items.size == 1 }.items.single()
+        compose.waitUntil(5_000) { chat.draft.value.items.size == 1 }
+        val restoredAttachment = chat.draft.value.items.single()
         compose.waitForIdle()
 
         val after = ScriptedDaemon("[]")
