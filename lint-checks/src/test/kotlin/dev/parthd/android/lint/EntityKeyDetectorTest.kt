@@ -2,6 +2,8 @@ package dev.parthd.android.lint
 
 import com.android.tools.lint.checks.infrastructure.LintDetectorTest.kotlin
 import com.android.tools.lint.checks.infrastructure.TestFile
+import com.android.tools.lint.checks.infrastructure.TestFiles.base64gzip
+import com.android.tools.lint.checks.infrastructure.TestFiles.jar
 import com.android.tools.lint.checks.infrastructure.TestLintTask.lint
 import org.junit.Test
 
@@ -12,6 +14,7 @@ class EntityKeyDetectorTest {
         package androidx.compose.runtime
 
         annotation class Composable
+        interface Composer
         interface MutableState<T> { var value: T }
         interface MutableIntState { var intValue: Int }
         class SnapshotStateMap<K, V> : LinkedHashMap<K, V>()
@@ -43,11 +46,6 @@ class EntityKeyDetectorTest {
 
         interface Saver<Original, Saveable : Any>
 
-        interface SaveableStateHolder {
-            @Composable
-            fun SaveableStateProvider(key: Any, content: @Composable () -> Unit)
-        }
-
         @Composable
         fun <T : Any> rememberSaveable(
             vararg inputs: Any?,
@@ -57,6 +55,31 @@ class EntityKeyDetectorTest {
         ): T = init()
         """,
     ).indented()
+
+    // Compiled with the Compose compiler so SaveableStateProvider has the real binary signature
+    // (Object, Function2, Composer, int) and no LocalVariableTable/MethodParameters.
+    private val saveableStateHolderJar: TestFile = jar(
+        "libs/runtime-saveable-stub.jar",
+        base64gzip(
+            "androidx/compose/runtime/saveable/SaveableStateHolder.class",
+            """
+            H4sIAAAAAAAAA5VSTW/TQBB9ayfORym4gZY2LZ9taZEoDkGIQwAJIVU1hLYi
+            ohLqAW2STeTEWSPvJmpvufMnKn4GBxTBjQu/hT+AGDsJpYWWItkz4/GbtzNv
+            9uuPj58APMYqwwMu62Hg1fecWtB5FyjhhF2pvY5wFO8JXvWFUxkFFc212Aj8
+            ughTYAx2i/e443PZdLaqLVHTKZgM00fg22HQ86iA4c1q+Ti+VG4H2vek0+p1
+            nEZX1rQXSOWsj6JiqXxic8+G32HJvb3DcPD/3I/WzkC+9hutK7VoUm7M+1p6
+            uvTkzC0u/wsYSVZiuH8yzqMOQsn9X0O8EPsvheZUZbbFvvk9f9BnmFCah3qr
+            0VBCm7Tl9wwZIeuHiW8Mi+UgbDotoash90gVLmVA24oV2gz0Ztf3iXTpNBRB
+            Rh1PjRWJeqnzuB+j04uOMiKTiAwYWDsK6N4Ye14UFSiq32N4O+gvZI1ZI2vY
+            g36WHsOmOG0Mc/QO+unG7KBfNArs+R3byBsFs2jZCfKsOGUn85O5RI5yBevz
+            B8tIpzZWqmSj2E5/6VtmdEyR4eHJwp5202kY6j1VC0h8qRly42nHSygQYuYv
+            hXfbhM5UvKbkuhsKhvlXw+Nc2fOUR+Cnh3qS2Mf/bvOQdwRt/AgsWwm6YU2s
+            ez4xzo1qdv7gs2hoJBALn2BIwoKJxWgjSGGJ/BxFafIZymddTOCci0mcd3EB
+            y5SeTtDQdry2oZ2KuQzciu1NrJBfp3yOuC/uwnRxycW0ixlcdjGLORd5zO+C
+            KSzgyi4yClcVrikkY5tVuK5wQyGtYP0EAMporI4EAAA=
+            """,
+        ),
+    )
 
     private val textInputStubs: TestFile = kotlin(
         """
@@ -256,7 +279,7 @@ class EntityKeyDetectorTest {
     private fun check(vararg files: TestFile) = lint()
         .allowMissingSdk()
         .issues(EntityKeyDetector.ISSUE)
-        .files(composeStubs, saveableStubs, foundationStubs, textInputStubs, textStubs, lazyStubs, layoutStubs, uiStubs, domainStubs, appStubs, *files)
+        .files(composeStubs, saveableStubs, saveableStateHolderJar, foundationStubs, textInputStubs, textStubs, lazyStubs, layoutStubs, uiStubs, domainStubs, appStubs, *files)
         .run()
 
     @Test

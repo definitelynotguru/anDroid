@@ -732,10 +732,9 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
     }
 
     private fun lastNonSyntheticParam(method: PsiMethod): PsiParameter? =
-        method.parameterList.parameters.lastOrNull { param ->
-            !param.name.startsWith('$') &&
-                (param.type as? PsiClassType)?.resolve()?.qualifiedName != "androidx.compose.runtime.Composer"
-        }
+        method.parameterList.parameters
+            .takeWhile { (it.type as? PsiClassType)?.resolve()?.qualifiedName != COMPOSER_FQN }
+            .lastOrNull { !it.name.startsWith('$') }
 
     private fun isNoInlineOrCrossInline(context: JavaContext, param: PsiParameter): Boolean {
         if (context.evaluator.isNoInline(param) || context.evaluator.isCrossInline(param)) return true
@@ -895,6 +894,7 @@ class EntityKeyDetector : Detector(), SourceCodeScanner {
 
     companion object {
         private const val COMPOSABLE_FQN = "androidx.compose.runtime.Composable"
+        private const val COMPOSER_FQN = "androidx.compose.runtime.Composer"
         private const val COMPOSE_RUNTIME_PKG = "androidx.compose.runtime"
         private const val COMPOSE_SAVEABLE_PKG = "androidx.compose.runtime.saveable"
         private const val COMPOSE_FOUNDATION_PKG = "androidx.compose.foundation"
