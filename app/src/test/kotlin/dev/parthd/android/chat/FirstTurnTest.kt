@@ -2036,6 +2036,49 @@ class FirstTurnTest {
     }
 
     @Test
+    fun resendingRestoredDraftAfterRejectedAttachmentPickPreservesRetryId(): Unit = runBlocking {
+        val held = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+        val live = sessions(reconcileRetry = 100.milliseconds)
+        val chat = live.open("box", "s1")
+        JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
+        compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        send(ORDINARY)
+        dropping.awaitCalls("daemon.add_user_message", 1)
+        val lostId = dropping.messageIds().single()
+
+        connections.value = emptyMap()
+        firstConn.close()
+        held.countDown()
+        assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
+
+        val after = ScriptedDaemon("[]")
+        connections.value = mapOf("box" to daemons.connect(after))
+        chat.status.await { it == ChatStatus.Ready }
+        compose.waitForIdle()
+
+        chat.attachLater({ listOf(PickedFile("oversized.pdf", "application/pdf", MAX_ATTACHMENT_BYTES + 1) { ByteArray(0) }) })
+        chat.draft.await { it.pending == 0 && it.skipped != null }
+        assertTrue("rejected pick leaves attachment list empty", chat.draft.value.items.isEmpty())
+        compose.waitForIdle()
+
+        compose.onNode(hasContentDescription("Send")).performClick()
+        compose.waitForIdle()
+        after.awaitCalls("daemon.add_user_message", 1)
+        assertEquals(
+            "resending after a rejected attachment pick must preserve the original messageId",
+            lostId,
+            after.messageIds().single(),
+        )
+    }
+
+    @Test
     fun editingAndRevertingRestoredDraftBeforeCollectorRunsUsesAFreshId(): Unit = runBlocking {
         val held = CountDownLatch(1)
         val dropping = ScriptedDaemon("[]")
