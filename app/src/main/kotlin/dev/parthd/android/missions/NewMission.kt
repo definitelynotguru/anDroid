@@ -18,7 +18,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -83,9 +82,7 @@ class MissionCreator(
 
     private val lock = Any()
     private var running: Job? = null
-
-    /** Moves on at each sign-out, so a start that finishes after one cannot write its result. */
-    private var generation = 0
+    private var closed = false
 
     fun start(draft: MissionDraft) = admit {
         val from = _state.value
@@ -129,29 +126,26 @@ class MissionCreator(
         }
     }
 
-    fun acknowledge() {
-        _state.value = NewMissionState.Idle
+    fun acknowledge() = synchronized(lock) {
+        if (!closed) _state.value = NewMissionState.Idle
     }
 
-    /** A sign-out drops the start in flight and its result, so the next account starts clean. */
-    suspend fun clearWhenSignedOut(signedIn: Flow<Boolean>) {
-        signedIn.collect { now ->
-            if (now) return@collect
-            synchronized(lock) {
-                generation++
-                running?.cancel()
-                _state.value = NewMissionState.Idle
-            }
+    fun close() {
+        val active = synchronized(lock) {
+            closed = true
+            _state.value = NewMissionState.Idle
+            running.also { running = null }
         }
+        active?.cancel()
     }
 
     /**
-     * Reads the tap's draft and admits its start under one lock, so a sign-out lands wholly before
+     * Reads the tap's draft and admits its start under one lock, so [close] lands wholly before
      * the read or after the job is registered. One that lands before the job starts cancels it
      * before it sends anything.
      */
     private inline fun admit(tap: () -> Job?) {
-        val job = synchronized(lock) { tap() } ?: return
+        val job = synchronized(lock) { if (closed) null else tap() } ?: return
         // Taken before the readiness check, which the user may not wait out in the app.
         onTurnStarted()
         job.start()
@@ -160,7 +154,6 @@ class MissionCreator(
     /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
     private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState): Job {
         _state.value = NewMissionState.Starting
-        val mine = generation
         return scope.launch(start = CoroutineStart.LAZY) {
             val next = try {
                 block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
@@ -170,7 +163,7 @@ class MissionCreator(
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                 NewMissionState.Failed(if (isMissingFolder(e)) missingFolderMessage(draft.cwd) else describe(e), keep)
             }
-            synchronized(lock) { if (generation == mine) _state.value = next }
+            synchronized(lock) { if (!closed) _state.value = next }
         }.also { running = it }
     }
 

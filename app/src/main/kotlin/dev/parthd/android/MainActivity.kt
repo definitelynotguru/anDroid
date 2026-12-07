@@ -118,11 +118,14 @@ class MainActivity : ComponentActivity() {
             val dark = isSystemInDarkTheme()
             AppTheme(appSettings, dark) {
                 val authState by app.auth.state.collectAsStateWithLifecycle()
-                val signedIn = authState
-                if (signedIn is AuthState.SignedIn) {
-                    val machines by app.machines.machines.collectAsStateWithLifecycle()
-                    val loaded by app.machines.loaded.collectAsStateWithLifecycle()
-                    val notice by app.machines.notice.collectAsStateWithLifecycle()
+                val activeSession by app.session.collectAsStateWithLifecycle()
+                val session = activeSession
+                val signedIn = authState as? AuthState.SignedIn
+                if (session != null && signedIn != null) {
+                    key(session.accountId) {
+                    val machines by session.machines.machines.collectAsStateWithLifecycle()
+                    val loaded by session.machines.loaded.collectAsStateWithLifecycle()
+                    val notice by session.machines.notice.collectAsStateWithLifecycle()
                     val sheets = rememberSaveable(saver = HomeSheets.Saver) { HomeSheets() }
                     val sidebar = rememberSaveable(saver = SidebarState.Saver) { SidebarState() }
                     val openMachine = sheets.machineId
@@ -154,81 +157,78 @@ class MainActivity : ComponentActivity() {
                         exportOpenUnhandled = false
                         exporter.dismiss()
                     }
-                    val sessions by app.unread.state.collectAsStateWithLifecycle()
+                    val sessions by session.unread.state.collectAsStateWithLifecycle()
                     val myTaskId = taskId.coerceAtLeast(0)
                     var stack by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
                     // Every move goes through here, so a screen that leaves the stack also ends its chat or search.
-                    val navigate = { next: NavStack -> stack = stack.moveTo(next, { m, s -> app.chats.close(m, s, myTaskId) }, app.search::clear) }
+                    val navigate = { next: NavStack -> stack = stack.moveTo(next, { m, s -> session.chats.close(m, s, myTaskId) }, session.search::clear) }
                     val close = { screen: Screen -> navigate(stack.close(screen)) }
                     // What a sidebar tap asked for while the open session asks about an unsaved edit.
                     var homeTap by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
                     var homeTapHeld by rememberSaveable { mutableStateOf(false) }
                     val fromHome = { screen: Screen? ->
                         sidebar.closeDrawer()
-                        app.chats.openFromHome(stack, screen, taskId = myTaskId, hold = {
+                        session.chats.openFromHome(stack, screen, taskId = myTaskId, hold = {
                             homeTap = stack.fromHome(it)
                             homeTapHeld = true
                         }, navigate = navigate)
                     }
                     val logOut = {
-                        app.chats.logOut(
+                        session.chats.logOut(
                             stack,
                             sidebar,
                             navigate,
-                            onCleanupFailed = {
-                                Toast.makeText(this@MainActivity, R.string.home_log_out_cleanup_failed, Toast.LENGTH_LONG).show()
-                            },
                             taskId = myTaskId,
-                            signOut = app.auth::signOut,
+                            signOut = app::signOut,
                         )
                     }
                     val requested by requestedSession.collectAsStateWithLifecycle()
                     LaunchedEffect(requested) {
                         val target = requested ?: return@LaunchedEffect
                         requestedSession.value = null
-                        app.chats.openInPlace((stack.top as? Screen.Session)?.open, target, taskId = myTaskId) { navigate(stack.showSession(it)) }
+                        session.chats.openInPlace((stack.top as? Screen.Session)?.open, target, taskId = myTaskId) { navigate(stack.showSession(it)) }
                     }
                     LaunchedEffect(Unit) { askForNotifications() }
                     // Keeps the New session screen's draft and the list screens' scroll while a screen covers them.
                     val saved = rememberSaveableStateHolder()
-                    val turns by app.chats.turns.collectAsStateWithLifecycle()
-                    val startedSession by app.chats.created.collectAsStateWithLifecycle()
-                    val newSessionDefaults by app.chats.defaults.collectAsStateWithLifecycle()
-                    val legacyOverrides by app.chats.legacy.byMachine.collectAsStateWithLifecycle()
-                    val sessionsUpdatedAt by app.sessions.updatedAt.collectAsStateWithLifecycle()
-                    val refreshing by app.sessions.refreshing.collectAsStateWithLifecycle()
+                    val turns by session.chats.turns.collectAsStateWithLifecycle()
+                    val startedSession by session.chats.created.collectAsStateWithLifecycle()
+                    val newSessionDefaults by session.chats.defaults.collectAsStateWithLifecycle()
+                    val legacyOverrides by session.chats.legacy.byMachine.collectAsStateWithLifecycle()
+                    val sessionsUpdatedAt by session.sessions.updatedAt.collectAsStateWithLifecycle()
+                    val refreshing by session.sessions.refreshing.collectAsStateWithLifecycle()
                     // Bumped on each opening of Mission Control, so it starts at the newest mission.
                     var missionsEntry by rememberSaveable { mutableIntStateOf(0) }
-                    val pending by app.approvals.pending.collectAsStateWithLifecycle()
-                    val ready by app.machines.readyConnections.collectAsStateWithLifecycle()
-                    val search by app.search.state.collectAsStateWithLifecycle()
+                    val pending by session.approvals.pending.collectAsStateWithLifecycle()
+                    val ready by session.machines.readyConnections.collectAsStateWithLifecycle()
+                    val search by session.search.state.collectAsStateWithLifecycle()
                     // Set when "Start a mission" opened the sheet over a session, to pre-fill its machine and folder.
                     var missionFrom by rememberSaveable(stateSaver = MissionOrigin.Saver) { mutableStateOf<MissionOrigin?>(null) }
-                    val missions by app.missions.state.collectAsStateWithLifecycle()
-                    val missionsRefreshing by app.missions.refreshing.collectAsStateWithLifecycle()
-                    val missionWaits by app.missions.waits.collectAsStateWithLifecycle()
-                    val creatingMission by app.newMission.state.collectAsStateWithLifecycle()
-                    val folderChecks by app.folders.known.collectAsStateWithLifecycle()
+                    val missions by session.missions.state.collectAsStateWithLifecycle()
+                    val missionsRefreshing by session.missions.refreshing.collectAsStateWithLifecycle()
+                    val missionWaits by session.missions.waits.collectAsStateWithLifecycle()
+                    val creatingMission by session.newMission.state.collectAsStateWithLifecycle()
+                    val folderChecks by session.folders.known.collectAsStateWithLifecycle()
                     // A sheet a sidebar tap replaces is dismissed as Back would dismiss it.
                     val showSheet = { sheet: HomeSheet ->
-                        if (sheets.show(sheet) == HomeSheet.NewMission && creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
+                        if (sheets.show(sheet) == HomeSheet.NewMission && creatingMission !is NewMissionState.Starting) session.newMission.acknowledge()
                     }
                     val loadedSessions = (sessions as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty()
                     val suggested = { ui: MachineUi -> (recentCwds(loadedSessions, ui.machine.id) + ui.machine.repoDirs).distinct() }
                     // A folder not checked yet stays suggested; only one its machine reports missing goes.
                     val folders = { ui: MachineUi -> suggested(ui).filter { folderChecks[ui.machine.id to it] != false } }
-                    val checkFolders = { ui: MachineUi -> app.folders.check(ui.machine.id, suggested(ui)) }
+                    val checkFolders = { ui: MachineUi -> session.folders.check(ui.machine.id, suggested(ui)) }
                     LaunchedEffect(creatingMission) {
                         (creatingMission as? NewMissionState.Created)?.let {
-                            app.newMission.acknowledge()
+                            session.newMission.acknowledge()
                             val created = OpenSession(it.machineId, it.sessionId, "")
                             val landing = missionLanding(sheets.open == HomeSheet.NewMission, missionFrom, stack.session)
                             missionsEntry++
                             when (landing) {
-                                MissionLanding.ListOnly -> app.missions.refresh()
+                                MissionLanding.ListOnly -> session.missions.refresh()
                                 // The origin's ChatScreen lands the mission through onLeave once its unsaved-edit prompt lets it go.
                                 MissionLanding.OpenAndCloseOrigin -> stack.session?.let { origin ->
-                                    if (app.chats.mayLeave(origin, SessionExit.Open(created.machineId, created.sessionId, mission = true), taskId = myTaskId)) {
+                                    if (session.chats.mayLeave(origin, SessionExit.Open(created.machineId, created.sessionId, mission = true), taskId = myTaskId)) {
                                         navigate(stack.pop().landMission(created))
                                     }
                                 }
@@ -243,14 +243,14 @@ class MainActivity : ComponentActivity() {
                     val sheetOpen = sheets.open != null
                     LaunchedEffect(startedSession) {
                         startedSession?.let {
-                            app.chats.acknowledge(it)
+                            session.chats.acknowledge(it)
                             val made = OpenSession(it.machineId, it.sessionId, "")
-                            app.chats.landNewSession(stack.top == null, (stack.top as? Screen.Session)?.open, made, list = app.sessions::refresh, taskId = myTaskId) { navigate(stack.showSession(it)) }
+                            session.chats.landNewSession(stack.top == null, (stack.top as? Screen.Session)?.open, made, list = session.sessions::refresh, taskId = myTaskId) { navigate(stack.showSession(it)) }
                         }
                     }
                     val account = Account(accountName(signedIn.credential))
                     val connection = connectionOf(machines, loaded)
-                    ReportOnScreen(app.unread, stack.session?.let { SessionKey(it.machineId, it.sessionId) })
+                    ReportOnScreen(session.unread, stack.session?.let { SessionKey(it.machineId, it.sessionId) })
                     val online = machines.filter { it.status == MachineStatus.Online }
                     AdaptiveNav(
                         stack = stack,
@@ -276,11 +276,11 @@ class MainActivity : ComponentActivity() {
                                 selected = { row -> stack.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
                                 refreshing = refreshing,
                                 onRefresh = {
-                                    app.machines.refresh()
-                                    app.sessions.refresh()
-                                    app.workstreams.refresh()
+                                    session.machines.refresh()
+                                    session.sessions.refresh()
+                                    session.workstreams.refresh()
                                 },
-                                workstreams = sidebarWorkstreams(app.auth.state, app.workstreams),
+                                workstreams = sidebarWorkstreams(session.workstreams),
                                 onWorkstream = { fromHome(Screen.Workstream(it.id, it.title.orEmpty(), machineOf(it.orchestrator, machines)?.machine?.id)) },
                                 selectedWorkstream = (stack.top as? Screen.Workstream)?.id,
                             )
@@ -291,18 +291,18 @@ class MainActivity : ComponentActivity() {
                                     machines = online,
                                     folders = folders,
                                     defaults = { machineId -> newSessionDefaults[machineId] },
-                                    onLoadDefaults = app.chats::loadDefaults,
+                                    onLoadDefaults = session.chats::loadDefaults,
                                     turn = turns.onNewSession(),
-                                    onStart = app.chats::create,
+                                    onStart = session.chats::create,
                                     onCheckFolders = checkFolders,
                                     legacyOverrides = { machineId -> legacyOverrides[machineId] },
-                                    onKeepLegacy = app.chats::keepLegacy,
+                                    onKeepLegacy = session.chats::keepLegacy,
                                     notices = startNotices(creatingMission, sheets.open),
                                     // The sheet keeps the failure and the draft, so Start again can still resend an unsent goal.
                                     onOpenNotice = { sheets.show(HomeSheet.NewMission) },
                                     turns = turns,
-                                    onDiscardTurn = app.chats::discardTurn,
-                                    onRetryUnknown = app.chats::retryUnknown,
+                                    onDiscardTurn = session.chats::discardTurn,
+                                    onRetryUnknown = session.chats::retryUnknown,
                                 )
                             }
                         },
@@ -312,17 +312,17 @@ class MainActivity : ComponentActivity() {
                                     val current = screen.open
                                     val liveTitle = loadedSessions.firstOrNull { it.machineId == current.machineId && it.id == current.sessionId }?.title
                                     LifecycleStartEffect(current.machineId) {
-                                        val stop = app.machines.keepAwake(current.machineId)
+                                        val stop = session.machines.keepAwake(current.machineId)
                                         onStopOrDispose { stop() }
                                     }
                                     key(current.machineId, current.sessionId) {
-                                        val controller = app.chats.open(current.machineId, current.sessionId, myTaskId)
+                                        val controller = session.chats.open(current.machineId, current.sessionId, myTaskId)
                                         ChatScreen(
                                             controller = controller,
                                             fallbackTitle = liveTitle ?: current.title.ifEmpty { null },
                                             onBack = { close(screen) },
                                             onStartMission = {
-                                                if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                                if (creatingMission is NewMissionState.Failed) session.newMission.acknowledge()
                                                 missionFrom = MissionOrigin(current.machineId, current.sessionId, controller.state.value.cwd)
                                                 showSheet(HomeSheet.NewMission)
                                             },
@@ -330,7 +330,7 @@ class MainActivity : ComponentActivity() {
                                             machineName = machines.firstOrNull { it.machine.id == current.machineId }?.machine?.name,
                                             onArchived = {
                                                 close(screen)
-                                                app.sessions.refresh()
+                                                session.sessions.refresh()
                                             },
                                             onSpecHandoff = { handoff -> navigate(stack.showSession(current.onSameMachine(handoff.sessionId))) },
                                             onLeave = { exit ->
@@ -345,9 +345,9 @@ class MainActivity : ComponentActivity() {
                                             },
                                             onLogOut = logOut,
                                             onRewound = { rewound ->
-                                                app.chats.rewound(current.machineId, current.sessionId, rewound, myTaskId)
+                                                session.chats.rewound(current.machineId, current.sessionId, rewound, myTaskId)
                                                 navigate(stack.showSession(current.onSameMachine(rewound.sessionId)))
-                                                app.sessions.refresh()
+                                                session.sessions.refresh()
                                             },
                                             rewindGate = rewindGate(sessions, SessionKey(current.machineId, current.sessionId)),
                                         )
@@ -357,8 +357,8 @@ class MainActivity : ComponentActivity() {
                                     val mission = screen.open
                                     val listed = (missions as? MissionsState.Loaded)?.missions?.firstOrNull { it.machineId == mission.machineId && it.sessionId == mission.sessionId }
                                     LifecycleStartEffect(mission) {
-                                        val hide = app.missions.show()
-                                        val stop = app.machines.keepAwake(mission.machineId)
+                                        val hide = session.missions.show()
+                                        val stop = session.machines.keepAwake(mission.machineId)
                                         onStopOrDispose {
                                             hide()
                                             stop()
@@ -366,20 +366,20 @@ class MainActivity : ComponentActivity() {
                                     }
                                     key(mission.machineId, mission.sessionId) {
                                         MissionScreen(
-                                            controller = app.chats.open(mission.machineId, mission.sessionId, myTaskId),
+                                            controller = session.chats.open(mission.machineId, mission.sessionId, myTaskId),
                                             listed = listed,
                                             fallbackTitle = mission.title.ifEmpty { null },
                                             waitOf = { worker -> missionWaits[mission.machineId to worker] },
                                             onBack = { close(screen) },
                                             onOpenWorker = { navigate(stack.push(Screen.Session(OpenSession(mission.machineId, it.sessionId, it.name)))) },
-                                            controls = remember { app.missions.controls(mission.machineId, mission.sessionId) },
+                                            controls = remember { session.missions.controls(mission.machineId, mission.sessionId) },
                                             onOpenSession = { navigate(stack.push(Screen.Session(mission.onSameMachine(it)))) },
                                         )
                                     }
                                 }
                                 Screen.Missions -> saved.SaveableStateProvider("missions") {
                                     LifecycleStartEffect(Unit) {
-                                        val hide = app.missions.show()
+                                        val hide = session.missions.show()
                                         onStopOrDispose { hide() }
                                     }
                                     MissionsScreen(
@@ -387,13 +387,13 @@ class MainActivity : ComponentActivity() {
                                         onBack = { close(screen) },
                                         onMission = { navigate(stack.push(Screen.Mission(OpenSession(it.machineId, it.sessionId, it.title)))) },
                                         onNewMission = {
-                                            if (creatingMission is NewMissionState.Failed) app.newMission.acknowledge()
+                                            if (creatingMission is NewMissionState.Failed) session.newMission.acknowledge()
                                             missionFrom = null
                                             showSheet(HomeSheet.NewMission)
                                         },
                                         canStart = online.isNotEmpty(),
                                         refreshing = missionsRefreshing,
-                                        onRefresh = app.missions::refresh,
+                                        onRefresh = session.missions::refresh,
                                         entry = missionsEntry,
                                     )
                                 }
@@ -402,8 +402,8 @@ class MainActivity : ComponentActivity() {
                                         sessions = sessions,
                                         machines = machines,
                                         search = search,
-                                        onSearch = app.search::search,
-                                        onRetry = app.search::retry,
+                                        onSearch = session.search::search,
+                                        onRetry = session.search::retry,
                                         onBack = { close(screen) },
                                         onOpen = { machineId, sessionId, title -> navigate(stack.push(Screen.Session(OpenSession(machineId, sessionId, title)))) },
                                     )
@@ -419,13 +419,13 @@ class MainActivity : ComponentActivity() {
                                             val title = loadedSessions.firstOrNull { it.machineId == request.machineId && it.id == request.sessionId }?.title
                                             navigate(stack.push(Screen.Session(OpenSession(request.machineId, request.sessionId, title.orEmpty()))))
                                         },
-                                        onAnswerPermission = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
-                                        onAnswerQuestion = { request, answer -> app.approvals.answer(request.machineId, request.requestId, answer) },
+                                        onAnswerPermission = { request, answer -> session.approvals.answer(request.machineId, request.requestId, answer) },
+                                        onAnswerQuestion = { request, answer -> session.approvals.answer(request.machineId, request.requestId, answer) },
                                     )
                                 }
                                 // Saved by id, so an agent's session opened over the workstream comes back to its tab and draft.
                                 is Screen.Workstream -> saved.SaveableStateProvider("workstream ${screen.id}") {
-                                    val workstreams = app.workstreams.collectShown()
+                                    val workstreams = session.workstreams.collectShown()
                                     // Opened before the machine list answered, the route learns the orchestrator's machine later, so its chat opens and ends with it.
                                     val found = (workstreams as? CloudState.Loaded)?.value?.firstOrNull { it.id == screen.id }?.let { machineOf(it.orchestrator, machines)?.machine?.id }
                                     if (screen.machineId == null && found != null) LaunchedEffect(found) { navigate(stack.learned(screen.copy(machineId = found))) }
@@ -439,11 +439,11 @@ class MainActivity : ComponentActivity() {
                                         onOpen = { navigate(stack.push(Screen.Session(it))) },
                                         orchestratorChat = { machineId ->
                                             LifecycleStartEffect(machineId) {
-                                                val stop = app.machines.keepAwake(machineId)
+                                                val stop = session.machines.keepAwake(machineId)
                                                 onStopOrDispose { stop() }
                                             }
                                             ChatScreen(
-                                                app.chats.open(machineId, screen.id, myTaskId),
+                                                session.chats.open(machineId, screen.id, myTaskId),
                                                 screen.title.ifEmpty { null },
                                                 onBack = { close(screen) },
                                                 embedded = true,
@@ -468,14 +468,14 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 Screen.SettingsGeneral -> {
-                                    val sessionDefaults by app.sessionDefaults.state.collectAsStateWithLifecycle()
+                                    val sessionDefaults by session.sessionDefaults.state.collectAsStateWithLifecycle()
                                     GeneralScreen(
                                         account = account,
                                         machines = machines,
                                         online = ready.keys,
                                         defaults = sessionDefaults,
-                                        onLoad = app.sessionDefaults::load,
-                                        onWrite = app.sessionDefaults::write,
+                                        onLoad = session.sessionDefaults::load,
+                                        onWrite = session.sessionDefaults::write,
                                         onBack = { close(screen) },
                                     )
                                 }
@@ -498,10 +498,10 @@ class MainActivity : ComponentActivity() {
                                 loaded = loaded,
                                 notice = notice,
                                 onMachine = { showSheet(HomeSheet.Machine(it)) },
-                                onWake = app.machines::wake,
+                                onWake = session.machines::wake,
                                 onRetry = {
-                                    app.machines.dismissNotice()
-                                    app.machines.refresh()
+                                    session.machines.dismissNotice()
+                                    session.machines.refresh()
                                 },
                                 exportState = exportState,
                                 exportOpenUnhandled = exportOpenUnhandled,
@@ -522,9 +522,9 @@ class MainActivity : ComponentActivity() {
                             )
                             MachineSheet(
                                 machine = machines.firstOrNull { it.machine.id == openMachine },
-                                prefs = openMachine?.let(app.machines::prefsFor) ?: MachinePrefs(),
-                                endpoint = openMachine?.let(app.machines::endpointOf),
-                                onSave = { prefs -> openMachine?.let { app.machines.savePrefs(it, prefs) } },
+                                prefs = openMachine?.let(session.machines::prefsFor) ?: MachinePrefs(),
+                                endpoint = openMachine?.let(session.machines::endpointOf),
+                                onSave = { prefs -> openMachine?.let { session.machines.savePrefs(it, prefs) } },
                                 onDismiss = { openMachine?.let { sheets.close(HomeSheet.Machine(it)) } },
                             )
                             // Drawn here rather than in its screen, so a tap in the docked sidebar beside it keeps the form.
@@ -533,11 +533,11 @@ class MainActivity : ComponentActivity() {
                                 machines = online,
                                 folders = folders,
                                 state = creatingMission,
-                                onStart = app.newMission::start,
-                                onProceed = app.newMission::proceed,
-                                onBackToForm = app.newMission::acknowledge,
+                                onStart = session.newMission::start,
+                                onProceed = session.newMission::proceed,
+                                onBackToForm = session.newMission::acknowledge,
                                 onDismiss = {
-                                    if (creatingMission !is NewMissionState.Starting) app.newMission.acknowledge()
+                                    if (creatingMission !is NewMissionState.Starting) session.newMission.acknowledge()
                                     sheets.close(HomeSheet.NewMission)
                                 },
                                 initialMachineId = missionFrom?.machineId,
@@ -546,9 +546,10 @@ class MainActivity : ComponentActivity() {
                             )
                         },
                     )
+                    }
                 } else {
                     SignInScreen(
-                        state = signedIn,
+                        state = if (authState is AuthState.SignedIn) AuthState.SignedOut else authState,
                         onSignInWithFactory = app.auth::signInWithFactory,
                         onSubmitApiKey = app.auth::signInWithApiKey,
                         onOpenBrowser = ::openInCustomTab,
@@ -571,7 +572,7 @@ class MainActivity : ComponentActivity() {
         val myTaskId = tracker?.taskId ?: taskId.coerceAtLeast(0)
         super.onDestroy()
         if (closingTask && myTaskId !in ActivitySpillTracker.liveTaskIds()) {
-            (application as AnDroidApp).chats.closeTask(myTaskId)
+            (application as AnDroidApp).session.value?.chats?.closeTask(myTaskId)
         }
     }
 
@@ -592,7 +593,7 @@ class MainActivity : ComponentActivity() {
         val amLive = appTasks.mapNotNull { runCatching { PanelDraftSpills.recentTaskId(it.taskInfo) }.getOrNull() }.toSet()
         val liveTasks = amLive + ActivitySpillTracker.liveTaskIds()
         PanelDraftSpills.pruneDetachedTasks(liveTasks)
-        (application as AnDroidApp).chats.retainTasks(liveTasks)
+        (application as AnDroidApp).session.value?.chats?.retainTasks(liveTasks)
         val unloaded = liveTasks - ActivitySpillTracker.liveRootTaskIds()
         PanelDraftSpills.reapUnreferencedSpillsAsync(spillDir, unloaded)
     }
@@ -703,19 +704,14 @@ internal fun ChatSessions.logOut(
     stack: NavStack,
     sidebar: SidebarState,
     navigate: (NavStack) -> Unit,
-    onCleanupFailed: () -> Unit = {},
     taskId: Int = 0,
     signOut: () -> Unit,
 ) {
     sidebar.closeDrawer()
     val session = (stack.top as? Screen.Session)?.open
     if (session != null && !mayLeave(session, SessionExit.LogOut, taskId)) return
-    if (!clearTurnsForSignOut()) {
-        onCleanupFailed()
-        return
-    }
-    navigate(NavStack())
     signOut()
+    navigate(NavStack())
 }
 
 /**

@@ -84,10 +84,9 @@ class GeneralScreenTest {
     private fun showEditor(
         connections: MutableStateFlow<Map<String, DaemonConnection>>,
         machines: List<MachineUi> = listOf(boxA, boxB),
-        credentials: CredentialSource = syntheticCredentials,
         beforeWrite: () -> Unit = {},
     ): SessionDefaultsEditor {
-        val editor = SessionDefaultsEditor(scope, connections, credentials)
+        val editor = SessionDefaultsEditor(scope, connections)
         compose.setContent {
             val defaults by editor.state.collectAsState()
             val ready by connections.collectAsState()
@@ -383,9 +382,51 @@ class GeneralScreenTest {
     fun aPickQueuedBehindAReadIsNotSentOnceTheAccountSignsOut() {
         val a = ScriptedDaemon("[]")
         val b = ScriptedDaemon("[]", defaultSettings = offDefaults)
-        val auth = AuthController(MemoryVault(Credential.ApiKey("old-key")), WorkOsAuth(OkHttpClient()), validate = {}, scope = scope)
         val connections = MutableStateFlow(mapOf("a" to runBlocking { daemons.connect(a) }, "b" to runBlocking { daemons.connect(b) }))
-        val editor = showEditor(connections, credentials = auth)
+        val active = androidx.compose.runtime.mutableStateOf<SessionDefaultsEditor?>(null)
+        val signedIn = CompletableDeferred<SessionDefaultsEditor>()
+        var first = true
+        val auth = AuthController(
+            MemoryVault(Credential.ApiKey("old-key")),
+            WorkOsAuth(OkHttpClient()),
+            validate = {},
+            scope = scope,
+            lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                    commitAuth()
+                    val created = SessionDefaultsEditor(scope, connections)
+                    active.value = created
+                    if (!first) signedIn.complete(created)
+                    first = false
+                    return true
+                }
+
+                override fun onSignOut() {
+                    active.value?.close()
+                    active.value = null
+                }
+            },
+        )
+        compose.setContent {
+            val current = active.value
+            if (current != null) {
+                androidx.compose.runtime.key(current) {
+                    val defaults by current.state.collectAsState()
+                    val ready by connections.collectAsState()
+                    FactoryTheme(dark = true) {
+                        GeneralScreen(
+                            account = Account("ada@example.com"),
+                            machines = listOf(boxA, boxB),
+                            online = ready.keys,
+                            defaults = defaults,
+                            onLoad = current::load,
+                            onWrite = current::write,
+                            onBack = {},
+                        )
+                    }
+                }
+            }
+        }
         waitForRow("Default autonomy level", "High")
         compose.onNodeWithText("Box B").performClick()
         waitForRow("Default autonomy level", "Off")
@@ -403,20 +444,19 @@ class GeneralScreenTest {
         compose.onNodeWithText("Low").performClick()
         waitForRow("Default autonomy level", "Low")
 
+        val oldEditor = checkNotNull(active.value)
         auth.signOut()
         compose.waitForIdle()
         compose.onAllNodes(hasText("Default autonomy level") and hasText("Low")).assertCountEquals(0)
         held.countDown()
 
-        // A read by the next account queues behind everything the old one left, so once it answers they have all run.
-        val signedIn = CompletableDeferred<Unit>()
-        auth.onAccountChanged { if (it) signedIn.complete(Unit) }
         auth.signInWithApiKey("new-key")
-        runBlocking { withTimeout(5_000) { signedIn.await() } }
-        editor.load("b")
-        compose.waitUntil(5_000) { (editor.state.value["b"] as? MachineDefaults.Loaded)?.saving == null && editor.state.value["b"] is MachineDefaults.Loaded }
+        val nextEditor = runBlocking { withTimeout(5_000) { signedIn.await() } }
+        nextEditor.load("b")
+        compose.waitUntil(5_000) { (nextEditor.state.value["b"] as? MachineDefaults.Loaded)?.saving == null && nextEditor.state.value["b"] is MachineDefaults.Loaded }
         assertEquals(emptyList<String>(), updates(b))
-        assertNull("the old account's late read must not show", editor.state.value["a"])
+        assertNull("the old account's late read must not show", oldEditor.state.value["a"])
+        compose.onNodeWithText("Box B").performClick()
         waitForRow("Default autonomy level", "Off")
     }
 

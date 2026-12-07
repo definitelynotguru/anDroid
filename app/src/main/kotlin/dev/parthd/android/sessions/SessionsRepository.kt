@@ -94,23 +94,41 @@ class SessionsRepository(
     /** Epoch millis of the last opened-sessions answer from any machine. */
     val updatedAt: StateFlow<Long?> = _updatedAt.asStateFlow()
 
-    val state: StateFlow<SessionsState> = combine(connections, lists, names) { ready, known, names ->
-        val answered = ready.keys.filter { known[it]?.kept == false }
-        val away = known.keys.filter { (it !in ready || known.getValue(it).kept) && it in names }
-        when {
-            answered.isEmpty() && away.isEmpty() -> if (ready.isEmpty()) SessionsState.NoMachine else SessionsState.Loading
-            else -> {
-                val sessions = answered.flatMap { id ->
-                    val machine = known.getValue(id)
-                    mergeSessions(id, machine.available, machine.opened)
-                } + away.flatMap { id -> known.getValue(id).let { mergeSessions(id, it.available, it.opened) }.map { it.copy(status = SessionStatus.Offline) } }
-                val subagents = (answered + away).flatMapTo(mutableSetOf()) { id -> known.getValue(id).let { subagentKeys(id, it.available, it.opened) } }
-                SessionsState.Loaded(groupProjects(sessions, names), subagents)
-            }
+    private val _state = MutableStateFlow<SessionsState>(SessionsState.NoMachine)
+    val state: StateFlow<SessionsState> = _state.asStateFlow()
+
+    @Volatile
+    private var closed = false
+
+    fun close() {
+        closed = true
+        _updatedAt.value = null
+        synchronized(owingLock) {
+            owing = emptySet()
+            _refreshing.value = false
         }
-    }.stateIn(scope, SharingStarted.Eagerly, SessionsState.NoMachine)
+        lists.value = emptyMap()
+        _state.value = SessionsState.NoMachine
+    }
 
     init {
+        scope.launch {
+            combine(connections, lists, names) { ready, known, names ->
+                val answered = ready.keys.filter { known[it]?.kept == false }
+                val away = known.keys.filter { (it !in ready || known.getValue(it).kept) && it in names }
+                when {
+                    answered.isEmpty() && away.isEmpty() -> if (ready.isEmpty()) SessionsState.NoMachine else SessionsState.Loading
+                    else -> {
+                        val sessions = answered.flatMap { id ->
+                            val machine = known.getValue(id)
+                            mergeSessions(id, machine.available, machine.opened)
+                        } + away.flatMap { id -> known.getValue(id).let { mergeSessions(id, it.available, it.opened) }.map { it.copy(status = SessionStatus.Offline) } }
+                        val subagents = (answered + away).flatMapTo(mutableSetOf()) { id -> known.getValue(id).let { subagentKeys(id, it.available, it.opened) } }
+                        SessionsState.Loaded(groupProjects(sessions, names), subagents)
+                    }
+                }
+            }.collect { next -> if (!closed) _state.value = next }
+        }
         scope.launch { names.collect { account -> lists.update { all -> all.filterKeys { it in account || it in watches } } } }
         scope.launch {
             connections.collect { ready ->

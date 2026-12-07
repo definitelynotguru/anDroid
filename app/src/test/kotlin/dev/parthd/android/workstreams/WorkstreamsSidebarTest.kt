@@ -84,10 +84,11 @@ class WorkstreamsSidebarTest {
         server.close()
     }
 
-    private fun auth(credential: Credential?) = AuthController(vault = Vault(credential), workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = scope)
+    private fun auth(credential: Credential?, lifecycle: dev.parthd.android.auth.AccountLifecycle = dev.parthd.android.auth.AccountLifecycle.None) =
+        AuthController(vault = Vault(credential), workOs = WorkOsAuth(OkHttpClient()), validate = {}, scope = scope, lifecycle = lifecycle)
 
-    private fun feed(auth: AuthController) =
-        WorkstreamsRepository(scope, auth, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = 1.hours)
+    private fun feed(credentials: dev.parthd.android.auth.CredentialSource) =
+        WorkstreamsRepository(scope, credentials, OkHttpClient(), server.url("/").toString().removeSuffix("/"), interval = 1.hours)
 
     @Composable
     private fun SidebarWith(
@@ -117,8 +118,23 @@ class WorkstreamsSidebarTest {
 
     @Test
     fun aSignOutWhileTheSectionCollectsLeavesNoWorkstreamRows() {
-        val auth = auth(Credential.ApiKey("harbor-key"))
-        val feed = feed(auth)
+        var active: WorkstreamsRepository? = null
+        val auth = auth(
+            Credential.ApiKey("harbor-key"),
+            lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                    commitAuth()
+                    active = feed(credentials)
+                    return true
+                }
+
+                override fun onSignOut() {
+                    active?.close()
+                    active = null
+                }
+            },
+        )
+        val feed = checkNotNull(active)
         compose.setContent { SidebarWith(feed.collectShown()) }
         compose.waitUntil(5_000) { shows("Harbor") && shows("Lantern") }
 
@@ -131,9 +147,23 @@ class WorkstreamsSidebarTest {
 
     @Test
     fun theSectionShowsOnlyWhileSignedIn() {
-        val auth = auth(null)
-        val feed = feed(auth)
-        compose.setContent { SidebarWith(sidebarWorkstreams(auth.state, feed)) }
+        val active = androidx.compose.runtime.mutableStateOf<WorkstreamsRepository?>(null)
+        val auth = auth(
+            null,
+            lifecycle = object : dev.parthd.android.auth.AccountLifecycle {
+                override fun onSignedIn(credential: Credential, credentials: dev.parthd.android.auth.CredentialSource, restored: Boolean, commitAuth: () -> Unit): Boolean {
+                    commitAuth()
+                    active.value = feed(credentials)
+                    return true
+                }
+
+                override fun onSignOut() {
+                    active.value?.close()
+                    active.value = null
+                }
+            },
+        )
+        compose.setContent { SidebarWith(sidebarWorkstreams(active.value)) }
         compose.waitForIdle()
         compose.onNodeWithTag(WORKSTREAMS_SECTION_TAG).assertDoesNotExist()
         assertEquals(0, asks.get())

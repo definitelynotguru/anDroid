@@ -226,19 +226,16 @@ class SpecHandoffTest {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
         val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker)
-        val signedIn = MutableStateFlow(true)
-        chatScope.launch { chats.clearWhenSignedOut(signedIn) }
         val handoffId = handoffAsked(daemon, chats)
         chats.close("box", SESSION)
         daemon.notify(created("s-new", handoffId))
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.add_user_message" }) delay(10) }
 
-        signedIn.value = false
+        chats.close(purge = true)
         connections.value = emptyMap()
         delay(300)
         val next = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(next))
-        signedIn.value = true
         delay(500)
         assertEquals(emptyList<String>(), next.calls.filter { it.first == "daemon.load_session" }.map { it.second.toString() })
     }
@@ -261,8 +258,6 @@ class SpecHandoffTest {
         val daemon = ScriptedDaemon("[]")
         val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
         val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker)
-        val signedIn = MutableStateFlow(true)
-        chatScope.launch { chats.clearWhenSignedOut(signedIn) }
         val handoffId = handoffAsked(daemon, chats)
         chats.close("box", SESSION)
         val taken = CountDownLatch(1)
@@ -271,7 +266,7 @@ class SpecHandoffTest {
         try {
             daemon.notify(created("s-new", handoffId))
             assertTrue("the handoff was taken", taken.await(5, TimeUnit.SECONDS))
-            signedIn.value = false
+            chats.close(purge = true)
             connections.value = emptyMap()
             delay(300)
         } finally {
@@ -281,7 +276,6 @@ class SpecHandoffTest {
 
         val next = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(next))
-        signedIn.value = true
         delay(500)
         assertEquals(emptyList<String>(), next.calls.filter { it.first == "daemon.load_session" }.map { it.second.toString() })
     }
@@ -290,11 +284,9 @@ class SpecHandoffTest {
     fun aHandoffNamedAfterSignOutStartsNothing() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chats = ChatSessions(chatScope, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker)
-        val signedIn = MutableStateFlow(true)
-        chatScope.launch { chats.clearWhenSignedOut(signedIn) }
         val handoffId = handoffAsked(daemon, chats)
 
-        signedIn.value = false
+        chats.close(purge = true)
         delay(300)
         daemon.notify(created("s-new", handoffId))
         delay(500)

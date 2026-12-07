@@ -45,6 +45,7 @@ class ApprovalsBroker : ServerRequestBroker {
     }
 
     private val lock = Any()
+    private var closed = false
     private val entries = LinkedHashMap<Pair<String, String>, Entry>()
 
     // A resolution can be processed before the handler for its request registers, so the last
@@ -56,6 +57,19 @@ class ApprovalsBroker : ServerRequestBroker {
 
     /** Oldest first. */
     val pending: StateFlow<List<PendingRequest>> = _pending.asStateFlow()
+
+    fun close() {
+        val active = synchronized(lock) {
+            closed = true
+            resolvedRequests.clear()
+            resolvedTools.clear()
+            entries.values.toList().also {
+                entries.clear()
+                publish()
+            }
+        }
+        active.forEach { it.answer.cancel(CancellationException(SIGNED_OUT)) }
+    }
 
     override fun handlersFor(machineId: String): ServerRequestHandlers = object : ServerRequestHandlers {
         override suspend fun onPermission(request: PermissionRequest): PermissionAnswer =
@@ -94,7 +108,7 @@ class ApprovalsBroker : ServerRequestBroker {
         // load_session re-sends a pending request, so a second copy waits on the first one's answer,
         // and the entry stays until the last copy is answered or cancelled.
         val entry = synchronized(lock) {
-            if (resolved(request)) return@synchronized null
+            if (closed || resolved(request)) return@synchronized null
             entries.getOrPut(key) { Entry(request, CompletableDeferred()) }.also {
                 it.waiters++
                 publish()
@@ -114,6 +128,7 @@ class ApprovalsBroker : ServerRequestBroker {
     }
 
     private fun complete(machineId: String, requestId: String, value: Any): Boolean = synchronized(lock) {
+        if (closed) return false
         val entry = entries.remove(machineId to requestId) ?: return false
         publish()
         entry.answer.complete(value)
@@ -121,6 +136,7 @@ class ApprovalsBroker : ServerRequestBroker {
 
     private fun withdraw(machineId: String, memory: MutableMap<String, LinkedHashSet<String>>, id: String, matches: (PendingRequest) -> Boolean) =
         synchronized(lock) {
+            if (closed) return@synchronized
             val recent = memory.getOrPut(machineId) { LinkedHashSet() }
             recent.add(id)
             if (recent.size > RESOLVED_MEMORY) recent.remove(recent.first())
@@ -140,6 +156,7 @@ class ApprovalsBroker : ServerRequestBroker {
     private companion object {
         const val RESOLVED_MEMORY = 256
         const val ANSWERED_ELSEWHERE = "answered by another client"
+        const val SIGNED_OUT = "account session closed"
     }
 }
 

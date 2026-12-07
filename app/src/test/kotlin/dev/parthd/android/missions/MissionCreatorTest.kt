@@ -112,24 +112,22 @@ class MissionCreatorTest {
 
     @Test
     fun signingOutClearsAFailureAndDropsAStartStillRunning() = runBlocking {
-        val signedIn = MutableStateFlow(true)
-        scope.launch { creator.clearWhenSignedOut(signedIn) }
         creator.start(draft)
         creator.state.await { it is NewMissionState.Failed }
-        signedIn.value = false
-        creator.state.await { it == NewMissionState.Idle }
+        creator.close()
+        assertEquals(NewMissionState.Idle, creator.state.value)
 
-        signedIn.value = true
+        val next = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-2" })
         val release = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]").apply { deferUntil = { method, _ -> release.takeIf { method == "daemon.initialize_session" } } }
         connections.value = mapOf("box" to daemons.connect(daemon))
-        creator.start(draft)
+        next.start(draft)
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.initialize_session" }) delay(10) }
-        signedIn.value = false
-        creator.state.await { it == NewMissionState.Idle }
+        next.close()
+        assertEquals(NewMissionState.Idle, next.state.value)
         release.countDown()
         delay(300)
-        assertEquals(NewMissionState.Idle, creator.state.value)
+        assertEquals(NewMissionState.Idle, next.state.value)
     }
 
     @Test
@@ -280,7 +278,7 @@ class MissionCreatorTest {
         var signOutAtHold = false
         lateinit var raced: MissionCreator
         raced = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" }, onTurnStarted = {
-            if (signOutAtHold) runBlocking { raced.clearWhenSignedOut(flowOf(false)) }
+            if (signOutAtHold) raced.close()
         })
 
         raced.start(draft)
@@ -291,16 +289,20 @@ class MissionCreatorTest {
         assertEquals(NewMissionState.Idle, raced.state.value)
         assertEquals(listOf("daemon.inspect_mission_readiness"), daemon.methods())
 
-        signOutAtHold = false
-        raced.start(draft)
-        raced.state.await { it is NewMissionState.NotReady }
-        raced.proceed()
-        raced.state.await { (it as? NewMissionState.Failed)?.unsent != null }
+        var signOutAtRetry = false
+        lateinit var racedRetry: MissionCreator
+        racedRetry = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-2" }, onTurnStarted = {
+            if (signOutAtRetry) racedRetry.close()
+        })
+        racedRetry.start(draft)
+        racedRetry.state.await { it is NewMissionState.NotReady }
+        racedRetry.proceed()
+        racedRetry.state.await { (it as? NewMissionState.Failed)?.unsent != null }
         val sent = daemon.methods()
-        signOutAtHold = true
-        raced.start(draft)
+        signOutAtRetry = true
+        racedRetry.start(draft)
         delay(300)
-        assertEquals(NewMissionState.Idle, raced.state.value)
+        assertEquals(NewMissionState.Idle, racedRetry.state.value)
         assertEquals(sent, daemon.methods())
     }
 

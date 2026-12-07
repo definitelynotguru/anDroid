@@ -24,8 +24,8 @@ import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,10 +41,11 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /**
- * Tells the user about sessions while the app is out of sight, and keeps the sockets open for that
- * through [SessionsService]. The service runs while any session works or waits, starts only while
- * the app is in front (Android refuses a background start), and stops [STOP_GRACE_MILLIS] after
- * the last session goes idle, so a turn that ends and a reply that follows share one service.
+ * Tells the user about one account's sessions while the app is out of sight, and keeps the sockets
+ * open for that through [SessionsService]. The service runs while any session works or waits,
+ * starts only while the app is in front (Android refuses a background start), and stops
+ * [STOP_GRACE_MILLIS] after the last session goes idle, so a turn that ends and a reply that
+ * follows share one service.
  *
  * Permission and AskUser requests reach the phone only on connections that loaded the session,
  * and `daemon.load_session` re-sends a pending one. So a session that waits while the app is in
@@ -53,18 +54,19 @@ import kotlinx.serialization.json.put
  */
 class Notifier(
     private val context: Context,
-    private val scope: CoroutineScope,
+    scope: CoroutineScope,
     sessions: StateFlow<SessionsState>,
     private val broker: ApprovalsBroker,
     private val foreground: StateFlow<Boolean>,
-    signedIn: Flow<Boolean>,
     private val loadSession: (machineId: String, sessionId: String) -> Unit,
     private val releaseSession: (machineId: String, sessionId: String) -> Unit,
     private val debug: DebugLog = DebugLog.None,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val service: ServiceControl = ServiceControl.Android(context),
+    service: ServiceControl = ServiceControl.Android(context),
+    private val tracker: ServiceTracker = ServiceTracker(service, debug),
     private val stopGraceMillis: Long = STOP_GRACE_MILLIS,
     private val localTurnMillis: Long = LOCAL_TURN_MILLIS,
+    private val waitForStopGrace: suspend () -> Unit = { delay(stopGraceMillis) },
 ) {
     /** Starts and stops [SessionsService]. Tests replace it. */
     interface ServiceControl {
@@ -82,11 +84,57 @@ class Notifier(
         }
     }
 
+    /** Process-wide tracker for [SessionsService] so an async `onDestroy` across sign-out cannot corrupt the next account's start. */
+    class ServiceTracker(
+        private val service: ServiceControl,
+        private val debug: DebugLog = DebugLog.None,
+    ) {
+        private var running = false
+
+        /** Stops asked for whose service has not ended yet. A start can come before the stopped one ends. */
+        private var stopping = 0
+
+        fun start() {
+            synchronized(this) {
+                if (running) return
+                running = true
+                debug.record(Category.Lifecycle, "sessions service start")
+                service.start()
+            }
+        }
+
+        fun stop() {
+            synchronized(this) {
+                if (!running) return
+                running = false
+                debug.record(Category.Lifecycle, "sessions service stop")
+                if (service.stop()) stopping++
+            }
+        }
+
+        /**
+         * The service ended, whether this asked it to or the system ended it. Android forbids starting it
+         * again from the background, so the next return to the app starts it if work still needs it.
+         */
+        fun serviceEnded() {
+            synchronized(this) {
+                if (stopping > 0) {
+                    stopping--
+                    return
+                }
+                if (!running) return
+                running = false
+                debug.record(Category.Lifecycle, "sessions service ended")
+            }
+        }
+    }
+
+    private val ownScope = CoroutineScope(scope.coroutineContext + kotlinx.coroutines.SupervisorJob(scope.coroutineContext[kotlinx.coroutines.Job]))
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     private val list: StateFlow<List<SessionSummary>> = sessions
         .map { state -> (state as? SessionsState.Loaded)?.groups?.flatMap { it.sessions }.orEmpty() }
-        .stateIn(scope, SharingStarted.Eagerly, emptyList())
+        .stateIn(ownScope, SharingStarted.Eagerly, emptyList())
 
     private val _ongoing = MutableStateFlow(Ongoing(0, 0))
 
@@ -95,10 +143,7 @@ class Notifier(
 
     data class Ongoing(val working: Int, val waiting: Int)
 
-    private var running = false
-
-    /** Stops asked for whose service has not ended yet. A start can come before the stopped one ends. */
-    private var stopping = 0
+    private var closed = false
 
     /** Each posted request's tag, with what it showed and whether it went out with sound. */
     private val posted = mutableMapOf<String, Posted>()
@@ -110,35 +155,33 @@ class Notifier(
 
     /** Turns sent from this phone within [localTurnMillis], which the polled session list may not show yet. */
     private val sent = MutableStateFlow(0)
-    private val signedInState = signedIn.stateIn(scope, SharingStarted.Eagerly, false)
 
     init {
         createChannels()
-        scope.launch {
-            combine(list, broker.pending, foreground, signedInState) { sessions, pending, front, signed -> Snapshot(sessions, pending, front, signed) }
+        ownScope.launch {
+            combine(list, broker.pending, foreground) { sessions, pending, front -> Snapshot(sessions, pending, front) }
                 .collect { update(it) }
         }
         // On its own collector, so a stop that waits out the grace period never holds up a notification.
-        scope.launch {
-            combine(list, broker.pending, sent, foreground, signedInState) { sessions, pending, sending, front, signed ->
-                Need(signed && (sending > 0 || needsConnection(sessions, pending)), front, signed)
+        ownScope.launch {
+            combine(list, broker.pending, sent, foreground) { sessions, pending, sending, front ->
+                Need(sending > 0 || needsConnection(sessions, pending), front)
             }.distinctUntilChanged().collectLatest { need ->
                 when {
-                    need.needed -> if (need.foreground) start()
-                    !need.signedIn -> stop()
+                    need.needed -> if (need.foreground) startService()
                     else -> {
                         // A new turn or request within the grace period cancels this stop.
-                        delay(stopGraceMillis)
-                        stop()
+                        waitForStopGrace()
+                        stopService()
                     }
                 }
             }
         }
     }
 
-    private data class Need(val needed: Boolean, val foreground: Boolean, val signedIn: Boolean)
+    private data class Need(val needed: Boolean, val foreground: Boolean)
 
-    private data class Snapshot(val sessions: List<SessionSummary>, val pending: List<PendingRequest>, val foreground: Boolean, val signedIn: Boolean)
+    private data class Snapshot(val sessions: List<SessionSummary>, val pending: List<PendingRequest>, val foreground: Boolean)
 
     /**
      * A turn sent from the phone needs the connections before the next poll of the session list
@@ -146,53 +189,47 @@ class Notifier(
      * in front, and the turn counts as work for [localTurnMillis].
      */
     fun turnStarted() {
-        sent.update { it + 1 }
-        if (foreground.value && signedInState.value) start()
-        scope.launch {
+        synchronized(this) {
+            if (closed) return
+            sent.update { it + 1 }
+            if (foreground.value) tracker.start()
+        }
+        ownScope.launch {
             delay(localTurnMillis)
             sent.update { it - 1 }
         }
     }
 
-    private fun start() = synchronized(this) {
-        if (running) return
-        running = true
-        debug.record(Category.Lifecycle, "sessions service start")
-        service.start()
-    }
+    fun serviceEnded() = tracker.serviceEnded()
 
-    /**
-     * The service ended, whether this asked it to or the system ended it. Android forbids starting it
-     * again from the background, so the next return to the app starts it if work still needs it.
-     */
-    fun serviceEnded() = synchronized(this) {
-        if (stopping > 0) {
-            stopping--
-            return
+    fun close() {
+        val toRelease = synchronized(this) {
+            if (closed) return
+            closed = true
+            _ongoing.value = Ongoing(0, 0)
+            cancelAll()
+            loading.toList().also { loading.clear() }
         }
-        if (!running) return
-        running = false
-        debug.record(Category.Lifecycle, "sessions service ended")
+        ownScope.cancel()
+        for ((machineId, sessionId) in toRelease) releaseSession(machineId, sessionId)
+        synchronized(this) { tracker.stop() }
     }
 
-    private fun stop() = synchronized(this) {
-        if (!running) return
-        running = false
-        debug.record(Category.Lifecycle, "sessions service stop")
-        if (service.stop()) stopping++
+    private fun startService() = synchronized(this) {
+        if (!closed) tracker.start()
     }
 
-    private fun update(now: Snapshot) = synchronized(this) {
+    private fun stopService() = synchronized(this) {
+        if (!closed) tracker.stop()
+    }
+
+    private fun update(now: Snapshot): Unit = synchronized(this) {
+        if (closed) return
         _ongoing.value = Ongoing(
             working = now.sessions.count { it.status == SessionStatus.Working },
             waiting = now.sessions.count { it.status == SessionStatus.WaitingForYou },
         )
         val finished = turns.update(now.sessions, clock())
-        if (!now.signedIn) {
-            cancelAll()
-            unload(keep = emptySet())
-            return
-        }
         val titles = now.sessions.associate { (it.machineId to it.id) to it.title }
         val current = now.pending.map { inputAlert(it, titles[it.machineId to it.sessionId] ?: UNTITLED) }
         val tags = current.map { it.tag }.toSet()
@@ -235,7 +272,7 @@ class Notifier(
         val machineId = intent.getStringExtra(EXTRA_MACHINE) ?: return
         val requestId = intent.getStringExtra(EXTRA_REQUEST) ?: return
         val option = intent.getStringExtra(EXTRA_OPTION) ?: return
-        val sent = broker.answer(machineId, requestId, PermissionAnswer(option))
+        val sent = if (synchronized(this) { closed }) false else broker.answer(machineId, requestId, PermissionAnswer(option))
         debug.record(Category.Sessions, "notification answer", data = buildJsonObject {
             put("option", option)
             put("sent", sent)
@@ -345,6 +382,13 @@ class Notifier(
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         private const val UNTITLED = "Untitled"
+
+        /** Dismisses a notification button whose account session is already gone, sending no answer. */
+        fun dismissSignedOut(context: Context, intent: Intent) {
+            val machineId = intent.getStringExtra(EXTRA_MACHINE) ?: return
+            val requestId = intent.getStringExtra(EXTRA_REQUEST) ?: return
+            context.getSystemService(NotificationManager::class.java).cancel("$machineId/$requestId", INPUT_ID)
+        }
 
         /** Opens the app on a session; an open app gets it in onNewIntent. */
         fun openIntent(context: Context, machineId: String, sessionId: String): PendingIntent {

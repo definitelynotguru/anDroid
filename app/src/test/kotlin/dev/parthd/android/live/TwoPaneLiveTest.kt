@@ -187,7 +187,7 @@ class TwoPaneLiveTest {
 
         compose.onNodeWithText("Save").performClick()
         compose.waitUntil(LOAD_MS) { SIGNED_OUT in events }
-        assertEquals(listOf("closed $id", SIGNED_OUT), events.toList())
+        assertEquals(listOf(SIGNED_OUT, "closed $id"), events.toList())
         assertEquals("val after = 2\n", file.readText())
         waitForText(EMPTY)
         shot(live, "two-pane-log-out-after")

@@ -2,6 +2,7 @@ package dev.parthd.android.chat
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import dev.parthd.protocol.LoadSessionResult
 import dev.parthd.protocol.SessionSettings
 import kotlinx.serialization.SerialName
@@ -105,6 +106,21 @@ interface FirstTurnStorage {
 
     fun save(turns: List<FirstTurn>): Boolean
 
+    /** Durably removes records foreign to [accountId]; adopts untagged legacy records only when [adoptLegacy] is true. */
+    fun prepare(accountId: String, adoptLegacy: Boolean): Boolean {
+        val kept = load().mapNotNull { turn ->
+            when (turn.accountId) {
+                accountId -> turn
+                null -> if (adoptLegacy) turn.copy(accountId = accountId) else null
+                else -> null
+            }
+        }
+        return save(kept)
+    }
+
+    /** Durably removes untagged legacy records while keeping account-tagged expiry drafts. */
+    fun purgeUntagged(): Boolean = save(load().filter { it.accountId != null })
+
     class Memory(private var saved: List<FirstTurn> = emptyList()) : FirstTurnStorage {
         override fun load(): List<FirstTurn> = saved
 
@@ -116,21 +132,37 @@ interface FirstTurnStorage {
 }
 
 /** Plain preferences, written synchronously with [android.content.SharedPreferences.Editor.commit] so callers can reject failed writes. */
-class FirstTurnStore(context: Context) : FirstTurnStorage {
-    private val prefs = context.getSharedPreferences("first_turns", Context.MODE_PRIVATE)
+class FirstTurnStore(private val prefs: SharedPreferences) : FirstTurnStorage {
+    constructor(context: Context) : this(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
 
-    override fun load(): List<FirstTurn> =
-        prefs.getString(TURNS, null)?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }.orEmpty()
+    // SharedPreferencesImpl keeps failed commit() edits in memory, so load() and prepare() read only this last-committed snapshot.
+    private var committed: List<FirstTurn> = readFromPrefs()
+
+    override fun load(): List<FirstTurn> = synchronized(this) { committed }
 
     // KTX SharedPreferences.edit(commit = true) returns Unit and discards commit()'s boolean result.
     @SuppressLint("UseKtx")
-    override fun save(turns: List<FirstTurn>): Boolean {
+    override fun save(turns: List<FirstTurn>): Boolean = synchronized(this) {
         val editor = prefs.edit()
         if (turns.isEmpty()) editor.remove(TURNS) else editor.putString(TURNS, json.encodeToString(serializer, turns))
-        return editor.commit()
+        val ok = editor.commit()
+        if (ok) committed = turns.toList()
+        ok
     }
 
-    private companion object {
+    override fun prepare(accountId: String, adoptLegacy: Boolean): Boolean = synchronized(this) {
+        super.prepare(accountId, adoptLegacy)
+    }
+
+    override fun purgeUntagged(): Boolean = synchronized(this) {
+        super.purgeUntagged()
+    }
+
+    private fun readFromPrefs(): List<FirstTurn> =
+        prefs.getString(TURNS, null)?.let { runCatching { json.decodeFromString(serializer, it) }.getOrNull() }.orEmpty()
+
+    internal companion object {
+        const val PREFS_NAME = "first_turns"
         const val TURNS = "turns"
         val serializer = ListSerializer(FirstTurn.serializer())
         val json = Json { ignoreUnknownKeys = true }

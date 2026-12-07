@@ -342,19 +342,19 @@ class SessionSearchTest {
 
     @Test
     fun anExpiredSessionClearsTheSearchSoTheNextAccountStartsBlank() = runBlocking {
-        val auth = MutableStateFlow<AuthState>(AuthState.SignedIn(Credential.ApiKey("account-a")))
         val ready = MutableStateFlow(mapOf("cachyos" to connect(cachyos)))
-        val search = SessionSearch(scope, ready)
-        scope.launch(Dispatchers.Unconfined) { search.clearWhenSignedOut(auth.map { it is AuthState.SignedIn }) }
-        search.search("flaky")
-        search.done { it.matches.size == 2 }
+        val oldSearch = SessionSearch(scope, ready)
+        oldSearch.search("flaky")
+        oldSearch.done { it.matches.size == 2 }
 
-        auth.value = AuthState.Error("Your session expired. Sign in again.")
+        oldSearch.close()
+        assertEquals(SearchState.Idle, oldSearch.state.value)
         ready.value = emptyMap()
-        auth.value = AuthState.SignedIn(Credential.ApiKey("account-b"))
-        ready.value = mapOf("aevum" to connect(aevum))
+        val nextReady = MutableStateFlow(mapOf("aevum" to connect(aevum)))
+        val nextSearch = SessionSearch(scope, nextReady)
         delay(300)
-        assertEquals(SearchState.Idle, search.state.value)
+        assertEquals(SearchState.Idle, oldSearch.state.value)
+        assertEquals(SearchState.Idle, nextSearch.state.value)
         assertEquals(0, aevum.searches())
     }
 
@@ -414,6 +414,24 @@ class SessionSearchTest {
         search.archived("cachyos", "s2", null)
         search.retry()
         assertEquals(listOf("s1", "s9", "s2"), search.done { cachyos.searches() == 3 && it.matches.size == 3 }.matches.map { it.sessionId })
+    }
+
+    @Test
+    fun aClosedSearchIgnoresSearchRetryAndDelayedDaemonAnswers() = runBlocking {
+        val held = CountDownLatch(1)
+        cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
+        val search = search("cachyos" to cachyos)
+        search.search("flaky")
+        withTimeout(5_000) { while (cachyos.searches() == 0) delay(10) }
+
+        search.close()
+        search.search("after")
+        search.retry()
+        held.countDown()
+        delay(200)
+
+        assertEquals(SearchState.Idle, search.state.value)
+        assertEquals(1, cachyos.searches())
     }
 
     private companion object {

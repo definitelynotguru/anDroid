@@ -1,6 +1,5 @@
 package dev.parthd.android.settings
 
-import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -44,11 +43,11 @@ sealed interface Refusal {
 }
 
 /**
- * One account's one connection to a computer, for one stretch of that connection being ready. Only the source that read the values
- * on screen may change them, and only while its account is still signed in and its connection is still the computer's and has not
- * dropped since. [id] is new for every source, so a picker restored from saved state never opens over values another source read.
+ * One connection to a computer, for one stretch of that connection being ready inside its account session. Only the source
+ * that read the values on screen may change them, and only while the session is open and its connection is still the computer's
+ * and has not dropped since. [id] is new for every source, so a picker restored from saved state never opens over values another source read.
  */
-class Source internal constructor(internal val machineId: String, internal val account: Long, internal val connection: DaemonConnection) {
+class Source internal constructor(internal val machineId: String, internal val connection: DaemonConnection) {
     val id: String = UUID.randomUUID().toString()
     internal val stretch: Int = connection.readyStretch.value
 }
@@ -96,7 +95,6 @@ sealed interface MachineDefaults {
 class SessionDefaultsEditor(
     private val scope: CoroutineScope,
     private val connections: StateFlow<Map<String, DaemonConnection>>,
-    credentials: CredentialSource,
     private val debug: DebugLog = DebugLog.None,
 ) {
     private val _state = MutableStateFlow<Map<String, MachineDefaults>>(emptyMap())
@@ -105,27 +103,15 @@ class SessionDefaultsEditor(
     /** Held until the answer is on screen, so a read sent before a write cannot show its old values after the write's. */
     private val calls = Mutex()
 
-    /** Guards [account], [signedIn], [reading], and every change to [_state], so an account change cannot land between a check and what it allows. */
+    /** Guards [closed], [reading], and every change to [_state], so [close] cannot land between a check and what it allows. */
     private val lock = Any()
 
-    /** Moves on at every sign-in and sign-out. */
-    private var account = 0L
-
-    /** True from the start, since a credential source that never changes never calls back. While false, nothing is read. */
-    private var signedIn = true
+    private var closed = false
 
     /** The source each computer's queued read goes through, so asking again on the same stretch sends nothing more. */
     private val reading = mutableMapOf<String, Source>()
 
     init {
-        credentials.onAccountChanged { signedIn ->
-            synchronized(lock) {
-                account++
-                this.signedIn = signedIn
-                reading.clear()
-                _state.value = emptyMap()
-            }
-        }
         scope.launch {
             connections.flatMapLatest { ready ->
                 if (ready.isEmpty()) flowOf(Unit) else combine(ready.values.map { it.readyStretch }) {}
@@ -133,16 +119,23 @@ class SessionDefaultsEditor(
         }
     }
 
+    fun close() {
+        synchronized(lock) {
+            closed = true
+            reading.clear()
+            _state.value = emptyMap()
+        }
+    }
+
     fun load(machineId: String) {
         val source = synchronized(lock) {
-            // The old account's connections stay up until the machines list tears them down, so being connected is not enough.
-            if (!signedIn) return
+            if (closed) return
             val connection = connections.value[machineId] ?: return
             val shown = _state.value[machineId]
             // A write that is out answers with the defaults itself.
             if (shown is MachineDefaults.Loaded && shown.saving != null) return
             if (reading[machineId]?.let(::holds) == true) return
-            val next = (shown as? MachineDefaults.Loaded)?.source?.takeIf(::holds) ?: Source(machineId, account, connection)
+            val next = (shown as? MachineDefaults.Loaded)?.source?.takeIf(::holds) ?: Source(machineId, connection)
             reading[machineId] = next
             if (shown !is MachineDefaults.Loaded) _state.value += machineId to MachineDefaults.Loading
             next
@@ -252,7 +245,7 @@ class SessionDefaultsEditor(
     ) {
         val replaced = synchronized(lock) {
             if (finishedRead && reading[source.machineId] === source) reading.remove(source.machineId)
-            if (source.account != account) return
+            if (closed) return
             val shown = _state.value[source.machineId] ?: return
             val holds = completed && holds(source)
             _state.value += source.machineId to if (holds) held(shown) else gone(shown)
@@ -264,6 +257,7 @@ class SessionDefaultsEditor(
     /** Marks each computer's values live or not, and reads again through a connection that replaced the one that read them. */
     private fun reconnected() {
         val replaced = synchronized(lock) {
+            if (closed) return
             val all = _state.value
             _state.value = all.mapValues { (_, shown) -> if (shown is MachineDefaults.Loaded) shown.copy(live = holds(shown.source)) else shown }
             all.filter { (machineId, shown) ->
@@ -279,7 +273,7 @@ class SessionDefaultsEditor(
 
     /** Called under [lock]. */
     private fun holds(source: Source): Boolean =
-        source.account == account && connections.value[source.machineId] === source.connection && source.connection.readyStretch.value == source.stretch
+        !closed && connections.value[source.machineId] === source.connection && source.connection.readyStretch.value == source.stretch
 
     /** Goes out only while this source holds, so nothing reaches a daemon for an account that has gone or over a replaced connection. */
     private suspend fun <P, R> Source.call(method: DaemonMethod<P, R>, params: P): R {
