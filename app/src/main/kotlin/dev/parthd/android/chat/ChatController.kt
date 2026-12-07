@@ -334,7 +334,6 @@ class ChatController internal constructor(
 
     /** As [attachLater], and [release] runs once the pick is read, skipped, failed, or dropped with the chat. */
     fun attachLater(resolve: () -> List<PickedFile>, release: () -> Unit) {
-        notifyAttachmentEdit()
         _draft.update { it.copy(pending = it.pending + 1) }
         // A closed channel does not hand a failed trySend to onUndeliveredElement.
         if (picks.trySend(Pick(resolve, release)).isFailure) release()
@@ -386,13 +385,20 @@ class ChatController internal constructor(
                 }
             }
         } finally {
-            _draft.update {
-                val all = it.items + added
-                val (kept, over) = fitted(all)
-                val dropped = all.filterNot { item -> item in kept }
-                val limited = dropped.zip(over.files) { item, file -> IndexedValue(addedAt.getOrElse(added.indexOf(item)) { -1 }, file) }
-                val skipped = Skipped((skips + limited).sortedBy { s -> s.index }.map { s -> s.value })
-                it.copy(items = kept, skipped = skipped.takeUnless { s -> s.none }, pending = it.pending - 1)
+            var changed = false
+            try {
+                _draft.update {
+                    val all = it.items + added
+                    val (kept, over) = fitted(all)
+                    val dropped = all.filterNot { item -> item in kept }
+                    val limited = dropped.zip(over.files) { item, file -> IndexedValue(addedAt.getOrElse(added.indexOf(item)) { -1 }, file) }
+                    val skipped = Skipped((skips + limited).sortedBy { s -> s.index }.map { s -> s.value })
+                    changed = kept != it.items
+                    it.copy(items = kept, skipped = skipped.takeUnless { s -> s.none })
+                }
+                if (changed) notifyAttachmentEdit()
+            } finally {
+                _draft.update { it.copy(pending = it.pending - 1) }
             }
         }
     }
@@ -408,12 +414,8 @@ class ChatController internal constructor(
         var removed = false
         _draft.update { draft ->
             val items = draft.items.filterNot { it.id == id }
-            if (items.size == draft.items.size) {
-                draft
-            } else {
-                removed = true
-                draft.copy(items = items, skipped = null)
-            }
+            removed = items.size != draft.items.size
+            if (!removed) draft else draft.copy(items = items, skipped = null)
         }
         if (removed) notifyAttachmentEdit()
     }
