@@ -42,6 +42,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -133,6 +134,44 @@ fun ChatScreen(
     onRewound: ((Rewound) -> Unit)? = null,
     /** What the session lists say of a rewind here. A rewind already running still lands through [onRewound] when this turns Off. */
     rewindGate: RewindGate = RewindGate.On,
+) {
+    key(controller.machineId, controller.sessionId) {
+        ChatScreenBody(
+            controller = controller,
+            fallbackTitle = fallbackTitle,
+            onBack = onBack,
+            embedded = embedded,
+            onStartMission = onStartMission,
+            onOpenSession = onOpenSession,
+            machineName = machineName,
+            onArchived = onArchived,
+            onSpecHandoff = onSpecHandoff,
+            onLeave = onLeave,
+            onHome = onHome,
+            onLogOut = onLogOut,
+            onRewound = onRewound,
+            rewindGate = rewindGate,
+        )
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@Composable
+private fun ChatScreenBody(
+    controller: ChatController,
+    fallbackTitle: String?,
+    onBack: () -> Unit,
+    embedded: Boolean,
+    onStartMission: (() -> Unit)?,
+    onOpenSession: ((Forked) -> Unit)?,
+    machineName: String?,
+    onArchived: () -> Unit,
+    onSpecHandoff: ((SpecHandoff) -> Unit)?,
+    onLeave: (SessionExit.Open) -> Unit,
+    onHome: () -> Unit,
+    onLogOut: () -> Unit,
+    onRewound: ((Rewound) -> Unit)?,
+    rewindGate: RewindGate,
 ) {
     val colors = FactoryTheme.colors
     val context = LocalContext.current

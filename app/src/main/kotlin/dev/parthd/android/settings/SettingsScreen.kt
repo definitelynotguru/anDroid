@@ -1,6 +1,7 @@
 package dev.parthd.android.settings
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -92,7 +94,7 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    Page(stringResource(R.string.settings_title), onBack) {
+    Page(stringResource(R.string.settings_title), onBack, rememberScrollState()) {
         Row(
             Modifier
                 .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -164,11 +166,15 @@ internal fun GeneralScreen(
     val live = reachable && loaded?.live == true
     val editable = live && loaded != null && loaded.saving == null
     // Holds the id of the source whose values it opened on, so no other computer or connection, restored or not, gets its pick.
+    @Suppress("UnkeyedEntityState")
     var open by rememberSaveable { mutableStateOf<Pair<String, DefaultField>?>(null) }
     // A sheet hidden by a dropped connection stays closed when the connection comes back.
     LaunchedEffect(live) { if (!live) open = null }
     Box(Modifier.fillMaxSize()) {
-        Page(stringResource(R.string.settings_general), onBack) {
+        // Page scroll covers the whole screen (account plus machine picker), so switching machines keeps scroll in place.
+        @Suppress("UnkeyedEntityState")
+        val scroll = rememberScrollState()
+        Page(stringResource(R.string.settings_general), onBack, scroll) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Heading(stringResource(R.string.settings_your_account))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -217,11 +223,21 @@ internal fun GeneralScreen(
         }
         val field = open?.takeIf { loaded != null && it.first == loaded.source.id && editable }?.second
         // The model list scrolls under its own pinned search, so its sheet must not scroll too.
-        BottomSheet(field != null && loaded != null, onDismiss = { open = null }, scrollable = field != DefaultField.Model) {
+        BottomSheet(
+            field != null && loaded != null,
+            onDismiss = { open = null },
+            scroll = if (field != DefaultField.Model) {
+                { key(machineId) { rememberScrollState() } }
+            } else {
+                null
+            },
+        ) {
             if (field == null || loaded == null) return@BottomSheet
-            DefaultPicker(field, loaded) { write ->
-                open = null
-                if (write.value != loaded.value(field)) onWrite(loaded.source, write)
+            key(machineId) {
+                DefaultPicker(field, loaded) { write ->
+                    open = null
+                    if (write.value != loaded.value(field)) onWrite(loaded.source, write)
+                }
             }
         }
     }
@@ -232,7 +248,7 @@ fun AppearanceScreen(settings: AppSettings, dark: Boolean, onPickPreset: (String
     val colors = FactoryTheme.colors
     val current = settings.appearance.preset(dark)
     var listing by rememberSaveable { mutableStateOf(false) }
-    Page(stringResource(R.string.settings_appearance), onBack) {
+    Page(stringResource(R.string.settings_appearance), onBack, rememberScrollState()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Heading(stringResource(if (dark) R.string.settings_dark_theme else R.string.settings_light_theme))
             val label = stringResource(R.string.settings_preset_field, current.label)
@@ -279,10 +295,10 @@ fun AppearanceScreen(settings: AppSettings, dark: Boolean, onPickPreset: (String
 }
 
 @Composable
-private fun Page(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun Page(title: String, onBack: () -> Unit, scroll: ScrollState, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().background(FactoryTheme.colors.page).safeDrawingPadding()) {
         MissionTopBar(title, onBack)
-        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(bottom = 16.dp)) {
             // A wide window keeps the rows at a reading width, as desktop's settings pane does.
             Column(Modifier.widthIn(max = 720.dp), content = content)
         }
