@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -82,6 +83,22 @@ fun MissionScreen(
     onOpenWorker: (WorkerRow) -> Unit,
     controls: MissionControls,
     onOpenSession: ((Forked) -> Unit)? = null,
+) {
+    key(controller.machineId, controller.sessionId) {
+        MissionScreenBody(controller, listed, fallbackTitle, waitOf, onBack, onOpenWorker, controls, onOpenSession)
+    }
+}
+
+@Composable
+private fun MissionScreenBody(
+    controller: ChatController,
+    listed: MissionRow?,
+    fallbackTitle: String?,
+    waitOf: (workerSessionId: String) -> WorkerWait?,
+    onBack: () -> Unit,
+    onOpenWorker: (WorkerRow) -> Unit,
+    controls: MissionControls,
+    onOpenSession: ((Forked) -> Unit)?,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val models by controller.models.collectAsStateWithLifecycle()
@@ -141,6 +158,51 @@ fun MissionContent(
     controls: MissionControls? = null,
     /** For the settings sheet's model fields. */
     models: List<ModelInfo> = emptyList(),
+) {
+    key(orchestratorId) {
+        MissionContentBody(
+            orchestratorId = orchestratorId,
+            title = title,
+            mission = mission,
+            listed = listed,
+            status = status,
+            nowMs = nowMs,
+            tab = tab,
+            onTab = onTab,
+            waitOf = waitOf,
+            onBack = onBack,
+            onRetry = onRetry,
+            onPause = onPause,
+            onResume = onResume,
+            onOpenWorker = onOpenWorker,
+            chat = chat,
+            missingFolder = missingFolder,
+            controls = controls,
+            models = models,
+        )
+    }
+}
+
+@Composable
+private fun MissionContentBody(
+    orchestratorId: String,
+    title: String?,
+    mission: MissionSnapshot?,
+    listed: MissionRow?,
+    status: ChatStatus,
+    nowMs: Long,
+    tab: MissionTab,
+    onTab: (MissionTab) -> Unit,
+    waitOf: (workerSessionId: String) -> WorkerWait?,
+    onBack: () -> Unit,
+    onRetry: () -> Unit,
+    onPause: () -> Unit,
+    onResume: (onRefused: (reason: String) -> Unit) -> Boolean,
+    onOpenWorker: (WorkerRow) -> Unit,
+    chat: @Composable () -> Unit,
+    missingFolder: String?,
+    controls: MissionControls?,
+    models: List<ModelInfo>,
 ) {
     val colors = FactoryTheme.colors
     val missionState = mission?.state?.takeIf { it != MissionState.Unknown } ?: listed?.state ?: MissionState.Unknown

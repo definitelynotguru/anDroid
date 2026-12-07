@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -106,6 +107,7 @@ fun NewSessionScreen(
     val machine = machines.firstOrNull { it.machine.id == picked } ?: machines.firstOrNull()?.takeIf { intended == null }
     val machineId = machine?.machine?.id
     val suggestions = machine?.let(folders).orEmpty()
+    @Suppress("UnkeyedEntityState")
     val folder = rememberTextFieldState()
     val placeFolder = rememberMachineFolder(folder, machineId, suggestions)
     LaunchedEffect(machineId) {
@@ -116,24 +118,30 @@ fun NewSessionScreen(
     }
     val loaded = machineId?.let(defaults)
     // Only the fields the user picked per machine, kept across switches and rotation, so unpicked fields follow fresh defaults.
+    @Suppress("UnkeyedEntityState")
     var picks by rememberSaveable(stateSaver = picksSaver) { mutableStateOf(mapOf<String, SettingPicks>()) }
     val machinePicks = machineId?.let(picks::get)
     val chosen = loaded?.let { (machinePicks ?: SettingPicks()).applyTo(it) }
     val pick = { update: SettingPicks.() -> SettingPicks ->
         machineId?.let { id -> picks = picks + (id to (picks[id] ?: SettingPicks()).update()) }
     }
+    @Suppress("UnkeyedEntityState")
     val draft = rememberTextFieldState()
     // The machine and folder a start went to. Its failure shows until the user picks another, so a folder that moves on by
     // itself while the start runs keeps the reason beside the message it gave back.
+    @Suppress("UnkeyedEntityState")
     var attempted by rememberSaveable { mutableStateOf<String?>(null) }
     // The try whose failure was handled once, and the try whose text the composer holds. They differ once an older failure
     // shows while the composer still holds a newer one, so the composer's try is never also offered as a Retry row.
+    @Suppress("UnkeyedEntityState")
     var recovered by rememberSaveable { mutableStateOf<String?>(null) }
+    @Suppress("UnkeyedEntityState")
     var recoveredInComposer by rememberSaveable { mutableStateOf<String?>(null) }
     // Emptying the composer lets go of its try at once, so the try shows as its own row while the user types something else.
     LaunchedEffect(draft) {
         snapshotFlow { draft.text.isBlank() }.collect { blank -> if (blank) recoveredInComposer = null }
     }
+    @Suppress("UnkeyedEntityState")
     var saveFailed by rememberSaveable { mutableStateOf(false) }
     val failedTurns = turns.failedOnNewSession()
     val activeFailed = turn?.takeIf { it.phase is FirstTurnPhase.Failed } ?: failedTurns.firstOrNull()
@@ -157,7 +165,9 @@ fun NewSessionScreen(
         attempted = "${failed.machineId}\n${failed.cwd}"
     }
     val creating = turn?.phase is FirstTurnPhase.Creating
+    @Suppress("UnkeyedEntityState")
     var picker by remember { mutableStateOf<StartPicker?>(null) }
+    @Suppress("UnkeyedEntityState")
     var lastPicker by remember { mutableStateOf<StartPicker?>(null) }
     picker?.let { lastPicker = it }
     LaunchedEffect(picker) {
@@ -188,10 +198,12 @@ fun NewSessionScreen(
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             // Anchor the hero and editor to viewport height alone so wrapping chips grow downward without shifting the editor.
             val topOffset = ((maxHeight - 460.dp) / 2).coerceAtLeast(0.dp)
+            @Suppress("UnkeyedEntityState")
+            val scroll = rememberScrollState()
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scroll)
                     .padding(start = 12.dp, top = 24.dp + topOffset, end = 12.dp, bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -442,7 +454,20 @@ fun NewSessionScreen(
 
     val settings = chosen
     val shown = picker ?: lastPicker
-    BottomSheet(picker != null, onDismiss = { picker = null }, scrollable = (shown as? StartPicker.Setting)?.picker?.let(::pickerScrolls) ?: true) {
+    // Hosts StartPicker.Machine itself, so switching machines cannot tear down the sheet's exit animation.
+    BottomSheet(
+        picker != null,
+        onDismiss = { picker = null },
+        scroll = if ((shown as? StartPicker.Setting)?.picker?.let(::pickerScrolls) ?: true) {
+            {
+                @Suppress("UnkeyedEntityState")
+                val sheetScroll = rememberScrollState()
+                sheetScroll
+            }
+        } else {
+            null
+        },
+    ) {
         when (shown) {
             StartPicker.Machine -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(stringResource(R.string.new_session_machine))
@@ -478,28 +503,30 @@ fun NewSessionScreen(
                     }
                     picker = null
                 }
-                PickerContent(
-                    picker = shown.picker,
-                    settings = settings,
-                    models = loaded.models,
-                    skills = emptyList(),
-                    mcpServers = emptyList(),
-                    onModel = pickModel,
-                    onAutonomy = {
-                        if (it != settings.autonomyLevel) pick { copy(autonomyLevel = it) }
-                        picker = null
-                    },
-                    onMode = {
-                        val current = if (isSpec(settings)) MODE_SPEC else MODE_NORMAL
-                        if (it != current) pick { copy(interactionMode = it) }
-                        picker = null
-                    },
-                    legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
-                    onKeepLegacy = { model ->
-                        machineId?.let { onKeepLegacy(it, model) }
-                        pickModel(model)
-                    },
-                )
+                key(machineId) {
+                    PickerContent(
+                        picker = shown.picker,
+                        settings = settings,
+                        models = loaded.models,
+                        skills = emptyList(),
+                        mcpServers = emptyList(),
+                        onModel = pickModel,
+                        onAutonomy = {
+                            if (it != settings.autonomyLevel) pick { copy(autonomyLevel = it) }
+                            picker = null
+                        },
+                        onMode = {
+                            val current = if (isSpec(settings)) MODE_SPEC else MODE_NORMAL
+                            if (it != current) pick { copy(interactionMode = it) }
+                            picker = null
+                        },
+                        legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
+                        onKeepLegacy = { model ->
+                            machineId?.let { onKeepLegacy(it, model) }
+                            pickModel(model)
+                        },
+                    )
+                }
             }
             null -> {}
         }
@@ -586,6 +613,7 @@ internal class MachineFolder(
  * once it drops out of them, as a folder its machine reports missing does. A folder the user typed or picked stays.
  * [MachineFolder.place] updates one machine without discarding other machines' folders; [MachineFolder.reset] clears all others.
  */
+@Suppress("UnkeyedEntityState")
 @Composable
 internal fun rememberMachineFolder(folder: TextFieldState, machineId: String?, suggestions: List<String>): MachineFolder {
     var filled by rememberSaveable { mutableStateOf<String?>(null) }

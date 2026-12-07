@@ -308,7 +308,6 @@ internal fun PermissionPrompt(
     takeFocus: Boolean = true,
     onAnswer: (PermissionAnswer) -> Unit,
 ) {
-    // Keyed so the next request in the queue starts fresh, even when its options are identical.
     key(request.requestId) {
         var sent by remember { mutableStateOf(false) }
         // Checked here, not only through `enabled`, since a second key press can land before the rows recompose.
@@ -574,8 +573,6 @@ private fun PendingToolRow(tool: ToolConfirmation) {
  */
 @Composable
 internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onCancel: () -> Unit, onAnswer: (AskUserAnswer) -> Unit) {
-    // Keyed, not passed as rememberSaveable inputs, since a SaveableStateHolder restores by position and ignores
-    // inputs, so a request that replaced this one while its chat was saved away would come back with its picks.
     key(request.requestId) { AskUserQuestions(request, online, onCancel, onAnswer) }
 }
 

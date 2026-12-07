@@ -276,7 +276,7 @@ class NewSessionScreenTest {
 
     @Test
     fun aLongFolderListScrollsInsideItsSheet() {
-        val folders = (1..8).map { "/home/parthd/Projects/repo-$it" }
+        val folders = (1..16).map { "/srv/projects/repo-$it" }
         val machine = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", folders, null, ConnectionMode.RELAY), MachineStatus.Online)
         val starts = mutableListOf<String>()
         compose.setContent {
@@ -298,7 +298,12 @@ class NewSessionScreenTest {
         // The sheet's catch-all click merges its content into one node, so scroll inside the sheet's own viewport.
         compose.onNodeWithText(folders.last(), useUnmergedTree = true).performScrollTo().assertIsDisplayed().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("repo-8").assertIsDisplayed()
+        compose.onNodeWithText("repo-16").assertIsDisplayed()
+        openFolders()
+        compose.waitForIdle()
+        compose.onNodeWithText("FOLDER", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText(folders.first(), useUnmergedTree = true).assertIsDisplayed()
+        closeSheet()
         send()
         assertEquals(listOf(folders.last()), starts)
     }

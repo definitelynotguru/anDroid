@@ -120,6 +120,8 @@ private const val BRAILLE = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 @Composable
 fun Spinner(modifier: Modifier = Modifier, style: TextStyle = FactoryTheme.type.mono.copy(color = FactoryTheme.colors.textTertiary)) {
     val animate = LocalAnimate.current
+    // Animation frame index, not entity state.
+    @Suppress("UnkeyedEntityState")
     var frame by remember { mutableIntStateOf(0) }
     if (animate) {
         LaunchedEffect(Unit) {
