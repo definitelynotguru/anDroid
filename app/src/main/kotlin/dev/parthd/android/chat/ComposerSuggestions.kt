@@ -67,6 +67,16 @@ internal fun replaceToken(text: String, token: ComposerToken, replacement: Strin
     return inserted + after to (before + replacement).length + 1
 }
 
+internal fun applyTokenReplacement(draft: TextFieldState, token: ComposerToken, replacement: String, onEdit: () -> Unit) {
+    val before = draft.text.toString()
+    val (text, cursor) = replaceToken(before, token, replacement)
+    draft.edit {
+        if (text != before) replace(0, length, text)
+        placeCursorBeforeCharAt(cursor)
+    }
+    if (text != before) onEdit()
+}
+
 internal const val MENTION_LIMIT = 20
 private const val SEARCH_DELAY_MS = 150L
 
@@ -117,7 +127,7 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
 
 /** The file list while the cursor is in an `@` token; it reports that token's query to [onQuery]. */
 @Composable
-internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onQuery: (String?) -> Unit) {
+internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onEdit: () -> Unit = {}, onQuery: (String?) -> Unit) {
     val selection = draft.selection
     val token = if (selection.collapsed) composerToken(draft.text, selection.start) as? ComposerToken.Mention else null
     LaunchedEffect(token?.query) { onQuery(token?.query) }
@@ -134,11 +144,7 @@ internal fun MentionMenu(draft: TextFieldState, matches: FileMatches?, onQuery: 
         LazyColumn(Modifier.heightIn(max = 280.dp), state = list) {
             items(matches?.files.orEmpty(), key = { it }) { path ->
                 PathRow(path) {
-                    val (text, cursor) = replaceToken(draft.text.toString(), token, "@$path")
-                    draft.edit {
-                        replace(0, length, text)
-                        placeCursorBeforeCharAt(cursor)
-                    }
+                    applyTokenReplacement(draft, token, "@$path", onEdit)
                 }
             }
         }

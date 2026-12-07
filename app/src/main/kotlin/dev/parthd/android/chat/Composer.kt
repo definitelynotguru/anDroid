@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -129,6 +130,7 @@ internal fun Composer(
     hasAttachments: Boolean = false,
     noPdfsModel: String? = null,
     onPasteImages: ((PastedImages) -> Unit)? = null,
+    onUserEdit: ((CharSequence) -> Unit)? = null,
     ready: Boolean = true,
 ) {
     val colors = FactoryTheme.colors
@@ -148,7 +150,7 @@ internal fun Composer(
             attachments()
             SegmentDivider()
         }
-        if (answer != null) answer() else InputSegment(draft, placeholder(prompt), onPasteImages)
+        if (answer != null) answer() else InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
         SegmentDivider()
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -161,7 +163,10 @@ internal fun Composer(
                 content = controls,
             )
             if (answer == null) {
-                VoiceButton(onText = { spoken -> draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") } })
+                VoiceButton(onText = { spoken ->
+                    draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") }
+                    onUserEdit?.invoke(draft.text)
+                })
             }
             if (working) StopButton(ready, onStop)
             if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) SendButton(block, noImagesModel, noPdfsModel, onSend)
@@ -188,15 +193,28 @@ private fun placeholder(prompt: ComposerPrompt) = stringResource(
 /** Grows with the text up to desktop's 250, then scrolls inside. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun InputSegment(draft: TextFieldState, placeholder: String, onPasteImages: ((PastedImages) -> Unit)?) {
+private fun InputSegment(
+    draft: TextFieldState,
+    placeholder: String,
+    onPasteImages: ((PastedImages) -> Unit)?,
+    onUserEdit: ((CharSequence) -> Unit)?,
+) {
     val colors = FactoryTheme.colors
     val style = FactoryTheme.type.body.copy(color = colors.textPrimary)
     val receiver = if (onPasteImages == null) Modifier else Modifier.contentReceiver { takeImages(it, onPasteImages) }
+    val transformation = remember(onUserEdit) {
+        onUserEdit?.let { onEdit ->
+            InputTransformation {
+                if (changes.changeCount > 0) onEdit(asCharSequence())
+            }
+        }
+    }
     BasicTextField(
         state = draft,
         modifier = Modifier.fillMaxWidth().heightIn(min = 43.dp, max = 250.dp).then(receiver),
         textStyle = style,
         lineLimits = TextFieldLineLimits.MultiLine(),
+        inputTransformation = transformation,
         cursorBrush = SolidColor(colors.accentFill),
         decorator = { inner ->
             Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {

@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -261,8 +262,12 @@ private fun ChatScreenBody(
         }
     }
     val draft = rememberTextFieldState()
-    LaunchedEffect(controller) {
-        controller.unsentTexts.collect { text -> draft.setTextAndPlaceCursorAtEnd(restoredDraft(draft.text.toString(), text)) }
+    var restoredRetry by rememberSaveable(controller.machineId, controller.sessionId, stateSaver = RetryAttemptSaver) {
+        mutableStateOf<RetryAttempt?>(null)
+    }
+    DisposableEffect(controller) {
+        val dispose = controller.onAttachmentEdit { restoredRetry = null }
+        onDispose(dispose)
     }
     val firstTurn by controller.firstTurn.collectAsStateWithLifecycle()
     val unknownFirstTurn by controller.unknownFirstTurn.collectAsStateWithLifecycle()
@@ -270,9 +275,22 @@ private fun ChatScreenBody(
     // The app keeps a first message that did not go in, handling each refusal once and keeping it separate if the composer is non-empty.
     var shownFirstTurn by rememberSaveable { mutableStateOf<String?>(null) }
     var firstTurnInComposer by rememberSaveable { mutableStateOf<String?>(null) }
-    // Emptying the composer lets go of the refused message at once, so it shows as its own row while the user types something else.
-    LaunchedEffect(draft) {
-        snapshotFlow { draft.text.isBlank() }.collect { blank -> if (blank) firstTurnInComposer = null }
+    val onUserTextEdit: (CharSequence) -> Unit = remember(controller.machineId, controller.sessionId) {
+        { current ->
+            restoredRetry = null
+            if (current.isBlank()) firstTurnInComposer = null
+        }
+    }
+    val pendingRestored by controller.restoredDrafts.collectAsStateWithLifecycle()
+    val composerEmpty = draft.text.isEmpty() && attached.items.isEmpty() && attached.pending == 0 && restoredRetry == null && firstTurnInComposer == null
+    LaunchedEffect(controller, composerEmpty, pendingRestored) {
+        if (!composerEmpty || pendingRestored.isEmpty()) return@LaunchedEffect
+        if (draft.text.isNotEmpty() || restoredRetry != null || firstTurnInComposer != null) return@LaunchedEffect
+        val restored = controller.takeRestoredDraft() ?: return@LaunchedEffect
+        if (restored.text.isNotEmpty()) {
+            draft.setTextAndPlaceCursorAtEnd(restored.text)
+        }
+        restoredRetry = restored.retry
     }
     LaunchedEffect(firstTurn) {
         val waiting = firstTurn ?: run {
@@ -286,6 +304,7 @@ private fun ChatScreenBody(
         if (draft.text.isBlank()) {
             draft.setTextAndPlaceCursorAtEnd(waiting.text)
             firstTurnInComposer = waiting.attempt
+            restoredRetry = null
         } else {
             firstTurnInComposer = null
         }
@@ -568,8 +587,8 @@ private fun ChatScreenBody(
                 val permission = state.pendingPermissions.firstOrNull()
                 val question = state.pendingQuestions.firstOrNull()
                 if (permission == null && question == null) {
-                    SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first)
-                    MentionMenu(draft, fileMatches, controller.mentions::query)
+                    SlashMenu(draft, commands, skills, notice?.takeIf { it.second == draft.text.toString() }?.first) { onUserTextEdit(draft.text) }
+                    MentionMenu(draft, fileMatches, { onUserTextEdit(draft.text) }, controller.mentions::query)
                 }
                 val noImagesModel = state.settings?.modelId
                     ?.takeIf { id -> models.any { it.id == id && it.noImageSupport } }
@@ -599,13 +618,18 @@ private fun ChatScreenBody(
                         val text = draft.text.toString()
                         // Only the refused message's own text retries it. An edit can replace the whole text without the composer ever being seen empty.
                         val retrying = firstTurn?.takeIf { it.attempt == firstTurnInComposer && it.text == text }?.attempt
-                        when (controller.submit(text, retrying)) {
+                        val retryAttempt = if (retrying == null) restoredRetry else null
+                        when (controller.submit(text, retrying, retryAttempt)) {
                             Submitted.Sent -> {
                                 saveFailed = false
+                                restoredRetry = null
+                                firstTurnInComposer = null
                                 draft.clearText()
                             }
                             Submitted.OpenContext -> {
                                 saveFailed = false
+                                restoredRetry = null
+                                firstTurnInComposer = null
                                 draft.clearText()
                                 contextOpen = true
                             }
@@ -615,6 +639,7 @@ private fun ChatScreenBody(
                         }
                     },
                     onStop = controller::stop,
+                    onUserEdit = onUserTextEdit,
                     ready = ready,
                     controls = {
                         AttachButton(controller::attachLater)
@@ -1068,6 +1093,11 @@ internal fun formatDuration(ms: Long): String {
         else -> "${seconds / 60}m ${seconds % 60}s"
     }
 }
+
+private val RetryAttemptSaver = listSaver<RetryAttempt?, String>(
+    save = { it?.let { listOf(it.messageId, it.fingerprint) } ?: emptyList() },
+    restore = { if (it.size == 2) RetryAttempt(it[0], it[1]) else null },
+)
 
 /** Queued photos scroll inside this, so the transcript keeps its room. */
 internal val QUEUED_STRIP_MAX_HEIGHT = 144.dp

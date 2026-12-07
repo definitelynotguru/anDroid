@@ -150,6 +150,7 @@ INVARIANTS
     OrdSessionMode = "shared"
     StartFromPersistedRefused = FALSE
     AllowOverlappingDurableSend = FALSE
+    AllowConcurrentOrdinary = FALSE
     AllowRefreshBodyBlock = FALSE
     AllowCancelLagTicks = FALSE
     PersistentLoadErrors = "none"
@@ -162,6 +163,7 @@ INVARIANTS
     SingleSessionNoGhost
     DeliveredMeansDaemonHasIt
     FreshIdForNewLogicalSend
+    NoLookupDraftLost
     StaleBackoffIsCancellable
 
 PROPERTIES
@@ -215,7 +217,7 @@ if [[ -n "${LOG_DIR}" ]]; then
   mkdir -p "${LOG_DIR}"
 fi
 
-WORKERS="${TLC_WORKERS:-2}"
+WORKERS="${TLC_WORKERS:-auto}"
 
 run_tlc() {
   local cfg="$1"
@@ -285,9 +287,10 @@ expect_fail() {
   echo "FAIL-AS-EXPECTED  ${cfg} (${label}) -- ${expected_pattern}"
 }
 
-ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend StaleBackoffIsCancellable"
-OVERLAP_COMPANION_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost StaleBackoffIsCancellable"
+ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend NoLookupDraftLost StaleBackoffIsCancellable"
 ALL_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget"
+OVERLAP_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingDurable"
+CONCURRENT_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingOrdinary NoStaleIdReuseAfterOverlappingDurable RestoredDraftRetryReusesOriginalId NoBExcludedFromReuse NoBStaleReuseAfterDelivery"
 NON_BUDGET_PROPS="EventualDeliveryOrRetry"
 BUDGET_ONLY_PROPS="OfflineTimeDoesNotSpendBudget"
 
@@ -299,16 +302,20 @@ expect_pass "ChatDeliveryOrdinary.cfg" 100 "${ALL_INVS}" "${ALL_PROPS}" "current
 expect_pass "ChatDeliveryLiveStartTimeout.cfg" 500 "${ALL_INVS}" "${ALL_PROPS}" "current origin/main: live-start timeout under persistent errors"
 expect_pass "ChatDeliveryIssue181Companion.cfg" 1000 "${ALL_INVS}" "${NON_BUDGET_PROPS}" "companion pass on #181 config: safety and liveness with both offline sources on"
 expect_pass "ChatDeliveryPostAddReconcileLoopCompanion.cfg" 1000 "${ALL_INVS}" "${BUDGET_ONLY_PROPS}" "companion pass on post-add reconcile config: all invariants and budget property"
-expect_pass "ChatDeliveryOverlappingSendReuseCompanion.cfg" 1000 "${OVERLAP_COMPANION_INVS}" "${ALL_PROPS}" "companion pass on overlapping-send config: unaffected invariants, liveness, budget"
-
+expect_pass "ChatDeliveryOverlappingSendReuse.cfg" 10000 "${ALL_INVS}" "${OVERLAP_PROPS}" "overlapping durable and ordinary sends: all invariants, liveness, budget, no stale id reuse"
+expect_pass "ChatDeliveryConcurrentOrdinary.cfg" 50000 "${ALL_INVS}" "${CONCURRENT_PROPS}" "concurrent ordinary sends with distinct claims and restored-draft retry identity"
 expect_fail "ChatDeliveryIssue181.cfg" 13 "Action property PollDebitWithinConnectedStretch is violated." "" "PollDebitWithinConnectedStretch" "known open finding (#181): offline time after stretch end debited"
 expect_fail "ChatDeliveryPostAddReconcileLoop.cfg" 13 "Temporal properties were violated." "" "NoInfinitePostAddBackoffLoop" "open finding: unbounded post-add reconciliation loop"
-expect_fail "ChatDeliveryOverlappingSendReuse.cfg" 13 "Action property NoStaleIdReuseAfterOverlappingDurable is violated." "" "NoStaleIdReuseAfterOverlappingDurable" "open finding: late ordinary failure after overlapping durable retry reuses stale id"
 
 expect_fail "Past_288377fb_NoUnansweredReuse.cfg" 12 "Invariant NoDistinctWireIdDuplicateOnRetry is violated." "NoDistinctWireIdDuplicateOnRetry" "" "past mistake 288377fb~1 (001d39e7)"
 expect_fail "Past_8690eb3b_DurableKeepsUnanswered.cfg" 13 "Action property NoReuseOfUnclearedUnansweredAfterDurable is violated." "" "NoReuseOfUnclearedUnansweredAfterDurable" "past mistake 8690eb3b~1 (2ce8f31f)"
 expect_fail "Past_a66efdd5_FailOnStartDrop.cfg" 13 "Action property NoFailOnLostInitWithDaemonSession is violated." "" "NoFailOnLostInitWithDaemonSession" "past mistake a66efdd5~1 (ede8b0cd)"
 expect_fail "Past_5b478328_UnboundedStartReconcile.cfg" 13 "Temporal properties were violated." "" "NoInfiniteResumeBackoffLoop" "past mistake 5b478328~1 (83cd8243)"
 expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant StaleBackoffIsCancellable is violated." "StaleBackoffIsCancellable" "" "past mistake 44ac58f7~1 (92451163)"
+expect_fail "Past_Review2_FingerprintFallback.cfg" 12 "Invariant FreshIdForNewLogicalSend is violated." "FreshIdForNewLogicalSend" "" "review-2 item 1: payload fingerprint reuse fallback after abandoning restored draft"
+expect_fail "Past_Review2_SharedLookupSlot.cfg" 12 "Invariant NoLookupDraftLost is violated." "NoLookupDraftLost" "" "review-2 item 3: shared lookup slot discards B's pending lookup when A retries"
+expect_fail "Past_Review2_BExcluded.cfg" 13 "Action property NoBExcludedFromReuse is violated." "" "NoBExcludedFromReuse" "review-2 item 4: B excluded from restored-draft retry identity"
+expect_fail "Past_Review3_BPostDeliveryReuse.cfg" 13 "Action property NoBStaleReuseAfterDelivery is violated." "" "NoBStaleReuseAfterDelivery" "review-3 item 4: stale id reuse on B same-payload send after delivery"
+expect_fail "Past_Review3_MergeRestoredDrafts.cfg" 13 "Action property RestoredDraftRetryReusesOriginalId is violated." "" "RestoredDraftRetryReusesOriginalId" "review-3 item 1: merging two restored drafts drops retry identity"
 
-echo "All 15 model checks and 3 preflight self-tests matched expectations."
+echo "All 20 model checks and 3 preflight self-tests matched expectations."

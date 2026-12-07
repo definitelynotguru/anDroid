@@ -221,9 +221,6 @@ internal fun sendBlock(
 
 internal fun isPdf(attachment: Attachment) = attachment is Attachment.Document && attachment.kind == DocumentKind.Pdf
 
-/** A refused message goes back above whatever was typed since it was sent. */
-internal fun restoredDraft(current: String, unsent: String): String =
-    if (current.isBlank()) unsent else "$unsent\n\n$current"
 
 internal fun isSpec(settings: SessionSettings?) = settings?.interactionMode == MODE_SPEC
 

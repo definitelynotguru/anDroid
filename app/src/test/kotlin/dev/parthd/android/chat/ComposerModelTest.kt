@@ -239,10 +239,4 @@ class ComposerModelTest {
         assertFalse(mcpFailed(mcp("connected", "connected", "connected")))
     }
 
-    @Test
-    fun aRefusedMessageReturnsAboveWhatWasTypedSince() {
-        assertEquals("Hello", restoredDraft("", "Hello"))
-        assertEquals("Hello", restoredDraft(" \n", "Hello"))
-        assertEquals("Hello\n\nMore", restoredDraft("More", "Hello"))
-    }
 }

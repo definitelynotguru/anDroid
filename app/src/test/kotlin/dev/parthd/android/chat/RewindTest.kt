@@ -184,14 +184,14 @@ class RewindTest {
 
         chats.rewound("box", SESSION, Rewound("s-rewound", "Second question"))
         assertTrue(chats.open("box", SESSION) !== source)
-        assertEquals("Second question", withTimeout(5_000) { chats.open("box", "s-rewound").unsentTexts.first() })
+        assertEquals("Second question", withTimeout(5_000) { chats.open("box", "s-rewound").restoredDrafts.first { it.isNotEmpty() }.first().text })
     }
 
     @Test
     fun prefillHandsTheTextToTheComposer() = runBlocking {
         val chat = ChatController("box", SESSION, MutableStateFlow(emptyMap()), syntheticCredentials, broker, chatScope)
         chat.prefill("Second question")
-        assertEquals("Second question", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals("Second question", withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }.first().text })
     }
 
     @Test

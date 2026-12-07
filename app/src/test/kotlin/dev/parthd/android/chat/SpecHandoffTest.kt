@@ -150,7 +150,7 @@ class SpecHandoffTest {
         val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to daemons.connect(daemon))), syntheticCredentials, broker, chatScope)
         chat.sendWhenReady("Implement the approved spec")
 
-        assertEquals("Implement the approved spec", withTimeout(5_000) { chat.unsentTexts.first() })
+        assertEquals("Implement the approved spec", withTimeout(5_000) { chat.restoredDrafts.first { it.isNotEmpty() }.first().text })
         chat.retry()
         chat.status.await { it == ChatStatus.Ready }
         delay(300)

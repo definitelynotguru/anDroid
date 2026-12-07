@@ -109,7 +109,13 @@ sealed interface SlashNotice {
 
 /** [notice] when set, else the command menu while the cursor is in a leading `/` token. */
 @Composable
-internal fun SlashMenu(draft: TextFieldState, commands: List<CustomCommand>?, skills: List<SkillInfo>?, notice: SlashNotice? = null) {
+internal fun SlashMenu(
+    draft: TextFieldState,
+    commands: List<CustomCommand>?,
+    skills: List<SkillInfo>?,
+    notice: SlashNotice? = null,
+    onEdit: () -> Unit = {},
+) {
     if (notice != null) {
         MenuFrame {
             Line(
@@ -140,11 +146,7 @@ internal fun SlashMenu(draft: TextFieldState, commands: List<CustomCommand>?, sk
                 }
                 item(key = "${group(command.source)}/${command.name}") {
                     CommandRow(command) {
-                        val (text, cursor) = replaceToken(draft.text.toString(), token, "/${command.name}")
-                        draft.edit {
-                            replace(0, length, text)
-                            placeCursorBeforeCharAt(cursor)
-                        }
+                        applyTokenReplacement(draft, token, "/${command.name}", onEdit)
                     }
                 }
             }
