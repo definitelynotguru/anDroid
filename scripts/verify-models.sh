@@ -217,7 +217,7 @@ if [[ -n "${LOG_DIR}" ]]; then
   mkdir -p "${LOG_DIR}"
 fi
 
-WORKERS="${TLC_WORKERS:-2}"
+WORKERS="${TLC_WORKERS:-auto}"
 
 run_tlc() {
   local cfg="$1"
