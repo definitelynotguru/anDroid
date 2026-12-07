@@ -1008,6 +1008,10 @@ class ChatController internal constructor(
         next
     }
 
+    internal fun drainRestoredDrafts(): List<RestoredDraft> = synchronized(restoredLock) {
+        _restoredDrafts.getAndUpdate { emptyList() }
+    }
+
     internal fun restoreAttachments(attachments: List<Attachment>, skipped: Skipped? = null) = restore(attachments, skipped)
 
     internal fun noteUnverified(messageId: String, message: String) = synchronized(settingsLock) {
@@ -1922,7 +1926,7 @@ class ChatSessions(
                 releaseOn = open[key]
                 null
             } else {
-                open.remove(key)
+                removeOpenLocked(key)
             }
         }
         releaseOn?.releaseFiles(task)
@@ -1948,7 +1952,7 @@ class ChatSessions(
                 if (tasks.isEmpty()) iter.remove()
                 val chat = open[key] ?: continue
                 if (key !in shown && key !in holds && key !in background) {
-                    open.remove(key)
+                    removeOpenLocked(key)
                     toClose += Triple(key.first, key.second, chat)
                 }
             }
@@ -1983,7 +1987,7 @@ class ChatSessions(
                 null
             } else {
                 holds -= key
-                if (close && key !in shown && key !in background) open.remove(key) else null
+                if (close && key !in shown && key !in background) removeOpenLocked(key) else null
             }
         }
         chat?.let { closed(key.first, key.second, it) }
@@ -2017,8 +2021,15 @@ class ChatSessions(
     /** Closes a chat [openInBackground] opened, unless the screen opened it since or an app send holds it. */
     fun release(machineId: String, sessionId: String) = synchronized(open) {
         val key = machineId to sessionId
-        if (background.remove(key) && key !in holds) open.remove(key) else null
+        if (background.remove(key) && key !in holds) removeOpenLocked(key) else null
     }?.close()
+
+    private fun removeOpenLocked(key: Pair<String, String>): ChatController? {
+        val chat = open.remove(key) ?: return null
+        val waiting = chat.drainRestoredDrafts()
+        if (waiting.isNotEmpty()) refusedDrafts.getOrPut(key) { mutableListOf() }.addAll(0, waiting)
+        return chat
+    }
 
     private fun controller(machineId: String, sessionId: String) =
         open.getOrPut(machineId to sessionId) {

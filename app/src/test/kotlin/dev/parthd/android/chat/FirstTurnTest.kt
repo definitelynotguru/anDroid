@@ -2226,9 +2226,9 @@ class FirstTurnTest {
             connections.value = emptyMap()
             firstConn.close()
             held.countDown()
-            compose.waitUntil(5_000) { composer().isNotEmpty() }
             // Wait until both lost sends have settled so any merge bug would already have fired.
             chat.state.await { state -> state.items.any { it.key == "error/$lostIdA" } && state.items.any { it.key == "error/$lostIdB" } }
+            compose.waitUntil(5_000) { composer().isNotEmpty() }
             compose.waitForIdle()
 
             val firstText = composer()
@@ -2324,8 +2324,8 @@ class FirstTurnTest {
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
-        compose.waitUntil(5_000) { composer().isNotEmpty() }
         firstChat.state.await { state -> state.items.any { it.key == "error/$lostIdA" } && state.items.any { it.key == "error/$lostIdB" } }
+        compose.waitUntil(5_000) { composer().isNotEmpty() }
         compose.waitForIdle()
 
         val firstText = composer()
