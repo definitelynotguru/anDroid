@@ -290,7 +290,7 @@ expect_fail() {
 ALL_INVS="TypeOK NoDuplicateMessage SingleSessionNoGhost DeliveredMeansDaemonHasIt FreshIdForNewLogicalSend NoLookupDraftLost StaleBackoffIsCancellable"
 ALL_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget"
 OVERLAP_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingDurable"
-CONCURRENT_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingOrdinary NoStaleIdReuseAfterOverlappingDurable RestoredDraftRetryReusesOriginalId"
+CONCURRENT_PROPS="EventualDeliveryOrRetry OfflineTimeDoesNotSpendBudget NoStaleIdReuseAfterOverlappingOrdinary NoStaleIdReuseAfterOverlappingDurable RestoredDraftRetryReusesOriginalId NoBExcludedFromReuse NoBStaleReuseAfterDelivery"
 NON_BUDGET_PROPS="EventualDeliveryOrRetry"
 BUDGET_ONLY_PROPS="OfflineTimeDoesNotSpendBudget"
 
@@ -315,5 +315,7 @@ expect_fail "Past_44ac58f7_NoStretchCancel.cfg" 12 "Invariant StaleBackoffIsCanc
 expect_fail "Past_Review2_FingerprintFallback.cfg" 12 "Invariant FreshIdForNewLogicalSend is violated." "FreshIdForNewLogicalSend" "" "review-2 item 1: payload fingerprint reuse fallback after abandoning restored draft"
 expect_fail "Past_Review2_SharedLookupSlot.cfg" 12 "Invariant NoLookupDraftLost is violated." "NoLookupDraftLost" "" "review-2 item 3: shared lookup slot discards B's pending lookup when A retries"
 expect_fail "Past_Review2_BExcluded.cfg" 13 "Action property NoBExcludedFromReuse is violated." "" "NoBExcludedFromReuse" "review-2 item 4: B excluded from restored-draft retry identity"
+expect_fail "Past_Review3_BPostDeliveryReuse.cfg" 13 "Action property NoBStaleReuseAfterDelivery is violated." "" "NoBStaleReuseAfterDelivery" "review-3 item 4: stale id reuse on B same-payload send after delivery"
+expect_fail "Past_Review3_MergeRestoredDrafts.cfg" 13 "Action property RestoredDraftRetryReusesOriginalId is violated." "" "RestoredDraftRetryReusesOriginalId" "review-3 item 1: merging two restored drafts drops retry identity"
 
-echo "All 18 model checks and 3 preflight self-tests matched expectations."
+echo "All 20 model checks and 3 preflight self-tests matched expectations."
