@@ -7,6 +7,11 @@ import dev.parthd.android.AnDroidApp
 
 class AlertActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        (context.applicationContext as AnDroidApp).notifier.handle(intent)
+        val session = (context.applicationContext as AnDroidApp).session.value
+        if (session != null) {
+            session.notifier.handle(intent)
+        } else {
+            Notifier.dismissSignedOut(context, intent)
+        }
     }
 }

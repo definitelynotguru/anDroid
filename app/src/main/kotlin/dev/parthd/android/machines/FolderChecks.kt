@@ -32,6 +32,15 @@ class FolderChecks(
     val known: StateFlow<Map<Pair<String, String>, Boolean>> = _known.asStateFlow()
 
     private val inFlight = mutableSetOf<Pair<String, String>>()
+    private var closed = false
+
+    fun close() {
+        synchronized(inFlight) {
+            closed = true
+            inFlight.clear()
+            _known.value = emptyMap()
+        }
+    }
 
     /**
      * Asks about each of [paths] not in flight already. Every opening asks again, as folders come
@@ -39,7 +48,10 @@ class FolderChecks(
      */
     fun check(machineId: String, paths: List<String>) {
         val connection = connections.value[machineId] ?: return
-        val fresh = synchronized(inFlight) { paths.map { machineId to it }.filter(inFlight::add) }
+        val fresh = synchronized(inFlight) {
+            if (closed) return
+            paths.map { machineId to it }.filter(inFlight::add)
+        }
         if (fresh.isEmpty()) return
         scope.launch {
             try {
@@ -47,8 +59,10 @@ class FolderChecks(
                     // A daemon without the call fails every path the same way, so the rest wait for the next opening.
                     val exists = folderExists(connection, key.second, debug) ?: break
                     // Released before the answer is published, so an opening that reacts to it can ask again.
-                    synchronized(inFlight) { inFlight.remove(key) }
-                    _known.update { it + (key to exists) }
+                    synchronized(inFlight) {
+                        inFlight.remove(key)
+                        if (!closed) _known.update { it + (key to exists) }
+                    }
                 }
             } finally {
                 synchronized(inFlight) { inFlight.removeAll(fresh.toSet()) }

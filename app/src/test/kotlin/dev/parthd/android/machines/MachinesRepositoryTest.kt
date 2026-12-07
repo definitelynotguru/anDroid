@@ -190,7 +190,7 @@ class MachinesRepositoryTest {
     fun tearDown() {
         heldFor?.second?.countDown()
         repository?.let { repo ->
-            repo.setSignedIn(false)
+            repo.close()
             runBlocking { withTimeout(5_000) { repo.machines.first { it.isEmpty() } } }
         }
         repoScope.cancel()
@@ -251,7 +251,6 @@ class MachinesRepositoryTest {
         val prefs = MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${blackhole.localPort}")))
         val repository = repository(prefs)
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
 
@@ -267,7 +266,6 @@ class MachinesRepositoryTest {
         cachyosOffRelay = true
         val repository = repository(MemoryPrefs(), recheckInterval = RECHECK)
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Offline)
         val offlineAt = System.nanoTime()
@@ -299,7 +297,6 @@ class MachinesRepositoryTest {
         val broker = ApprovalsBroker()
         val repository = repository(MemoryPrefs(), requests = broker)
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
         withTimeout(5_000) { broker.pending.first { list -> list.any { it.requestId == "r3" } } }
@@ -317,7 +314,6 @@ class MachinesRepositoryTest {
         val broker = ApprovalsBroker()
         val repository = repository(MemoryPrefs(), requests = broker)
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         withTimeout(5_000) { broker.pending.first { it.isNotEmpty() } }
 
@@ -329,7 +325,7 @@ class MachinesRepositoryTest {
         delay(300)
         assertEquals(listOf(CACHYOS to "r1"), broker.pending.value.map { it.machineId to it.requestId })
 
-        repository.setSignedIn(false)
+        repository.close()
         withTimeout(5_000) { broker.pending.first { it.isEmpty() } }
         assertEquals(2, relays.size)
     }
@@ -340,7 +336,6 @@ class MachinesRepositoryTest {
         cachyosOffRelay = true
         val repository = repository(MemoryPrefs(), recheckInterval = RECHECK)
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Offline)
         withTimeout(5_000) { while (relays.size < 2) delay(10) }
@@ -358,7 +353,6 @@ class MachinesRepositoryTest {
     fun aPausedDroidComputerIsNotRecheckedSoItKeepsItsWakeButton() = runBlocking {
         val repository = repository(MemoryPrefs(), recheckInterval = RECHECK)
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
         delay(5 * RECHECK.inWholeMilliseconds)
@@ -373,7 +367,6 @@ class MachinesRepositoryTest {
     fun aPausedDroidComputerWakesAndComesOnline() = runBlocking {
         val repository = repository(MemoryPrefs())
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         val paused = repository.awaitStatus(AEVUM, MachineStatus.Paused).single { it.machine.id == AEVUM }
         assertEquals(true, paused.canWake)
@@ -391,7 +384,6 @@ class MachinesRepositoryTest {
     @Test
     fun aDroidComputerOnScreenReportsActivityOnlyWhileConnectedAndUntilTheScreenGoes() = runBlocking {
         val repository = repository(MemoryPrefs(), activityInterval = RECHECK)
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
 
@@ -414,7 +406,6 @@ class MachinesRepositoryTest {
     fun aByomMachineGetsNoActivityCalls() = runBlocking {
         cachyosOnly = true
         val repository = repository(MemoryPrefs(), activityInterval = RECHECK)
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
 
@@ -429,7 +420,6 @@ class MachinesRepositoryTest {
         restartCode = 503
         val repository = repository(MemoryPrefs())
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
         repository.wake(AEVUM)
@@ -449,7 +439,6 @@ class MachinesRepositoryTest {
         aevumPausedAttempts = 2
         val repository = repository(MemoryPrefs(), client = OkHttpClient.Builder().readTimeout(java.time.Duration.ofMillis(300)).build())
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
         repository.wake(AEVUM)
@@ -469,7 +458,6 @@ class MachinesRepositoryTest {
             wakeTimeout = 2.seconds,
         )
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
         // A phone that cannot reach Factory times out the restart and cannot reach the relay either.
@@ -485,7 +473,6 @@ class MachinesRepositoryTest {
         aevumPausedAttempts = 100
         val repository = repository(MemoryPrefs())
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
         repository.wake(AEVUM)
@@ -504,7 +491,6 @@ class MachinesRepositoryTest {
         computersCode = 500
         val repository = repository(MemoryPrefs())
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
 
         assertEquals("Could not load machines. Factory returned HTTP 500.", withTimeout(5_000) { repository.notice.first { it != null } })
@@ -549,7 +535,6 @@ class MachinesRepositoryTest {
             fresh.get()
         })
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         // Polled: the second rejection can leave the list equal to the first one, so it may not emit again.
         withTimeout(15_000) {
@@ -577,7 +562,6 @@ class MachinesRepositoryTest {
     fun switchingToDirectReconnectsToTheSavedAddress() = runBlocking {
         val prefs = MemoryPrefs()
         val repository = repository(prefs)
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
         assertEquals(Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"), repository.endpointOf(CACHYOS))
@@ -608,7 +592,6 @@ class MachinesRepositoryTest {
     fun goingToTheBackgroundClosesEveryConnection() = runBlocking {
         val repository = repository(MemoryPrefs())
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
         repository.setForeground(false)
@@ -625,19 +608,20 @@ class MachinesRepositoryTest {
         val release = CountDownLatch(1)
         heldFor = "key-a" to release
         val key = AtomicReference("key-a")
-        val repository = repository(MemoryPrefs(), CredentialSource { Credential.ApiKey(key.get()) })
+        val firstRepo = repository(MemoryPrefs(), CredentialSource { Credential.ApiKey(key.get()) })
 
-        repository.setSignedIn(true)
-        repository.setForeground(true)
+        firstRepo.setForeground(true)
         assertEquals(true, heldRequestArrived.await(5, TimeUnit.SECONDS))
-        repository.setSignedIn(false)
+        firstRepo.close()
         key.set("key-b")
-        repository.setSignedIn(true)
-        withTimeout(5_000) { repository.loaded.first { it } }
+        val nextRepo = repository(MemoryPrefs(), CredentialSource { Credential.ApiKey(key.get()) })
+        nextRepo.setForeground(true)
+        withTimeout(5_000) { nextRepo.loaded.first { it } }
         release.countDown()
 
-        assertNull(withTimeoutOrNull(1_500) { repository.machines.first { it.isNotEmpty() } })
-        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+        assertNull(withTimeoutOrNull(1_500) { firstRepo.machines.first { it.isNotEmpty() } })
+        assertEquals(emptyList<MachineUi>(), firstRepo.machines.value)
+        assertEquals(emptyList<MachineUi>(), nextRepo.machines.value)
         assertEquals(0, relays.size)
         assertEquals(2, loads.get())
     }
@@ -656,7 +640,6 @@ class MachinesRepositoryTest {
             Credential.WorkOs("access", "refresh", 1_790_003_600_000)
         })
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         withTimeout(15_000) { refreshStarted.await() }
         repository.setForeground(false)
@@ -687,7 +670,6 @@ class MachinesRepositoryTest {
             Credential.ApiKey("test-key")
         })
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         val connect = withTimeout(5_000) { parked.await() }
         val holding = CountDownLatch(1)
@@ -712,7 +694,6 @@ class MachinesRepositoryTest {
         val debug = dev.parthd.android.debug.RecordingDebugLog()
         val repository = repository(MemoryPrefs(), debug = debug)
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
 
@@ -737,7 +718,6 @@ class MachinesRepositoryTest {
     fun aWakeCancelledBeforeItStartsLeavesTheMachineWakeable() = runBlocking {
         aevumPausedAttempts = 100
         val repository = repository(MemoryPrefs())
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
 
@@ -764,7 +744,6 @@ class MachinesRepositoryTest {
     fun aNetworkChangeQueuedJustBeforeAWakeLeavesTheWakeRunning() = runBlocking {
         directDown = true
         val repository = repository(MemoryPrefs(mutableMapOf(AEVUM to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))))
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(AEVUM, MachineStatus.Paused)
 
@@ -783,7 +762,6 @@ class MachinesRepositoryTest {
         cachyosOnly = true
         cachyosOffRelay = true
         val repository = repository(MemoryPrefs())
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Offline)
 
@@ -799,7 +777,6 @@ class MachinesRepositoryTest {
         cachyosOnly = true
         rejectToken = true
         val repository = repository(MemoryPrefs())
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.AuthRejected)
 
@@ -815,7 +792,6 @@ class MachinesRepositoryTest {
         cachyosOnly = true
         cachyosRelayDown = true
         val repository = repository(MemoryPrefs())
-        repository.setSignedIn(true)
         repository.setForeground(true)
         // The third failure waits 4 s before the next try.
         withTimeout(10_000) { while (cachyosRelayAttempts.get() < 3) delay(10) }
@@ -834,7 +810,6 @@ class MachinesRepositoryTest {
         directDown = true
         cachyosRelayDown = true
         val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))))
-        repository.setSignedIn(true)
         repository.setForeground(true)
 
         // Backoff waits 1 s, then 2 s, so the relay gets at most 3 tries in 3.5 s and the direct address only its first.
@@ -848,7 +823,6 @@ class MachinesRepositoryTest {
         cachyosOnly = true
         cachyosRelayDown = true
         val repository = repository(MemoryPrefs())
-        repository.setSignedIn(true)
         repository.setHeld(true)
         repository.setForeground(true)
         // The third failure waits 4 s before the next try.
@@ -868,7 +842,6 @@ class MachinesRepositoryTest {
         val address = "ws://127.0.0.1:${server.port}"
         cachyosOnly = true
         val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, address))))
-        repository.setSignedIn(true)
         repository.setForeground(true)
         awaitOnline(repository, Endpoint.Direct(address))
 
@@ -884,7 +857,6 @@ class MachinesRepositoryTest {
         cachyosOnly = true
         directDown = true
         val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, address))))
-        repository.setSignedIn(true)
         repository.setForeground(true)
         awaitOnline(repository, Endpoint.Relay("${base.replace("http", "ws")}/relay/$CACHYOS", "test-key"))
 
@@ -910,7 +882,6 @@ class MachinesRepositoryTest {
         )
         val repository = repository(prefs)
 
-        repository.setSignedIn(true)
         repository.setForeground(true)
         repository.awaitStatus(CACHYOS, MachineStatus.Online)
 
@@ -925,5 +896,29 @@ class MachinesRepositoryTest {
             ),
             repository.probeTargets(),
         )
+    }
+
+    @Test
+    fun aLoadThatAnswersAsTheRepositoryClosesLeavesLoadedNoticeAndMachinesEmpty() = runBlocking {
+        val closedDuringLoad = CountDownLatch(1)
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (chain.request().url.encodedPath == "/api/v0/computers") {
+                    repository?.close()
+                    closedDuringLoad.countDown()
+                }
+                response
+            }
+            .build()
+        val repository = repository(MemoryPrefs(), client = client)
+
+        repository.setForeground(true)
+        assertTrue("load request never ran", closedDuringLoad.await(5, TimeUnit.SECONDS))
+        delay(200)
+        assertFalse(repository.loaded.value)
+        assertNull(repository.notice.value)
+        assertEquals(emptyList<MachineUi>(), repository.machines.value)
+        assertEquals(emptyMap<String, dev.parthd.protocol.DaemonConnection>(), repository.readyConnections.value)
     }
 }

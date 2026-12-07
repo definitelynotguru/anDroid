@@ -37,12 +37,10 @@ fun Credential.toDaemonCredential(): DaemonCredential = when (this) {
     is Credential.WorkOs -> DaemonCredential.AccessToken(accessToken)
 }
 
-/** Stable, non-secret identifier for scoping persisted drafts to the signed-in account. */
-fun Credential.accountId(): String = when (this) {
+/** Stable, non-secret identifier for scoping persisted data to the signed-in account. Null for a WorkOS token without `sub`. */
+fun Credential.accountId(): String? = when (this) {
     is Credential.ApiKey -> "key:${sha256Hex(key)}"
-    is Credential.WorkOs -> WorkOsAuth.jwtClaim(accessToken, "sub")?.let { "workos:$it" }
-        ?: WorkOsAuth.jwtClaim(accessToken, "email")?.let { "workos-email:$it" }
-        ?: "workos-hash:${sha256Hex(accessToken)}"
+    is Credential.WorkOs -> WorkOsAuth.jwtClaim(accessToken, "sub")?.takeIf { it.isNotBlank() }?.let { "workos:$it" }
 }
 
 private fun sha256Hex(value: String): String =
