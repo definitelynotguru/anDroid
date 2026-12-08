@@ -95,13 +95,18 @@ dependencies {
     debugImplementation(libs.compose.ui.test.manifest)
 }
 
-tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
-    dependsOn(":lint-checks:test")
+val explicitLintChecksTest = gradle.startParameter.taskNames.any { it.endsWith(":lint-checks:test") }
+if (!explicitLintChecksTest) {
+    tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
+        dependsOn(":lint-checks:test")
+    }
 }
 
+val testForks = providers.gradleProperty("testMaxParallelForks").map(String::toInt).orElse(1)
 tasks.withType<Test>().configureEach {
-    // The whole Robolectric suite runs in one JVM, and Gradle's 512 MB default ran out of heap.
+    // Each Robolectric fork needs 1 GB heap; Gradle's 512 MB default runs out of heap.
     maxHeapSize = "1g"
+    maxParallelForks = testForks.get().coerceAtLeast(1)
     // A live run talks to the real Factory API, so a cached result would prove nothing.
     if (providers.environmentVariable("FACTORY_API_KEY").isPresent) {
         outputs.upToDateWhen { false }
