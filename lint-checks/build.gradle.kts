@@ -22,6 +22,7 @@ tasks.jar {
 
 tasks.test {
     dependsOn(testStubsJar)
+    jvmArgs("-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC")
     val stubsJarFile = testStubsJar.flatMap { it.archiveFile }
     inputs.file(stubsJarFile).withPropertyName("lintTestStubsJar")
     doFirst {

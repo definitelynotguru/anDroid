@@ -107,6 +107,7 @@ tasks.withType<Test>().configureEach {
     // Each Robolectric fork needs 1 GB heap; Gradle's 512 MB default runs out of heap.
     maxHeapSize = "1g"
     maxParallelForks = testForks.get().coerceAtLeast(1)
+    jvmArgs("-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC")
     // A live run talks to the real Factory API, so a cached result would prove nothing.
     if (providers.environmentVariable("FACTORY_API_KEY").isPresent) {
         outputs.upToDateWhen { false }
