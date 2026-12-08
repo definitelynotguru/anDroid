@@ -53,7 +53,9 @@ import dev.parthd.protocol.CallTimeoutException
 import dev.parthd.protocol.ConnectionLostException
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.NotConnectedException
 import dev.parthd.protocol.SessionSettings
 import java.net.SocketException
@@ -140,6 +142,10 @@ class FirstTurnTest {
 
     private suspend fun ScriptedDaemon.awaitCalls(method: String, count: Int) = withTimeout(5_000) {
         while (count(method) < count) delay(10)
+    }
+
+    private suspend fun DaemonConnection.drainReplies() {
+        call(DaemonMethods.GetDefaultSettings, NoParams)
     }
 
     private fun composer() = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
@@ -1508,6 +1514,7 @@ class FirstTurnTest {
             .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
             .second.getValue("messageId").jsonPrimitive.content
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -1555,6 +1562,7 @@ class FirstTurnTest {
         send(FRESH)
         dropping.awaitCalls("daemon.add_user_message", 2)
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -1609,6 +1617,7 @@ class FirstTurnTest {
             .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
             .second.getValue("messageId").jsonPrimitive.content
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -1713,6 +1722,7 @@ class FirstTurnTest {
         send(FRESH)
         dropping.awaitCalls("daemon.add_user_message", 2)
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -1877,6 +1887,7 @@ class FirstTurnTest {
             .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
             .second.getValue("messageId").jsonPrimitive.content
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
