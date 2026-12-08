@@ -101,6 +101,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -1688,15 +1690,32 @@ class FilesTabTest {
 
     @Test
     fun aSearchTypedOfflineWaitsForTheConnection() {
-        val daemon = openFiles()
-        awaitText("README.md")
-        disconnect()
+        val scheduler = TestCoroutineScheduler()
+        val searchScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(scheduler))
+        cleanups += { searchScope.cancel() }
+        fun pumpUntil(what: String, done: () -> Boolean) = awaitUntil(what) {
+            scheduler.runCurrent()
+            done()
+        }
+        val daemon = openFiles(chatScope = searchScope, onIdle = { scheduler.runCurrent() })
+        pumpUntil("\"README.md\" to show") { compose.onAllNodesWithText("README.md").fetchSemanticsNodes().isNotEmpty() }
+        connections.value = emptyMap()
+        pumpUntil("files offline") { chat.files.state.value.offline }
         compose.onNodeWithText("Search files…").performTextInput("hel")
-        idleFor(QUIET_MS)
+        pumpUntil("query updated") { chat.files.state.value.query == "hel" }
+        scheduler.runCurrent()
+        scheduler.advanceTimeBy(FilesController.SEARCH_DELAY_MS + 100L)
+        scheduler.runCurrent()
+        compose.waitForIdle()
+        assertFalse(chat.files.state.value.searchFailed)
         assertTrue(compose.onAllNodesWithText("Could not load workspace files.").fetchSemanticsNodes().isEmpty())
         assertEquals(0, calls(daemon, "daemon.search_files").size)
         reconnect(daemon)
-        awaitText("src/hello.kt")
+        pumpUntil("files online") { !chat.files.state.value.offline }
+        scheduler.runCurrent()
+        scheduler.advanceTimeBy(FilesController.SEARCH_DELAY_MS + 100L)
+        scheduler.runCurrent()
+        pumpUntil("\"src/hello.kt\" to show") { compose.onAllNodesWithText("src/hello.kt").fetchSemanticsNodes().isNotEmpty() }
         assertEquals(listOf("hel"), calls(daemon, "daemon.search_files").map { it["query"]?.jsonPrimitive?.content })
     }
 
@@ -1804,13 +1823,24 @@ class FilesTabTest {
         daemon: ScriptedDaemon = scripted(),
         width: Int = 360,
         fontScale: Float = 1f,
+        chatScope: CoroutineScope = scope,
+        onIdle: () -> Unit = {},
         capture: (@Composable () -> Unit) -> Unit = {},
     ): ScriptedDaemon {
         val connection = runBlocking { daemons.connect(daemon) }
         connections.value = mapOf("box" to connection)
-        chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
+        chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         cleanups += { chat.close() }
-        runBlocking { chat.status.await { it == ChatStatus.Ready } }
+        if (chatScope === scope) {
+            runBlocking { chat.status.await { it == ChatStatus.Ready } }
+        } else {
+            val deadline = System.nanoTime() + 5_000_000_000
+            while (chat.status.value != ChatStatus.Ready) {
+                onIdle()
+                check(System.nanoTime() < deadline) { "timed out waiting for chat ready" }
+                Thread.sleep(10)
+            }
+        }
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
@@ -1823,10 +1853,14 @@ class FilesTabTest {
         return daemon
     }
 
-    private fun openFiles(capture: (@Composable () -> Unit) -> Unit = {}): ScriptedDaemon {
-        val daemon = openChat(capture = capture)
+    private fun openFiles(
+        capture: (@Composable () -> Unit) -> Unit = {},
+        chatScope: CoroutineScope = scope,
+        onIdle: () -> Unit = {},
+    ): ScriptedDaemon {
+        val daemon = openChat(chatScope = chatScope, onIdle = onIdle, capture = capture)
         compose.showPanel("Files")
-        awaitCalls(daemon, "daemon.list_files", 1)
+        awaitCalls(daemon, "daemon.list_files", 1, onIdle = onIdle)
         return daemon
     }
 
@@ -2103,9 +2137,10 @@ class FilesTabTest {
     private fun calls(daemon: ScriptedDaemon, method: String) = daemon.calls.filter { it.first == method }.map { it.second }
 
     /** Idles the UI first: Robolectric runs a click's effects only when the main looper idles. */
-    private fun awaitCalls(daemon: ScriptedDaemon, method: String, count: Int) {
+    private fun awaitCalls(daemon: ScriptedDaemon, method: String, count: Int, onIdle: () -> Unit = {}) {
         val deadline = System.nanoTime() + 5_000_000_000
         while (true) {
+            onIdle()
             compose.waitForIdle()
             if (calls(daemon, method).size >= count) return
             check(System.nanoTime() < deadline) { "expected $count $method calls, got ${calls(daemon, method)}" }

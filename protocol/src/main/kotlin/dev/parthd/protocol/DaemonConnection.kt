@@ -59,7 +59,6 @@ class DaemonConnection(
     /** Caps each queue between the socket and its consumers. Past it the socket drops and reconnects. */
     private val maxQueuedCharacters: Int = DEFAULT_MAX_QUEUED_CHARACTERS,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val defaultCallTimeout: Duration = DEFAULT_CALL_TIMEOUT,
     /**
      * Sees every frame as sent or received plus a rendered line per state change and socket
      * event. It may be invoked under the connection lock, so it must never block. Tests use it
@@ -130,7 +129,7 @@ class DaemonConnection(
     suspend fun <P, R> call(
         method: DaemonMethod<P, R>,
         params: P,
-        timeout: Duration = defaultCallTimeout,
+        timeout: Duration = DEFAULT_CALL_TIMEOUT,
         requestId: String = UUID.randomUUID().toString(),
     ): R = exchange(method, params, timeout, requestId, markSession = null)
 
@@ -144,7 +143,7 @@ class DaemonConnection(
         method: DaemonMethod<P, R>,
         params: P,
         sessionId: String,
-        timeout: Duration = defaultCallTimeout,
+        timeout: Duration = DEFAULT_CALL_TIMEOUT,
         requestId: String = UUID.randomUUID().toString(),
     ): Marked<R> = Marked(exchange(method, params, timeout, requestId, markSession = sessionId), requestId)
 

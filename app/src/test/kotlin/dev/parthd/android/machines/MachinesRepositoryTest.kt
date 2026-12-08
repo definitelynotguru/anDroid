@@ -795,10 +795,9 @@ class MachinesRepositoryTest {
     fun aPullToRefreshReconnectsAMachineWaitingOutItsBackoff() = runBlocking {
         cachyosOnly = true
         cachyosRelayDown = true
-        val repository = repository(MemoryPrefs(), backoff = BackoffPolicy(baseMillis = 80, capMillis = 5_000))
+        val repository = repository(MemoryPrefs(), backoff = BackoffPolicy(baseMillis = 60_000, capMillis = 60_000))
         repository.setForeground(true)
-        withTimeout(10_000) { while (cachyosRelayAttempts.get() < 3) delay(10) }
-        delay(80)
+        repository.awaitStatus(CACHYOS, MachineStatus.Unreachable)
 
         cachyosRelayDown = false
         repository.refresh()
@@ -828,11 +827,10 @@ class MachinesRepositoryTest {
     fun returningToTheFrontReconnectsAtOnceInsteadOfWaitingOutTheBackoff() = runBlocking {
         cachyosOnly = true
         cachyosRelayDown = true
-        val repository = repository(MemoryPrefs(), backoff = BackoffPolicy(baseMillis = 80, capMillis = 5_000))
+        val repository = repository(MemoryPrefs(), backoff = BackoffPolicy(baseMillis = 60_000, capMillis = 60_000))
         repository.setHeld(true)
         repository.setForeground(true)
-        withTimeout(10_000) { while (cachyosRelayAttempts.get() < 3) delay(10) }
-        delay(80)
+        repository.awaitStatus(CACHYOS, MachineStatus.Unreachable)
 
         cachyosRelayDown = false
         repository.setForeground(false)

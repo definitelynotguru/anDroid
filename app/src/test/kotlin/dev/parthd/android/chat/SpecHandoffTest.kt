@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -267,10 +266,21 @@ class SpecHandoffTest {
         try {
             daemon.notify(created("s-new", handoffId))
             assertTrue("the handoff was taken", taken.await(5, TimeUnit.SECONDS))
-            val closing = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { chats.close(purge = true) }
-            delay(50)
+            val closeStarted = CountDownLatch(1)
+            val closeThread = Thread({
+                closeStarted.countDown()
+                chats.close(purge = true)
+            }, "spec-handoff-close").apply { start() }
+            assertTrue("close thread started", closeStarted.await(5, TimeUnit.SECONDS))
+            withTimeout(5_000) {
+                while (closeThread.isAlive && closeThread.state != Thread.State.BLOCKED) {
+                    delay(1)
+                }
+            }
+            assertEquals("close reached the contested handoff lock", Thread.State.BLOCKED, closeThread.state)
             release.countDown()
-            withTimeout(5_000) { closing.await() }
+            closeThread.join(5_000)
+            assertFalse("close finished after handoff released", closeThread.isAlive)
             connections.value = emptyMap()
             delay(100)
         } finally {
