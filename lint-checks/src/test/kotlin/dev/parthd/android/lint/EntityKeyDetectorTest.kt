@@ -3,58 +3,14 @@ package dev.parthd.android.lint
 import com.android.tools.lint.checks.infrastructure.LintDetectorTest.kotlin
 import com.android.tools.lint.checks.infrastructure.TestFile
 import com.android.tools.lint.checks.infrastructure.TestFiles.base64gzip
+import com.android.tools.lint.checks.infrastructure.TestFiles.bytes
 import com.android.tools.lint.checks.infrastructure.TestFiles.jar
 import com.android.tools.lint.checks.infrastructure.TestLintTask.lint
 import org.junit.Test
+import java.io.File
+import java.util.jar.JarFile
 
 class EntityKeyDetectorTest {
-
-    private val composeStubs: TestFile = kotlin(
-        """
-        package androidx.compose.runtime
-
-        annotation class Composable
-        interface Composer
-        interface MutableState<T> { var value: T }
-        interface MutableIntState { var intValue: Int }
-        class SnapshotStateMap<K, V> : LinkedHashMap<K, V>()
-
-        fun <T> mutableStateOf(value: T): MutableState<T> = error("stub")
-        fun mutableIntStateOf(value: Int): MutableIntState = error("stub")
-        fun <K, V> mutableStateMapOf(): SnapshotStateMap<K, V> = error("stub")
-        operator fun <T> MutableState<T>.getValue(thisObj: Any?, property: Any?): T = value
-        operator fun <T> MutableState<T>.setValue(thisObj: Any?, property: Any?, value: T) {}
-        operator fun MutableIntState.getValue(thisObj: Any?, property: Any?): Int = intValue
-        operator fun MutableIntState.setValue(thisObj: Any?, property: Any?, value: Int) {}
-
-        @Composable
-        inline fun <T> remember(calculation: () -> T): T = calculation()
-
-        @Composable
-        inline fun <T> remember(key1: Any?, calculation: () -> T): T = calculation()
-
-        @Composable
-        inline fun <T> key(vararg keys: Any?, block: @Composable () -> T): T = block()
-        """,
-    ).indented()
-
-    private val saveableStubs: TestFile = kotlin(
-        """
-        package androidx.compose.runtime.saveable
-
-        import androidx.compose.runtime.Composable
-
-        interface Saver<Original, Saveable : Any>
-
-        @Composable
-        fun <T : Any> rememberSaveable(
-            vararg inputs: Any?,
-            saver: Saver<T, out Any>? = null,
-            key: String? = null,
-            init: () -> T,
-        ): T = init()
-        """,
-    ).indented()
 
     // Compiled with the Compose compiler so SaveableStateProvider has the real binary signature
     // (Object, Function2, Composer, int) and no LocalVariableTable/MethodParameters.
@@ -81,135 +37,7 @@ class EntityKeyDetectorTest {
         ),
     )
 
-    private val textInputStubs: TestFile = kotlin(
-        """
-        package androidx.compose.foundation.text.input
-
-        import androidx.compose.runtime.Composable
-
-        class TextFieldState(initialText: String = "")
-
-        fun interface TextFieldDecorator {
-            @Composable
-            fun Decoration(innerTextField: @Composable () -> Unit)
-        }
-
-        @JvmInline
-        value class TextObfuscationMode(val value: Int) {
-            companion object {
-                val Hidden = TextObfuscationMode(2)
-            }
-        }
-
-        @Composable
-        fun rememberTextFieldState(initialText: String = ""): TextFieldState = TextFieldState(initialText)
-        """,
-    ).indented()
-
-    private val textStubs: TestFile = kotlin(
-        """
-        package androidx.compose.foundation.text
-
-        import androidx.compose.foundation.ScrollState
-        import androidx.compose.foundation.text.input.TextFieldDecorator
-        import androidx.compose.foundation.text.input.TextFieldState
-        import androidx.compose.foundation.text.input.TextObfuscationMode
-        import androidx.compose.runtime.Composable
-
-        @Composable
-        fun BasicTextField(
-            state: TextFieldState,
-            decorator: TextFieldDecorator? = null,
-            scrollState: ScrollState = ScrollState(),
-        ) {}
-
-        @Composable
-        fun BasicSecureTextField(
-            state: TextFieldState,
-            decorator: TextFieldDecorator? = null,
-            textObfuscationMode: TextObfuscationMode = TextObfuscationMode.Hidden,
-            scrollState: ScrollState = ScrollState(),
-        ) {}
-        """,
-    ).indented()
-
-    private val foundationStubs: TestFile = kotlin(
-        """
-        package androidx.compose.foundation
-
-        import androidx.compose.runtime.Composable
-
-        class ScrollState
-
-        @Composable
-        fun rememberScrollState(initial: Int = 0): ScrollState = ScrollState()
-        """,
-    ).indented()
-
-    private val lazyStubs: TestFile = kotlin(
-        """
-        package androidx.compose.foundation.lazy
-
-        import androidx.compose.runtime.Composable
-
-        class LazyListState
-        interface LazyListScope {
-            fun item(key: Any? = null, content: @Composable () -> Unit)
-        }
-
-        @Composable
-        fun rememberLazyListState(
-            initialFirstVisibleItemIndex: Int = 0,
-            initialFirstVisibleItemScrollOffset: Int = 0,
-        ): LazyListState = LazyListState()
-
-        @Composable
-        fun LazyColumn(content: LazyListScope.() -> Unit) {}
-
-        fun <T> LazyListScope.items(
-            items: List<T>,
-            key: ((item: T) -> Any)? = null,
-            itemContent: @Composable (item: T) -> Unit,
-        ) {}
-        """,
-    ).indented()
-
-    private val layoutStubs: TestFile = kotlin(
-        """
-        package androidx.compose.foundation.layout
-
-        import androidx.compose.runtime.Composable
-
-        interface ColumnScope
-        interface RowScope
-        interface BoxScope
-
-        @Composable
-        fun Column(content: @Composable ColumnScope.() -> Unit) {}
-
-        @Composable
-        fun Row(content: @Composable RowScope.() -> Unit) {}
-
-        @Composable
-        fun Box(content: @Composable BoxScope.() -> Unit) {}
-        """,
-    ).indented()
-
-    private val domainStubs: TestFile = kotlin(
-        """
-        package dev.parthd.protocol
-
-        data class AskUserQuestion(val index: Int, val question: String)
-        data class AskUserRequest(val requestId: String, val questions: List<AskUserQuestion>)
-        data class AskUserAnswer(val answers: List<String>)
-        data class PermissionOption(val value: String, val label: String)
-        data class PermissionRequest(val requestId: String, val options: List<PermissionOption>)
-        data class PermissionAnswer(val option: String)
-        data class Machine(val id: String, val name: String)
-        data class Workstream(val id: String, val title: String)
-        """,
-    ).indented()
-
+    // Kept as source because EntityKeyDetector inspects project-package wrapper bodies to see in-place lambda calls.
     private val uiStubs: TestFile = kotlin(
         """
         package dev.parthd.android.ui
@@ -256,31 +84,30 @@ class EntityKeyDetectorTest {
         """,
     ).indented()
 
-    private val appStubs: TestFile = kotlin(
-        """
-        package dev.parthd.android.model
-
-        import dev.parthd.protocol.Machine
-
-        data class MachineUi(val machine: Machine)
-        data class SessionKey(val machineId: String, val sessionId: String)
-        data class MissionRow(val machineId: String, val sessionId: String)
-        class ChatController(val machineId: String, val sessionId: String)
-        sealed interface CloudState<out T> {
-            data class Loaded<T>(val value: T) : CloudState<T>
-        }
-        enum class DefaultField { Model, Reasoning, Autonomy }
-        class FocusRequester {
-            fun requestFocus() {}
-        }
-        """,
-    ).indented()
-
     private fun check(vararg files: TestFile) = lint()
         .allowMissingSdk()
         .issues(EntityKeyDetector.ISSUE)
-        .files(composeStubs, saveableStubs, saveableStateHolderJar, foundationStubs, textInputStubs, textStubs, lazyStubs, layoutStubs, uiStubs, domainStubs, appStubs, *files)
+        .files(precompiledStubsJar, saveableStateHolderJar, *files)
         .run()
+
+    private companion object {
+        val precompiledStubsJar: TestFile by lazy {
+            val path = checkNotNull(System.getProperty("lint.test.stubs.jar")) {
+                "lint.test.stubs.jar system property is not set"
+            }
+            val entries = mutableListOf<TestFile>()
+            JarFile(File(path)).use { jf ->
+                val it = jf.entries()
+                while (it.hasMoreElements()) {
+                    val entry = it.nextElement()
+                    if (!entry.isDirectory && (entry.name.endsWith(".class") || entry.name.endsWith(".kotlin_module"))) {
+                        entries += bytes(entry.name, jf.getInputStream(entry).use { s -> s.readBytes() })
+                    }
+                }
+            }
+            jar("libs/lint-test-stubs.jar", *entries.toTypedArray())
+        }
+    }
 
     @Test
     fun flagsAskUserPromptParentOf89ea6403() {
@@ -478,6 +305,7 @@ class EntityKeyDetectorTest {
     @Test
     fun flagsPermissionPromptParentOfF52f1c8AndAcceptsFixed() {
         check(
+            uiStubs,
             kotlin(
                 """
                 package dev.parthd.android.chat
@@ -1077,6 +905,7 @@ class EntityKeyDetectorTest {
     @Test
     fun flagsStateInEscapingLambdaAndKeyArgumentEvaluation() {
         check(
+            uiStubs,
             kotlin(
                 """
                 package dev.parthd.android.chat
