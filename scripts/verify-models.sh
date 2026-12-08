@@ -141,6 +141,12 @@ run_preflight_self_tests() {
     echo "FAIL  self-test (removed invariant) -- unexpected preflight error: ${err}" >&2
     return 1
   fi
+  local sub_rc=0 sub_err=""
+  sub_err="$(MODEL_DIR="${WORK_DIR}" expect_pass "selftest-missing-inv.cfg" 1 "${ALL_INVS}" "${ALL_PROPS}" "self-test" 1 "fast" 2>&1)" || sub_rc=$?
+  if (( sub_rc == 0 )) || ! printf '%s\n' "${sub_err}" | grep -Fq "INVARIANTS mismatch:"; then
+    echo "FAIL  self-test (removed invariant under expect_pass) -- rc=${sub_rc} err=${sub_err}" >&2
+    return 1
+  fi
   echo "SELF-TEST PASS  removed-invariant fixture rejected (${err})"
 
   local quoted_cfg="${WORK_DIR}/selftest-quoted-comment.cfg"
@@ -263,7 +269,7 @@ run_tlc() {
     extra_flags+=(-lncheck final)
   fi
   set +e
-  "${JAVA_BIN}" "${jvm_flags[@]}" -cp "${JAR_PATH}" tlc2.TLC \
+  "${JAVA_BIN}" "-Djava.io.tmpdir=${meta_dir}" "${jvm_flags[@]}" -cp "${JAR_PATH}" tlc2.TLC \
     -deadlock -workers "${workers}" "${extra_flags[@]}" -metadir "${meta_dir}" \
     -config "${MODEL_DIR}/${cfg}" "${SPEC_FILE}" >"${out_file}" 2>&1
   local rc=$?
@@ -282,7 +288,7 @@ expect_pass() {
   local label="$5"
   local workers="${6:-auto}"
   local tier="${7:-full}"
-  assert_cfg_checks "${MODEL_DIR}/${cfg}" "${req_invs}" "${req_props}"
+  assert_cfg_checks "${MODEL_DIR}/${cfg}" "${req_invs}" "${req_props}" || return 1
   local out="${WORK_DIR}/${cfg%.cfg}.out"
   local rc=0
   run_tlc "${cfg}" "${out}" "${workers}" "final" "${tier}" || rc=$?
@@ -317,7 +323,7 @@ expect_fail() {
   local label="$6"
   local workers="${7:-1}"
   local tier="${8:-fast}"
-  assert_cfg_checks "${MODEL_DIR}/${cfg}" "${req_invs}" "${req_props}"
+  assert_cfg_checks "${MODEL_DIR}/${cfg}" "${req_invs}" "${req_props}" || return 1
   local out="${WORK_DIR}/${cfg%.cfg}.out"
   local rc=0
   run_tlc "${cfg}" "${out}" "${workers}" "default" "${tier}" || rc=$?
@@ -370,15 +376,16 @@ launch_small() {
   shift
   SMALL_NAMES+=("${id}")
   if (( TLC_SMALL_JOBS <= 1 )); then
-    "$@" >"${WORK_DIR}/res-${id}.out" 2>"${WORK_DIR}/res-${id}.err"
-    echo $? >"${WORK_DIR}/res-${id}.rc"
+    local rc=0
+    "$@" >"${WORK_DIR}/res-${id}.out" 2>"${WORK_DIR}/res-${id}.err" || rc=$?
+    echo "${rc}" >"${WORK_DIR}/res-${id}.rc"
     return 0
   fi
   wait_small_slot
   (
-    set +e
-    "$@" >"${WORK_DIR}/res-${id}.out" 2>"${WORK_DIR}/res-${id}.err"
-    echo $? >"${WORK_DIR}/res-${id}.rc"
+    rc=0
+    "$@" >"${WORK_DIR}/res-${id}.out" 2>"${WORK_DIR}/res-${id}.err" || rc=$?
+    echo "${rc}" >"${WORK_DIR}/res-${id}.rc"
   ) &
   SMALL_PIDS+=($!)
 }
