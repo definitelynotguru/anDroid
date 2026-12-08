@@ -23,7 +23,7 @@ val testForks = providers.gradleProperty("testMaxParallelForks").map(String::toI
 
 tasks.test {
     maxParallelForks = testForks.get().coerceAtLeast(1)
-    jvmArgs("-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC")
+    jvmArgs("-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=128m", "-XX:+UseSerialGC")
     liveProperties.forEach { name ->
         providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
     }
