@@ -1417,10 +1417,11 @@ class ChatControllerTest {
                 chat.status.await { it == ChatStatus.Ready }
                 assertEquals(Submitted.Sent, chat.submit("/compress"))
                 withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.compact_session" }) delay(10) }
-                scheduler.advanceTimeBy(ChatController.COMPACT_TIMEOUT - 1.seconds)
+                scheduler.advanceTimeBy(DaemonConnection.DEFAULT_CALL_TIMEOUT + 1.seconds)
                 scheduler.runCurrent()
                 assertEquals(Compaction.Running, chat.compaction.value)
                 assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
+                assertTrue(ChatController.COMPACT_TIMEOUT > DaemonConnection.DEFAULT_CALL_TIMEOUT)
                 release.countDown()
                 assertEquals(Compaction.Done(10), withTimeout(5_000) { chat.compaction.first { it is Compaction.Done } })
                 assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
