@@ -25,5 +25,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/tla2tools
+          key: tla2tools-v1.7.4
       - name: Run TLC delivery model checks
         run: ./scripts/verify-models.sh
