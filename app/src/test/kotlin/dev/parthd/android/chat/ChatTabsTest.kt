@@ -3,6 +3,7 @@ package dev.parthd.android.chat
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
@@ -27,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 
 @RunWith(RobolectricTestRunner::class)
 class ChatTabsTest {
@@ -36,6 +38,7 @@ class ChatTabsTest {
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
     private val cleanups = mutableListOf<() -> Unit>()
+    private var composeContentSet = false
 
     @After
     fun tearDown() {
@@ -185,6 +188,7 @@ class ChatTabsTest {
         awaitDiffs(daemon, 1)
         val content: @Composable () -> Unit = { FactoryTheme { ChatScreen(chat, "Title", onBack = {}) } }
         capture(content)
+        composeContentSet = true
         compose.setContent(content)
         return daemon to chat
     }
@@ -202,9 +206,13 @@ class ChatTabsTest {
 
     private fun statsOnly(daemon: ScriptedDaemon) = diffCalls(daemon).map { it.second["statsOnly"]?.jsonPrimitive?.content }
 
-    /** Idles the UI first: Robolectric runs a click's effects only when the main looper idles, which waitUntil does not do. */
+    /** Idles Compose when a resumed root exists, otherwise drains the main looper directly to avoid ComposeRootRegistry's 2 s wait. */
     private fun awaitDiffs(daemon: ScriptedDaemon, count: Int) {
-        compose.waitForIdle()
+        if (composeContentSet && runCatching { compose.activityRule.scenario.state }.getOrNull() == Lifecycle.State.RESUMED) {
+            compose.waitForIdle()
+        } else {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
         val deadline = System.nanoTime() + 5_000_000_000
         while (diffCalls(daemon).size < count) {
             check(System.nanoTime() < deadline) { "expected $count get_git_diff calls, got ${statsOnly(daemon)}" }
@@ -216,6 +224,6 @@ class ChatTabsTest {
         const val DIFF = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main"}}"""
         const val DIFF_WITH_PR = """{"success":true,"data":{"diff":"","branch":"feature","baseBranch":"main","remoteUrl":"git@github.com:owner/repo.git",""" +
             """"pullRequestStatus":{"state":"open","url":"https://github.com/owner/repo/pull/7"}}}"""
-        const val QUIET_MS = 1_000L
+        const val QUIET_MS = 200L
     }
 }
