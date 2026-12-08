@@ -192,7 +192,11 @@ class LiveLanesScriptTest {
             setExecutable(true)
         }
         val script = script()
-        val env = mapOf("HOME" to callerHome.absolutePath, "DROID" to fakeDroid.absolutePath)
+        val env = mapOf(
+            "HOME" to callerHome.absolutePath,
+            "DROID" to fakeDroid.absolutePath,
+            "LANE_STOP_WAIT_TENTHS" to "5",
+        )
         try {
             val (startCode, startOut) = run(script, env, out, "start", laneId)
             assertEquals("start failed: $startOut", 0, startCode)

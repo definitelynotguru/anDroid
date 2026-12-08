@@ -66,6 +66,7 @@ class MissionControls(
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
     private val stopSettle: Duration = STOP_SETTLE,
+    private val readRetry: Duration = READ_RETRY,
 ) {
     private val _settings = MutableStateFlow(MissionSettingsState())
     val settings: StateFlow<MissionSettingsState> = _settings.asStateFlow()
@@ -155,7 +156,7 @@ class MissionControls(
                         optional("mission settings read") {
                             connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
                         }
-                        withTimeoutOrNull(READ_RETRY) { echoed.await() }
+                        withTimeoutOrNull(readRetry) { echoed.await() }
                     }
                 }
             }

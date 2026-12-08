@@ -2,6 +2,7 @@ package dev.parthd.android.machines
 
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
+import dev.parthd.protocol.BackoffPolicy
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
 import kotlinx.coroutines.CancellableContinuation
@@ -50,7 +51,7 @@ import kotlin.time.Duration.Companion.seconds
 
 private const val AEVUM = "c013dca0-a744-4950-9eaa-e1665d0a4a50"
 private const val CACHYOS = "88546a50-5e70-468a-99db-dfd901f2ff2c"
-private val RECHECK = 300.milliseconds
+private val RECHECK = 80.milliseconds
 
 private class MemoryPrefs(private val map: MutableMap<String, MachinePrefs> = mutableMapOf()) : MachinePrefsStorage {
     override fun load(): Map<String, MachinePrefs> = map.toMap()
@@ -226,6 +227,7 @@ class MachinesRepositoryTest {
         activityInterval: kotlin.time.Duration = MachinesRepository.ACTIVITY_INTERVAL,
         client: OkHttpClient = OkHttpClient(),
         wakeTimeout: kotlin.time.Duration = MachinesRepository.WAKE_TIMEOUT,
+        backoff: BackoffPolicy = BackoffPolicy(baseMillis = 20, capMillis = 50),
     ): MachinesRepository {
         return MachinesRepository(
             scope = repoScope,
@@ -233,12 +235,14 @@ class MachinesRepositoryTest {
             credentials = credentials,
             prefsStorage = prefs,
             restFor = { dev.parthd.protocol.FactoryRest(it, client, base) },
-            autoDirectTimeout = 500.milliseconds,
+            autoDirectTimeout = 100.milliseconds,
             recheckInterval = recheckInterval,
             wakeTimeout = wakeTimeout,
             activityInterval = activityInterval,
             debug = debug,
             requests = requests,
+            wakeRetry = 50.milliseconds,
+            backoff = backoff,
         ).also { repository = it }
     }
 
@@ -455,7 +459,7 @@ class MachinesRepositoryTest {
         val repository = repository(
             MemoryPrefs(),
             client = OkHttpClient.Builder().readTimeout(java.time.Duration.ofMillis(300)).build(),
-            wakeTimeout = 2.seconds,
+            wakeTimeout = 250.milliseconds,
         )
 
         repository.setForeground(true)
@@ -544,7 +548,7 @@ class MachinesRepositoryTest {
                 delay(10)
             }
         }
-        assertNull(withTimeoutOrNull(1_000) { secondRefresh.await() })
+        assertNull(withTimeoutOrNull(250) { secondRefresh.await() })
         repoScope.launch {}.join()
 
         assertEquals(1, forcedRefreshes.get())
@@ -619,7 +623,7 @@ class MachinesRepositoryTest {
         withTimeout(5_000) { nextRepo.loaded.first { it } }
         release.countDown()
 
-        assertNull(withTimeoutOrNull(1_500) { firstRepo.machines.first { it.isNotEmpty() } })
+        assertNull(withTimeoutOrNull(250) { firstRepo.machines.first { it.isNotEmpty() } })
         assertEquals(emptyList<MachineUi>(), firstRepo.machines.value)
         assertEquals(emptyList<MachineUi>(), nextRepo.machines.value)
         assertEquals(0, relays.size)
@@ -648,7 +652,7 @@ class MachinesRepositoryTest {
         }
         refreshDone.complete(Unit)
 
-        delay(1_500)
+        delay(250)
         repoScope.launch {}.join()
         assertNull(repository.endpointOf(CACHYOS))
         assertEquals(1, relays.size)
@@ -683,7 +687,7 @@ class MachinesRepositoryTest {
         connect.resumeWithException(IOException("refresh failed"))
         release.countDown()
 
-        delay(1_000)
+        delay(250)
         repoScope.launch {}.join()
         assertNull(repository.endpointOf(CACHYOS))
         assertEquals(0, relays.size)
@@ -791,11 +795,10 @@ class MachinesRepositoryTest {
     fun aPullToRefreshReconnectsAMachineWaitingOutItsBackoff() = runBlocking {
         cachyosOnly = true
         cachyosRelayDown = true
-        val repository = repository(MemoryPrefs())
+        val repository = repository(MemoryPrefs(), backoff = BackoffPolicy(baseMillis = 80, capMillis = 5_000))
         repository.setForeground(true)
-        // The third failure waits 4 s before the next try.
         withTimeout(10_000) { while (cachyosRelayAttempts.get() < 3) delay(10) }
-        delay(200)
+        delay(80)
 
         cachyosRelayDown = false
         repository.refresh()
@@ -809,11 +812,14 @@ class MachinesRepositoryTest {
         cachyosOnly = true
         directDown = true
         cachyosRelayDown = true
-        val repository = repository(MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))))
+        val repository = repository(
+            MemoryPrefs(mutableMapOf(CACHYOS to MachinePrefs(ConnectionMode.AUTO, "ws://127.0.0.1:${server.port}"))),
+            backoff = BackoffPolicy(baseMillis = 100, capMillis = 1_000),
+        )
         repository.setForeground(true)
 
-        // Backoff waits 1 s, then 2 s, so the relay gets at most 3 tries in 3.5 s and the direct address only its first.
-        delay(3_500)
+        // Backoff waits 100 ms, then 200 ms, so the relay gets at most 3 tries in 350 ms and the direct address only its first.
+        delay(350)
         assertEquals(1, directAttempts.get())
         assertTrue("${cachyosRelayAttempts.get()} relay tries", cachyosRelayAttempts.get() in 1..3)
     }
@@ -822,12 +828,11 @@ class MachinesRepositoryTest {
     fun returningToTheFrontReconnectsAtOnceInsteadOfWaitingOutTheBackoff() = runBlocking {
         cachyosOnly = true
         cachyosRelayDown = true
-        val repository = repository(MemoryPrefs())
+        val repository = repository(MemoryPrefs(), backoff = BackoffPolicy(baseMillis = 80, capMillis = 5_000))
         repository.setHeld(true)
         repository.setForeground(true)
-        // The third failure waits 4 s before the next try.
         withTimeout(10_000) { while (cachyosRelayAttempts.get() < 3) delay(10) }
-        delay(200)
+        delay(80)
 
         cachyosRelayDown = false
         repository.setForeground(false)

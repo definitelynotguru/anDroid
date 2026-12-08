@@ -620,7 +620,7 @@ class DaemonConnectionTest {
                 connection.state.first { it is ConnectionState.Offline },
             )
         }
-        delay(1_500)
+        delay(250)
         assertEquals(1, server.requestCount)
         assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.value)
     }
@@ -849,7 +849,7 @@ class DaemonConnectionTest {
         withTimeout(10_000) {
             assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.first { it is ConnectionState.Offline })
         }
-        delay(500)
+        delay(200)
         assertEquals(4, server.requestCount)
         connection.close()
     }
@@ -878,7 +878,7 @@ class DaemonConnectionTest {
         withTimeout(10_000) {
             assertEquals(ConnectionState.Offline(OfflineReason.AuthRejected), connection.state.first { it is ConnectionState.Offline })
         }
-        delay(500)
+        delay(200)
         assertEquals(1, server.requestCount)
         connection.close()
     }
@@ -1044,7 +1044,7 @@ class DaemonConnectionTest {
         withTimeout(10_000) { firstEvent.await() }
         repeat(100) { batch ->
             repeat(20) { socket.send(sessionNotification("s-${batch * 20 + it + 1}")) }
-            delay(20)
+            delay(2)
         }
         socket.send(buildJsonObject {
             put("type", "request")

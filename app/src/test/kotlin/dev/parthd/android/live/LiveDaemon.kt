@@ -8,6 +8,7 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.screens.screenshot
 import dev.parthd.protocol.ArchiveSessionParams
+import dev.parthd.protocol.BackoffPolicy
 import dev.parthd.protocol.ConnectionReducer
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.ConnectionTrace
@@ -103,6 +104,8 @@ class LiveDaemon(
     /** Sees the connection's frames, for a lane that records what the daemon sent. */
     private val trace: ((ConnectionTrace) -> Unit)? = null,
     private val configuredDaemonHome: File? = System.getenv("LANE_DAEMON_HOME")?.takeIf { it.isNotBlank() }?.let(::File),
+    private val backoff: BackoffPolicy = BackoffPolicy(),
+    private val rawAuthRetryDelay: Duration = 1.seconds,
 ) : AutoCloseable {
     init {
         assumeTrue("LIVE_DAEMON and FACTORY_API_KEY are not both set", !url.isNullOrBlank() && !key.isNullOrBlank())
@@ -141,7 +144,7 @@ class LiveDaemon(
     }
 
     private fun connect(): DaemonConnection {
-        val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope, trace = trace)
+        val connection = DaemonConnection(Endpoint.Direct(url!!), DaemonCredential.ApiKey(apiKey), client, broker.handlersFor(LIVE_MACHINE), scope, backoff = backoff, trace = trace)
         connection.connect()
         // A closed port only backs off and retries, so its first failure ends the wait at once. A
         // refused key check also backs off, and the connection retries it until it is confirmed.
@@ -242,7 +245,7 @@ class LiveDaemon(
                         val unconfirmed = refusal["code"]?.jsonPrimitive?.intOrNull == DaemonError.AUTHENTICATION_ERROR &&
                             (refusal["data"] as? JsonObject)?.get("reason") == null
                         if (!unconfirmed || attempt == ConnectionReducer.REJECTIONS_TO_CONFIRM - 1) error("daemon.authenticate failed: $refusal")
-                        delay(1_000)
+                        delay(rawAuthRetryDelay)
                     }
                 }
                 authenticate()

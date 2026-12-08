@@ -2,6 +2,7 @@ package dev.parthd.android.chat
 
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
+import dev.parthd.protocol.BackoffPolicy
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonCredential
@@ -26,6 +27,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
+import kotlin.time.Duration
 
 internal const val SESSION = "s1"
 
@@ -223,7 +225,12 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
     private val client = OkHttpClient()
 
     /** [sockets] is how many times the connection may open its socket, reconnects included. */
-    suspend fun connect(daemon: ScriptedDaemon, sockets: Int = 1): DaemonConnection {
+    suspend fun connect(
+        daemon: ScriptedDaemon,
+        sockets: Int = 1,
+        backoff: BackoffPolicy = BackoffPolicy(baseMillis = 20, capMillis = 50),
+        defaultCallTimeout: Duration = DaemonConnection.DEFAULT_CALL_TIMEOUT,
+    ): DaemonConnection {
         val server = MockWebServer().also { servers += it }
         daemons += daemon
         repeat(sockets) { server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build()) }
@@ -234,6 +241,8 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
             client,
             broker.handlersFor("box"),
             scope,
+            backoff = backoff,
+            defaultCallTimeout = defaultCallTimeout,
         )
         connection.connect()
         withTimeout(5_000) { connection.state.first { it is ConnectionState.Ready } }

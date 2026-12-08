@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -266,17 +267,20 @@ class SpecHandoffTest {
         try {
             daemon.notify(created("s-new", handoffId))
             assertTrue("the handoff was taken", taken.await(5, TimeUnit.SECONDS))
-            chats.close(purge = true)
+            val closing = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).async { chats.close(purge = true) }
+            delay(50)
+            release.countDown()
+            withTimeout(5_000) { closing.await() }
             connections.value = emptyMap()
-            delay(300)
+            delay(100)
         } finally {
             release.countDown()
         }
-        delay(300)
+        delay(100)
 
         val next = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(next))
-        delay(500)
+        delay(150)
         assertEquals(emptyList<String>(), next.calls.filter { it.first == "daemon.load_session" }.map { it.second.toString() })
     }
 

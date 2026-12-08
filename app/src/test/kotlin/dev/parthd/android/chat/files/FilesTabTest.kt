@@ -2140,7 +2140,7 @@ class FilesTabTest {
         onNode(androidx.compose.ui.test.hasContentDescription(label))
 
     private companion object {
-        const val QUIET_MS = 500L
+        const val QUIET_MS = 150L
         const val HOME = "Home stand-in"
         const val TAP_SETTINGS = "Settings in Home"
         const val TAP_S2 = "s2 in Home"

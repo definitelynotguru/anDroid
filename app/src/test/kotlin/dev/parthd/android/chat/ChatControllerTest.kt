@@ -1400,11 +1400,14 @@ class ChatControllerTest {
 
     @Test
     fun aCompressWaitsPastTheUsualCallTimeout() = runBlocking {
+        assertTrue(ChatController.COMPACT_TIMEOUT > dev.parthd.protocol.DaemonConnection.DEFAULT_CALL_TIMEOUT)
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
-        daemon.beforeAnswer = { method -> if (method == "daemon.compact_session") Thread.sleep(32_000) }
-        val chat = readyChat(daemon)
+        daemon.beforeAnswer = { method -> if (method == "daemon.compact_session") Thread.sleep(250) }
+        val connection = daemons.connect(daemon, defaultCallTimeout = kotlin.time.Duration.parse("100ms"))
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
         assertEquals(Submitted.Sent, chat.submit("/compress"))
-        assertEquals(Compaction.Done(10), withTimeout(40_000) { chat.compaction.first { it is Compaction.Done } })
+        assertEquals(Compaction.Done(10), withTimeout(5_000) { chat.compaction.first { it is Compaction.Done } })
         assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
         chat.close()
     }
