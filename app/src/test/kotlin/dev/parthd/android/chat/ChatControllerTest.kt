@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -2473,6 +2474,103 @@ class ChatControllerTest {
             chat.status.await { it == ChatStatus.Ready }
         } finally {
             secondLoadHeld.countDown()
+            observer.cancel()
+            chat.close()
+        }
+    }
+
+    @Test
+    fun aDisconnectInvalidatingStretchDuringAttachPublicationNeverCausesDeliverFirstToFailNotConnected(): Unit = runBlocking {
+        val secondLoadHeld = CountDownLatch(1)
+        val loads = AtomicInteger()
+        val daemon = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
+        }
+        val first = daemons.connect(daemon, sockets = 2)
+        val connections = MutableStateFlow(mapOf("box" to first))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+
+        @Suppress("UNCHECKED_CAST")
+        val sessionFlow = ChatController::class.java.getDeclaredField("session")
+            .apply { isAccessible = true }
+            .get(chat) as MutableStateFlow<SessionState>
+        val dropTriggered = AtomicBoolean(false)
+        val dropStarted = CountDownLatch(1)
+        val observer = launch(Dispatchers.Unconfined) {
+            sessionFlow.collect { state ->
+                if (state.items.isNotEmpty() && dropTriggered.compareAndSet(false, true)) {
+                    Thread {
+                        checkNotNull(daemon.socket).close(1001, "drop-during-publish")
+                        dropStarted.countDown()
+                    }.start()
+                    Thread.sleep(50)
+                }
+            }
+        }
+        try {
+            val delivery = async {
+                chat.deliverFirst(
+                    text = "First prompt",
+                    messageId = "m-first",
+                    wait = 5.seconds,
+                    onSending = { DeliverGate.Proceed },
+                )
+            }
+            assertTrue(dropStarted.await(5, TimeUnit.SECONDS))
+            val second = first.connection.readyStretch.await { it != null && it !== first }!!
+            assertFalse(first.isActive)
+            // deliverFirst must still be waiting (not failed with "not connected" on stale Ready).
+            delay(50)
+            assertFalse("deliverFirst must not settle on an invalidated stretch", delivery.isCompleted)
+
+            connections.value = mapOf("box" to second)
+            withTimeout(5_000) { while (loads.get() < 2) delay(10) }
+            assertFalse("deliverFirst must wait until stretch 2 finishes loading", delivery.isCompleted)
+
+            secondLoadHeld.countDown()
+            assertEquals(SendOutcome.Delivered, withTimeout(5_000) { delivery.await() })
+            assertEquals(
+                listOf("m-first"),
+                daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second["messageId"]!!.jsonPrimitive.content },
+            )
+        } finally {
+            secondLoadHeld.countDown()
+            observer.cancel()
+            chat.close()
+        }
+    }
+
+    @Test
+    fun anUnconfinedStatusCollectorClosingConnectionDuringConcurrentDropDoesNotDeadlock(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val first = daemons.connect(daemon, sockets = 2)
+        val connections = daemons.follow(chatScope, "box", first.connection)
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+
+        val closeTriggered = AtomicBoolean(false)
+        val closeReturned = CountDownLatch(1)
+        val dropReturned = CountDownLatch(1)
+        val observer = launch(Dispatchers.Unconfined) {
+            chat.status.collect { status ->
+                if (status == ChatStatus.Ready && closeTriggered.compareAndSet(false, true)) {
+                    // Trigger a concurrent disconnect on another thread while this unconfined collector closes the connection.
+                    Thread {
+                        daemon.socket?.close(1001, "concurrent-drop")
+                        dropReturned.countDown()
+                    }.start()
+                    first.connection.close()
+                    closeReturned.countDown()
+                }
+            }
+        }
+        try {
+            assertTrue("unconfined collector close() deadlocked", closeReturned.await(5, TimeUnit.SECONDS))
+            assertTrue("concurrent drop deadlocked", dropReturned.await(5, TimeUnit.SECONDS))
+            first.connection.state.await { it is ConnectionState.Idle }
+            chat.status.await { it == ChatStatus.Connecting }
+            assertFalse(first.isActive)
+        } finally {
             observer.cancel()
             chat.close()
         }

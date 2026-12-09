@@ -858,9 +858,6 @@ class ChatController internal constructor(
                 } catch (e: NotConnectedException) {
                     interrupts -= requestId
                     throw e
-                } catch (e: CancellationException) {
-                    interrupts -= requestId
-                    throw e
                 }
             }
         }
@@ -967,8 +964,15 @@ class ChatController internal constructor(
         onSending: () -> DeliverGate,
         beforeSend: () -> Boolean = { true },
     ): SendOutcome {
-        val loaded = withTimeoutOrNull(wait) { _status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } }
-            ?: return SendOutcome.Refused("The session did not load.")
+        val loaded = withTimeoutOrNull(wait) {
+            combine(_status, loadedStretch, connections) { status, stretch, map ->
+                when {
+                    status is ChatStatus.Failed -> status
+                    status == ChatStatus.Ready && stretch != null && stretch.isActive && map[machineId] === stretch -> status
+                    else -> null
+                }
+            }.first { it != null }
+        } ?: return SendOutcome.Refused("The session did not load.")
         if (loaded is ChatStatus.Failed) return SendOutcome.Refused(loaded.message)
         return when (onSending()) {
             DeliverGate.Cancelled -> SendOutcome.Cancelled
@@ -1065,30 +1069,77 @@ class ChatController internal constructor(
 
     private val settingsLock = Any()
 
-    // Leaf lock (never calls into DaemonConnection or acquires settingsLock/endLock) serializing
-    // attachment status publication and synchronous stretch-end clearing.
+    // Leaf lock (never calls into DaemonConnection, never emits StateFlow, never acquires settingsLock/endLock)
+    // serializing attachment desired status and synchronous stretch-end clearing.
     private val statusLock = Any()
     private var publishedStretch: ReadyStretch? = null
     private var activeStretch: ReadyStretch? = null
+    private var desiredLoadedStretch: ReadyStretch? = null
+    private var desiredStatus: ChatStatus = ChatStatus.Connecting
+    private var desiredVersion: Long = 0L
+    private var emittedVersion: Long = 0L
+    private var statusPublishing: Boolean = false
 
-    private fun publishStatus(stretch: ReadyStretch?, active: Boolean, status: ChatStatus) = synchronized(statusLock) {
+    private fun setDesiredStatusLocked(stretch: ReadyStretch?, active: Boolean, status: ChatStatus) {
         publishedStretch = stretch
         activeStretch = if (active) stretch else null
-        loadedStretch.value = if (active) stretch else null
-        _status.value = status
+        desiredLoadedStretch = if (active) stretch else null
+        desiredStatus = status
+        desiredVersion++
     }
 
-    private fun clearIfPublished(stretch: ReadyStretch) = synchronized(statusLock) {
-        if (publishedStretch === stretch) {
-            publishedStretch = null
-            activeStretch = null
-            loadedStretch.value = null
-            _status.value = ChatStatus.Connecting
+    private fun drainStatus() {
+        while (true) {
+            val targetStretch: ReadyStretch?
+            val targetStatus: ChatStatus
+            val targetVersion: Long
+            synchronized(statusLock) {
+                if (statusPublishing || emittedVersion == desiredVersion) return
+                statusPublishing = true
+                targetStretch = desiredLoadedStretch
+                targetStatus = desiredStatus
+                targetVersion = desiredVersion
+            }
+            var completed = false
+            try {
+                if (targetStatus == ChatStatus.Ready) {
+                    loadedStretch.value = targetStretch
+                    _status.value = targetStatus
+                } else {
+                    _status.value = targetStatus
+                    loadedStretch.value = targetStretch
+                }
+                completed = true
+            } finally {
+                val more = synchronized(statusLock) {
+                    if (completed) emittedVersion = targetVersion
+                    statusPublishing = false
+                    emittedVersion != desiredVersion
+                }
+                if (!more) return
+            }
         }
     }
 
+    private fun publishStatus(stretch: ReadyStretch?, active: Boolean, status: ChatStatus) {
+        synchronized(statusLock) { setDesiredStatusLocked(stretch, active, status) }
+        drainStatus()
+    }
+
+    private fun clearIfPublished(stretch: ReadyStretch) {
+        val changed = synchronized(statusLock) {
+            if (publishedStretch === stretch) {
+                setDesiredStatusLocked(stretch = null, active = false, status = ChatStatus.Connecting)
+                true
+            } else {
+                false
+            }
+        }
+        if (changed) drainStatus()
+    }
+
     private fun readyStretch(): ReadyStretch? = synchronized(statusLock) {
-        activeStretch?.takeIf { it.isActive && connections.value[machineId] === it && _status.value == ChatStatus.Ready }
+        activeStretch?.takeIf { it.isActive && connections.value[machineId] === it && desiredStatus == ChatStatus.Ready }
     }
 
     // What the daemon has accepted: load_session, settings_updated, and answered taps.
@@ -1216,11 +1267,14 @@ class ChatController internal constructor(
                     if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
                         throw CancellationException("connection left ready stretch")
                     }
-                    sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
-                    publishStatus(stretch, active = false, ChatStatus.Failed(describe(e), gone))
+                    synchronized(statusLock) {
+                        setDesiredStatusLocked(stretch, active = false, ChatStatus.Failed(describe(e), gone))
+                    }
                 }
             } ?: throw CancellationException("connection left ready stretch")
             registerEndHandle(handle)
+            sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
+            drainStatus()
             outcome.complete(null)
             settleUntilCancelled(events)
         }
@@ -1232,30 +1286,36 @@ class ChatController internal constructor(
         // A send whose answer was lost and that the reload shows went through, so its error goes.
         val through = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
         val handle = synchronized(settingsLock) {
+            if (!stretch.isActive || connections.value[machineId] !== stretch || !coroutineContext.isActive) {
+                throw CancellationException("connection left ready stretch")
+            }
+            confirmedSettings = loaded.settings
+            val kept = failedSends.filterNot { it.key in through }
+            val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
+            failedSends = kept.filter { it in items }
+            val shown = shownSettingsLocked()
+            session.update { current ->
+                fresh.copy(
+                    items = items,
+                    settings = shown,
+                    mcpServers = current.mcpServers,
+                    turnsEnded = current.turnsEnded,
+                    olderPlan = current.settledPlan.takeIf { olderPlanNeeded },
+                )
+            }
+            if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
             stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
                 if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
                     throw CancellationException("connection left ready stretch")
                 }
-                confirmedSettings = loaded.settings
-                val kept = failedSends.filterNot { it.key in through }
-                val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
-                failedSends = kept.filter { it in items }
-                val shown = shownSettingsLocked()
-                session.update { current ->
-                    fresh.copy(
-                        items = items,
-                        settings = shown,
-                        mcpServers = current.mcpServers,
-                        turnsEnded = current.turnsEnded,
-                        olderPlan = current.settledPlan.takeIf { olderPlanNeeded },
-                    )
+                synchronized(statusLock) {
+                    setDesiredStatusLocked(stretch, active = true, ChatStatus.Ready)
                 }
-                if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
-                sessionGone(connection, sessionId).value = null
-                publishStatus(stretch, active = true, ChatStatus.Ready)
             }
         } ?: throw CancellationException("connection left ready stretch")
         registerEndHandle(handle)
+        sessionGone(connection, sessionId).value = null
+        drainStatus()
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)
             put("ms", (System.nanoTime() - started) / 1_000_000)

@@ -74,17 +74,20 @@ class ReadyStretch internal constructor(
 
     val isActive: Boolean get() = !ending && ended.isActive && job.isActive
 
-    internal fun end() {
-        val callbacks: List<() -> Unit>
-        synchronized(endLock) {
-            if (ending) return
-            ending = true
-            callbacks = onEndCallbacks.toList()
-            onEndCallbacks.clear()
-        }
+    internal fun markEnding(): List<() -> Unit> = synchronized(endLock) {
+        if (ending) return emptyList()
+        ending = true
+        onEndCallbacks.toList().also { onEndCallbacks.clear() }
+    }
+
+    internal fun finishEnd(callbacks: List<() -> Unit>) {
         callbacks.forEach { it() }
         ended.cancel(StretchEnded())
         job.cancel(StretchEnded())
+    }
+
+    internal fun end() {
+        finishEnd(markEnding())
     }
 
     /**
@@ -339,10 +342,13 @@ class DaemonConnection(
         return sent
     }
 
+    internal var beforeCompleteResponseForTest: (() -> Unit)? = null
+
     private class PendingPublish(
         val state: ConnectionState,
         val entered: ReadyStretch?,
         val ended: ReadyStretch?,
+        val endedCallbacks: List<() -> Unit>,
         val afterPublishEffects: List<ConnectionEffect>,
         val failedCalls: List<CompletableDeferred<Frame.Response>>,
         val failReason: String,
@@ -395,6 +401,7 @@ class DaemonConnection(
                     val reduced = reducer.reduce(from, nextInput, clock())
                     var entered: ReadyStretch? = null
                     var ended: ReadyStretch? = null
+                    var endedCallbacks: List<() -> Unit> = emptyList()
                     when {
                         reduced.state is ConnectionState.Ready && from !is ConnectionState.Ready -> {
                             entered = ReadyStretch(this, generation, scope)
@@ -403,6 +410,8 @@ class DaemonConnection(
                         from is ConnectionState.Ready && reduced.state !is ConnectionState.Ready -> {
                             ended = currentStretch
                             currentStretch = null
+                            // Atomically invalidate under endLock alongside currentStretch = null without invoking callbacks.
+                            if (ended != null) endedCallbacks = ended.markEnding()
                         }
                     }
                     currentState = reduced.state
@@ -423,14 +432,14 @@ class DaemonConnection(
                             else -> run(effect)
                         }
                     }
-                    PendingPublish(reduced.state, entered, ended, afterPublish, failedCalls, failReason, traceLine)
+                    PendingPublish(reduced.state, entered, ended, endedCallbacks, afterPublish, failedCalls, failReason, traceLine)
                 }
                 if (done) return
                 if (work == null) continue
                 // Published outside lock while dispatchingThread stays set, so re-entrant observers
                 // enqueue cleanly behind this transition and other threads wait for their inputs to drain.
                 if (work.ended != null) {
-                    work.ended.end()
+                    work.ended.finishEnd(work.endedCallbacks)
                     _readyStretch.value = null
                 } else if (work.entered != null) {
                     _readyStretch.value = work.entered
@@ -546,7 +555,10 @@ class DaemonConnection(
                 is Frame.Request -> handleServerRequest(gen, frame, text.length)
             }
         }
-        responseTarget?.complete(frame as Frame.Response)
+        responseTarget?.let {
+            beforeCompleteResponseForTest?.invoke()
+            it.complete(frame as Frame.Response)
+        }
         drainPendingInputs()
     }
 

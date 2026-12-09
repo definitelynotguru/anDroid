@@ -1862,21 +1862,38 @@ class DaemonConnectionTest {
         val connection = connect(Endpoint.Direct(""), socket)
         authenticate(connection, socket)
         val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+        val reachedBoundary = CountDownLatch(1)
+        val closeCompleted = CountDownLatch(1)
+        connection.beforeCompleteResponseForTest = {
+            reachedBoundary.countDown()
+            assertTrue("close() on second thread did not complete in time", closeCompleted.await(5, TimeUnit.SECONDS))
+        }
         val call = async { stretch.call(DaemonMethods.ListModels, ListModelsParams()) }
         val request = socket.take()
         val id = request["id"]!!.jsonPrimitive.content
-        // Deliver the response frame and immediately close the socket behind it so reader cleanup races response delivery.
-        socket.send(buildJsonObject {
-            put("jsonrpc", "2.0")
-            put("type", "response")
-            put("id", id)
-            put("result", buildJsonObject { put("models", kotlinx.serialization.json.buildJsonArray {}) })
-        })
-        socket.close(1001, "drop right after response")
+        try {
+            socket.send(buildJsonObject {
+                put("jsonrpc", "2.0")
+                put("type", "response")
+                put("id", id)
+                put("result", buildJsonObject { put("models", kotlinx.serialization.json.buildJsonArray {}) })
+            })
+            assertTrue("reader did not reach response completion boundary", reachedBoundary.await(5, TimeUnit.SECONDS))
+            // Run disconnect cleanup from another thread while the reader is paused before complete().
+            val closer = Thread {
+                connection.close()
+                closeCompleted.countDown()
+            }.also { it.start() }
+            assertTrue("closer thread did not finish", closeCompleted.await(5, TimeUnit.SECONDS))
+            closer.join(5_000)
+            assertTrue(connection.state.value is ConnectionState.Idle)
 
-        val result = withTimeout(5_000) { call.await() }
-        assertEquals(emptyList<ModelInfo>(), result.models)
-        connection.close()
+            val result = withTimeout(5_000) { call.await() }
+            assertEquals(emptyList<ModelInfo>(), result.models)
+        } finally {
+            closeCompleted.countDown()
+            connection.close()
+        }
     }
 
 }
