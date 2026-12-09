@@ -71,6 +71,16 @@ class FencedTest {
         assertFalse(b1.commit { it + ("m2" to "late") })
         assertNull(fenced.beginKeyIf(search, "m1", { true }) { it })
         assertTrue(nextSearch.isCurrent)
+
+        val keptA = fenced.beginKeyIf(nextSearch, "m1", { true }) { it }!!
+        val keptB = fenced.beginKeyIf(nextSearch, "m2", { true }) { it }!!
+        assertFalse(fenced.invalidateKeys(search, listOf("m1")) { it - "m1" })
+        assertTrue(keptA.isCurrent)
+        assertTrue(fenced.invalidateKeys(nextSearch, listOf("m1")) { it })
+        assertFalse(keptA.commit { it + ("m1" to "dropped") })
+        assertTrue(keptB.commit { it + ("m2" to "kept") })
+        assertEquals(mapOf("m2" to "kept"), fenced.value)
+        assertTrue(nextSearch.isCurrent)
     }
 
     @Test
