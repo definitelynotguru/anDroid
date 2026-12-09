@@ -3192,6 +3192,43 @@ class FirstTurnTest {
     }
 
     @Test
+    fun aReconnectDuringCredentialRefreshStillInitializesAndDeliversFirstPrompt(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val first = daemons.connect(daemon, sockets = 2)
+        val followed = daemons.follow(scope, "box", first.connection)
+        val inRefresh = CountDownLatch(1)
+        val releaseRefresh = CountDownLatch(1)
+        val firstRefresh = AtomicBoolean(true)
+        val pausingCredentials = dev.parthd.android.auth.CredentialSource {
+            if (firstRefresh.compareAndSet(true, false)) {
+                inRefresh.countDown()
+                kotlinx.coroutines.withContext(Dispatchers.IO) { assertTrue(releaseRefresh.await(10, TimeUnit.SECONDS)) }
+            }
+            Credential.ApiKey("synthetic-key")
+        }
+        val live = ChatSessions(
+            scope,
+            followed,
+            pausingCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 50.milliseconds,
+        )
+
+        live.create("box", "/repo", settings = null, firstMessage = PROMPT)
+        assertTrue(inRefresh.await(5, TimeUnit.SECONDS))
+
+        checkNotNull(daemon.socket).close(1001, "drop")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        followed.await { it["box"] === second }
+
+        releaseRefresh.countDown()
+        daemon.awaitCalls("daemon.initialize_session", 1)
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+    }
+
+    @Test
     fun aHungLoadSessionEndsWithTimeoutErrorAndRetry(): Unit = runBlocking {
         val holdLoad = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]")

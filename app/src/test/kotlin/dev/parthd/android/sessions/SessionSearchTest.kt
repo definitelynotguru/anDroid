@@ -2,7 +2,22 @@ package dev.parthd.android.sessions
 
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
+import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.machines.MachinePrefs
+import dev.parthd.android.machines.MachinePrefsStorage
+import dev.parthd.android.machines.MachinesRepository
+import dev.parthd.protocol.BackoffPolicy
+import dev.parthd.protocol.FactoryRest
+import dev.parthd.protocol.FrameCodec
+import kotlinx.serialization.json.jsonObject
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
@@ -338,6 +353,90 @@ class SessionSearchTest {
         ready.value = mapOf("box" to second)
         withTimeout(5_000) { while (daemon.searches() < 2) delay(10) }
         assertEquals(listOf("s1"), search.done { it.matches.size == 1 }.matches.map { it.sessionId })
+    }
+
+    @Test
+    fun aSameConnectionReconnectThroughMachinesRepositorySearchesAgain() = runBlocking {
+        val machineId = "box-1"
+        val searches = AtomicInteger()
+        val sockets = java.util.concurrent.CopyOnWriteArrayList<WebSocket>()
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.url.encodedPath
+                val ws = server.url("/").toString().removeSuffix("/").replace("http", "ws")
+                return when (path) {
+                    "/api/v0/computers" -> MockResponse.Builder()
+                        .body("""{"computers":[{"id":"$machineId","name":"box","providerType":"byom","status":"active","relayClientUrl":"$ws/relay/$machineId","remoteUser":"user"}]}""")
+                        .addHeader("Content-Type", "application/json")
+                        .build()
+                    "/relay/$machineId" -> MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                            sockets += webSocket
+                        }
+
+                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                            webSocket.close(code, reason)
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val frame = FrameCodec.json.parseToJsonElement(text).jsonObject
+                            val id = frame["id"]?.jsonPrimitive?.content
+                            when (frame["method"]?.jsonPrimitive?.content) {
+                                "relay.authenticate" -> webSocket.send("""{"type":"relay.auth_ok","clientId":"c1"}""")
+                                "daemon.authenticate" -> webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":{"userId":"u1","orgId":"o1"}}""")
+                                SEARCH -> {
+                                    searches.incrementAndGet()
+                                    webSocket.send("""{"jsonrpc":"2.0","type":"response","id":"$id","result":${hits(Triple("s1", "Fix CI", 1_000L))}}""")
+                                }
+                            }
+                        }
+                    }).build()
+                    else -> MockResponse.Builder().code(404).build()
+                }
+            }
+        }
+        server.start()
+        val client = OkHttpClient()
+        val base = server.url("/").toString().removeSuffix("/")
+        val prefs = object : MachinePrefsStorage {
+            private val map = mutableMapOf<String, MachinePrefs>()
+            override fun load(): Map<String, MachinePrefs> = map.toMap()
+            override fun save(machineId: String, prefs: MachinePrefs) { map[machineId] = prefs }
+        }
+        val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val repo = MachinesRepository(
+            scope = repoScope,
+            client = client,
+            credentials = CredentialSource { Credential.ApiKey("test-key") },
+            prefsStorage = prefs,
+            restFor = { FactoryRest(it, client, base) },
+            requests = ApprovalsBroker(),
+            backoff = BackoffPolicy(baseMillis = 20, capMillis = 50),
+        )
+        try {
+            repo.setForeground(true)
+            val first = repo.readyConnections.await { it[machineId] != null }[machineId]!!
+            val search = SessionSearch(scope, repo.readyConnections)
+            search.search("flaky")
+            search.done { it.matches.size == 1 }
+            assertEquals(1, searches.get())
+
+            sockets.first().close(1001, "drop")
+            val second = repo.readyConnections.await { it[machineId] != null && it[machineId] !== first }[machineId]!!
+            assertTrue("same DaemonConnection must be reused across socket reconnect", first.connection === second.connection)
+            assertTrue("reconnected ReadyStretch must be a distinct instance", first !== second)
+            withTimeout(5_000) { while (searches.get() < 2) delay(10) }
+            assertEquals(listOf("s1"), search.done { it.matches.size == 1 }.matches.map { it.sessionId })
+        } finally {
+            repo.close()
+            withTimeout(5_000) { repo.machines.await { it.isEmpty() } }
+            sockets.forEach { it.close(1000, null) }
+            repoScope.cancel()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+            server.close()
+        }
     }
 
     @Test

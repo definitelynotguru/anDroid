@@ -25,6 +25,7 @@ VARIABLES
     chatStatus,
     chatStretch,
     chatLoadedIds,
+    chatAttachIds,
     unanswered,
     ordSession,
     ordState,
@@ -68,7 +69,7 @@ VARIABLES
 
 vars == <<
     connState, readyStretch, faults, daemonSessions, daemonMessages,
-    chatStatus, chatStretch, chatLoadedIds, unanswered,
+    chatStatus, chatStretch, chatLoadedIds, chatAttachIds, unanswered,
     ordSession, ordState, ordAttempts, ordLogical, ordLogical1Id, ordLogical2Id,
     ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
     ordRpc, ordRestoredDraft, ordLookupId,
@@ -183,6 +184,7 @@ Init ==
                         THEN 1
                         ELSE 0]
     /\ chatLoadedIds = [s \in AllSessions |-> {}]
+    /\ chatAttachIds = [s \in AllSessions |-> {}]
     /\ unanswered = [s \in AllSessions |-> None]
     /\ ordSession = None
     /\ ordState = "NotSent"
@@ -244,7 +246,7 @@ SocketDrop ==
                          THEN TRUE
                          ELSE pollCancelling
     /\ UNCHANGED <<readyStretch, daemonSessions, daemonMessages, chatStatus, chatStretch,
-                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -258,7 +260,7 @@ SocketReconnect ==
     /\ connState' = "Ready"
     /\ readyStretch' = readyStretch + 1
     /\ UNCHANGED <<faults, daemonSessions, daemonMessages, chatStatus, chatStretch,
-                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -273,7 +275,7 @@ ChatObserveDisconnect(s) ==
     /\ (connState = "Offline" \/ chatStretch[s] /= readyStretch)
     /\ chatStatus' = [chatStatus EXCEPT ![s] = "Connecting"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStretch,
-                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -282,30 +284,50 @@ ChatObserveDisconnect(s) ==
                    ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
 
-ChatAttachReload(s) ==
+ChatAttachLoaded(s) ==
     /\ s \in ActiveChatSessions
     /\ connState = "Ready"
     /\ chatStatus[s] = "Connecting"
     /\ s \in daemonSessions
-    /\ chatStatus' = [chatStatus EXCEPT ![s] = "Ready"]
+    /\ chatStatus' = [chatStatus EXCEPT ![s] = "Loaded"]
     /\ chatStretch' = [chatStretch EXCEPT ![s] = readyStretch]
-    /\ LET loaded == LoadedOrdIdsOf(daemonMessages[s])
-           ordChoices == IF s = ordSession /\ ordState = "RetryShown" /\ ordRestoredDraft.present /\ ordRestoredDraft.originalId \in loaded
-                         THEN {"Delivered", "RetryShown"} ELSE {ordState}
-           ordBChoices == IF s = ordSession /\ ordBState = "RetryShown" /\ ordBRestoredDraft.present /\ ordBRestoredDraft.originalId \in loaded
-                          THEN {"Delivered", "RetryShown"} ELSE {ordBState}
-       IN /\ chatLoadedIds' = [chatLoadedIds EXCEPT ![s] = loaded]
-          /\ \E nextOrd \in ordChoices, nextOrdB \in ordBChoices :
-               LET dropA == ordState = "RetryShown" /\ nextOrd = "Delivered"
-                   dropB == ordBState = "RetryShown" /\ nextOrdB = "Delivered"
-                   q1 == IF dropA THEN RemoveTag(restoredQueue, "A") ELSE restoredQueue
-                   q2 == IF dropB THEN RemoveTag(q1, "B") ELSE q1
-               IN /\ ordState' = nextOrd
-                  /\ ordBState' = nextOrdB
-                  /\ ordRestoredDraft' = IF dropA THEN NoRestoredDraft ELSE ordRestoredDraft
-                  /\ ordBRestoredDraft' = IF dropB THEN NoRestoredDraft ELSE ordBRestoredDraft
-                  /\ restoredQueue' = q2
-    /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, unanswered,
+    /\ chatAttachIds' = [chatAttachIds EXCEPT ![s] = LoadedOrdIdsOf(daemonMessages[s])]
+    /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
+                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
+                   ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
+                   ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
+                   ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId,
+                   restoredQueue, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
+                   ftRetries, ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
+                   pollConnectedTicks, pollOfflineTicks, transientErrors>>
+
+ChatAttachPublish(s) ==
+    /\ s \in ActiveChatSessions
+    /\ chatStatus[s] = "Loaded"
+    /\ chatAttachIds' = [chatAttachIds EXCEPT ![s] = {}]
+    /\ IF connState = "Ready" /\ chatStretch[s] = readyStretch THEN
+         LET loaded == chatAttachIds[s]
+             ordChoices == IF s = ordSession /\ ordState = "RetryShown" /\ ordRestoredDraft.present /\ ordRestoredDraft.originalId \in loaded
+                           THEN {"Delivered", "RetryShown"} ELSE {ordState}
+             ordBChoices == IF s = ordSession /\ ordBState = "RetryShown" /\ ordBRestoredDraft.present /\ ordBRestoredDraft.originalId \in loaded
+                            THEN {"Delivered", "RetryShown"} ELSE {ordBState}
+         IN /\ chatStatus' = [chatStatus EXCEPT ![s] = "Ready"]
+            /\ chatLoadedIds' = [chatLoadedIds EXCEPT ![s] = loaded]
+            /\ \E nextOrd \in ordChoices, nextOrdB \in ordBChoices :
+                 LET dropA == ordState = "RetryShown" /\ nextOrd = "Delivered"
+                     dropB == ordBState = "RetryShown" /\ nextOrdB = "Delivered"
+                     q1 == IF dropA THEN RemoveTag(restoredQueue, "A") ELSE restoredQueue
+                     q2 == IF dropB THEN RemoveTag(q1, "B") ELSE q1
+                 IN /\ ordState' = nextOrd
+                    /\ ordBState' = nextOrdB
+                    /\ ordRestoredDraft' = IF dropA THEN NoRestoredDraft ELSE ordRestoredDraft
+                    /\ ordBRestoredDraft' = IF dropB THEN NoRestoredDraft ELSE ordBRestoredDraft
+                    /\ restoredQueue' = q2
+       ELSE
+         /\ chatStatus' = [chatStatus EXCEPT ![s] = "Connecting"]
+         /\ UNCHANGED <<chatLoadedIds, ordState, ordBState, ordRestoredDraft, ordBRestoredDraft, restoredQueue>>
+    /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStretch, unanswered,
                    ordSession, ordAttempts, ordLogical, ordLogical1Id, ordLogical2Id,
                    ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary, ordSub1Stored,
                    ordRpc, ordLookupId,
@@ -320,6 +342,8 @@ OrdinaryPost(s) ==
     /\ EnableOrdinary
     /\ s \in EligibleOrdSessions
     /\ chatStatus[s] = "Ready"
+    /\ connState = "Ready"
+    /\ chatStretch[s] = readyStretch
     /\ ordRpc.id = None
     /\ ( \/ ordState = "NotSent"
          \/ (ordState = "RetryShown" /\ (~ordRestoredDraft.present \/ (HeadIs(restoredQueue, "A") /\ ordLogical < 2)))
@@ -357,7 +381,7 @@ OrdinaryPost(s) ==
                     reply |-> IF connState = "Ready" /\ chatStretch[s] = readyStretch THEN None ELSE "lost"
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
-                   chatStatus, chatStretch, chatLoadedIds, ordSub1Stored,
+                   chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSub1Stored,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
@@ -369,6 +393,8 @@ OrdinaryResendRestoredDraft(s) ==
     /\ EnableOrdinary
     /\ s = ordSession
     /\ chatStatus[s] = "Ready"
+    /\ connState = "Ready"
+    /\ chatStretch[s] = readyStretch
     /\ ordRpc.id = None
     /\ ordState = "RetryShown"
     /\ ordRestoredDraft.present
@@ -399,7 +425,7 @@ OrdinaryResendRestoredDraft(s) ==
                     reply |-> IF connState = "Ready" /\ chatStretch[s] = readyStretch THEN None ELSE "lost"
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
-                   chatStatus, chatStretch, chatLoadedIds, ordSession, ordLogical,
+                   chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordSub1Stored,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId,
@@ -413,6 +439,8 @@ OrdinaryPostB ==
     /\ AllowConcurrentOrdinary
     /\ ordSession /= None
     /\ chatStatus[ordSession] = "Ready"
+    /\ connState = "Ready"
+    /\ chatStretch[ordSession] = readyStretch
     /\ ordRpcB.id = None
     /\ ( \/ (ordBState = "NotSent" /\ ordState = "InFlight" /\ ordRpc.id /= None)
          \/ (ordBState = "RetryShown" /\ (~ordBRestoredDraft.present \/ (HeadIs(restoredQueue, "B") /\ ordBLogical < 2)))
@@ -448,7 +476,7 @@ OrdinaryPostB ==
                     reply |-> IF connState = "Ready" /\ chatStretch[ordSession] = readyStretch THEN None ELSE "lost"
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
-                   chatStatus, chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts,
+                   chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordEndedWhileInFlight, ordSub1Stored,
                    ordRpc, ordRestoredDraft, ordLookupId, ordBSub1Stored,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
@@ -461,6 +489,8 @@ OrdinaryResendRestoredDraftB ==
     /\ AllowConcurrentOrdinary
     /\ ordSession /= None
     /\ chatStatus[ordSession] = "Ready"
+    /\ connState = "Ready"
+    /\ chatStretch[ordSession] = readyStretch
     /\ ordRpcB.id = None
     /\ ordBState = "RetryShown"
     /\ ordBRestoredDraft.present
@@ -488,7 +518,7 @@ OrdinaryResendRestoredDraftB ==
                     reply |-> IF connState = "Ready" /\ chatStretch[ordSession] = readyStretch THEN None ELSE "lost"
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
-                   chatStatus, chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts,
+                   chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBLogical, ordBLogical1Id, ordBLogical2Id, ordBSub1Stored,
@@ -509,7 +539,7 @@ DaemonHandleOrdinarySend ==
        \/ /\ UNCHANGED <<daemonMessages, ordSub1Stored>>
           /\ ordRpc' = [ordRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, chatStatus, chatStretch,
-                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -531,7 +561,7 @@ DaemonHandleOrdinaryB ==
        \/ /\ UNCHANGED <<daemonMessages, ordBSub1Stored>>
           /\ ordRpcB' = [ordRpcB EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, chatStatus, chatStretch,
-                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -553,7 +583,7 @@ OrdinaryRpcTimeout ==
           /\ ordRpcB' = [ordRpcB EXCEPT !.reply = "lost"]
           /\ UNCHANGED ordRpc
     /\ UNCHANGED <<connState, readyStretch, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -573,7 +603,7 @@ OrdinaryPostFinish ==
        ELSE IF ordRpc.reply = "daemon_error" THEN
          /\ ordState' = "RetryShown"
          /\ ordRestoredDraft' = NoRestoredDraft
-         /\ UNCHANGED <<chatLoadedIds, unanswered, ordBRestoredDraft, restoredQueue, ordLookupId>>
+         /\ UNCHANGED <<chatLoadedIds, chatAttachIds, unanswered, ordBRestoredDraft, restoredQueue, ordLookupId>>
        ELSE
          /\ UNCHANGED chatLoadedIds
          /\ unanswered' = IF UseLegacySlot /\ unanswered[ordRpc.sid] = ordRpc.claim
@@ -592,7 +622,7 @@ OrdinaryPostFinish ==
                   /\ ordLookupId' = ordRpc.id
                   /\ UNCHANGED <<ordBRestoredDraft, restoredQueue>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, ordSession, ordAttempts, ordLogical, ordLogical1Id,
+                   chatStretch, chatAttachIds, ordSession, ordAttempts, ordLogical, ordLogical1Id,
                    ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary,
                    ordSub1Stored, ordBStarted, ordBState, ordBAttempts, ordBLogical,
                    ordBLogical1Id, ordBLogical2Id, ordBSub1Stored, ordRpcB,
@@ -611,7 +641,7 @@ OrdinaryPostBFinish ==
        ELSE IF ordRpcB.reply = "daemon_error" THEN
          /\ ordBState' = "RetryShown"
          /\ ordBRestoredDraft' = NoRestoredDraft
-         /\ UNCHANGED <<chatLoadedIds, unanswered, ordRestoredDraft, restoredQueue, ordBLookupId>>
+         /\ UNCHANGED <<chatLoadedIds, chatAttachIds, unanswered, ordRestoredDraft, restoredQueue, ordBLookupId>>
        ELSE
          /\ UNCHANGED chatLoadedIds
          /\ unanswered' = IF UseLegacySlot /\ unanswered[ordRpcB.sid] = ordRpcB.claim
@@ -630,7 +660,7 @@ OrdinaryPostBFinish ==
                   /\ ordBLookupId' = ordRpcB.id
                   /\ UNCHANGED <<ordRestoredDraft, restoredQueue>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, ordSession, ordState, ordAttempts, ordLogical, ordLogical1Id,
+                   chatStretch, chatAttachIds, ordSession, ordState, ordAttempts, ordLogical, ordLogical1Id,
                    ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary,
                    ordSub1Stored, ordRpc, ordLookupId,
                    ordBStarted, ordBAttempts, ordBLogical, ordBLogical1Id, ordBLogical2Id,
@@ -668,7 +698,7 @@ OrdinaryLookupFinishA ==
                /\ ordBRestoredDraft' = IF collided THEN [ordBRestoredDraft EXCEPT !.retryId = None] ELSE ordBRestoredDraft
                /\ restoredQueue' = EnqueueRestored(restoredQueue, "A")
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordAttempts, ordLogical,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -708,7 +738,7 @@ OrdinaryLookupFinishB ==
                /\ ordRestoredDraft' = IF collided THEN [ordRestoredDraft EXCEPT !.retryId = None] ELSE ordRestoredDraft
                /\ restoredQueue' = EnqueueRestored(restoredQueue, "B")
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordLookupId,
                    ordBStarted, ordBAttempts, ordBLogical, ordBLogical1Id, ordBLogical2Id,
@@ -730,7 +760,7 @@ FirstTurnCreate ==
     /\ ftResume' = FALSE
     /\ ftError' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -748,7 +778,7 @@ FirstTurnStartSend ==
          /\ ftRpc' = [op |-> "init", sid |-> ftSessionId, stretch |-> readyStretch, reached |-> FALSE, reply |-> None]
          /\ UNCHANGED ftPhase
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -768,7 +798,7 @@ DaemonHandleInit ==
        \/ /\ UNCHANGED daemonSessions
           /\ ftRpc' = [ftRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonMessages, chatStatus, chatStretch,
-                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -784,7 +814,7 @@ FirstTurnRpcTimeout ==
     /\ faults' = faults + 1
     /\ ftRpc' = [ftRpc EXCEPT !.reply = "lost"]
     /\ UNCHANGED <<connState, readyStretch, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -817,7 +847,7 @@ FirstTurnStartFinish ==
          /\ ftError' = FALSE
          /\ pollBudget' = StartCheckBudget
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -829,6 +859,8 @@ FirstTurnDeliverStart ==
     /\ ftPhase = "Created"
     /\ ftRpc.op = None
     /\ \/ /\ chatStatus[ftSessionId] = "Ready"
+          /\ connState = "Ready"
+          /\ chatStretch[ftSessionId] = readyStretch
           /\ (AllowOverlappingDurableSend \/ ~(ordSession = ftSessionId /\ ordState = "InFlight"))
           /\ ftPhase' = "Delivering"
           /\ ftRpc' = [
@@ -847,12 +879,12 @@ FirstTurnDeliverStart ==
           /\ ordEndedWhileInFlight' = IF ordSession = ftSessionId /\ ordState = "InFlight"
                                       THEN TRUE
                                       ELSE ordEndedWhileInFlight
-       \/ /\ chatStatus[ftSessionId] = "Connecting"
+       \/ /\ chatStatus[ftSessionId] \in {"Connecting", "Loaded"}
           /\ connState = "Offline"
           /\ ftPhase' = "Refused"
           /\ UNCHANGED <<ftRpc, unanswered, ordRetryEnded, ordEndedWhileInFlight>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts, ordLogical,
+                   chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordSupersededByOrdinary, ordSub1Stored, ordRpc,
                    ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -874,7 +906,7 @@ DaemonHandleFirstAdd ==
        \/ /\ UNCHANGED daemonMessages
           /\ ftRpc' = [ftRpc EXCEPT !.reached = TRUE, !.reply = "daemon_error"]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, chatStatus, chatStretch,
-                   chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
+                   chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -900,7 +932,7 @@ FirstTurnDeliverFinish ==
          /\ ftResume' = FALSE
          /\ ftError' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -912,6 +944,8 @@ FirstTurnDeliverFinish ==
 FirstTurnRetryRefused ==
     /\ ftPhase = "Refused"
     /\ chatStatus[ftSessionId] = "Ready"
+    /\ connState = "Ready"
+    /\ chatStretch[ftSessionId] = readyStretch
     /\ (AllowOverlappingDurableSend \/ ~(ordSession = ftSessionId /\ ordState = "InFlight"))
     /\ ftRpc.op = None
     /\ ftRetries < 1
@@ -934,7 +968,7 @@ FirstTurnRetryRefused ==
                                 THEN TRUE
                                 ELSE ordEndedWhileInFlight
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, ordSession, ordState, ordAttempts, ordLogical,
+                   chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordSupersededByOrdinary, ordSub1Stored, ordRpc,
                    ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -952,7 +986,7 @@ FirstTurnRetryUnknown ==
     /\ ftError' = FALSE
     /\ pollBudget' = StartCheckBudget
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -977,7 +1011,7 @@ PollEnterStretch ==
          /\ pollState' \in IF AllowRefreshBodyBlock THEN {"Checking", "RefreshingHeaders"} ELSE {"Checking"}
          /\ UNCHANGED ftError
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -991,7 +1025,7 @@ PollWorkerExit ==
     /\ pollState' = "AwaitingDebit"
     /\ pollCancelling' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -1007,7 +1041,7 @@ PollRefreshHeadersArrived ==
     /\ pollStretch = readyStretch
     /\ pollState' = "RefreshingBody"
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -1035,7 +1069,7 @@ PollRefreshBodyDone ==
          /\ pollCancelling' = FALSE
          /\ UNCHANGED <<pollStretch, pollBudget, pollConnectedTicks, pollOfflineTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -1074,7 +1108,7 @@ PollCheckSuccess ==
          /\ ftCreated' = TRUE
          /\ ftResume' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -1091,7 +1125,7 @@ PollCheckTransientError ==
     /\ pollState' = "Backoff"
     /\ transientErrors' = IF transientErrors < MaxTransientErrors THEN transientErrors + 1 ELSE transientErrors
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -1109,7 +1143,7 @@ PollBackoffDone ==
          /\ pollState' = "AwaitingDebit"
          /\ pollCancelling' = FALSE
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -1122,7 +1156,7 @@ PollDebit ==
     /\ pollState = "AwaitingDebit"
     /\ DebitAndExitPoll
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -1153,7 +1187,7 @@ ClockTick ==
          /\ pollOfflineTicks' = pollOfflineTicks + 1
          /\ UNCHANGED <<pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks, ftError>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
+                   chatStretch, chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts,
                    ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
@@ -1165,7 +1199,8 @@ Next ==
     \/ SocketDrop
     \/ SocketReconnect
     \/ \E s \in AllSessions : ChatObserveDisconnect(s)
-    \/ \E s \in AllSessions : ChatAttachReload(s)
+    \/ \E s \in AllSessions : ChatAttachLoaded(s)
+    \/ \E s \in AllSessions : ChatAttachPublish(s)
     \/ \E s \in AllSessions : OrdinaryPost(s)
     \/ \E s \in AllSessions : OrdinaryResendRestoredDraft(s)
     \/ OrdinaryPostB
@@ -1200,7 +1235,8 @@ Next ==
 Fairness ==
     /\ WF_vars(SocketReconnect)
     /\ \A s \in AllSessions : WF_vars(ChatObserveDisconnect(s))
-    /\ \A s \in AllSessions : WF_vars(ChatAttachReload(s))
+    /\ \A s \in AllSessions : WF_vars(ChatAttachLoaded(s))
+    /\ \A s \in AllSessions : WF_vars(ChatAttachPublish(s))
     /\ WF_vars(DaemonHandleOrdinarySend)
     /\ WF_vars(DaemonHandleOrdinaryB)
     /\ WF_vars(OrdinaryPostFinish)
@@ -1230,9 +1266,10 @@ TypeOK ==
     /\ faults \in 0..MaxFaults
     /\ daemonSessions \subseteq AllSessions
     /\ ExistingSession \in daemonSessions
-    /\ \A s \in AllSessions : chatStatus[s] \in {"Ready", "Connecting"}
+    /\ \A s \in AllSessions : chatStatus[s] \in {"Ready", "Connecting", "Loaded"}
     /\ \A s \in AllSessions : chatStretch[s] \in 0..(MaxFaults + 1)
     /\ \A s \in AllSessions : chatLoadedIds[s] \subseteq {"ord1", "ord2", "ord_b1", "ord_b2"}
+    /\ \A s \in AllSessions : chatAttachIds[s] \subseteq {"ord1", "ord2", "ord_b1", "ord_b2"}
     /\ \A s \in AllSessions : unanswered[s] \in {None, "claim1", "claim2", "claim_b1", "claim_b2", "ord1", "ord2", "ord_b1", "ord_b2"}
     /\ ordSession \in {None} \cup AllSessions
     /\ ordState \in {"NotSent", "InFlight", "LookupPending", "RetryShown", "Delivered", "DraftLost"}

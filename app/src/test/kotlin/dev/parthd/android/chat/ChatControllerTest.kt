@@ -114,6 +114,63 @@ class ChatControllerTest {
     }
 
     @Test
+    fun aDropAfterLoadSessionReturnsCannotPublishStaleReady() = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val first = daemons.connect(daemon, sockets = 2)
+        val connections = MutableStateFlow(mapOf("box" to first))
+        val secondLoadHeld = CountDownLatch(1)
+        val firstLoadAnswered = CountDownLatch(1)
+        val loads = AtomicInteger()
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
+        }
+
+        val chatRef = java.util.concurrent.atomic.AtomicReference<ChatController>()
+        val holdLock = CountDownLatch(1)
+        val lockAcquired = CountDownLatch(1)
+        var lockHolder: Thread? = null
+        daemon.beforeAnswer = { method ->
+            if (method == "daemon.load_session" && loads.get() == 1) {
+                while (chatRef.get() == null) Thread.sleep(5)
+                val settingsLock = checkNotNull(ChatController::class.java.getDeclaredField("settingsLock").apply { isAccessible = true }.get(chatRef.get()))
+                lockHolder = Thread {
+                    synchronized(settingsLock) {
+                        lockAcquired.countDown()
+                        holdLock.await(10, TimeUnit.SECONDS)
+                    }
+                }.also { it.start() }
+                assertTrue(lockAcquired.await(5, TimeUnit.SECONDS))
+                firstLoadAnswered.countDown()
+            }
+        }
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope).also { chatRef.set(it) }
+
+        assertTrue(firstLoadAnswered.await(5, TimeUnit.SECONDS))
+        // Let the load_session reply arrive and reach the settingsLock boundary before dropping.
+        delay(50)
+        assertFalse(chat.status.value == ChatStatus.Ready)
+
+        checkNotNull(daemon.socket).close(1001, "drop")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        assertFalse(first.isActive)
+        connections.value = mapOf("box" to second)
+
+        holdLock.countDown()
+        lockHolder?.join(5_000)
+        delay(100)
+
+        assertFalse("stale load_session must not publish Ready after drop", chat.status.value == ChatStatus.Ready)
+        assertFalse("send must be rejected before the reconnected stretch finishes loading", chat.send("before reload"))
+        assertEquals(0, daemon.calls.count { it.first == "daemon.add_user_message" })
+
+        secondLoadHeld.countDown()
+        chat.status.await { it == ChatStatus.Ready }
+        assertTrue(chat.send("after reload"))
+        withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.add_user_message" } < 1) delay(10) }
+        Unit
+    }
+
+    @Test
     fun sendingAgainAMessageWhoseAnswerWasLostReusesItsMessageId() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val chat = ChatController("box", SESSION, followed(daemons.connect(daemon, sockets = 2)), credentials, broker, chatScope)
