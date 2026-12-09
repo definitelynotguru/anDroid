@@ -9,11 +9,11 @@ This skill checks the chat delivery protocol in `models/ChatDelivery.tla` with T
 
 ## Sync commit
 
-- Last confirmed in step with code at commit `03943d0c5072227b422f10f164e5eee7bdfa9bff`.
+- Last confirmed in step with code at commit `c612c742884ceb26a618e57faafff64373170e24`.
 - Check for drift before trusting a pass. Run:
 
 ```bash
-git diff 03943d0c5072227b422f10f164e5eee7bdfa9bff -- \
+git diff c612c742884ceb26a618e57faafff64373170e24 -- \
   app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt \
   app/src/main/kotlin/dev/parthd/android/chat/ChatScreen.kt \
   app/src/main/kotlin/dev/parthd/android/chat/Composer.kt \
@@ -36,9 +36,9 @@ git diff 03943d0c5072227b422f10f164e5eee7bdfa9bff -- \
 
 ## Current open findings
 
-Two configs reproduce open bugs on `03943d0c5072227b422f10f164e5eee7bdfa9bff`. `scripts/verify-models.sh` asserts each fails on a scenario-specific TLA+ property stating that finding's defining condition (so TLC itself decides without trace text matching), and runs a companion passing config on each finding's exact configuration to check every other general property.
+Two configs reproduce open bugs on `c612c742884ceb26a618e57faafff64373170e24`. `scripts/verify-models.sh` asserts each fails on a scenario-specific TLA+ property stating that finding's defining condition (so TLC itself decides without trace text matching), and runs a companion passing config on each finding's exact configuration to check every other general property.
 
-1. **Issue `#181` (`ChatDeliveryIssue181.cfg`, `PollDebitWithinConnectedStretch`, violating `OfflineTimeDoesNotSpendBudget`; companion `ChatDeliveryIssue181Companion.cfg`).** Offline time after the ready stretch ends is charged to the start-check budget. `pollDelivery` debits wall-clock `started.elapsedNow()` once after `stretch.whileActive` returns (`ChatController.kt:2458-2468`), so any monotonic time elapsed between socket disconnect (`DaemonConnection.kt:330-409`) and that debit is subtracted from `remaining`. This occurs both when `WorkOsAuth.execute` blocks in synchronous `it.body.string()` after HTTP headers arrive (`WorkOsAuth.kt:179-180`) while `stretch.whileActive`'s `coroutineScope` waits (`DaemonConnection.kt:81-96`), and across the asynchronous scheduling gap between `ReadyStretch.end()` cancellation (`DaemonConnection.kt:391-397`), worker unwind, and `started.elapsedNow()`. Both `PollDebitWithinConnectedStretch` and `OfflineTimeDoesNotSpendBudget` compare the actual `PollDebit` result `pollBudget'` against the connected-only counterfactual `BudgetAfter(pollBudget, pollConnectedTicks, 0)` from the same budget function. Recording a monotonic stretch-end mark when the ready stretch ends and debiting only through that mark fixes both paths at once.
+1. **Issue `#181` (`ChatDeliveryIssue181.cfg`, `PollDebitWithinConnectedStretch`, violating `OfflineTimeDoesNotSpendBudget`; companion `ChatDeliveryIssue181Companion.cfg`).** Offline time after the ready stretch ends is charged to the start-check budget. `pollDelivery` debits wall-clock `started.elapsedNow()` once after `stretch.whileActive` returns (`ChatController.kt:2458-2468`), so any monotonic time elapsed between socket disconnect (`DaemonConnection.kt:331-418`) and that debit is subtracted from `remaining`. This occurs both when `WorkOsAuth.execute` blocks in synchronous `it.body.string()` after HTTP headers arrive (`WorkOsAuth.kt:179-180`) while `stretch.whileActive`'s `coroutineScope` waits (`DaemonConnection.kt:81-96`), and across the asynchronous scheduling gap between `ReadyStretch.end()` cancellation (`DaemonConnection.kt:397-403`), worker unwind, and `started.elapsedNow()`. Both `PollDebitWithinConnectedStretch` and `OfflineTimeDoesNotSpendBudget` compare the actual `PollDebit` result `pollBudget'` against the connected-only counterfactual `BudgetAfter(pollBudget, pollConnectedTicks, 0)` from the same budget function. Recording a monotonic stretch-end mark when the ready stretch ends and debiting only through that mark fixes both paths at once.
 2. **Unbounded post-add reconciliation loop (`ChatDeliveryPostAddReconcileLoop.cfg`, `NoInfinitePostAddBackoffLoop`, violating `EventualDeliveryOrRetry`; companion `ChatDeliveryPostAddReconcileLoopCompanion.cfg`).** When a first turn's `add_user_message` reply is lost, `finishDelivery` enters `FirstTurnPhase.Unknown(sessionId, created = true)` with `resume = false` (`ChatController.kt:2296-2303`). `reconcile` passes `connectedTimeout = loadTimeout.takeIf { unknown.resume }` (`ChatController.kt:2487`), which is `null`. Non-terminal `load_session` errors retry forever (`ChatController.kt:2434-2449`) with no timeout and no Retry button (`ChatScreen.kt:483-511` offers Discard only).
 
 When one of these findings is fixed in Kotlin:
@@ -84,12 +84,12 @@ Inspect failures directly from the TLC counterexample trace by matching each `<A
 
 ## Coverage record
 
-Each TLA+ action mirrors one atomic step on commit `03943d0c`.
+Each TLA+ action mirrors one atomic step on commit `c612c742`.
 
 | TLA+ action | Kotlin file | Function and lines | Atomic boundary |
 |---|---|---|---|
-| `SocketDrop` | `protocol/src/main/kotlin/dev/parthd/protocol/DaemonConnection.kt` | `DaemonConnection.drainPendingInputs` (330-409), `ReadyStretch.end` (71-75) | Serialized transition clears `currentStretch`, cancels the ended `ReadyStretch` (`ended` + `job`), publishes `_readyStretch = null` and offline `_state`, and fails pending RPC deferreds |
-| `SocketReconnect` | `protocol/src/main/kotlin/dev/parthd/protocol/DaemonConnection.kt` | `DaemonConnection.drainPendingInputs` (330-409) | Serialized transition installs a fresh `ReadyStretch` as `currentStretch` and publishes `_readyStretch` and `ConnectionState.Ready` |
+| `SocketDrop` | `protocol/src/main/kotlin/dev/parthd/protocol/DaemonConnection.kt` | `DaemonConnection.drainPendingInputs` (331-418), `ReadyStretch.end` (71-75) | Serialized transition clears `currentStretch`, cancels the ended `ReadyStretch` (`ended` + `job`), publishes `_readyStretch = null` and offline `_state`, and fails pending RPC deferreds |
+| `SocketReconnect` | `protocol/src/main/kotlin/dev/parthd/protocol/DaemonConnection.kt` | `DaemonConnection.drainPendingInputs` (331-418) | Serialized transition installs a fresh `ReadyStretch` as `currentStretch` and publishes `_readyStretch` and `ConnectionState.Ready` |
 | `ChatObserveDisconnect` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatController.init` stretch collector (1405-1430) | Collector observes disconnect or new `ReadyStretch` (or `whileActive` returning null) and clears `activeStretch`, `loadedStretch`, and `_status` to `Connecting` under `synchronized(settingsLock)` |
 | `ChatAttachLoaded` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatController.attach` `load_session` call (1138-1198) | `stretch.callMarked(LoadSession, ...)` returns the daemon's transcript snapshot for `stretch` before entering `synchronized(settingsLock)` |
 | `ChatAttachPublish` | `app/src/main/kotlin/dev/parthd/android/chat/ChatController.kt` | `ChatController.attach` publication block (1199-1222) | `synchronized(settingsLock)` checks `stretch.isActive && connections.value[machineId] === stretch && coroutineContext.isActive`: either replaces transcript, clears delivered error rows, and sets `activeStretch`, `loadedStretch`, and `ChatStatus.Ready`, or aborts with `CancellationException` |
