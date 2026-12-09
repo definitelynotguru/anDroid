@@ -7,7 +7,11 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.encoding.Decoder
+import kotlin.time.AbstractLongTimeSource
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.DurationUnit
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -221,6 +225,16 @@ class DaemonConnectionTest {
         server.enqueue(MockResponse.Builder().webSocketUpgrade(socket).build())
     }
 
+    private class FakeTimeSource : AbstractLongTimeSource(DurationUnit.MILLISECONDS) {
+        @Volatile private var nowMs: Long = 0L
+
+        override fun read(): Long = nowMs
+
+        operator fun plusAssign(duration: Duration) {
+            nowMs += duration.inWholeMilliseconds
+        }
+    }
+
     private fun connect(
         endpoint: Endpoint,
         socket: ServerSocket,
@@ -228,6 +242,7 @@ class DaemonConnectionTest {
         backoff: BackoffPolicy = BackoffPolicy(),
         credential: DaemonCredential = DaemonCredential.ApiKey("test-key"),
         maxQueuedCharacters: Int = DaemonConnection.DEFAULT_MAX_QUEUED_CHARACTERS,
+        timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
         trace: ((ConnectionTrace) -> Unit)? = null,
     ): DaemonConnection {
         server.start()
@@ -245,6 +260,7 @@ class DaemonConnectionTest {
             backoff = backoff,
             maxQueuedCharacters = maxQueuedCharacters,
             trace = trace,
+            timeSource = timeSource,
         )
         connection.connect()
         return connection
@@ -1892,6 +1908,73 @@ class DaemonConnectionTest {
             assertEquals(emptyList<ModelInfo>(), result.models)
         } finally {
             closeCompleted.countDown()
+            connection.close()
+        }
+    }
+
+    @Test
+    fun readyStretchTimerStopsAtStretchEndAndClampsPostEndMarksToZero() = runBlocking {
+        val fakeTime = FakeTimeSource()
+        val first = ServerSocket()
+        val second = ServerSocket()
+        val connection = connect(
+            Endpoint.Direct(""),
+            first,
+            backoff = BackoffPolicy(baseMillis = 20, capMillis = 20),
+            timeSource = fakeTime,
+        )
+        upgrade(second)
+        try {
+            authenticate(connection, first)
+            val firstStretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+
+            val activeTimer = firstStretch.startTimer()
+            fakeTime += 40.milliseconds
+            assertEquals(40.milliseconds, activeTimer.elapsed())
+
+            fakeTime += 25.milliseconds
+            first.close(1011, "drop")
+            withTimeout(5_000) { connection.readyStretch.first { it == null } }
+
+            fakeTime += 5_000.milliseconds
+            assertEquals(65.milliseconds, activeTimer.elapsed())
+
+            val postEndTimer = firstStretch.startTimer()
+            assertEquals(Duration.ZERO, postEndTimer.elapsed())
+            fakeTime += 1_000.milliseconds
+            assertEquals(Duration.ZERO, postEndTimer.elapsed())
+
+            authenticate(connection, second)
+            val secondStretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+            val secondTimer = secondStretch.startTimer()
+            fakeTime += 90.milliseconds
+            assertEquals(90.milliseconds, secondTimer.elapsed())
+            assertEquals(65.milliseconds, activeTimer.elapsed())
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun readyStretchTimerFreezesWhenParentScopeCancels() = runBlocking {
+        val fakeTime = FakeTimeSource()
+        val parentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, scope = parentScope, timeSource = fakeTime)
+        try {
+            authenticate(connection, socket)
+            val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+            val timer = stretch.startTimer()
+
+            fakeTime += 75.milliseconds
+            parentScope.cancel()
+            assertFalse(stretch.isActive)
+
+            fakeTime += 3_000.milliseconds
+            assertEquals(75.milliseconds, timer.elapsed())
+            assertEquals(Duration.ZERO, stretch.startTimer().elapsed())
+        } finally {
+            parentScope.cancel()
             connection.close()
         }
     }
