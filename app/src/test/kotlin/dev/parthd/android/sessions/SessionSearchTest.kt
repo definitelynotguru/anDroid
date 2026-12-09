@@ -325,6 +325,20 @@ class SessionSearchTest {
     }
 
     @Test
+    fun aSameConnectionReconnectWithoutAMissingMapEntryIsSearchedAgain() = runBlocking {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s1", "Fix CI", 1_000L))))
+        val connection = daemons.connect(daemon, sockets = 2)
+        val ready = MutableStateFlow(mapOf("box" to connection))
+        val search = SessionSearch(scope, ready)
+        search.search("flaky")
+        search.done { it.matches.size == 1 }
+
+        checkNotNull(daemon.socket).close(1001, "drop")
+        withTimeout(5_000) { while (daemon.searches() < 2) delay(10) }
+        assertEquals(listOf("s1"), search.done { it.matches.size == 1 }.matches.map { it.sessionId })
+    }
+
+    @Test
     fun aMachineThatStopsBeingReadyBeforeItAnswersIsNamedAsFailed() = runBlocking {
         val held = CountDownLatch(1)
         cachyos.deferUntil = { method, _ -> held.takeIf { method == SEARCH } }
