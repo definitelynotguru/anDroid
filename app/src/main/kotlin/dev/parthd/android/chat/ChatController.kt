@@ -666,7 +666,7 @@ class ChatController internal constructor(
                 // Desktop archives with force. Without it the daemon refuses a session whose turn runs
                 // (-32006), which the cached working state cannot rule out once a reconnect delays the call.
                 if (_compaction.value != Compaction.Running) {
-                    optional("archive_session") { stretch.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId)) }
+                    optional("archive_session") { stretch.connection.call(DaemonMethods.ArchiveSession, ArchiveSessionParams(sessionId)) }
                         ?.takeIf { it.success }
                         ?.let { onArchived(it.archivedAt) }
                 }

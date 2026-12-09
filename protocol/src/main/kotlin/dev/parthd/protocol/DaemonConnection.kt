@@ -308,6 +308,7 @@ class DaemonConnection(
         val state: ConnectionState,
         val entered: ReadyStretch?,
         val ended: ReadyStretch?,
+        val afterPublishEffects: List<ConnectionEffect>,
         val failedCalls: List<CompletableDeferred<Frame.Response>>,
         val failReason: String,
         val traceLine: ConnectionTrace.Line?,
@@ -373,16 +374,21 @@ class DaemonConnection(
                     val traceLine = trace?.let { ConnectionTrace.Line(renderTransition(nextInput, from, reduced)) }
                     var failedCalls: List<CompletableDeferred<Frame.Response>> = emptyList()
                     var failReason = ""
+                    val afterPublish = mutableListOf<ConnectionEffect>()
                     for (effect in reduced.effects) {
-                        if (effect is ConnectionEffect.FailPending) {
-                            failedCalls = pending.values.toList()
-                            pending.clear()
-                            failReason = effect.reason
-                        } else {
-                            run(effect)
+                        when (effect) {
+                            is ConnectionEffect.FailPending -> {
+                                failedCalls = pending.values.toList()
+                                pending.clear()
+                                failReason = effect.reason
+                            }
+                            ConnectionEffect.OpenSocket,
+                            ConnectionEffect.SendRelayAuth,
+                            ConnectionEffect.SendAuthenticate -> afterPublish += effect
+                            else -> run(effect)
                         }
                     }
-                    PendingPublish(reduced.state, entered, ended, failedCalls, failReason, traceLine)
+                    PendingPublish(reduced.state, entered, ended, afterPublish, failedCalls, failReason, traceLine)
                 }
                 if (done) return
                 if (work == null) continue
@@ -396,6 +402,9 @@ class DaemonConnection(
                 }
                 _state.value = work.state
                 work.traceLine?.let { trace?.invoke(it) }
+                if (work.afterPublishEffects.isNotEmpty()) {
+                    synchronized(lock) { work.afterPublishEffects.forEach(::run) }
+                }
                 work.failedCalls.forEach { it.completeExceptionally(ConnectionLostException(work.failReason)) }
             }
         } finally {
