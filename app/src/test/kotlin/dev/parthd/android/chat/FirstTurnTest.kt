@@ -3734,6 +3734,82 @@ class FirstTurnTest {
     }
 
     @Test
+    fun aDropDuringUninterruptibleRefreshCleanupDoesNotSpendConnectedBudget(): Unit = runBlocking {
+        val holdInit = CountDownLatch(1)
+        val dropping = ScriptedDaemon("[]")
+        dropping.deferUntil = { method, _ -> holdInit.takeIf { method == "daemon.initialize_session" } }
+        val firstConn = daemons.connect(dropping)
+        connections.value = mapOf("box" to firstConn)
+
+        val refreshCount = AtomicInteger()
+        val pollRefreshEntered = CountDownLatch(1)
+        val releasePollRefresh = CountDownLatch(1)
+        val credentials = dev.parthd.android.auth.CredentialSource {
+            when (refreshCount.incrementAndGet()) {
+                1 -> Credential.ApiKey("token-init")
+                2 -> {
+                    pollRefreshEntered.countDown()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        assertTrue(releasePollRefresh.await(10, TimeUnit.SECONDS))
+                    }
+                    Credential.ApiKey("token-stretch-2")
+                }
+                else -> Credential.ApiKey("token-reconnected")
+            }
+        }
+        val live = ChatSessions(
+            scope,
+            connections,
+            credentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 30.milliseconds,
+            loadTimeout = 500.milliseconds,
+        )
+
+        try {
+            assertTrue(live.create("box", "/repo", firstMessage = PROMPT))
+            dropping.awaitCalls("daemon.initialize_session", 1)
+            val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
+
+            connections.value = emptyMap()
+            firstConn.connection.close()
+            holdInit.countDown()
+
+            val droppedDuringRefresh = ScriptedDaemon("[]")
+            val secondConn = daemons.connect(droppedDuringRefresh)
+            connections.value = mapOf("box" to secondConn)
+            assertTrue("poll must enter freshCredential on stretch 2", pollRefreshEntered.await(5, TimeUnit.SECONDS))
+
+            connections.value = emptyMap()
+            secondConn.connection.close()
+            secondConn.connection.state.await { it == ConnectionState.Idle }
+            delay(650)
+            releasePollRefresh.countDown()
+
+            val timedOutWhileOffline = withTimeoutOrNull(250) {
+                live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
+            }
+            assertNull("offline time spent in refresh cancellation cleanup must not time out the start check", timedOutWhileOffline)
+
+            val reconnected = ScriptedDaemon("[]")
+            connections.value = mapOf("box" to daemons.connect(reconnected))
+
+            val opened = withTimeoutOrNull(5_000) { live.created.first { it != null } }
+            assertEquals("reconnecting after refresh cleanup on a dropped stretch must open the original session without tapping Retry", SessionKey("box", asked), opened)
+            reconnected.awaitCalls("daemon.add_user_message", 1)
+            assertEquals("reconnecting must not create a second session", 0, reconnected.count("daemon.initialize_session"))
+            val sent = reconnected.calls.single { it.first == "daemon.add_user_message" }.second
+            assertEquals(asked, sent.getValue("sessionId").jsonPrimitive.content)
+            assertEquals(PROMPT, sent.getValue("text").jsonPrimitive.content)
+            assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+        } finally {
+            holdInit.countDown()
+            releasePollRefresh.countDown()
+        }
+    }
+
+    @Test
     fun aReconnectLoadOverlappingReplacementTimeoutPreservesUnverifiedNotice(): Unit = runBlocking {
         val heldSend = CountDownLatch(1)
         val dropping = ScriptedDaemon("[]")
