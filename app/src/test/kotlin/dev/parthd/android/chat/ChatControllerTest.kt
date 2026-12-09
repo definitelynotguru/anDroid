@@ -2425,7 +2425,7 @@ class ChatControllerTest {
     }
 
     @Test
-    fun aDropAfterActiveCheckDuringAttachPublicationNeverExposesStaleReady() = runBlocking {
+    fun aDropAfterActiveCheckDuringAttachPublicationNeverExposesStaleReady(): Unit = runBlocking {
         val secondLoadHeld = CountDownLatch(1)
         val loads = AtomicInteger()
         val daemon = ScriptedDaemon("""[{"id":"m1","role":"user","text":"hello"}]""")
