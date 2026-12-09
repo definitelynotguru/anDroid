@@ -1054,7 +1054,7 @@ class ChatController internal constructor(
      */
     private fun updateSettings(params: UpdateSessionSettingsParams) {
         val stretch = synchronized(settingsLock) {
-            val active = readyStretchLocked()
+            val active = readyStretch()
             if (confirmedSettings == null || active == null) return
             pendingSettings.addLast(params)
             showSettings()
@@ -1065,14 +1065,31 @@ class ChatController internal constructor(
 
     private val settingsLock = Any()
 
-    // Confined to settingsLock; mirrors loadedStretch and ChatStatus.Ready so attachment
-    // publication and Ready-gated admission serialize on the same active stretch.
+    // Leaf lock (never calls into DaemonConnection or acquires settingsLock/endLock) serializing
+    // attachment status publication and synchronous stretch-end clearing.
+    private val statusLock = Any()
+    private var publishedStretch: ReadyStretch? = null
     private var activeStretch: ReadyStretch? = null
 
-    private fun readyStretchLocked(): ReadyStretch? =
-        activeStretch?.takeIf { it.isActive && connections.value[machineId] === it && _status.value == ChatStatus.Ready }
+    private fun publishStatus(stretch: ReadyStretch?, active: Boolean, status: ChatStatus) = synchronized(statusLock) {
+        publishedStretch = stretch
+        activeStretch = if (active) stretch else null
+        loadedStretch.value = if (active) stretch else null
+        _status.value = status
+    }
 
-    private fun readyStretch(): ReadyStretch? = synchronized(settingsLock) { readyStretchLocked() }
+    private fun clearIfPublished(stretch: ReadyStretch) = synchronized(statusLock) {
+        if (publishedStretch === stretch) {
+            publishedStretch = null
+            activeStretch = null
+            loadedStretch.value = null
+            _status.value = ChatStatus.Connecting
+        }
+    }
+
+    private fun readyStretch(): ReadyStretch? = synchronized(statusLock) {
+        activeStretch?.takeIf { it.isActive && connections.value[machineId] === it && _status.value == ChatStatus.Ready }
+    }
 
     // What the daemon has accepted: load_session, settings_updated, and answered taps.
     private var confirmedSettings: SessionSettings? = null
@@ -1143,25 +1160,22 @@ class ChatController internal constructor(
     }
 
     /** [events] is the connection's events for this session, and outlives the attachment, so a drain it did not get to reaches the next one. */
-    private suspend fun attach(stretch: ReadyStretch, events: SessionEvents) = coroutineScope {
+    private suspend fun attach(stretch: ReadyStretch, events: SessionEvents) {
+        var endHandle: kotlinx.coroutines.DisposableHandle? = null
+        try {
+            attachOnStretch(stretch, events) { endHandle = it }
+        } finally {
+            endHandle?.dispose()
+        }
+    }
+
+    private suspend fun attachOnStretch(
+        stretch: ReadyStretch,
+        events: SessionEvents,
+        registerEndHandle: (kotlinx.coroutines.DisposableHandle) -> Unit,
+    ) = coroutineScope {
         val connection = stretch.connection
-        var publishedOnStretch = false
-        val endHandle = stretch.onEnd {
-            synchronized(settingsLock) {
-                if (activeStretch === stretch || publishedOnStretch) {
-                    publishedOnStretch = false
-                    activeStretch = null
-                    loadedStretch.value = null
-                    _status.value = ChatStatus.Connecting
-                }
-            }
-        }
-        coroutineContext.job.invokeOnCompletion { endHandle.dispose() }
-        synchronized(settingsLock) {
-            activeStretch = null
-            loadedStretch.value = null
-            _status.value = ChatStatus.Loading
-        }
+        publishStatus(stretch = null, active = false, ChatStatus.Loading)
         // The model list does not depend on the session, and a long session can take a minute to
         // load, so it is fetched alongside and the model chip has its name when the settings arrive.
         if (_models.value.isEmpty()) {
@@ -1197,19 +1211,16 @@ class ChatController internal constructor(
         } catch (e: Exception) {
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
-            val publishedFailure = stretch.runWhileActive {
-                synchronized(settingsLock) {
+            val handle = synchronized(settingsLock) {
+                stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
                     if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
                         throw CancellationException("connection left ready stretch")
                     }
                     sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
-                    publishedOnStretch = true
-                    activeStretch = null
-                    loadedStretch.value = null
-                    _status.value = ChatStatus.Failed(describe(e), gone)
+                    publishStatus(stretch, active = false, ChatStatus.Failed(describe(e), gone))
                 }
-            }
-            if (!publishedFailure) throw CancellationException("connection left ready stretch")
+            } ?: throw CancellationException("connection left ready stretch")
+            registerEndHandle(handle)
             outcome.complete(null)
             settleUntilCancelled(events)
         }
@@ -1220,8 +1231,8 @@ class ChatController internal constructor(
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         // A send whose answer was lost and that the reload shows went through, so its error goes.
         val through = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
-        val publishedReady = stretch.runWhileActive {
-            synchronized(settingsLock) {
+        val handle = synchronized(settingsLock) {
+            stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
                 if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
                     throw CancellationException("connection left ready stretch")
                 }
@@ -1241,13 +1252,10 @@ class ChatController internal constructor(
                 }
                 if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
                 sessionGone(connection, sessionId).value = null
-                publishedOnStretch = true
-                activeStretch = stretch
-                loadedStretch.value = stretch
-                _status.value = ChatStatus.Ready
+                publishStatus(stretch, active = true, ChatStatus.Ready)
             }
-        }
-        if (!publishedReady) throw CancellationException("connection left ready stretch")
+        } ?: throw CancellationException("connection left ready stretch")
+        registerEndHandle(handle)
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)
             put("ms", (System.nanoTime() - started) / 1_000_000)
@@ -1448,11 +1456,7 @@ class ChatController internal constructor(
                         .distinctUntilChanged()
                         .collectLatest { active ->
                             if (active == null || active.first.whileActive { attach(active.first, events) } == null) {
-                                synchronized(settingsLock) {
-                                    activeStretch = null
-                                    loadedStretch.value = null
-                                    _status.value = ChatStatus.Connecting
-                                }
+                                publishStatus(stretch = null, active = false, ChatStatus.Connecting)
                             }
                         }
                 }

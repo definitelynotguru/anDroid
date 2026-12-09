@@ -2428,7 +2428,7 @@ class ChatControllerTest {
     fun aDropAfterActiveCheckDuringAttachPublicationNeverExposesStaleReady(): Unit = runBlocking {
         val secondLoadHeld = CountDownLatch(1)
         val loads = AtomicInteger()
-        val daemon = ScriptedDaemon("""[{"id":"m1","role":"user","text":"hello"}]""")
+        val daemon = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""")
         daemon.deferUntil = { method, _ ->
             if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
         }
@@ -2436,23 +2436,30 @@ class ChatControllerTest {
         val connections = MutableStateFlow(mapOf("box" to first))
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
-        // Trigger socket drop on a background thread the instant session.update runs inside attach's
-        // runWhileActive/settingsLock block (strictly AFTER the active check and BEFORE Ready is written).
+        // Observe ChatController.session synchronously with Dispatchers.Unconfined so the drop fires
+        // on the attach thread strictly AFTER the active-stretch check and BEFORE Ready is written.
+        @Suppress("UNCHECKED_CAST")
+        val sessionFlow = ChatController::class.java.getDeclaredField("session")
+            .apply { isAccessible = true }
+            .get(chat) as MutableStateFlow<SessionState>
         val dropTriggered = AtomicBoolean(false)
         val dropDone = CountDownLatch(1)
         val observer = launch(Dispatchers.Unconfined) {
-            chat.state.collect { state ->
+            sessionFlow.collect { state ->
                 if (state.items.isNotEmpty() && dropTriggered.compareAndSet(false, true)) {
                     Thread {
                         checkNotNull(daemon.socket).close(1001, "drop-during-publish")
                         dropDone.countDown()
                     }.start()
+                    // Hold attach mid-publication long enough for the socket drop to reach end().
+                    Thread.sleep(50)
                 }
             }
         }
         try {
             assertTrue(dropDone.await(5, TimeUnit.SECONDS))
             val second = first.connection.readyStretch.await { it != null && it !== first }!!
+            assertFalse(first.isActive)
             // Once end() finishes on the dropped stretch, status must already be Connecting, never stale Ready.
             assertEquals(ChatStatus.Connecting, chat.status.value)
             assertFalse(chat.send("must not send before reload"))

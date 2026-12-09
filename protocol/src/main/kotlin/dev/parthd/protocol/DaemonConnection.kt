@@ -61,8 +61,13 @@ class ReadyStretch internal constructor(
 ) {
     private val endLock = Any()
     @Volatile private var ending = false
+    private val onEndCallbacks = mutableListOf<() -> Unit>()
     private val ended = Job(parentScope.coroutineContext[Job])
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
+
+    init {
+        ended.invokeOnCompletion { end() }
+    }
 
     /** Cancelled the instant [connection] leaves this Ready stretch. */
     val scope: CoroutineScope = CoroutineScope(parentScope.coroutineContext + job)
@@ -70,23 +75,39 @@ class ReadyStretch internal constructor(
     val isActive: Boolean get() = !ending && ended.isActive && job.isActive
 
     internal fun end() {
-        synchronized(endLock) { ending = true }
+        val callbacks: List<() -> Unit>
+        synchronized(endLock) {
+            if (ending) return
+            ending = true
+            callbacks = onEndCallbacks.toList()
+            onEndCallbacks.clear()
+        }
+        callbacks.forEach { it() }
         ended.cancel(StretchEnded())
         job.cancel(StretchEnded())
     }
 
     /**
      * Runs [block] serialized with [end], so termination cannot begin until [block] returns.
-     * Returns false without running [block] if this stretch has already ended or begun ending.
+     * Returns null without running [block] if this stretch has already ended or begun ending.
+     * When [onEnd] is provided and [block] completes normally, it is registered atomically before
+     * [end] can proceed and runs synchronously when this stretch ends unless disposed first.
      */
-    fun runWhileActive(block: () -> Unit): Boolean = synchronized(endLock) {
-        if (!isActive) return false
-        block()
-        true
+    fun runWhileActive(
+        onEnd: (() -> Unit)? = null,
+        block: () -> Unit,
+    ): kotlinx.coroutines.DisposableHandle? {
+        val entry = synchronized(endLock) {
+            if (!isActive) return null
+            block()
+            onEnd?.also { onEndCallbacks += it }
+        }
+        return kotlinx.coroutines.DisposableHandle {
+            if (entry != null) {
+                synchronized(endLock) { onEndCallbacks.remove(entry) }
+            }
+        }
     }
-
-    /** Runs [action] synchronously when this stretch ends (or immediately if already ended). */
-    fun onEnd(action: () -> Unit): kotlinx.coroutines.DisposableHandle = ended.invokeOnCompletion { action() }
 
     /**
      * Runs [block] bound to both the caller's cancellation and this stretch's lifetime. Cancels
