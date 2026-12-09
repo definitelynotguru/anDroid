@@ -64,7 +64,7 @@ class ReadyStretch internal constructor(
 ) {
     private val endLock = Any()
     @Volatile private var ending = false
-    @Volatile private var endedAt: ComparableTimeMark? = null
+    private var endedAt: ComparableTimeMark? = null
     private val onEndCallbacks = mutableListOf<() -> Unit>()
     private val ended = Job(parentScope.coroutineContext[Job])
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
@@ -80,10 +80,13 @@ class ReadyStretch internal constructor(
 
     /** Monotonic timer clamped to this stretch's active lifetime so offline time after [markEnding] is never charged. */
     inner class ActiveTimer internal constructor(private val started: ComparableTimeMark) {
-        fun elapsed(): Duration = ((endedAt ?: timeSource.markNow()) - started).coerceAtLeast(Duration.ZERO)
+        fun elapsed(): Duration {
+            val end = synchronized(endLock) { endedAt ?: timeSource.markNow() }
+            return (end - started).coerceAtLeast(Duration.ZERO)
+        }
     }
 
-    fun startTimer(): ActiveTimer = ActiveTimer(timeSource.markNow())
+    fun startTimer(): ActiveTimer = ActiveTimer(synchronized(endLock) { endedAt ?: timeSource.markNow() })
 
     internal fun markEnding(): List<() -> Unit> = synchronized(endLock) {
         if (ending) return emptyList()

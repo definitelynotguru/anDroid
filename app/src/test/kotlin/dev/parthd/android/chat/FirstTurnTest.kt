@@ -96,9 +96,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.AbstractLongTimeSource
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.DurationUnit
 
 /** A new session's first message, from Send until the daemon has it, across Back, refusals, failed starts, sign-out, and the process dying. */
 @RunWith(RobolectricTestRunner::class)
@@ -3748,8 +3750,8 @@ class FirstTurnTest {
             when (refreshCount.incrementAndGet()) {
                 1 -> Credential.ApiKey("token-init")
                 2 -> {
-                    pollRefreshEntered.countDown()
                     kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        pollRefreshEntered.countDown()
                         assertTrue(releasePollRefresh.await(10, TimeUnit.SECONDS))
                     }
                     Credential.ApiKey("token-stretch-2")
@@ -3764,7 +3766,7 @@ class FirstTurnTest {
             broker,
             firstTurns = stored,
             reconcileRetry = 30.milliseconds,
-            loadTimeout = 500.milliseconds,
+            loadTimeout = 1.seconds,
         )
 
         try {
@@ -3776,15 +3778,20 @@ class FirstTurnTest {
             firstConn.connection.close()
             holdInit.countDown()
 
+            val stretch2Time = object : AbstractLongTimeSource(DurationUnit.MILLISECONDS) {
+                @Volatile var nowMs: Long = 0L
+                override fun read(): Long = nowMs
+            }
             val droppedDuringRefresh = ScriptedDaemon("[]")
-            val secondConn = daemons.connect(droppedDuringRefresh)
+            val secondConn = daemons.connect(droppedDuringRefresh, timeSource = stretch2Time)
             connections.value = mapOf("box" to secondConn)
             assertTrue("poll must enter freshCredential on stretch 2", pollRefreshEntered.await(5, TimeUnit.SECONDS))
 
             connections.value = emptyMap()
             secondConn.connection.close()
             secondConn.connection.state.await { it == ConnectionState.Idle }
-            delay(650)
+            stretch2Time.nowMs += 2_000L
+            delay(1_150)
             releasePollRefresh.countDown()
 
             val timedOutWhileOffline = withTimeoutOrNull(250) {

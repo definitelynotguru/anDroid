@@ -1979,4 +1979,69 @@ class DaemonConnectionTest {
         }
     }
 
+    @Test
+    fun readyStretchTimerElapsedDoesNotCrossMarkEndingOrGoBackwards() = runBlocking {
+        val readerEnteredMarkNow = CountDownLatch(1)
+        val releaseReader = CountDownLatch(1)
+        val readerThread = java.util.concurrent.atomic.AtomicReference<Thread?>(null)
+        val blockedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        val blockingTime = object : AbstractLongTimeSource(DurationUnit.MILLISECONDS) {
+            @Volatile var nowMs: Long = 0L
+
+            override fun read(): Long {
+                if (Thread.currentThread() === readerThread.get() && blockedOnce.compareAndSet(false, true)) {
+                    readerEnteredMarkNow.countDown()
+                    assertTrue(releaseReader.await(5, TimeUnit.SECONDS))
+                }
+                return nowMs
+            }
+        }
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, timeSource = blockingTime)
+        try {
+            authenticate(connection, socket)
+            val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+            val timer = stretch.startTimer()
+
+            blockingTime.nowMs = 10L
+            val firstElapsed = CompletableDeferred<Duration>()
+            val reader = kotlin.concurrent.thread(name = "timer-elapsed-reader") {
+                readerThread.set(Thread.currentThread())
+                try {
+                    firstElapsed.complete(timer.elapsed())
+                } catch (t: Throwable) {
+                    firstElapsed.completeExceptionally(t)
+                }
+            }
+            assertTrue("elapsed() must enter timeSource.markNow() while stretch is active", readerEnteredMarkNow.await(5, TimeUnit.SECONDS))
+
+            val endFinished = CountDownLatch(1)
+            val ender = kotlin.concurrent.thread(name = "stretch-ender") {
+                connection.close()
+                endFinished.countDown()
+            }
+            val endedWhileReading = endFinished.await(250, TimeUnit.MILLISECONDS)
+
+            blockingTime.nowMs = 5_010L
+            releaseReader.countDown()
+
+            val duringEnd = withTimeout(5_000) { firstElapsed.await() }
+            assertTrue("close must finish once elapsed() releases", endFinished.await(5, TimeUnit.SECONDS))
+            reader.join(5_000)
+            ender.join(5_000)
+
+            blockingTime.nowMs = 6_010L
+            val afterEnd = timer.elapsed()
+            assertTrue(
+                "elapsed() must never exceed the stretch's final duration or move backwards (got $duringEnd then $afterEnd)",
+                duringEnd <= afterEnd,
+            )
+            assertEquals(afterEnd, duringEnd)
+            assertFalse("markEnding must not finish while elapsed() is sampling the clock", endedWhileReading)
+        } finally {
+            releaseReader.countDown()
+            connection.close()
+        }
+    }
+
 }
