@@ -26,6 +26,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * A spec approved in a new chat, as droid 0.245.0 runs it: the answer asks the client to start the
@@ -266,17 +267,38 @@ class SpecHandoffTest {
         try {
             daemon.notify(created("s-new", handoffId))
             assertTrue("the handoff was taken", taken.await(5, TimeUnit.SECONDS))
-            chats.close(purge = true)
+            val closeError = AtomicReference<Throwable?>(null)
+            val closeStarted = CountDownLatch(1)
+            val closeThread = Thread({
+                closeStarted.countDown()
+                try {
+                    chats.close(purge = true)
+                } catch (t: Throwable) {
+                    closeError.set(t)
+                }
+            }, "spec-handoff-close").apply { start() }
+            assertTrue("close thread started", closeStarted.await(5, TimeUnit.SECONDS))
+            withTimeout(5_000) {
+                while (closeThread.isAlive && closeThread.state != Thread.State.BLOCKED) {
+                    delay(1)
+                }
+            }
+            closeError.get()?.let { throw it }
+            assertEquals("close reached the contested handoff lock", Thread.State.BLOCKED, closeThread.state)
+            release.countDown()
+            closeThread.join(5_000)
+            closeError.get()?.let { throw it }
+            assertFalse("close finished after handoff released", closeThread.isAlive)
             connections.value = emptyMap()
-            delay(300)
+            delay(100)
         } finally {
             release.countDown()
         }
-        delay(300)
+        delay(100)
 
         val next = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(next))
-        delay(500)
+        delay(150)
         assertEquals(emptyList<String>(), next.calls.filter { it.first == "daemon.load_session" }.map { it.second.toString() })
     }
 

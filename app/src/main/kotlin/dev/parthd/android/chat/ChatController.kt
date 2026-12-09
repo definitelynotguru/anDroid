@@ -146,6 +146,7 @@ class ChatController internal constructor(
     private val onDiscardFirstTurn: (attempt: String) -> Boolean = { true },
     private val onSendReplacement: ((text: String, attachments: List<Attachment>, skipped: Skipped?, retry: RetryAttempt?) -> Boolean)? = null,
     private val loadTimeout: Duration = LOAD_TIMEOUT,
+    private val putBackRetry: Duration = PUT_BACK_RETRY,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext.job))
 
@@ -1347,7 +1348,7 @@ class ChatController internal constructor(
     private suspend fun putBackSettings(connection: DaemonConnection, values: MissionSettings) {
         var failure: Exception? = null
         repeat(PUT_BACK_TRIES) { attempt ->
-            if (attempt > 0) delay(PUT_BACK_RETRY)
+            if (attempt > 0) delay(putBackRetry)
             try {
                 connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = values))
                 owed = null

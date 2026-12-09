@@ -80,7 +80,8 @@ stop_group() {
         return
     fi
     kill -- "-$pid" 2>/dev/null || true
-    for _ in $(seq 1 50); do
+    local wait_tenths="${LANE_STOP_WAIT_TENTHS:-50}"
+    for _ in $(seq 1 "$wait_tenths"); do
         if ! kill -0 -- "-$pid" 2>/dev/null; then
             rm -f "$dir/daemon.pid"
             echo "$pid"
@@ -88,7 +89,7 @@ stop_group() {
         fi
         sleep 0.1
     done
-    echo "The daemon group $pid is still running after 5 s." >&2
+    echo "The daemon group $pid is still running after $((wait_tenths / 10)) s." >&2
     return 1
 }
 

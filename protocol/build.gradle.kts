@@ -19,7 +19,11 @@ dependencies {
 
 val liveProperties = listOf("daemon", "relay", "record")
 
+val testForks = providers.gradleProperty("testMaxParallelForks").map(String::toInt).orElse(1)
+
 tasks.test {
+    maxParallelForks = testForks.get().coerceAtLeast(1)
+    jvmArgs("-XX:+TieredCompilation", "-XX:TieredStopAtLevel=1", "-XX:ReservedCodeCacheSize=128m", "-XX:+UseSerialGC")
     liveProperties.forEach { name ->
         providers.gradleProperty(name).orNull?.let { systemProperty(name, it) }
     }

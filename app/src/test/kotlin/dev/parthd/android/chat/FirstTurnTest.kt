@@ -53,7 +53,9 @@ import dev.parthd.protocol.CallTimeoutException
 import dev.parthd.protocol.ConnectionLostException
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.NotConnectedException
 import dev.parthd.protocol.SessionSettings
 import java.net.SocketException
@@ -140,6 +142,10 @@ class FirstTurnTest {
 
     private suspend fun ScriptedDaemon.awaitCalls(method: String, count: Int) = withTimeout(5_000) {
         while (count(method) < count) delay(10)
+    }
+
+    private suspend fun DaemonConnection.drainReplies() {
+        call(DaemonMethods.GetDefaultSettings, NoParams)
     }
 
     private fun composer() = compose.onAllNodes(hasSetTextAction())[0].fetchSemanticsNode().config[SemanticsProperties.EditableText].text
@@ -1508,6 +1514,7 @@ class FirstTurnTest {
             .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
             .second.getValue("messageId").jsonPrimitive.content
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -1555,6 +1562,7 @@ class FirstTurnTest {
         send(FRESH)
         dropping.awaitCalls("daemon.add_user_message", 2)
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -1609,6 +1617,7 @@ class FirstTurnTest {
             .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
             .second.getValue("messageId").jsonPrimitive.content
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -1713,6 +1722,7 @@ class FirstTurnTest {
         send(FRESH)
         dropping.awaitCalls("daemon.add_user_message", 2)
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -1877,6 +1887,7 @@ class FirstTurnTest {
             .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
             .second.getValue("messageId").jsonPrimitive.content
 
+        firstConn.drainReplies()
         connections.value = emptyMap()
         firstConn.close()
         held.countDown()
@@ -2459,6 +2470,7 @@ class FirstTurnTest {
             connections.value = emptyMap()
             connA.close()
             sendGateA.countDown()
+            chat.status.await { it == ChatStatus.Connecting }
 
             val sendGateB = CountDownLatch(1)
             val droppingB = ScriptedDaemon(
@@ -2472,6 +2484,7 @@ class FirstTurnTest {
             val restoredA = checkNotNull(chat.takeNextRestored())
             assertEquals(ORDINARY, restoredA.text)
             assertEquals(lostIdA, restoredA.retry?.messageId)
+            droppingB.awaitCalls("daemon.load_session", 1)
             chat.status.await { it == ChatStatus.Ready }
 
             chat.attachLater({ listOf(PickedFile("notes.txt", "text/plain", 5L) { "hello".toByteArray() }) })
@@ -2483,6 +2496,7 @@ class FirstTurnTest {
             connB.close()
             sendGateB.countDown()
             chat.state.await { state -> state.items.any { it.key == "error/$lostIdB" } }
+            chat.status.await { it == ChatStatus.Connecting }
 
             val pollGate = CountDownLatch(1)
             val reconnected = ScriptedDaemon(
@@ -2498,6 +2512,7 @@ class FirstTurnTest {
             reconnected.deferUntil = { method, _ -> pollGate.takeIf { method == "daemon.get_session_messages" } }
             try {
                 connections.value = mapOf("box" to daemons.connect(reconnected))
+                reconnected.awaitCalls("daemon.load_session", 1)
                 chat.status.await { it == ChatStatus.Ready }
                 reconnected.awaitCalls("daemon.get_session_messages", 1)
 

@@ -9,6 +9,7 @@ import dev.parthd.android.debug.ProbeTarget
 import dev.parthd.android.debug.frameShape
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.Computer
+import dev.parthd.protocol.BackoffPolicy
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.ConnectionTrace
 import dev.parthd.protocol.DaemonConnection
@@ -88,6 +89,8 @@ class MachinesRepository(
     private val requests: ServerRequestBroker = NoAnswers,
     initialForeground: Boolean = false,
     initialHeld: Boolean = false,
+    private val wakeRetry: Duration = WAKE_RETRY,
+    private val backoff: BackoffPolicy = BackoffPolicy(),
 ) {
     private class Link(val endpoint: Endpoint, val connection: DaemonConnection, val scope: CoroutineScope) {
         private val lock = Any()
@@ -514,6 +517,7 @@ class MachinesRepository(
             client,
             requests.handlersFor(id),
             linkScope,
+            backoff = backoff,
             trace = { trace ->
                 when (trace) {
                     is ConnectionTrace.Line -> debug.record(Category.Connection, trace.text, machine = machine)
@@ -626,7 +630,7 @@ class MachinesRepository(
                     })
                     return@withTimeoutOrNull
                 }
-                delay(WAKE_RETRY)
+                delay(wakeRetry)
             }
         }
         // A connect timeout looks like a slow restart, so only a computer that never connects tells them apart.

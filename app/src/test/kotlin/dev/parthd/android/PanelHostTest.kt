@@ -146,6 +146,7 @@ class PanelHostTest {
     private lateinit var daemon: ScriptedDaemon
     private lateinit var chat: ChatController
     private lateinit var inputMode: InputModeManager
+    private var composeContentSet = false
 
     @After
     fun tearDown() {
@@ -681,13 +682,14 @@ class PanelHostTest {
     @Test
     @Config(qualifiers = "w412dp-h915dp")
     fun processDeathKeepsALargeUnsavedFileEdit() {
-        val original = "a".repeat(80_000) + "\n"
+        val original = ("a".repeat(79) + "\n").repeat(1_000)
+        val jsonContent = original.replace("\n", "\\n")
         val fileDaemon = ScriptedDaemon(
             "[]",
             gitDiff = DIFF,
             answers = mapOf(
                 "daemon.list_files" to """{"files":["app/Big.kt"],"totalFiles":1,"truncated":false}""",
-                "daemon.get_workspace_file_content" to """{"path":"app/Big.kt","content":"${"a".repeat(80_000)}\\n","byteLength":${original.length},"isBinary":false,"fingerprint":"fp-big"}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Big.kt","content":"$jsonContent","byteLength":${original.length},"isBinary":false,"fingerprint":"fp-big"}""",
                 "daemon.write_workspace_file_content" to """{"path":"app/Big.kt","byteLength":${original.length + 12},"fingerprint":"fp-big-2"}""",
                 "daemon.list_terminals" to """{"terminals":[]}""",
             ),
@@ -825,7 +827,9 @@ class PanelHostTest {
         val terminals = TerminalController(SESSION, MutableStateFlow(null), MutableStateFlow(null), scope)
         restored.attach(files, terminals)
         awaitUntil("medium edit restored asynchronously from spill") {
-            files.state.value.open?.path == "app/Medium.kt" && files.state.value.open?.editing == true
+            files.state.value.open?.path == "app/Medium.kt" &&
+                files.state.value.open?.editing == true &&
+                files.state.value.open?.view is dev.parthd.android.chat.files.FileView.Text
         }
         assertEquals("b".repeat(65_000), files.editor.text.toString())
     }
@@ -833,13 +837,14 @@ class PanelHostTest {
     @Test
     @Config(qualifiers = "w412dp-h915dp")
     fun saveAfterBackgroundStateKeepsSpillAndMissingSpillKeepsOpenFilePath() {
-        val original = "a".repeat(80_000) + "\n"
+        val original = ("a".repeat(79) + "\n").repeat(1_000)
+        val jsonContent = original.replace("\n", "\\n")
         val fileDaemon = ScriptedDaemon(
             "[]",
             gitDiff = DIFF,
             answers = mapOf(
                 "daemon.list_files" to """{"files":["app/Big.kt"],"totalFiles":1,"truncated":false}""",
-                "daemon.get_workspace_file_content" to """{"path":"app/Big.kt","content":"${"a".repeat(80_000)}\\n","byteLength":${original.length},"isBinary":false,"fingerprint":"fp-big"}""",
+                "daemon.get_workspace_file_content" to """{"path":"app/Big.kt","content":"$jsonContent","byteLength":${original.length},"isBinary":false,"fingerprint":"fp-big"}""",
                 "daemon.write_workspace_file_content" to """{"path":"app/Big.kt","byteLength":${original.length + 13},"fingerprint":"fp-big-2"}""",
                 "daemon.list_terminals" to """{"terminals":[]}""",
             ),
@@ -1060,6 +1065,7 @@ class PanelHostTest {
             chatB.status.await { it == ChatStatus.Ready }
         }
         var current by mutableStateOf(chatA)
+        composeContentSet = true
         compose.setContent {
             FactoryTheme {
                 key(current.machineId, current.sessionId) {
@@ -1793,29 +1799,6 @@ class PanelHostTest {
         assertNull("superseded spill must not be re-advertised", reSaved.spillName)
     }
 
-    @Test
-    @Config(sdk = [28])
-    @Suppress("DEPRECATION")
-    fun recentTaskIdPreservesStoppedBackgroundTasksOnApi28() {
-        val stoppedLegacy = ActivityManager.RecentTaskInfo().apply {
-            id = -1
-            persistentId = 42
-        }
-        assertEquals(42, PanelDraftSpills.recentTaskId(stoppedLegacy))
-        assertNull(PanelDraftSpills.recentTaskId(null))
-    }
-
-    @Test
-    @Config(sdk = [29])
-    @Suppress("DEPRECATION")
-    fun recentTaskIdReadsTaskIdOnApi29() {
-        val modern = ActivityManager.RecentTaskInfo().apply {
-            taskId = 77
-            persistentId = -1
-        }
-        assertEquals(77, PanelDraftSpills.recentTaskId(modern))
-        assertNull(PanelDraftSpills.recentTaskId(null))
-    }
 
     @Test
     fun saveDuringInFlightRestoreKeepsSpillAfterRestoreFinishes() {
@@ -2094,6 +2077,7 @@ class PanelHostTest {
             inputMode = LocalInputModeManager.current
             FactoryTheme { Nav() }
         }
+        composeContentSet = true
         compose.setContent(content)
         compose.waitForIdle()
         return content
@@ -2112,6 +2096,7 @@ class PanelHostTest {
             inputMode = LocalInputModeManager.current
             FactoryTheme { Nav() }
         }
+        composeContentSet = true
         compose.setContent(content)
         compose.waitForIdle()
         return content
@@ -2201,6 +2186,7 @@ class PanelHostTest {
     /** The session in a 1280dp window whose content is [width] wide, so a width change resizes it without a recreation. */
     private fun showResizable(width: () -> Int) {
         openChat()
+        composeContentSet = true
         compose.setContent {
             val density = LocalDensity.current
             val window = object : WindowInfo {
@@ -2288,11 +2274,15 @@ class PanelHostTest {
 
     private fun awaitText(text: String) = awaitUntil("\"$text\" to show") { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
 
-    /** Idles the UI on each pass: Robolectric runs a click's effects only when the main looper idles. */
+    /** Idles Compose when a resumed root exists, otherwise drains the main looper directly to avoid ComposeRootRegistry's 2 s wait. */
     private fun awaitUntil(what: String, done: () -> Boolean) {
         val deadline = System.nanoTime() + 5_000_000_000
         while (true) {
-            compose.waitForIdle()
+            if (composeContentSet && runCatching { compose.activityRule.scenario.state }.getOrNull() == Lifecycle.State.RESUMED) {
+                compose.waitForIdle()
+            } else {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+            }
             if (done()) return
             check(System.nanoTime() < deadline) { "timed out waiting for $what" }
             Thread.sleep(10)
@@ -2339,4 +2329,31 @@ internal class TaskSpillTestActivity : ComponentActivity() {
     var fakeTaskId: Int = 0
 
     override fun getTaskId(): Int = fakeTaskId
+}
+
+@RunWith(RobolectricTestRunner::class)
+class PanelDraftSpillsSdkTest {
+    @Test
+    @Config(sdk = [28])
+    @Suppress("DEPRECATION")
+    fun recentTaskIdPreservesStoppedBackgroundTasksOnApi28() {
+        val stoppedLegacy = ActivityManager.RecentTaskInfo().apply {
+            id = -1
+            persistentId = 42
+        }
+        assertEquals(42, PanelDraftSpills.recentTaskId(stoppedLegacy))
+        assertNull(PanelDraftSpills.recentTaskId(null))
+    }
+
+    @Test
+    @Config(sdk = [29])
+    @Suppress("DEPRECATION")
+    fun recentTaskIdReadsTaskIdOnApi29() {
+        val modern = ActivityManager.RecentTaskInfo().apply {
+            taskId = 77
+            persistentId = -1
+        }
+        assertEquals(77, PanelDraftSpills.recentTaskId(modern))
+        assertNull(PanelDraftSpills.recentTaskId(null))
+    }
 }

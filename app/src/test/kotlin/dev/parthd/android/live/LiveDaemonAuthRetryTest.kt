@@ -1,5 +1,6 @@
 package dev.parthd.android.live
 
+import dev.parthd.protocol.BackoffPolicy
 import dev.parthd.protocol.ConnectionReducer
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.FrameCodec
@@ -55,6 +56,8 @@ class LiveDaemonAuthRetryTest {
         laneDir = laneDir,
         authRetryBackoff = authRetryBackoff,
         configuredDaemonHome = configuredDaemonHome,
+        backoff = BackoffPolicy(baseMillis = 10, capMillis = 20),
+        rawAuthRetryDelay = 10.milliseconds,
     )
 
     private inner class FakeDaemon : WebSocketListener() {

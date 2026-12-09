@@ -16,7 +16,11 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -1398,15 +1402,36 @@ class ChatControllerTest {
         chat.close()
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun aCompressWaitsPastTheUsualCallTimeout() = runBlocking {
+        val scheduler = TestCoroutineScheduler()
+        val virtualScope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher(scheduler))
+        val release = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]", answers = mapOf("daemon.compact_session" to """{"newSessionId":"$SESSION","removedCount":10}"""))
-        daemon.beforeAnswer = { method -> if (method == "daemon.compact_session") Thread.sleep(32_000) }
-        val chat = readyChat(daemon)
-        assertEquals(Submitted.Sent, chat.submit("/compress"))
-        assertEquals(Compaction.Done(10), withTimeout(40_000) { chat.compaction.first { it is Compaction.Done } })
-        assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
-        chat.close()
+        daemon.deferUntil = { method, _ -> release.takeIf { method == "daemon.compact_session" } }
+        try {
+            val connection = daemons.connect(daemon)
+            val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, virtualScope)
+            try {
+                chat.status.await { it == ChatStatus.Ready }
+                assertEquals(Submitted.Sent, chat.submit("/compress"))
+                withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.compact_session" }) delay(10) }
+                scheduler.advanceTimeBy(DaemonConnection.DEFAULT_CALL_TIMEOUT + 1.seconds)
+                scheduler.runCurrent()
+                assertEquals(Compaction.Running, chat.compaction.value)
+                assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
+                assertTrue(ChatController.COMPACT_TIMEOUT > DaemonConnection.DEFAULT_CALL_TIMEOUT)
+                release.countDown()
+                assertEquals(Compaction.Done(10), withTimeout(5_000) { chat.compaction.first { it is Compaction.Done } })
+                assertTrue(chat.state.value.items.none { it is TranscriptItem.Error })
+            } finally {
+                chat.close()
+            }
+        } finally {
+            release.countDown()
+            virtualScope.cancel()
+        }
     }
 
     @Test
