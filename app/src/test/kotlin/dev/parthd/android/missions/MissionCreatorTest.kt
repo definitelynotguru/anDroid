@@ -5,7 +5,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.MissionReadiness
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +30,7 @@ import java.util.concurrent.CountDownLatch
 class MissionCreatorTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val daemons = DaemonHarness(ApprovalsBroker())
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private val creator = MissionCreator(scope, connections, syntheticCredentials, newId = { "mission-1" })
     private val draft = MissionDraft("box", " /work/shop ", " Checkout redesign ", " Rebuild the checkout. ")
 

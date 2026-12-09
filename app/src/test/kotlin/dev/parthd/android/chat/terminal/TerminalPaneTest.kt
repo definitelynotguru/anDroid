@@ -24,7 +24,7 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -101,8 +101,8 @@ class TerminalPaneTest {
             answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
         )
         val connection = runBlocking { daemons.connect(first) }
-        val connections = MutableStateFlow<DaemonConnection?>(connection)
-        val ready = MutableStateFlow<DaemonConnection?>(connection)
+        val connections = MutableStateFlow<ReadyStretch?>(connection)
+        val ready = MutableStateFlow<ReadyStretch?>(connection)
         val terminals = TerminalController(SESSION, connections, ready, scope)
         compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
         clickCreate()
@@ -138,8 +138,8 @@ class TerminalPaneTest {
             answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
         )
         val connection = runBlocking { daemons.connect(first) }
-        val connections = MutableStateFlow<DaemonConnection?>(connection)
-        val ready = MutableStateFlow<DaemonConnection?>(connection)
+        val connections = MutableStateFlow<ReadyStretch?>(connection)
+        val ready = MutableStateFlow<ReadyStretch?>(connection)
         val terminals = TerminalController(SESSION, connections, ready, scope)
         compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
         clickCreate()
@@ -415,7 +415,7 @@ class TerminalPaneTest {
         }
     }
 
-    private fun reconnect(connections: MutableStateFlow<DaemonConnection?>, ready: MutableStateFlow<DaemonConnection?>, daemon: ScriptedDaemon) {
+    private fun reconnect(connections: MutableStateFlow<ReadyStretch?>, ready: MutableStateFlow<ReadyStretch?>, daemon: ScriptedDaemon) {
         val connection = runBlocking { daemons.connect(daemon) }
         connections.value = connection
         Thread.sleep(200)

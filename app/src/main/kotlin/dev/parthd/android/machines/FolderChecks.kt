@@ -3,9 +3,9 @@ package dev.parthd.android.machines
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
-import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.WorkingDirectoryParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -23,7 +23,7 @@ import kotlinx.serialization.json.put
  */
 class FolderChecks(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     private val debug: DebugLog = DebugLog.None,
 ) {
     private val _known = MutableStateFlow<Map<Pair<String, String>, Boolean>>(emptyMap())
@@ -47,7 +47,7 @@ class FolderChecks(
      * and go, and the last answer stands until the new one arrives.
      */
     fun check(machineId: String, paths: List<String>) {
-        val connection = connections.value[machineId] ?: return
+        val stretch = connections.value[machineId] ?: return
         val fresh = synchronized(inFlight) {
             if (closed) return
             paths.map { machineId to it }.filter(inFlight::add)
@@ -57,7 +57,7 @@ class FolderChecks(
             try {
                 for (key in fresh) {
                     // A daemon without the call fails every path the same way, so the rest wait for the next opening.
-                    val exists = folderExists(connection, key.second, debug) ?: break
+                    val exists = folderExists(stretch, key.second, debug) ?: break
                     // Released before the answer is published, so an opening that reacts to it can ask again.
                     synchronized(inFlight) {
                         inFlight.remove(key)
@@ -77,8 +77,8 @@ private const val DIRECTORY_NOT_FOUND = "Directory not found"
  * False only when the machine reports the folder missing; a folder it cannot read is still there.
  * Null when the check could not run, as on a daemon without the call.
  */
-internal suspend fun folderExists(connection: DaemonConnection, path: String, debug: DebugLog): Boolean? = try {
-    val check = connection.call(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path))
+internal suspend fun folderExists(stretch: ReadyStretch, path: String, debug: DebugLog): Boolean? = try {
+    val check = stretch.call(DaemonMethods.ValidateWorkingDirectory, WorkingDirectoryParams(path))
     check.isValid || check.error != DIRECTORY_NOT_FOUND
 } catch (e: CancellationException) {
     throw e

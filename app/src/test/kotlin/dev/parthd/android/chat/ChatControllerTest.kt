@@ -7,6 +7,7 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.availabilityOf
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
 import java.util.Base64
@@ -63,7 +64,7 @@ class ChatControllerTest {
         daemons.close()
     }
 
-    private suspend fun connect(daemon: ScriptedDaemon): DaemonConnection = daemons.connect(daemon)
+    private suspend fun connect(daemon: ScriptedDaemon): ReadyStretch = daemons.connect(daemon)
 
     // A LegacyOverrides on this scope launches each acknowledgement as a child of acknowledgements.
     private val acknowledgements = SupervisorJob(chatScope.coroutineContext.job)
@@ -71,10 +72,8 @@ class ChatControllerTest {
 
     private suspend fun acknowledged() = acknowledgements.children.toList().joinAll()
 
-    /** As in MachinesRepository, the same connection leaves the map while its socket is down and comes back. */
-    private fun followed(connection: DaemonConnection) =
-        connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
-            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
+    /** As in MachinesRepository, each ready stretch enters the map and leaves while the socket is down. */
+    private fun followed(stretch: ReadyStretch) = daemons.follow(chatScope, "box", stretch.connection)
 
     private fun messageIds(daemon: ScriptedDaemon) =
         daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second.getValue("messageId").jsonPrimitive.content }
@@ -98,13 +97,16 @@ class ChatControllerTest {
     @Test
     fun aReconnectTheConnectionListNeverShowedMissingStillReloadsTheChat() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connection = daemons.connect(daemon, sockets = 2)
+        val first = daemons.connect(daemon, sockets = 2)
+        val connections = MutableStateFlow(mapOf("box" to first))
         // A collector that stalls through the whole drop never sees the machine leave the map.
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), credentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val dropped = checkNotNull(daemon.socket)
 
         dropped.close(1001, "drop")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        connections.value = mapOf("box" to second)
 
         withTimeout(5_000) { while (daemon.calls.count { it.first == "daemon.load_session" } < 2) delay(10) }
         chat.status.await { it == ChatStatus.Ready }
@@ -422,7 +424,7 @@ class ChatControllerTest {
         val loadAnswered = CountDownLatch(1)
         val daemon = ScriptedDaemon("""[{"id":"u1","role":"user","content":[{"type":"text","text":"Hi"}]}]""")
         daemon.beforeAnswer = { method -> if (method == "daemon.load_session") loadAnswered.await(5, TimeUnit.SECONDS) }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
 
         assertEquals(ChatStatus.Connecting, chat.status.value)
@@ -1269,7 +1271,7 @@ class ChatControllerTest {
         chat.retry()
         chat.status.await { it is ChatStatus.Failed }
         val seen = Channel<SessionEvent>(Channel.UNLIMITED)
-        chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.events.collect { seen.send(it) } }
+        chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.connection.events.collect { seen.send(it) } }
 
         daemon.notify("""{"type":"mcp_status_changed","servers":[{"name":"linear","status":"connected"}]}""")
         daemon.notify("""{"type":"filler"}""")

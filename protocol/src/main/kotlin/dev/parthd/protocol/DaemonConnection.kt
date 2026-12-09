@@ -6,7 +6,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -14,6 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
@@ -43,6 +48,71 @@ class CallTimeoutException(method: String, timeout: Duration) : IOException("$me
 
 /** A [DaemonConnection.callMarked] result and the request id its [SessionEvent.ResponseMark] carries. */
 class Marked<R>(val result: R, val requestId: String)
+
+/**
+ * One contiguous stretch of [connection] being [ConnectionState.Ready]. Each transition into Ready
+ * creates a new instance (identity equality) whose [scope] is cancelled the moment the socket
+ * leaves Ready, so stretch-bound work cannot outlive the socket or touch the next stretch.
+ */
+class ReadyStretch internal constructor(
+    val connection: DaemonConnection,
+    private val gen: Int,
+    parentScope: CoroutineScope,
+) {
+    private val job = SupervisorJob(parentScope.coroutineContext[Job])
+
+    /** Cancelled the instant [connection] leaves this Ready stretch. */
+    val scope: CoroutineScope = CoroutineScope(parentScope.coroutineContext + job)
+
+    val isActive: Boolean get() = job.isActive
+
+    internal fun end() {
+        job.cancel(StretchEnded())
+    }
+
+    /**
+     * Runs [block] bound to both the caller's cancellation and this stretch's lifetime. Cancels
+     * [block] the instant this stretch ends and returns null; caller cancellation propagates.
+     */
+    suspend fun <T : Any> whileActive(block: suspend CoroutineScope.() -> T): T? {
+        if (!job.isActive) return null
+        return try {
+            coroutineScope {
+                val child = coroutineContext.job
+                val handle = job.invokeOnCompletion { child.cancel(StretchEnded()) }
+                try {
+                    if (!job.isActive) throw StretchEnded()
+                    val value = block()
+                    if (!job.isActive) throw StretchEnded()
+                    value
+                } finally {
+                    handle.dispose()
+                }
+            }
+        } catch (e: CancellationException) {
+            if (!job.isActive && currentCoroutineContext().isActive) null else throw e
+        }
+    }
+
+    /** Sends [method] only on this Ready stretch; never waits for or sends on a later stretch. */
+    suspend fun <P, R> call(
+        method: DaemonMethod<P, R>,
+        params: P,
+        timeout: Duration = DaemonConnection.DEFAULT_CALL_TIMEOUT,
+        requestId: String = UUID.randomUUID().toString(),
+    ): R = connection.callOnStretch(this, gen, method, params, timeout, requestId, markSession = null)
+
+    /** [call] with a [SessionEvent.ResponseMark] for [sessionId] in wire order. */
+    suspend fun <P, R> callMarked(
+        method: DaemonMethod<P, R>,
+        params: P,
+        sessionId: String,
+        timeout: Duration = DaemonConnection.DEFAULT_CALL_TIMEOUT,
+        requestId: String = UUID.randomUUID().toString(),
+    ): Marked<R> = Marked(connection.callOnStretch(this, gen, method, params, timeout, requestId, markSession = sessionId), requestId)
+
+    private class StretchEnded : CancellationException("connection left ready stretch")
+}
 
 /**
  * One WebSocket to one daemon, directly or through the relay. It authenticates, reconnects with
@@ -80,13 +150,10 @@ class DaemonConnection(
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
-    private val _readyStretch = MutableStateFlow(0)
+    private val _readyStretch = MutableStateFlow<ReadyStretch?>(null)
 
-    /**
-     * How many times this connection has become [ConnectionState.Ready]. A socket that drops and
-     * comes back keeps this object, so a consumer that missed the drop tells the reconnect by this.
-     */
-    val readyStretch: StateFlow<Int> = _readyStretch.asStateFlow()
+    /** The current [ConnectionState.Ready] stretch, or null while not Ready. New instance on every reconnect. */
+    val readyStretch: StateFlow<ReadyStretch?> = _readyStretch.asStateFlow()
 
     private val _events = MutableSharedFlow<SessionEvent>()
     val events: SharedFlow<SessionEvent> = _events.asSharedFlow()
@@ -167,6 +234,32 @@ class DaemonConnection(
         }
     }
 
+    internal suspend fun <P, R> callOnStretch(
+        stretch: ReadyStretch,
+        gen: Int,
+        method: DaemonMethod<P, R>,
+        params: P,
+        timeout: Duration,
+        id: String,
+        markSession: String?,
+    ): R {
+        currentCoroutineContext().ensureActive()
+        synchronized(lock) {
+            if (_readyStretch.value !== stretch || generation != gen) {
+                throw ConnectionLostException("connection left ready stretch")
+            }
+            if (markSession != null) marks[id] = markSession
+        }
+        try {
+            val box = withTimeoutOrNull(timeout) {
+                Box(request(method, params, gen, id))
+            }
+            return box?.value ?: throw CallTimeoutException(method.name, timeout)
+        } finally {
+            if (markSession != null) synchronized(lock) { marks.remove(id)?.let { publish(SessionEvent.ResponseMark(it, id), characters = 0) } }
+        }
+    }
+
     private class Box<T>(val value: T)
 
     private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int, id: String): R {
@@ -196,8 +289,17 @@ class DaemonConnection(
     private fun dispatch(input: ConnectionInput) = synchronized(lock) {
         val from = _state.value
         val transition = reducer.reduce(from, input, clock())
-        // Counted first, so whoever sees the connection Ready also sees its new stretch and does not attach twice.
-        if (transition.state is ConnectionState.Ready && from !is ConnectionState.Ready) _readyStretch.value++
+        // Updated before _state so any observer seeing Ready or leaving Ready sees the matching stretch state.
+        when {
+            transition.state is ConnectionState.Ready && from !is ConnectionState.Ready -> {
+                _readyStretch.value = ReadyStretch(this, generation, scope)
+            }
+            from is ConnectionState.Ready && transition.state !is ConnectionState.Ready -> {
+                val ended = _readyStretch.value
+                _readyStretch.value = null
+                ended?.end()
+            }
+        }
         _state.value = transition.state
         trace?.invoke(ConnectionTrace.Line(renderTransition(input, from, transition)))
         transition.effects.forEach(::run)

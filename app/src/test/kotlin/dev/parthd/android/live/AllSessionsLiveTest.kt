@@ -24,7 +24,7 @@ import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ArchiveSessionParams
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.RenameSessionParams
 import dev.parthd.protocol.SearchSessionsParams
@@ -124,7 +124,7 @@ class AllSessionsLiveTest {
         val live = live()
         val token = token()
         val id = mention(live, token)
-        val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val search = SessionSearch(scope, ready)
         var before: SearchState? = null
         var nothingAsked = 0

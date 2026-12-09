@@ -29,7 +29,7 @@ import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DefaultSettings
 import dev.parthd.protocol.DefaultsManagement
 import dev.parthd.protocol.Managed
@@ -77,12 +77,12 @@ class GeneralScreenTest {
     private val boxA = machine("a", "Box A")
     private val boxB = machine("b", "Box B")
 
-    private fun showEditor(connections: Map<String, DaemonConnection>, machines: List<MachineUi> = listOf(boxA, boxB)): SessionDefaultsEditor =
+    private fun showEditor(connections: Map<String, ReadyStretch>, machines: List<MachineUi> = listOf(boxA, boxB)): SessionDefaultsEditor =
         showEditor(MutableStateFlow(connections), machines)
 
     /** The screen shows a computer online while [connections] has it, as MainActivity passes the ready connections' keys. */
     private fun showEditor(
-        connections: MutableStateFlow<Map<String, DaemonConnection>>,
+        connections: MutableStateFlow<Map<String, ReadyStretch>>,
         machines: List<MachineUi> = listOf(boxA, boxB),
         beforeWrite: () -> Unit = {},
     ): SessionDefaultsEditor {

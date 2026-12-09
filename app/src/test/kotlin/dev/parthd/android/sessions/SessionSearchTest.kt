@@ -8,7 +8,7 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,7 +49,7 @@ class SessionSearchTest {
     private val cachyos = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s1", "Fix CI", 1_000L), Triple("s2", "Old chat", 100L))))
     private val aevum = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s9", "Flaky deploy", 500L))))
 
-    private fun connect(daemon: ScriptedDaemon): DaemonConnection = runBlocking { daemons.connect(daemon) }
+    private fun connect(daemon: ScriptedDaemon): ReadyStretch = runBlocking { daemons.connect(daemon) }
 
     private fun search(vararg machines: Pair<String, ScriptedDaemon>): SessionSearch =
         SessionSearch(scope, MutableStateFlow(machines.associate { (id, daemon) -> id to connect(daemon) }))
@@ -183,7 +183,7 @@ class SessionSearchTest {
 
     @Test
     fun withNoReadyMachineNothingIsAskedUntilOneIsReady() = runBlocking {
-        val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val search = SessionSearch(scope, ready)
         search.search("flaky")
         assertEquals(SearchState.Results("flaky"), search.state.value)
@@ -327,13 +327,15 @@ class SessionSearchTest {
     @Test
     fun aSameConnectionReconnectWithoutAMissingMapEntryIsSearchedAgain() = runBlocking {
         val daemon = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s1", "Fix CI", 1_000L))))
-        val connection = daemons.connect(daemon, sockets = 2)
-        val ready = MutableStateFlow(mapOf("box" to connection))
+        val first = daemons.connect(daemon, sockets = 2)
+        val ready = MutableStateFlow(mapOf("box" to first))
         val search = SessionSearch(scope, ready)
         search.search("flaky")
         search.done { it.matches.size == 1 }
 
         checkNotNull(daemon.socket).close(1001, "drop")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        ready.value = mapOf("box" to second)
         withTimeout(5_000) { while (daemon.searches() < 2) delay(10) }
         assertEquals(listOf("s1"), search.done { it.matches.size == 1 }.matches.map { it.sessionId })
     }

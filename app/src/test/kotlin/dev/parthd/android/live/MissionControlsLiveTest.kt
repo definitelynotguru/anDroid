@@ -54,6 +54,7 @@ import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonCredential
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.Endpoint
@@ -148,8 +149,8 @@ class MissionControlsLiveTest {
         val id = orchestrator(live, "anDroid live mission controls", autonomy = "high")
         val echoes = Echoes(scope, live.connection, id)
         val second = connect(live, scope).also { load(it, id) }
-        val controlsConnections = MutableStateFlow(mapOf(LIVE_MACHINE to second))
-        cleanups += { controlsConnections.value.values.forEach { it.close() } }
+        val controlsConnections = MutableStateFlow(mapOf(LIVE_MACHINE to checkNotNull(second.readyStretch.value)))
+        cleanups += { controlsConnections.value.values.forEach { it.connection.close() } }
         val chat = live.chat(id)
         val controls = MissionControls(LIVE_MACHINE, id, controlsConnections, scope)
         val verdicts = linkedMapOf<Int, String>()
@@ -260,7 +261,7 @@ class MissionControlsLiveTest {
             assertTrue("the worker ended", rawWorkerRunning(live, id, target.sessionId))
             assertEquals(1, count("Stop worker"))
         }
-        controlsConnections.value = mapOf(LIVE_MACHINE to connect(live, scope).also { load(it, id) })
+        controlsConnections.value = mapOf(LIVE_MACHINE to checkNotNull(connect(live, scope).also { load(it, id) }.readyStretch.value))
 
         lane(1) {
             println("LIVE lane 1 trunk not run: trunk has no MissionControls and its MissionScreen takes no controls, so this class does not compile there")
@@ -400,8 +401,8 @@ class MissionControlsLiveTest {
         // live.connection made the session, so it gets its echoes and stands in for desktop.
         val id = orchestrator(live, "anDroid live mission reconnect")
         val echoes = Echoes(scope, live.connection, id)
-        val phone = MutableStateFlow(mapOf(LIVE_MACHINE to connect(live, scope)))
-        cleanups += { phone.value.values.forEach { it.close() } }
+        val phone = MutableStateFlow(mapOf(LIVE_MACHINE to checkNotNull(connect(live, scope).readyStretch.value)))
+        cleanups += { phone.value.values.forEach { it.connection.close() } }
         val chat = ChatController(LIVE_MACHINE, id, phone, live.credentials, live.broker, scope)
         val controls = MissionControls(LIVE_MACHINE, id, phone, scope)
         show { MissionScreen(chat, null, "Live mission reconnect", { null }, {}, {}, controls) }
@@ -424,7 +425,7 @@ class MissionControlsLiveTest {
         println("LIVE lane 11 phone pick after a reconnect session=$afterPhone")
         assertEquals(LIVE_MODEL, afterPhone.workerModel)
 
-        phone.value.values.forEach { it.close() }
+        phone.value.values.forEach { it.connection.close() }
         phone.value = emptyMap()
         val desktops = MissionSettings(skipScrutiny = afterPhone.skipScrutiny != true, skipUserTesting = afterPhone.skipUserTesting != true)
         setMission(live, id, desktops)
@@ -445,8 +446,8 @@ class MissionControlsLiveTest {
         val scope = scope()
         val id = orchestrator(live, "anDroid live mission pick during a load")
         val echoes = Echoes(scope, live.connection, id)
-        val phone = MutableStateFlow(mapOf(LIVE_MACHINE to connect(live, scope)))
-        cleanups += { phone.value.values.forEach { it.close() } }
+        val phone = MutableStateFlow(mapOf(LIVE_MACHINE to checkNotNull(connect(live, scope).readyStretch.value)))
+        cleanups += { phone.value.values.forEach { it.connection.close() } }
         val chat = ChatController(LIVE_MACHINE, id, phone, live.credentials, live.broker, scope)
         val controls = MissionControls(LIVE_MACHINE, id, phone, scope)
         show { MissionScreen(chat, null, "Live mission pick during a load", { null }, {}, {}, controls) }
@@ -465,8 +466,8 @@ class MissionControlsLiveTest {
             fresh.events.first { it is SessionEvent.SettingsUpdated && it.sessionId == id && it.settings.missionSettings != null }
             picked.complete(controls.change(pick))
         }
-        val old = phone.value.values.toList()
-        phone.value = mapOf(LIVE_MACHINE to fresh)
+        val old = phone.value.values.map { it.connection }
+        phone.value = mapOf(LIVE_MACHINE to checkNotNull(fresh.readyStretch.value))
         old.forEach { it.close() }
         compose.waitUntil(LOAD_MS) { picked.isCompleted && chat.status.value == ChatStatus.Ready }
         compose.waitUntil(CHANGE_MS) { !controls.busy }
@@ -510,10 +511,10 @@ class MissionControlsLiveTest {
     }
 
     /** Gives the phone a new connection and waits until its load_session has answered and any put back has landed. */
-    private fun reconnect(live: LiveDaemon, scope: CoroutineScope, phone: MutableStateFlow<Map<String, DaemonConnection>>, chat: ChatController, echoes: Echoes) {
-        val old = phone.value.values.toList()
+    private fun reconnect(live: LiveDaemon, scope: CoroutineScope, phone: MutableStateFlow<Map<String, ReadyStretch>>, chat: ChatController, echoes: Echoes) {
+        val old = phone.value.values.map { it.connection }
         val asked = System.nanoTime()
-        phone.value = mapOf(LIVE_MACHINE to connect(live, scope))
+        phone.value = mapOf(LIVE_MACHINE to checkNotNull(connect(live, scope).readyStretch.value))
         old.forEach { it.close() }
         // Each load_session first echoes the session's values to every client that loaded it.
         compose.waitUntil(LOAD_MS) { echoes.after(asked) { true } != null && chat.status.value == ChatStatus.Ready }

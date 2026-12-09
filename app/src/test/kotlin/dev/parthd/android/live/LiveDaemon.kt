@@ -20,6 +20,7 @@ import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.InitializeSessionResult
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,9 +28,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -170,7 +173,9 @@ class LiveDaemon(
     /** Made only once the connection is ready, so a failed connect leaves nothing behind. */
     val folder: File = File(laneDir, "work-${UUID.randomUUID()}").apply { mkdirs() }
 
-    val connections: StateFlow<Map<String, DaemonConnection>> = MutableStateFlow(mapOf(LIVE_MACHINE to connection))
+    val connections: StateFlow<Map<String, ReadyStretch>> = connection.readyStretch
+        .map { stretch -> if (stretch == null) emptyMap() else mapOf(LIVE_MACHINE to stretch) }
+        .stateIn(scope, SharingStarted.Eagerly, mapOf(LIVE_MACHINE to checkNotNull(connection.readyStretch.value)))
 
     /** A new session in [folder] on [LIVE_MODEL] with reasoning and autonomy off, to keep real turns cheap. */
     fun newSession(title: String = "anDroid live harness"): InitializeSessionResult = runBlocking {

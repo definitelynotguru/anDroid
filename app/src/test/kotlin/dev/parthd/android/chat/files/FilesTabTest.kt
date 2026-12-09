@@ -93,7 +93,7 @@ import dev.parthd.android.machines.MachineSheet
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1780,7 +1780,7 @@ class FilesTabTest {
     }
 
     private lateinit var chat: ChatController
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
 
     /** The messages load_session answers with. */
     private var transcript = "[]"

@@ -11,7 +11,7 @@ import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.ConnectionState
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -170,7 +170,7 @@ class TerminalControllerTest {
         try {
             val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
             val connection = runBlocking { daemons.connect(daemon) }
-            val current = MutableStateFlow<DaemonConnection?>(connection)
+            val current = MutableStateFlow<ReadyStretch?>(connection)
             val terminals = TerminalController(SESSION, current, current, owned)
             terminals.show()
             runBlocking { terminals.state.awaitValue { !it.loading } }
@@ -450,7 +450,7 @@ class TerminalControllerTest {
         val owned = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         val connection = runBlocking { daemons.connect(daemon) }
-        val current = MutableStateFlow<DaemonConnection?>(connection)
+        val current = MutableStateFlow<ReadyStretch?>(connection)
         val terminals = TerminalController(SESSION, current, current, owned)
         terminals.show()
         runBlocking { terminals.state.awaitValue { !it.loading } }
@@ -473,7 +473,7 @@ class TerminalControllerTest {
     fun theListWaitsUntilTheConnectionsEventsAreReadSoItsAnswerIsNotHeldBack() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}"""))
         val connection = runBlocking { daemons.connect(daemon) }
-        val connections = MutableStateFlow<DaemonConnection?>(null)
+        val connections = MutableStateFlow<ReadyStretch?>(null)
         val terminals = TerminalController(SESSION, connections, MutableStateFlow(connection), scope)
         terminals.show()
         Thread.sleep(300)
@@ -507,7 +507,7 @@ class TerminalControllerTest {
     fun aTerminalCreatedWhileTheSessionLoadsStartsOnceItHasLoaded() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         val connection = runBlocking { daemons.connect(daemon) }
-        val ready = MutableStateFlow<DaemonConnection?>(null)
+        val ready = MutableStateFlow<ReadyStretch?>(null)
         val terminals = TerminalController(SESSION, MutableStateFlow(connection), ready, scope)
         terminals.show()
         terminals.create()
@@ -531,7 +531,7 @@ class TerminalControllerTest {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
         daemon.deferUntil = { method, _ -> listAnswered.takeIf { method == LIST } }
         val connection = runBlocking { daemons.connect(daemon) }
-        val ready = MutableStateFlow<DaemonConnection?>(null)
+        val ready = MutableStateFlow<ReadyStretch?>(null)
         val terminals = TerminalController(SESSION, MutableStateFlow(connection), ready, scope)
         terminals.show()
         terminals.create()
@@ -563,10 +563,9 @@ class TerminalControllerTest {
     @Test
     fun aSocketThatDropsAndComesBackRedrawsARunningTerminalFromTheDaemonsCopy() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
-        val connection = runBlocking { daemons.connect(daemon, sockets = 2) }
-        // As in MachinesRepository, the same connection object leaves the map while its socket is down and comes back.
-        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
-            .stateIn(scope, SharingStarted.Eagerly, mapOf("box" to connection))
+        val stretch = runBlocking { daemons.connect(daemon, sockets = 2) }
+        // As in MachinesRepository, each ready stretch enters the map and leaves while its socket is down.
+        val connections = daemons.follow(scope, "box", stretch.connection)
         val terminals = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope).terminals
         terminals.show()
         runBlocking { terminals.state.awaitValue { !it.loading } }
@@ -589,9 +588,8 @@ class TerminalControllerTest {
     @Test
     fun aReconnectTheConnectionListNeverShowedMissingStillRedrawsARunningTerminal() {
         val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
-        val connection = runBlocking { daemons.connect(daemon, sockets = 2) }
-        // A collector that stalls through the whole drop never sees the machine leave the map.
-        val connections = MutableStateFlow(mapOf("box" to connection))
+        val first = runBlocking { daemons.connect(daemon, sockets = 2) }
+        val connections = MutableStateFlow(mapOf("box" to first))
         val terminals = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope).terminals
         terminals.show()
         runBlocking { terminals.state.awaitValue { !it.loading } }
@@ -604,6 +602,9 @@ class TerminalControllerTest {
 
         daemon.answers = mapOf(LIST to listed(tab.id, "the daemon's copy$ "))
         checkNotNull(daemon.socket).close(1001, null)
+        // A collector that stalls through the whole drop never sees emptyMap(), only the new ReadyStretch.
+        val second = runBlocking { first.connection.readyStretch.awaitValue { it != null && it !== first } }!!
+        connections.value = mapOf("box" to second)
 
         awaitScreen(tab.session.emulator) { it == "the daemon's copy$" }
         assertFalse(terminals.state.value.tabs.single().exited)
@@ -786,7 +787,7 @@ class TerminalControllerTest {
     fun restoreSelectionDropsUnknownIdAfterSyncAndSurvivesInFlightSync() {
         val daemon1 = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t1", "one$ ")))
         val conn1 = runBlocking { daemons.connect(daemon1) }
-        val flow1 = MutableStateFlow<DaemonConnection?>(conn1)
+        val flow1 = MutableStateFlow<ReadyStretch?>(conn1)
         val c1 = TerminalController(SESSION, flow1, flow1, scope)
         c1.restoreSelection("ghost")
         c1.show()
@@ -800,7 +801,7 @@ class TerminalControllerTest {
         val daemon2 = ScriptedDaemon("[]", answers = mapOf(LIST to listed("t1", "one$ ")))
         daemon2.deferUntil = { method, _ -> release.takeIf { method == LIST } }
         val conn2 = runBlocking { daemons.connect(daemon2) }
-        val flow2 = MutableStateFlow<DaemonConnection?>(conn2)
+        val flow2 = MutableStateFlow<ReadyStretch?>(conn2)
         val c2 = TerminalController(SESSION, flow2, flow2, scope)
         c2.show()
         awaitCall(daemon2, LIST)
@@ -833,9 +834,9 @@ class TerminalControllerTest {
         assertEquals("closing unrelated tab keeps pending restore", "t2", c4.state.value.selected)
     }
 
-    private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<DaemonConnection?>> {
+    private fun open(daemon: ScriptedDaemon): Pair<TerminalController, MutableStateFlow<ReadyStretch?>> {
         val connection = runBlocking { daemons.connect(daemon) }
-        val current = MutableStateFlow<DaemonConnection?>(connection)
+        val current = MutableStateFlow<ReadyStretch?>(connection)
         val terminals = TerminalController(SESSION, current, current, scope)
         terminals.show()
         runBlocking { terminals.state.awaitValue { !it.loading } }
@@ -843,10 +844,10 @@ class TerminalControllerTest {
     }
 
     /** Like [open], with the connection's events and its readiness apart, as a chat has them. */
-    private fun openApart(daemon: ScriptedDaemon): Triple<TerminalController, MutableStateFlow<DaemonConnection?>, MutableStateFlow<DaemonConnection?>> {
+    private fun openApart(daemon: ScriptedDaemon): Triple<TerminalController, MutableStateFlow<ReadyStretch?>, MutableStateFlow<ReadyStretch?>> {
         val connection = runBlocking { daemons.connect(daemon) }
-        val connections = MutableStateFlow<DaemonConnection?>(connection)
-        val ready = MutableStateFlow<DaemonConnection?>(connection)
+        val connections = MutableStateFlow<ReadyStretch?>(connection)
+        val ready = MutableStateFlow<ReadyStretch?>(connection)
         val terminals = TerminalController(SESSION, connections, ready, scope)
         terminals.show()
         runBlocking { terminals.state.awaitValue { !it.loading } }
@@ -854,7 +855,7 @@ class TerminalControllerTest {
     }
 
     /** A new connection, then its session load, as a chat sees a reconnect. */
-    private fun reconnect(connections: MutableStateFlow<DaemonConnection?>, ready: MutableStateFlow<DaemonConnection?>, daemon: ScriptedDaemon) {
+    private fun reconnect(connections: MutableStateFlow<ReadyStretch?>, ready: MutableStateFlow<ReadyStretch?>, daemon: ScriptedDaemon) {
         val connection = runBlocking { daemons.connect(daemon) }
         connections.value = connection
         Thread.sleep(200)

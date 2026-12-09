@@ -21,7 +21,6 @@ import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.CallTimeoutException
 import dev.parthd.protocol.CompactSessionParams
 import dev.parthd.protocol.ConnectionLostException
-import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.CustomCommand
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
@@ -41,6 +40,7 @@ import dev.parthd.protocol.NoParams
 import dev.parthd.protocol.NotConnectedException
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.RenameSessionParams
 import dev.parthd.protocol.SearchFilesParams
 import dev.parthd.protocol.SessionEvent
@@ -75,8 +75,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -127,7 +125,7 @@ sealed interface ChatStatus {
 class ChatController internal constructor(
     val machineId: String,
     val sessionId: String,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     private val credentials: CredentialSource,
     private val broker: ApprovalsBroker,
     parent: CoroutineScope,
@@ -275,14 +273,13 @@ class ChatController internal constructor(
 
     val files: FilesController get() = filesFor(0)
 
-    /** The session's connection, again on each stretch of readiness, so a reconnect whose drop this missed still counts. */
-    private val stretches: Flow<DaemonConnection?> = connections.map { it[machineId] }.distinctUntilChanged()
-        .flatMapLatest { connection -> connection?.readyStretch?.map { connection } ?: flowOf(null) }
+    private val stretches: Flow<ReadyStretch?> = connections.map { it[machineId] }.distinctUntilChanged()
+    private val loadedStretch = MutableStateFlow<ReadyStretch?>(null)
 
     val terminals = TerminalController(
         sessionId,
         connections = stretches,
-        ready = combine(connections.map { it[machineId] }, _status) { connection, status -> connection.takeIf { status == ChatStatus.Ready } },
+        ready = loadedStretch,
         scope = scope,
         debug = debug,
         folder = { state.value.cwd },
@@ -704,7 +701,7 @@ class ChatController internal constructor(
 
     /** The machine's droid version from `daemon.connection_status`, null until it arrives. */
     val daemonVersion: StateFlow<String?> = connections
-        .map { it[machineId] }
+        .map { it[machineId]?.connection }
         .distinctUntilChanged()
         .flatMapLatest { it?.connectionStatus ?: flowOf(null) }
         .map { it?.droidCLIVersion }
@@ -816,8 +813,8 @@ class ChatController internal constructor(
         // Taken before the folder check, which the user may not wait out in the app.
         onTurnStarted()
         scope.launch {
-            val connection = connections.value[machineId]
-            if (connection != null && checkFolder(connection, folder) == false) {
+            val stretch = connections.value[machineId]
+            if (stretch != null && checkFolder(stretch, folder) == false) {
                 onRefused("")
                 return@launch
             }
@@ -826,8 +823,8 @@ class ChatController internal constructor(
         return true
     }
 
-    private suspend fun checkFolder(connection: DaemonConnection, folder: String): Boolean? {
-        val exists = folderExists(connection, folder, debug) ?: return null
+    private suspend fun checkFolder(stretch: ReadyStretch, folder: String): Boolean? {
+        val exists = folderExists(stretch, folder, debug) ?: return null
         _missingFolder.value = if (exists) null else folder
         return exists
     }
@@ -1096,7 +1093,7 @@ class ChatController internal constructor(
 
     private suspend fun <T> optional(what: String, block: suspend () -> T): T? = optionalCall(what, debug, block)
 
-    private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
+    private fun connection(): DaemonConnection = connections.value[machineId]?.connection ?: throw IOException("The machine is not connected.")
 
     /** [keep] carries the error row over later reloads. False when [block] failed. */
     private suspend fun failInto(id: String, keep: Boolean = false, block: suspend () -> Unit): Boolean {
@@ -1117,15 +1114,17 @@ class ChatController internal constructor(
     }
 
     /** [events] is the connection's events for this session, and outlives the attachment, so a drain it did not get to reaches the next one. */
-    private suspend fun attach(connection: DaemonConnection, events: SessionEvents) = coroutineScope {
+    private suspend fun attach(stretch: ReadyStretch, events: SessionEvents) = coroutineScope {
+        val connection = stretch.connection
+        loadedStretch.value = null
         _status.value = ChatStatus.Loading
         // The model list does not depend on the session, and a long session can take a minute to
         // load, so it is fetched alongside and the model chip has its name when the settings arrive.
         if (_models.value.isEmpty()) {
-            launch { _models.value = listModels(connection, debug) ?: return@launch }
+            launch { _models.value = listModels(stretch, debug) ?: return@launch }
         }
         // Desktop may have kept a legacy model while this phone was away.
-        launch { legacy.load(machineId, connection) }
+        launch { legacy.load(machineId, stretch) }
         // Owned before load_session goes out, since the sheet turns editable at the load's echo. A change
         // that already holds it goes out first, so the echo and the put back carry it.
         val outcome = CompletableDeferred<LoadOutcome?>()
@@ -1140,7 +1139,7 @@ class ChatController internal constructor(
                     if (outcome.isCompleted) outcome.getCompleted()?.let { owe(connection, it) }
                     throw e
                 } ?: return@withLock
-                putBackSettings(connection, owe(connection, load) ?: return@withLock)
+                putBackSettings(stretch, owe(connection, load) ?: return@withLock)
             }
         }
         turnTaken.await()
@@ -1148,13 +1147,14 @@ class ChatController internal constructor(
         val (handoffBeforeLoad, marked) = try {
             val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
             specHandoffs.pending.value[machineId to sessionId] to
-                connection.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId, loadTimeout)
+                stretch.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId, loadTimeout)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
             sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
+            loadedStretch.value = null
             _status.value = ChatStatus.Failed(describe(e), gone)
             outcome.complete(null)
             settleUntilCancelled(events)
@@ -1184,6 +1184,7 @@ class ChatController internal constructor(
         }
         if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
         sessionGone(connection, sessionId).value = null
+        loadedStretch.value = stretch
         _status.value = ChatStatus.Ready
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)
@@ -1193,18 +1194,18 @@ class ChatController internal constructor(
         })
         if (olderPlanNeeded) {
             launch {
-                val found = optional("get_session_messages") { olderPlan(connection, loaded.session.messages) } ?: return@launch
+                val found = optional("get_session_messages") { olderPlan(stretch, loaded.session.messages) } ?: return@launch
                 session.update { it.copy(olderPlan = found) }
             }
         }
-        // Skills can change while disconnected, and no event reports them, so every connection asks again.
-        launch { _skills.value = optional("list_skills") { connection.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
+        // Skills can change while disconnected, and no event reports them, so every stretch asks again.
+        launch { _skills.value = optional("list_skills") { stretch.call(DaemonMethods.ListSkills, SessionIdParams(sessionId)).skills } ?: return@launch }
         if (_commands.value == null) {
-            launch { _commands.value = optional("list_commands") { connection.call(DaemonMethods.ListCommands, SessionIdParams(sessionId)).commands }.orEmpty() }
+            launch { _commands.value = optional("list_commands") { stretch.call(DaemonMethods.ListCommands, SessionIdParams(sessionId)).commands }.orEmpty() }
         }
         val folder = loaded.mission?.let { it.workingDirectory ?: loaded.cwd }
         missionFolder = folder
-        if (folder != null) launch { checkFolder(connection, folder) }
+        if (folder != null) launch { checkFolder(stretch, folder) }
         var mcp: SessionEvent.McpStatusChanged? = null
         var missionSettings: MissionSettings? = null
         while (!handleBeforeLoad(events.next(), stopAt = marked.requestId, onMcp = { mcp = it }, onMissionSettings = { missionSettings = it })) Unit
@@ -1310,13 +1311,13 @@ class ChatController internal constructor(
     }
 
     /** Reads back from the oldest of [loaded], newest first, for the latest TodoWrite that did not fail. */
-    private suspend fun olderPlan(connection: DaemonConnection, loaded: List<JsonObject>): List<PlanStep>? {
+    private suspend fun olderPlan(stretch: ReadyStretch, loaded: List<JsonObject>): List<PlanStep>? {
         var cursor = loaded.firstOrNull()?.string("id") ?: return null
         val (errors, successes) = loaded.flatMap(::toolResults).partition { it.third }
         val failed = errors.mapTo(mutableSetOf()) { it.first }
         val succeeded = successes.mapTo(mutableSetOf()) { it.first }
         repeat(OLDER_PLAN_PAGES) {
-            val page = connection.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(sessionId, limit = OLDER_PLAN_PAGE, cursor = cursor))
+            val page = stretch.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(sessionId, limit = OLDER_PLAN_PAGE, cursor = cursor))
             latestPlan(page.messages, failed, succeeded)?.let { return it }
             cursor = page.nextCursor?.takeIf { page.hasMore } ?: return null
         }
@@ -1345,14 +1346,14 @@ class ChatController internal constructor(
      * Tries [values] [PUT_BACK_TRIES] times. One the connection cut off stays [owed] for the next
      * load; one refused while the connection stays up is given up, so the sheet shows the defaults.
      */
-    private suspend fun putBackSettings(connection: DaemonConnection, values: MissionSettings) {
+    private suspend fun putBackSettings(stretch: ReadyStretch, values: MissionSettings) {
         var failure: Exception? = null
         repeat(PUT_BACK_TRIES) { attempt ->
             if (attempt > 0) delay(putBackRetry)
             try {
-                connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = values))
+                stretch.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(sessionId, missionSettings = values))
                 owed = null
-                missionSettingsLost(connection, sessionId).value = null
+                missionSettingsLost(stretch.connection, sessionId).value = null
                 return
             } catch (e: CancellationException) {
                 throw e
@@ -1361,17 +1362,17 @@ class ChatController internal constructor(
                 failure = e
             }
         }
-        if (connection.state.value !is ConnectionState.Ready) return
+        if (!stretch.isActive) return
         owed = null
-        missionSettingsLost(connection, sessionId).value = MissionSettingsLoss(describe(checkNotNull(failure)))
+        missionSettingsLost(stretch.connection, sessionId).value = MissionSettingsLoss(describe(checkNotNull(failure)))
     }
 
     // Last in the class: a load on another thread can answer before the constructor returns, and every field it touches must be set by then.
     init {
         scope.launch {
-            // The map leaves a connection out while its socket is down and shows the same one again after the reconnect.
+            // Each reconnect produces a new ReadyStretch in the map, even if the offline state was conflated.
             val shown = connections.map { it[machineId] }.distinctUntilChanged()
-            shown.filterNotNull().distinctUntilChanged().collectLatest { connection ->
+            shown.mapNotNull { it?.connection }.distinctUntilChanged().collectLatest { connection ->
                 coroutineScope {
                     // The marks of interrupts sent on another connection come on its events, which no one reads now.
                     interrupts.clear()
@@ -1381,10 +1382,14 @@ class ChatController internal constructor(
                     launch(start = CoroutineStart.UNDISPATCHED) {
                         connection.events.collect { if (it.sessionId == sessionId) events.add(it) }
                     }
-                    // The stretch is read rather than taken from combine, since its count can reach combine after the map shows the connection.
-                    combine(shown, connection.readyStretch, retries) { current, _, retry -> if (current === connection) connection.readyStretch.value to retry else null }
+                    combine(shown, retries) { current, retry -> current?.takeIf { it.connection === connection }?.let { it to retry } }
                         .distinctUntilChanged()
-                        .collectLatest { stretch -> if (stretch == null) _status.value = ChatStatus.Connecting else attach(connection, events) }
+                        .collectLatest { active ->
+                            if (active == null || active.first.whileActive { attach(active.first, events) } == null) {
+                                loadedStretch.value = null
+                                _status.value = ChatStatus.Connecting
+                            }
+                        }
                 }
             }
         }
@@ -1442,8 +1447,8 @@ private suspend fun <T> optionalCall(what: String, debug: DebugLog, block: suspe
     null
 }
 
-private suspend fun listModels(connection: DaemonConnection, debug: DebugLog): List<ModelInfo>? =
-    optionalCall("list_models", debug) { connection.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled } }
+private suspend fun listModels(stretch: ReadyStretch, debug: DebugLog): List<ModelInfo>? =
+    optionalCall("list_models", debug) { stretch.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled } }
 
 internal fun describe(e: Exception): String = when (e) {
     is DaemonError -> e.message ?: "The daemon returned error ${e.code}."
@@ -1551,18 +1556,18 @@ class LegacyOverrides(private val scope: CoroutineScope, private val debug: Debu
 
     fun loaded(machineId: String, ids: List<String>, since: Long) = state.update { it.read(machineId, ids, since) }
 
-    suspend fun load(machineId: String, connection: DaemonConnection) {
+    suspend fun load(machineId: String, stretch: ReadyStretch) {
         val since = mark()
-        val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return
+        val settings = optionalCall("get_default_settings", debug) { stretch.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return
         loaded(machineId, settings.legacyModelOverrides, since)
     }
 
-    fun keep(machineId: String, connection: DaemonConnection, modelId: String) {
+    fun keep(machineId: String, stretch: ReadyStretch, modelId: String) {
         val at = mark()
         if (state.updateAndGet { it.kept(at, machineId, modelId) }.keeps.none { it.at == at }) return
         scope.launch {
             val acknowledged = optionalCall("update_session_defaults", debug) {
-                connection.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
+                stretch.call(DaemonMethods.UpdateSessionDefaults, UpdateSessionDefaultsParams(acknowledgeLegacyModelId = modelId))
             }
             val answeredAt = mark()
             state.update { it.answered(at, answeredAt.takeIf { acknowledged != null }) }
@@ -1675,7 +1680,7 @@ data class SessionDefaults(val settings: SessionSettings, val models: List<Model
  */
 class ChatSessions(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     private val credentials: CredentialSource,
     private val broker: ApprovalsBroker,
     private val debug: DebugLog = DebugLog.None,
@@ -1757,8 +1762,8 @@ class ChatSessions(
     }
 
     /** Called only from the one collector of [connections]. A connection that stays keeps its listener. */
-    private fun listenForHandoffs(byMachine: Map<String, DaemonConnection>) {
-        val machineOf = byMachine.entries.associate { (machineId, connection) -> connection to machineId }
+    private fun listenForHandoffs(byMachine: Map<String, ReadyStretch>) {
+        val machineOf = byMachine.entries.associate { (machineId, stretch) -> stretch.connection to machineId }
         val removed = synchronized(open) {
             if (closed) return
             val stale = (listening.keys - machineOf.keys).mapNotNull { listening.remove(it) }
@@ -1875,13 +1880,13 @@ class ChatSessions(
      */
     fun loadDefaults(machineId: String) {
         if (synchronized(open) { closed }) return
-        val connection = connections.value[machineId] ?: return
+        val stretch = connections.value[machineId] ?: return
         workScope.launch {
             val since = legacy.mark()
-            val settings = optionalCall("get_default_settings", debug) { connection.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return@launch
+            val settings = optionalCall("get_default_settings", debug) { stretch.call(DaemonMethods.GetDefaultSettings, NoParams) } ?: return@launch
             legacy.loaded(machineId, settings.legacyModelOverrides, since)
             val modelId = settings.modelId ?: return@launch
-            val models = listModels(connection, debug) ?: return@launch
+            val models = listModels(stretch, debug) ?: return@launch
             val start = SessionSettings(
                 modelId = modelId,
                 reasoningEffort = settings.reasoningEffort ?: models.firstOrNull { it.id == modelId }?.defaultReasoningEffort.orEmpty(),
@@ -2156,8 +2161,8 @@ class ChatSessions(
     }
 
     private suspend fun start(turn: FirstTurn, asked: String) {
-        val connection = connections.value[turn.machineId]
-        if (connection == null) {
+        val stretch = connections.value[turn.machineId]
+        if (stretch == null) {
             settleTurn(turn.attempt) { FirstTurnPhase.Failed("The machine is not connected.") }
             return
         }
@@ -2175,7 +2180,7 @@ class ChatSessions(
             return
         }
         val made = try {
-            initialize(connection, credential.bearer, turn.cwd, turn.settings, asked)
+            initialize(stretch, credential.bearer, turn.cwd, turn.settings, asked)
         } catch (e: CancellationException) {
             throw e
         } catch (e: DaemonError) {
@@ -2326,72 +2331,18 @@ class ChatSessions(
 
     private enum class DeliveryCheck { Delivered, NotFound, Unverified, SessionGone }
 
-    private sealed interface PollOutcome {
-        data class Settled(val check: DeliveryCheck?) : PollOutcome
-        data object Disconnected : PollOutcome
-    }
+    private class PollResult(val check: DeliveryCheck?)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    private suspend fun awaitReadyConnection(machineId: String): Pair<DaemonConnection, Int> =
-        connections.map { it[machineId] }.distinctUntilChanged().flatMapLatest { connection ->
-            connection?.state?.mapNotNull { state ->
-                if (state is ConnectionState.Ready) connection to connection.readyStretch.value else null
-            } ?: emptyFlow()
-        }.first()
-
-    private fun isSameReadyStretch(machineId: String, connection: DaemonConnection, stretch: Int): Boolean =
-        connections.value[machineId] === connection &&
-            connection.state.value is ConnectionState.Ready &&
-            connection.readyStretch.value == stretch
-
-    private suspend fun pollWhileReady(
-        machineId: String,
-        connection: DaemonConnection,
-        stretch: Int,
-        timeout: Duration?,
-        block: suspend () -> PollOutcome,
-    ): PollOutcome = coroutineScope {
-        val result = CompletableDeferred<PollOutcome>()
-        val watcher = launch(start = CoroutineStart.UNDISPATCHED) {
-            combine(connections, connection.state, connection.readyStretch) { byMachine, state, current ->
-                byMachine[machineId] === connection && state is ConnectionState.Ready && current == stretch
-            }.first { !it }
-            result.complete(PollOutcome.Disconnected)
-        }
-        val worker = if (result.isCompleted) {
-            null
-        } else {
-            launch {
-                try {
-                    val outcome = if (timeout == null) {
-                        block()
-                    } else {
-                        withTimeoutOrNull(timeout) { block() }
-                            ?: if (isSameReadyStretch(machineId, connection, stretch)) PollOutcome.Settled(null) else PollOutcome.Disconnected
-                    }
-                    result.complete(outcome)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Throwable) {
-                    result.completeExceptionally(e)
-                }
-            }
-        }
-        try {
-            result.await()
-        } finally {
-            watcher.cancel()
-            worker?.cancel()
-        }
-    }
+    private suspend fun awaitReadyStretch(machineId: String): ReadyStretch =
+        connections.mapNotNull { it[machineId]?.takeIf(ReadyStretch::isActive) }.first()
 
     private suspend fun checkDelivered(
-        connection: DaemonConnection,
+        stretch: ReadyStretch,
         sessionId: String,
         bearer: String,
         messageId: String,
     ): DeliveryCheck {
-        val loaded = connection.call(
+        val loaded = stretch.call(
             DaemonMethods.LoadSession,
             LoadSessionParams(sessionId, bearer, messageLimit = ChatController.MESSAGE_LIMIT),
             loadTimeout,
@@ -2403,7 +2354,7 @@ class ChatSessions(
         repeat(RECONCILE_MAX_PAGES) {
             if (!seen.add(cursor)) return DeliveryCheck.Unverified
             val page = try {
-                connection.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(sessionId, limit = RECONCILE_PAGE, cursor = cursor))
+                stretch.call(DaemonMethods.GetSessionMessages, GetSessionMessagesParams(sessionId, limit = RECONCILE_PAGE, cursor = cursor))
             } catch (e: DaemonError) {
                 if (e.code == DaemonError.METHOD_NOT_FOUND || e.code == DaemonError.INVALID_PARAMS) return DeliveryCheck.Unverified
                 throw e
@@ -2426,24 +2377,22 @@ class ChatSessions(
     ): DeliveryCheck? {
         var forceRefresh = false
         var remaining = connectedTimeout
-        suspend fun pollOnConnection(connection: DaemonConnection, stretch: Int): PollOutcome {
+        suspend fun pollOnStretch(stretch: ReadyStretch): PollResult {
             while (true) {
-                if (!keepChecking()) return PollOutcome.Settled(null)
-                if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
+                if (!keepChecking()) return PollResult(null)
                 val credential = credentials.freshCredential(forceRefresh = forceRefresh)
-                if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
                 if (credential == null) {
                     delay(reconcileRetry)
                     continue
                 }
                 forceRefresh = false
                 try {
-                    return PollOutcome.Settled(checkDelivered(connection, sessionId, credential.bearer, messageId))
+                    return PollResult(checkDelivered(stretch, sessionId, credential.bearer, messageId))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: DaemonError) {
                     when (e.code) {
-                        DaemonError.ENTITY_NOT_FOUND -> return PollOutcome.Settled(DeliveryCheck.SessionGone)
+                        DaemonError.ENTITY_NOT_FOUND -> return PollResult(DeliveryCheck.SessionGone)
                         DaemonError.AUTHENTICATION_ERROR -> {
                             debug.record(Category.Sessions, "first message check auth failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                             forceRefresh = true
@@ -2452,29 +2401,30 @@ class ChatSessions(
                             debug.record(Category.Sessions, "first message check daemon error", data = buildJsonObject { put("code", e.code); put("message", describe(e)) }, error = e)
                         }
                     }
-                    if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
                     delay(reconcileRetry)
                 } catch (e: Exception) {
                     debug.record(Category.Sessions, "first message check failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                    if (!isSameReadyStretch(machineId, connection, stretch)) return PollOutcome.Disconnected
                     delay(reconcileRetry)
                 }
             }
         }
         while (true) {
             if (!keepChecking()) return null
-            val (connection, stretch) = awaitReadyConnection(machineId)
+            val stretch = awaitReadyStretch(machineId)
             if (!keepChecking()) return null
-            if (!isSameReadyStretch(machineId, connection, stretch)) continue
             val budget = remaining
             if (budget != null && budget <= Duration.ZERO) return null
             val started = budget?.let { TimeSource.Monotonic.markNow() }
-            val outcome = pollWhileReady(machineId, connection, stretch, budget) { pollOnConnection(connection, stretch) }
-            if (budget != null && started != null) remaining = budget - started.elapsedNow()
-            when (outcome) {
-                is PollOutcome.Settled -> return outcome.check
-                PollOutcome.Disconnected -> if (remaining != null && remaining <= Duration.ZERO) return null
+            val outcome = stretch.whileActive {
+                if (budget == null) {
+                    pollOnStretch(stretch)
+                } else {
+                    withTimeoutOrNull(budget) { pollOnStretch(stretch) } ?: PollResult(null)
+                }
             }
+            if (budget != null && started != null) remaining = budget - started.elapsedNow()
+            if (outcome != null) return outcome.check
+            if (remaining != null && remaining <= Duration.ZERO) return null
         }
     }
 
@@ -2641,14 +2591,14 @@ class ChatSessions(
     private data class RetryContext(val chat: ChatController, val delivering: FirstTurn, val previous: FirstTurn)
 
     private suspend fun initialize(
-        connection: DaemonConnection,
+        stretch: ReadyStretch,
         bearer: String,
         cwd: String,
         settings: SessionSettings?,
         sessionId: String,
     ): String {
         val started = System.nanoTime()
-        val result = connection.call(
+        val result = stretch.call(
             DaemonMethods.InitializeSession,
             InitializeSessionParams(
                 cwd = cwd,

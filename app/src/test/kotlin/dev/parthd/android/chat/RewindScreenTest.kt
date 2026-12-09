@@ -29,7 +29,7 @@ import dev.parthd.android.sessions.groupProjects
 import dev.parthd.android.sessions.mergeSessions
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AvailableSession
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -62,7 +62,7 @@ class RewindScreenTest {
     private val daemons = DaemonHarness(broker)
     private val opened = mutableListOf<ChatController>()
     private val rewound = mutableListOf<Rewound>()
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private val listScope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1))
 
     @After

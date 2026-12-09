@@ -9,6 +9,7 @@ import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.CreateTerminalParams
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonMethods
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.ResizeTerminalParams
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionIdParams
@@ -81,9 +82,9 @@ data class TerminalsState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class TerminalController(
     private val sessionId: String,
-    connections: Flow<DaemonConnection?>,
-    /** The session's connection once its load finished, null while there is none. */
-    ready: Flow<DaemonConnection?>,
+    connections: Flow<ReadyStretch?>,
+    /** The session's ready stretch once its load finished, null while there is none. */
+    ready: Flow<ReadyStretch?>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
     /** The session's folder once loaded. The daemon starts a PTY without one in its own folder. */
@@ -104,19 +105,15 @@ class TerminalController(
         /** The session has not loaded since the tab opened. */
         data object Unloaded : Link
 
-        /**
-         * One stretch of the session being loaded. A socket that drops and comes back keeps its
-         * [DaemonConnection], so each stretch is its own object and a new one always means a reconnect.
-         * [stretch] is the connection's [DaemonConnection.readyStretch] then, which tells a reconnect whose drop went unseen.
-         */
-        class Online(val connection: DaemonConnection, val stretch: Int = connection.readyStretch.value) : Link
+        /** One stretch of the session being loaded. Each [ReadyStretch] is a new object per reconnect. */
+        class Online(val stretch: ReadyStretch) : Link
 
         /**
          * The session loaded, then left Ready. Calls still go to [last]. [dropped] once its socket went
          * down too, since only then can output be missing. A failed load retried on a socket that
          * stayed up kept every byte, and a redraw would only wipe the scrollback.
          */
-        class Offline(val last: DaemonConnection, val dropped: Boolean, val stretch: Int) : Link
+        class Offline(val last: ReadyStretch, val dropped: Boolean) : Link
     }
 
     private val link = MutableStateFlow<Link>(Link.Unloaded)
@@ -142,35 +139,43 @@ class TerminalController(
 
     init {
         scope.launch {
-            connections.flatMapLatest { connection -> connection?.events?.onSubscription { reading.value = connection } ?: emptyFlow() }
+            connections.map { it?.connection }.distinctUntilChanged()
+                .flatMapLatest { connection ->
+                    if (connection == null) {
+                        reading.value = null
+                        emptyFlow()
+                    } else {
+                        connection.events.onSubscription { reading.value = connection }
+                    }
+                }
                 .collect { if (it.sessionId == sessionId) inbox.send(it) }
         }
         scope.launch { readInbox() }
         scope.launch {
-            combine(connections, ready.distinctUntilChanged(), opened, ::Triple).collect { (socket, connection, open) ->
+            combine(connections, ready.distinctUntilChanged(), opened, ::Triple).collect { (socket, stretch, open) ->
                 val previous = link.value
                 when {
-                    connection == null -> when {
+                    stretch == null -> when {
                         previous is Link.Online -> {
-                            link.value = Link.Offline(previous.connection, dropped = socket == null, previous.stretch)
+                            link.value = Link.Offline(previous.stretch, dropped = socket !== previous.stretch)
                             _state.update { it.copy(offline = true) }
                         }
-                        previous is Link.Offline && socket == null && !previous.dropped -> link.value = Link.Offline(previous.last, dropped = true, previous.stretch)
+                        previous is Link.Offline && socket !== previous.last && !previous.dropped -> link.value = Link.Offline(previous.last, dropped = true)
                     }
                     // The socket can move before the readiness built on it does, which starts no new stretch.
-                    previous is Link.Online && previous.connection === connection && previous.stretch == connection.readyStretch.value -> Unit
+                    previous is Link.Online && previous.stretch === stretch -> Unit
                     open -> {
                         val reconnected = when (previous) {
                             Link.Unloaded -> false
                             is Link.Online -> true
-                            is Link.Offline -> previous.dropped || previous.last !== connection || previous.stretch != connection.readyStretch.value
+                            is Link.Offline -> previous.dropped || previous.last !== stretch
                         }
                         // Taken before the link lets a waiting PTY start. One created after may be missing from the list, so only these can be gone.
                         val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
-                        link.value = Link.Online(connection)
+                        link.value = Link.Online(stretch)
                         _state.update { it.copy(offline = false) }
                         // Undispatched, so each sync takes its place at the lock before the next link is read.
-                        launch(start = CoroutineStart.UNDISPATCHED) { syncs.withLock { sync(connection, reconnected, before) } }
+                        launch(start = CoroutineStart.UNDISPATCHED) { syncs.withLock { sync(stretch, reconnected, before) } }
                     }
                 }
             }
@@ -257,10 +262,10 @@ class TerminalController(
         state.copy(tabs = state.tabs.map { if (it.id == id) it.copy(exited = true) else it })
     }
 
-    private suspend fun sync(connection: DaemonConnection, reconnected: Boolean, before: List<DaemonTerminal>) {
+    private suspend fun sync(stretch: ReadyStretch, reconnected: Boolean, before: List<DaemonTerminal>) {
         try {
             val targetBeforeSync = synchronized(lock) { pendingSelected }
-            listInOrder(connection) { listed ->
+            listInOrder(stretch) { listed ->
                 val byId = listed.associateBy { it.id }
                 for (info in listed) discover(info.id)
                 val (known, leftover) = synchronized(lock) {
@@ -268,7 +273,7 @@ class TerminalController(
                     remotes.values.toList() to listed.map { it.id }.filter { it in dismissed }
                 }
                 // Closed here while the machine could not hear it. One whose close is still on its way gets a second, whose failure is dropped.
-                for (id in leftover) scope.launch { closeTerminal(id) { connection } }
+                for (id in leftover) scope.launch { closeTerminal(id) { stretch } }
                 for (remote in known) {
                     val info = byId[remote.id]
                     when {
@@ -287,8 +292,8 @@ class TerminalController(
         _state.update { it.copy(loading = false, error = null) }
     }
 
-    private suspend fun closeTerminal(id: String, connection: () -> DaemonConnection) {
-        call("close_terminal") { connection().call(DaemonMethods.CloseTerminal, TerminalParams(sessionId, id)) }
+    private suspend fun closeTerminal(id: String, stretch: () -> ReadyStretch) {
+        call("close_terminal") { stretch().call(DaemonMethods.CloseTerminal, TerminalParams(sessionId, id)) }
     }
 
     private suspend fun <T> call(what: String, block: suspend () -> T): T? = try {
@@ -313,13 +318,13 @@ class TerminalController(
      * Lists the terminals and runs [draw] with the answer where it arrived among the events. Output
      * read before the answer is already in its screens, and output read after it lands on top.
      */
-    private suspend fun listInOrder(connection: DaemonConnection, draw: (List<TerminalInfo>) -> Unit) = listing.withLock {
+    private suspend fun listInOrder(stretch: ReadyStretch, draw: (List<TerminalInfo>) -> Unit) = listing.withLock {
         // A mark published before its connection's events are read is lost, so the list waits for the reading.
-        withTimeoutOrNull(MARK_WAIT_MS) { reading.first { it === connection } }
+        withTimeoutOrNull(MARK_WAIT_MS) { reading.first { it === stretch.connection } }
         val list = Listing(draw)
         inbox.send(Listing.Begin(list))
         try {
-            val marked = connection.callMarked(DaemonMethods.ListTerminals, SessionIdParams(sessionId), sessionId)
+            val marked = stretch.callMarked(DaemonMethods.ListTerminals, SessionIdParams(sessionId), sessionId)
             inbox.send(Listing.Answer(list, marked.requestId, marked.result.terminals))
             // The mark comes on the events of the connection the list went out on, which may no longer be read.
             if (withTimeoutOrNull(MARK_WAIT_MS) { list.done.await() } == null) {
@@ -422,7 +427,7 @@ class TerminalController(
                     sizes.compareAndSet(null, columns to rows)
                 } else {
                     val result = call("create_terminal") {
-                        connection().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = folder()))
+                        stretch().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = folder()))
                     }
                     if (result?.success != true) {
                         val reason = result?.error ?: "The terminal did not start."
@@ -446,12 +451,12 @@ class TerminalController(
                             append(first)
                             while (length < MAX_WRITE) append(writes.tryReceive().getOrNull() ?: break)
                         }
-                        call("write_terminal_data") { connection().call(DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text)) }
+                        call("write_terminal_data") { stretch().call(DaemonMethods.WriteTerminalData, WriteTerminalDataParams(sessionId, id, text)) }
                     }
                 }
                 // A resize that failed while offline is not sent again by itself, so each return sends the size.
                 combine(sizes.filterNotNull(), link.filterIsInstance<Link.Online>()) { size, _ -> size }.collect { (cols, rows) ->
-                    call("resize_terminal") { connection().call(DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows)) }
+                    call("resize_terminal") { stretch().call(DaemonMethods.ResizeTerminal, ResizeTerminalParams(sessionId, id, cols, rows)) }
                 }
             }
         }
@@ -501,7 +506,7 @@ class TerminalController(
         }
 
         private fun closeRemote() {
-            scope.launch { closeTerminal(id, ::connection) }
+            scope.launch { closeTerminal(id, ::stretch) }
         }
 
         fun output(text: String) {
@@ -528,7 +533,7 @@ class TerminalController(
                 val online = link.filterIsInstance<Link.Online>().first()
                 try {
                     var info: TerminalInfo? = null
-                    listInOrder(online.connection) { terminals -> info = terminals.firstOrNull { it.id == id }?.also(::redraw) }
+                    listInOrder(online.stretch) { terminals -> info = terminals.firstOrNull { it.id == id }?.also(::redraw) }
                     return info
                 } catch (e: CancellationException) {
                     throw e
@@ -539,9 +544,9 @@ class TerminalController(
             }
         }
 
-        private fun connection(): DaemonConnection = when (val now = link.value) {
+        private fun stretch(): ReadyStretch = when (val now = link.value) {
             Link.Unloaded -> throw IOException("The machine is not connected.")
-            is Link.Online -> now.connection
+            is Link.Online -> now.stretch
             is Link.Offline -> now.last
         }
     }

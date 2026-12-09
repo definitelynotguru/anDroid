@@ -88,7 +88,7 @@ class PlanHistoryTest {
         }
     }
 
-    private fun open(daemon: ScriptedDaemon): Pair<MutableStateFlow<Map<String, dev.parthd.protocol.DaemonConnection>>, ChatController> = runBlocking {
+    private fun open(daemon: ScriptedDaemon): Pair<MutableStateFlow<Map<String, dev.parthd.protocol.ReadyStretch>>, ChatController> = runBlocking {
         val connections = MutableStateFlow(mapOf("box" to daemons.connect(daemon)))
         connections to ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
     }

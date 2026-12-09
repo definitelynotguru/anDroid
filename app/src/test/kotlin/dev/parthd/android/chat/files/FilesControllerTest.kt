@@ -195,7 +195,7 @@ class FilesControllerTest {
     }
 
     private fun files(): FilesController {
-        val connection = runBlocking { daemons.connect(daemon) }
+        val connection = runBlocking { daemons.connect(daemon).connection }
         return FilesController(SESSION, { connection }, MutableStateFlow(true), scope)
     }
 

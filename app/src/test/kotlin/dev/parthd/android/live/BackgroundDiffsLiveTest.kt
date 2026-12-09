@@ -329,7 +329,7 @@ class BackgroundDiffsLiveTest {
         val diffs = Diffs()
         val scope = scope()
         val connection = traced(live, scope, diffs)
-        val chat = ChatController(LIVE_MACHINE, id, MutableStateFlow(mapOf(LIVE_MACHINE to connection)), live.credentials, live.broker, scope)
+        val chat = ChatController(LIVE_MACHINE, id, MutableStateFlow(mapOf(LIVE_MACHINE to checkNotNull(connection.readyStretch.value))), live.credentials, live.broker, scope)
         cleanups += { chat.close() }
         return chat to diffs
     }

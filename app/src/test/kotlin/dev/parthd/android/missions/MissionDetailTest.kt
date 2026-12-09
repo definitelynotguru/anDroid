@@ -15,7 +15,7 @@ import dev.parthd.android.chat.reduce
 import dev.parthd.android.chat.sessionGone
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.ConnectionState
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
@@ -535,10 +535,9 @@ class MissionDetailTest {
     fun aChangeHeldThroughASocketReconnectGoesOutBeforeTheNextLoad() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", mission = memory)
-        val connection = daemons.connect(daemon, sockets = 2)
-        // As in MachinesRepository, the same connection object leaves the map while its socket is down and comes back.
-        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
-            .stateIn(scope, SharingStarted.Eagerly, mapOf("box" to connection))
+        val stretch = daemons.connect(daemon, sockets = 2)
+        // As in MachinesRepository, each ready stretch enters the map and leaves while its socket is down.
+        val connections = daemons.follow(scope, "box", stretch.connection)
         val firstLoad = CountDownLatch(1)
         daemon.holdLoadAfterItsEcho(memory, firstLoad)
         val controls = MissionControls("box", SESSION, connections, scope, readRetry = TEST_READ_RETRY)
@@ -556,8 +555,8 @@ class MissionDetailTest {
         }
         checkNotNull(daemon.socket).close(1001, null)
         firstLoad.countDown()
-        withTimeout(10_000) { connection.state.first { it !is ConnectionState.Ready } }
-        withTimeout(10_000) { connection.state.first { it is ConnectionState.Ready } }
+        withTimeout(10_000) { stretch.connection.state.first { it !is ConnectionState.Ready } }
+        withTimeout(10_000) { stretch.connection.state.first { it is ConnectionState.Ready } }
         withTimeoutOrNull(1_000) { while (memory.loads < 2) delay(10) }
         change.countDown()
         withTimeout(5_000) { while (memory.loads < 2 || daemon.sentSettings().count { it.isNotEmpty() } < 2 || controls.busy) delay(10) }
@@ -615,10 +614,10 @@ class MissionDetailTest {
 
     @Test
     fun aGoneSessionLeavesOtherSessionsAndConnectionsAlone() = runBlocking {
-        val connection = daemons.connect(ScriptedDaemon("[]"))
+        val connection = daemons.connect(ScriptedDaemon("[]")).connection
         sessionGone(connection, SESSION).value = "Session not found: $SESSION"
         assertEquals(null, sessionGone(connection, "other").value)
-        assertEquals(null, sessionGone(daemons.connect(ScriptedDaemon("[]")), SESSION).value)
+        assertEquals(null, sessionGone(daemons.connect(ScriptedDaemon("[]")).connection, SESSION).value)
     }
 
     @Test
@@ -788,10 +787,9 @@ class MissionDetailTest {
     fun aPutBackCutOffByASocketDropGoesOutAfterTheNextLoad() = runBlocking {
         val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""", mission = memory)
-        val connection = daemons.connect(daemon, sockets = 2)
-        // As in MachinesRepository, the same connection object leaves the map while its socket is down and comes back.
-        val connections = connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
-            .stateIn(scope, SharingStarted.Eagerly, mapOf("box" to connection))
+        val stretch = daemons.connect(daemon, sockets = 2)
+        // As in MachinesRepository, each ready stretch enters the map and leaves while its socket is down.
+        val connections = daemons.follow(scope, "box", stretch.connection)
         var cut = false
         daemon.beforeAnswer = { method ->
             val putBack = method == UPDATE && daemon.calls.last().second["missionSettings"]?.jsonObject?.isNotEmpty() == true
@@ -1158,7 +1156,7 @@ class MissionDetailTest {
         assertEquals(JsonObject(json(DEFAULTS) + patch), memory.values)
 
         // As backgrounding does, the old connection goes away and a new object takes its place.
-        first.close()
+        first.connection.close()
         connections.value = mapOf("box" to daemons.connect(daemon))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope, putBackRetry = TEST_PUT_BACK_RETRY)
         withTimeout(10_000) { while (memory.loads < 2) delay(10) }
@@ -1251,7 +1249,7 @@ class MissionDetailTest {
         assertEquals(settingsOf(memory.values), controls.settings.value.settings)
         following.cancel()
         chat.close()
-        first.close()
+        first.connection.close()
     }
 
     @Test
@@ -1316,10 +1314,8 @@ class MissionDetailTest {
         chat.close()
     }
 
-    /** As in MachinesRepository, the same connection object leaves the map while its socket is down and comes back. */
-    private fun whileReady(connection: DaemonConnection) =
-        connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
-            .stateIn(scope, SharingStarted.Eagerly, mapOf("box" to connection))
+    /** As in MachinesRepository, each ready stretch enters the map and leaves while its socket is down. */
+    private fun whileReady(stretch: ReadyStretch) = daemons.follow(scope, "box", stretch.connection)
 
     @Test
     fun openingAMissionBeforeAcceptanceKeepsWhatAnotherClientChose() = runBlocking {        val memory = MissionMemory(DEFAULTS).apply { change(SESSION_VALUES) }

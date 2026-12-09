@@ -4,6 +4,7 @@ import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.AvailableSession
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ListAvailableSessionsParams
@@ -48,7 +49,7 @@ sealed interface SessionsState {
  */
 class SessionsRepository(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     machineNames: Flow<Map<String, String>>,
     private val debug: DebugLog = DebugLog.None,
     private val openedInterval: Duration = OPENED_INTERVAL,
@@ -70,7 +71,7 @@ class SessionsRepository(
     }
 
     /** [edits] holds the renames and archives made during [follow]'s current pass, and every one made since its last failed first listing. */
-    private class Watch(val connection: DaemonConnection, val edits: MutableList<Edit>, val job: Job)
+    private class Watch(val stretch: ReadyStretch, val edits: MutableList<Edit>, val job: Job)
 
     private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
     private val watches = mutableMapOf<String, Watch>()
@@ -143,19 +144,19 @@ class SessionsRepository(
                 }
                 // No machine is left (sign-out, or every link down), so no list backs the stamp.
                 if (ready.isEmpty()) _updatedAt.value = null
-                for ((id, connection) in ready) {
-                    if (watches[id]?.connection === connection) continue
+                for ((id, stretch) in ready) {
+                    if (watches[id]?.stretch === stretch) continue
                     watches.remove(id)?.job?.cancel()
-                    // The last list stays shown, offline, until the new connection's first page replaces it.
+                    // The last list stays shown, offline, until the new stretch's first page replaces it.
                     stored.remove(id)
                     lists.update { all -> all[id]?.let { all + (id to Lists(it.available, it.opened, kept = true)) } ?: all }
                     val edits = mutableListOf<Edit>()
                     watches[id] = Watch(
-                        connection,
+                        stretch,
                         edits,
                         scope.launch {
-                            launch { applyArchiveEvents(id, connection) }
-                            follow(id, connection, edits)
+                            launch { applyArchiveEvents(id, stretch.connection) }
+                            follow(id, stretch, edits)
                         },
                     )
                 }
@@ -261,7 +262,7 @@ class SessionsRepository(
      * elsewhere shows up and renames land. Each answer replays [edits], since it may have been
      * asked for before them; an answer asked for after an edit already holds it.
      */
-    private suspend fun follow(id: String, connection: DaemonConnection, edits: MutableList<Edit>) {
+    private suspend fun follow(id: String, stretch: ReadyStretch, edits: MutableList<Edit>) {
         var opened: List<OpenedSession> = emptyList()
         var openedListed = false
         val ticksPerRefresh = (availableInterval / openedInterval).toInt().coerceAtLeast(1)
@@ -275,7 +276,7 @@ class SessionsRepository(
         }
         while (true) {
             val before = opened
-            attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let {
+            attempt(id, "opened") { stretch.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }?.let {
                 opened = it
                 openedListed = true
                 _updatedAt.value = clock()
@@ -287,7 +288,7 @@ class SessionsRepository(
             }
             if (known == null) {
                 attempt(id, "available") {
-                    listAvailable(connection) { soFar ->
+                    listAvailable(stretch) { soFar ->
                         opened = opened.with(edits)
                         show(soFar.with(edits, opened), paged = true)
                     }
@@ -297,7 +298,7 @@ class SessionsRepository(
                 }
             } else if (forced || vanished || tick % ticksPerRefresh == 0) {
                 attempt(id, "available refresh") {
-                    connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE)).sessions
+                    stretch.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE)).sessions
                 }?.let { newest ->
                     val page = newest.with(edits, opened)
                     val fresh = page.map { it.sessionId }.toSet()
@@ -317,11 +318,11 @@ class SessionsRepository(
     }
 
     /** Every page up to [MAX_SESSIONS]. [onPage] gets the list so far, so the first page shows without waiting for the rest. */
-    private suspend fun listAvailable(connection: DaemonConnection, onPage: (List<AvailableSession>) -> Unit): List<AvailableSession> {
+    private suspend fun listAvailable(stretch: ReadyStretch, onPage: (List<AvailableSession>) -> Unit): List<AvailableSession> {
         val all = mutableListOf<AvailableSession>()
         var cursor: Long? = null
         while (true) {
-            val page = connection.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE, endBefore = cursor))
+            val page = stretch.call(DaemonMethods.ListAvailableSessions, ListAvailableSessionsParams(limit = PAGE_SIZE, endBefore = cursor))
             all += page.sessions
             onPage(all.toList())
             cursor = page.nextCursor

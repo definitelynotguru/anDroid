@@ -238,6 +238,11 @@ SocketDrop ==
     /\ ftRpc' = IF ftRpc.op /= None /\ ftRpc.stretch = readyStretch /\ ftRpc.reply /= "lost"
                 THEN [ftRpc EXCEPT !.reply = "lost"]
                 ELSE ftRpc
+    /\ pollCancelling' = IF BugMode /= "no_stretch_cancel_44ac58f7"
+                            /\ pollState \in {"Checking", "Backoff", "RefreshingHeaders", "RefreshingBody"}
+                            /\ pollStretch = readyStretch
+                         THEN TRUE
+                         ELSE pollCancelling
     /\ UNCHANGED <<readyStretch, daemonSessions, daemonMessages, chatStatus, chatStretch,
                    chatLoadedIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
@@ -245,7 +250,7 @@ SocketDrop ==
                    ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
                    ordBLogical2Id, ordBSub1Stored, ordBRestoredDraft, ordBLookupId, restoredQueue,
                    ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid, ftRetries,
-                   pollState, pollCancelling, pollStretch, pollBudget, pollConnectedTicks,
+                   pollState, pollStretch, pollBudget, pollConnectedTicks,
                    pollOfflineTicks, transientErrors>>
 
 SocketReconnect ==
@@ -980,22 +985,6 @@ PollEnterStretch ==
                    ftPhase, ftSessionId, ftCreated, ftResume, ftNextSid, ftRetries,
                    ftRpc, pollBudget, transientErrors>>
 
-PollObserveDrop ==
-    /\ BugMode /= "no_stretch_cancel_44ac58f7"
-    /\ pollState \in {"Checking", "Backoff", "RefreshingHeaders", "RefreshingBody"}
-    /\ pollCancelling = FALSE
-    /\ ~(connState = "Ready" /\ pollStretch = readyStretch)
-    /\ pollCancelling' = TRUE
-    /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatLoadedIds, unanswered, ordSession, ordState, ordAttempts,
-                   ordLogical, ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
-                   ordSupersededByOrdinary, ordSub1Stored, ordRpc, ordRestoredDraft, ordLookupId,
-                   ordBStarted, ordBState, ordBAttempts, ordBLogical, ordBLogical1Id,
-                   ordBLogical2Id, ordBSub1Stored, ordRpcB, ordBRestoredDraft, ordBLookupId, restoredQueue,
-                   ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
-                   ftRetries, ftRpc, pollState, pollStretch, pollBudget, pollConnectedTicks,
-                   pollOfflineTicks, transientErrors>>
-
 PollWorkerExit ==
     /\ \/ (pollCancelling = TRUE /\ pollState \in {"Checking", "Backoff", "RefreshingHeaders"})
        \/ (BugMode = "no_stretch_cancel_44ac58f7" /\ pollState = "Checking" /\ ~(connState = "Ready" /\ pollStretch = readyStretch))
@@ -1199,7 +1188,6 @@ Next ==
     \/ FirstTurnRetryRefused
     \/ FirstTurnRetryUnknown
     \/ PollEnterStretch
-    \/ PollObserveDrop
     \/ PollWorkerExit
     \/ PollRefreshHeadersArrived
     \/ PollRefreshBodyDone
@@ -1226,7 +1214,6 @@ Fairness ==
     /\ WF_vars(DaemonHandleFirstAdd)
     /\ WF_vars(FirstTurnDeliverFinish)
     /\ WF_vars(PollEnterStretch)
-    /\ WF_vars(PollObserveDrop)
     /\ WF_vars(PollWorkerExit)
     /\ WF_vars(PollRefreshHeadersArrived)
     /\ WF_vars(PollRefreshBodyDone)
@@ -1430,6 +1417,6 @@ NoInfiniteResumeBackoffLoop ==
 
 StaleBackoffIsCancellable ==
     (pollState = "Backoff" /\ ~(connState = "Ready" /\ pollStretch = readyStretch))
-      => (ENABLED PollWorkerExit \/ ENABLED (PollObserveDrop /\ pollCancelling'))
+      => ENABLED PollWorkerExit
 
 =============================================================================

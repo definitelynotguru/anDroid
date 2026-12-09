@@ -3,17 +3,21 @@ package dev.parthd.android.chat
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.protocol.BackoffPolicy
-import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonCredential
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -228,7 +232,7 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
         daemon: ScriptedDaemon,
         sockets: Int = 1,
         backoff: BackoffPolicy = BackoffPolicy(baseMillis = 20, capMillis = 50),
-    ): DaemonConnection {
+    ): ReadyStretch {
         val server = MockWebServer().also { servers += it }
         daemons += daemon
         repeat(sockets) { server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build()) }
@@ -242,9 +246,14 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
             backoff = backoff,
         )
         connection.connect()
-        withTimeout(5_000) { connection.state.first { it is ConnectionState.Ready } }
-        return connection
+        return withTimeout(5_000) { connection.readyStretch.filterNotNull().first() }
     }
+
+    /** Tracks [connection]'s active [ReadyStretch] under [machineId], as [MachinesRepository] does. */
+    fun follow(scope: CoroutineScope, machineId: String, connection: DaemonConnection): StateFlow<Map<String, ReadyStretch>> =
+        connection.readyStretch
+            .map { stretch -> if (stretch == null) emptyMap() else mapOf(machineId to stretch) }
+            .stateIn(scope, SharingStarted.Eagerly, connection.readyStretch.value?.let { mapOf(machineId to it) }.orEmpty())
 
     override fun close() {
         daemons.forEach { it.releaseHeld() }

@@ -39,6 +39,11 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
@@ -376,7 +381,7 @@ class DaemonConnectionTest {
         val socket = ServerSocket()
         val connection = connect(Endpoint.Direct(""), socket)
         // Unconfined runs the watcher inside the state change, before anything that follows it.
-        val seen = CompletableDeferred<Int>()
+        val seen = CompletableDeferred<ReadyStretch?>()
         val watching = scope.launch(Dispatchers.Unconfined) {
             connection.state.first { it is ConnectionState.Ready }
             seen.complete(connection.readyStretch.value)
@@ -384,9 +389,63 @@ class DaemonConnectionTest {
 
         authenticate(connection, socket)
 
-        assertEquals(1, withTimeout(5_000) { seen.await() })
+        val stretch = withTimeout(5_000) { seen.await() }
+        assertNotNull(stretch)
+        assertSame(connection, stretch!!.connection)
+        assertTrue(stretch.isActive)
         watching.cancel()
         connection.close()
+    }
+
+    @Test
+    fun leavingReadyCancelsStretchSynchronouslyAndBlocksStaleCallsAcrossReconnect() = runBlocking {
+        val first = ServerSocket()
+        val second = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first, backoff = BackoffPolicy(baseMillis = 20, capMillis = 50))
+        upgrade(second)
+        authenticate(connection, first)
+        val firstStretch = connection.readyStretch.value!!
+        assertTrue(firstStretch.isActive)
+
+        val activeOnDrop = CompletableDeferred<Boolean>()
+        val stretchOnDrop = CompletableDeferred<ReadyStretch?>()
+        val dropWatcher = scope.launch(Dispatchers.Unconfined) {
+            connection.state.first { it !is ConnectionState.Ready }
+            activeOnDrop.complete(firstStretch.isActive)
+            stretchOnDrop.complete(connection.readyStretch.value)
+        }
+
+        val whileActiveResult = scope.async {
+            firstStretch.whileActive {
+                CompletableDeferred<String>().await()
+            }
+        }
+
+        first.close(1011, "drop")
+
+        assertFalse("stretch scope must cancel synchronously before leaving Ready", withTimeout(5_000) { activeOnDrop.await() })
+        assertNull("readyStretch must be null before state leaves Ready", withTimeout(5_000) { stretchOnDrop.await() })
+        assertNull("whileActive must return null when stretch ends", withTimeout(5_000) { whileActiveResult.await() })
+        dropWatcher.cancel()
+
+        authenticate(connection, second)
+        val secondStretch = withTimeout(5_000) { connection.readyStretch.first { it != null } }!!
+        assertNotSame(firstStretch, secondStretch)
+        assertTrue(secondStretch.isActive)
+        assertFalse(firstStretch.isActive)
+
+        var rejected = false
+        try {
+            firstStretch.call(DaemonMethods.GetDefaultSettings, NoParams)
+        } catch (_: ConnectionLostException) {
+            rejected = true
+        }
+        assertTrue("ended ReadyStretch must reject calls even after reconnect", rejected)
+        assertNull("ended ReadyStretch must not send any frame on the new socket", withTimeoutOrNull(150) { second.received.poll(100, TimeUnit.MILLISECONDS) })
+
+        connection.close()
+        assertFalse(secondStretch.isActive)
+        assertNull(connection.readyStretch.value)
     }
 
     @Test

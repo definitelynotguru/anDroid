@@ -1,7 +1,7 @@
 package dev.parthd.android.chat
 
 import dev.parthd.protocol.ConnectionState
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -289,11 +289,11 @@ class QueuedDiscardTest {
         val reading = CountDownLatch(1)
         val handoffs = SpecHandoffs(start = { _, _ -> reading.await() })
         val connection = daemons.connect(daemon, sockets = 2)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope, specHandoffs = handoffs)
+        val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope, specHandoffs = handoffs)
         chat.status.await { it == ChatStatus.Ready }
         val phone = queue(daemon, chat, "Queued from the phone")
         val seen = Channel<SessionEvent>(Channel.UNLIMITED)
-        chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.events.collect { seen.send(it) } }
+        chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.connection.events.collect { seen.send(it) } }
         val handoffId = handoffs.ask("box", SESSION)
         chat.stop()
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
@@ -326,7 +326,7 @@ class QueuedDiscardTest {
         val held = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.interrupt_session" } }
         val connection = daemons.connect(daemon, sockets = 2)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val dropped = checkNotNull(daemon.socket)
         chat.stop()
@@ -335,6 +335,7 @@ class QueuedDiscardTest {
         dropped.close(1000, "drop")
         chat.state.await { state -> state.items.any { it.key.startsWith("error/interrupt/") } }
         withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
         daemon.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
 
         chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
@@ -503,21 +504,19 @@ class QueuedDiscardTest {
 
     /** Collectors still see the machine while [value] already lacks it once [gone] is set. */
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
-    private class Vanishing(private val shown: StateFlow<Map<String, DaemonConnection>>) : StateFlow<Map<String, DaemonConnection>> by shown {
+    private class Vanishing(private val shown: StateFlow<Map<String, ReadyStretch>>) : StateFlow<Map<String, ReadyStretch>> by shown {
         @Volatile var gone = false
         override val value get() = if (gone) emptyMap() else shown.value
     }
 
     /** As in MachinesRepository, the same connection leaves the map while its socket is down and comes back. */
-    private fun followed(connection: DaemonConnection) =
-        connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
-            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
+    private fun followed(stretch: ReadyStretch) = daemons.follow(chatScope, "box", stretch.connection)
 
-    /** Collects [connection]'s events into the returned channel and holds the flow at the [HOLD] event until [release]. */
-    private fun holdEvents(connection: DaemonConnection, release: CompletableDeferred<Unit>): Channel<SessionEvent> {
+    /** Collects [stretch]'s connection events into the returned channel and holds the flow at the [HOLD] event until [release]. */
+    private fun holdEvents(stretch: ReadyStretch, release: CompletableDeferred<Unit>): Channel<SessionEvent> {
         val seen = Channel<SessionEvent>(Channel.UNLIMITED)
         chatScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.events.collect {
+            stretch.connection.events.collect {
                 seen.send(it)
                 if ((it as? SessionEvent.Unknown)?.type == "hold") release.await()
             }

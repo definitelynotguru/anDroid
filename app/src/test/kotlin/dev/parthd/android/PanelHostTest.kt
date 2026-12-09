@@ -94,7 +94,7 @@ import dev.parthd.android.chat.files.SavedOpenFile
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.chat.terminal.TerminalController
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import java.io.File
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.coroutines.CoroutineContext
@@ -2109,7 +2109,7 @@ class PanelHostTest {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
                 if (savedInstanceState != null) {
                     chat.close()
-                    val connection: DaemonConnection = runBlocking { daemons.connect(backing) }
+                    val connection = runBlocking { daemons.connect(backing) }
                     chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope)
                     cleanups += { chat.close() }
                     runBlocking { chat.status.await { it == ChatStatus.Ready } }
@@ -2131,8 +2131,8 @@ class PanelHostTest {
     }
 
     /** Process death where the recreated Activity mounts before the WebSocket reconnects. */
-    private fun simulateProcessDeathOffline(content: @Composable () -> Unit): MutableStateFlow<Map<String, DaemonConnection>> {
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private fun simulateProcessDeathOffline(content: @Composable () -> Unit): MutableStateFlow<Map<String, ReadyStretch>> {
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val app = ApplicationProvider.getApplicationContext<Application>()
         val recreated = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {

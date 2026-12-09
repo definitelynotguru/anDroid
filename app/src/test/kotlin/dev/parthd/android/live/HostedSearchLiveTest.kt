@@ -23,7 +23,7 @@ import dev.parthd.android.sessions.SessionSearch
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ArchiveSessionParams
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.SearchSessionsParams
@@ -76,7 +76,7 @@ class HostedSearchLiveTest {
         mergeMachines(FactoryRest(live.credentials.freshCredential(false)!!.bearer, client).listComputers(), emptyMap())
     }
 
-    private fun search(live: LiveDaemon, ready: MutableStateFlow<Map<String, DaemonConnection>>, machines: List<Machine>) =
+    private fun search(live: LiveDaemon, ready: MutableStateFlow<Map<String, ReadyStretch>>, machines: List<Machine>) =
         SessionSearch(scope, ready, printing, machines = MutableStateFlow(machines), hosted = RestHostedSearch(live.credentials, client))
 
     private val printing = object : DebugLog {
@@ -121,12 +121,12 @@ class HostedSearchLiveTest {
         val byom = machines.single { it.name == BYOM_NAME }
         val token = token()
         val id = mention(live, token)
-        val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val search = search(live, ready, machines)
         live.screenshot(compose, "hosted-search-machine-ready", prepare = {
             onNode(hasSetTextAction()).performTextInput(token)
             awaitMatch(search, id)
-            ready.value = mapOf(byom.id to live.connection)
+            ready.value = mapOf(byom.id to checkNotNull(live.connection.readyStretch.value))
             waitUntil(INDEX_MS) {
                 (search.state.value as SearchState.Results).let { it.searching.isEmpty() && byom.id in it.asked && it.matches.any { m -> m.sessionId == id } }
             }

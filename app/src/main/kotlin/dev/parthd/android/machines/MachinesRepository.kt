@@ -19,6 +19,7 @@ import dev.parthd.protocol.FactoryRestException
 import dev.parthd.protocol.FrameDirection
 import dev.parthd.protocol.OfflineReason
 import dev.parthd.protocol.PermissionRequest
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.ServerRequestHandlers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -145,10 +146,10 @@ class MachinesRepository(
         }
     }
 
-    private val _readyConnections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val _readyConnections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
 
-    /** Every connection that is Ready now, by machine id. Read-only: the links stay private. */
-    val readyConnections: StateFlow<Map<String, DaemonConnection>> = _readyConnections.asStateFlow()
+    /** Every active Ready stretch now, by machine id. Read-only: the links stay private. */
+    val readyConnections: StateFlow<Map<String, ReadyStretch>> = _readyConnections.asStateFlow()
 
     private val _machines = MutableStateFlow<List<MachineUi>>(emptyList())
     val machines: StateFlow<List<MachineUi>> = _machines.asStateFlow()
@@ -159,8 +160,8 @@ class MachinesRepository(
                 if (map.isEmpty()) {
                     flowOf(emptyMap())
                 } else {
-                    combine(map.map { (id, link) -> link.connection.state.map { state -> id to link.connection.takeIf { state is ConnectionState.Ready } } }) { pairs ->
-                        pairs.mapNotNull { (id, connection) -> connection?.let { id to it } }.toMap()
+                    combine(map.map { (id, link) -> link.connection.readyStretch.map { stretch -> id to stretch } }) { pairs ->
+                        pairs.mapNotNull { (id, stretch) -> stretch?.let { id to it } }.toMap()
                     }
                 }
             }.collect { ready ->

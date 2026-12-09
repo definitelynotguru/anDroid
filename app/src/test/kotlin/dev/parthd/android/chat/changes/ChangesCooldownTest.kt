@@ -35,7 +35,7 @@ class ChangesCooldownTest {
 
     private fun changes(daemon: ScriptedDaemon, status: String = "null"): ChangesController {
         daemon.gitDiff = diff(status = status)
-        val connection = runBlocking { daemons.connect(daemon) }
+        val connection = runBlocking { daemons.connect(daemon).connection }
         return ChangesController(SESSION, { connection }, scope, clock = { now })
     }
 

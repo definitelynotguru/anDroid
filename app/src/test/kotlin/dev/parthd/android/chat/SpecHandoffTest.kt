@@ -1,6 +1,6 @@
 package dev.parthd.android.chat
 
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.PermissionAnswer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -115,7 +115,7 @@ class SpecHandoffTest {
     @Test
     fun theFirstMessageWaitsForTheLoad() = runBlocking {
         val daemon = ScriptedDaemon("[]")
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
         chat.sendWhenReady("Implement the approved spec")
         connections.value = mapOf("box" to daemons.connect(daemon))
