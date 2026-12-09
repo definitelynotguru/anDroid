@@ -4,7 +4,7 @@ import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.protocol.AvailableSession
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ListAvailableSessionsParams
@@ -52,7 +52,7 @@ sealed interface MissionsState {
  */
 class MissionsRepository(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     machineNames: Flow<Map<String, String>>,
     private val debug: DebugLog = DebugLog.None,
     private val interval: Duration = INTERVAL,
@@ -60,7 +60,7 @@ class MissionsRepository(
 ) {
     private class Lists(val missions: List<AvailableSession>?, val missionsAtMs: Long?, val opened: List<OpenedSession>)
 
-    private class Watch(val connection: DaemonConnection, val job: Job)
+    private class Watch(val stretch: ReadyStretch, val job: Job)
 
     private val lists = MutableStateFlow<Map<String, Lists>>(emptyMap())
     private val watches = mutableMapOf<String, Watch>()
@@ -131,11 +131,11 @@ class MissionsRepository(
                     watches.remove(id)?.job?.cancel()
                     lists.update { it - id }
                 }
-                for ((id, connection) in ready) {
-                    if (watches[id]?.connection === connection) continue
+                for ((id, stretch) in ready) {
+                    if (watches[id]?.stretch === stretch) continue
                     watches.remove(id)?.job?.cancel()
                     lists.update { it - id }
-                    watches[id] = Watch(connection, scope.launch { follow(id, connection) })
+                    watches[id] = Watch(stretch, scope.launch { follow(id, stretch) })
                 }
             }
         }
@@ -176,14 +176,14 @@ class MissionsRepository(
         return { shown.update { it - 1 } }
     }
 
-    private suspend fun follow(id: String, connection: DaemonConnection) {
+    private suspend fun follow(id: String, stretch: ReadyStretch) {
         while (true) {
             shown.first { it > 0 }
             // A refresh from before this poll is answered by it, so it must not wake the wait below.
             val seenRequest = refreshRequests.value
-            val missions = attempt(id, "missions") { listMissions(connection) }
+            val missions = attempt(id, "missions") { listMissions(stretch) }
             val missionsAtMs = clock()
-            val opened = attempt(id, "opened") { connection.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }
+            val opened = attempt(id, "opened") { stretch.call(DaemonMethods.ListOpenedSessions, ListOpenedSessionsParams()).sessions }
             lists.update { known ->
                 val last = known[id]
                 known + (id to Lists(missions ?: last?.missions, if (missions != null) missionsAtMs else last?.missionsAtMs, opened ?: last?.opened.orEmpty()))
@@ -198,11 +198,11 @@ class MissionsRepository(
      * The filter keeps the set small, so there is no cap beyond a cursor that stops moving older.
      * An empty page can still have more behind it, so only the cursor ends the list.
      */
-    private suspend fun listMissions(connection: DaemonConnection): List<AvailableSession> {
+    private suspend fun listMissions(stretch: ReadyStretch): List<AvailableSession> {
         val all = mutableListOf<AvailableSession>()
         var cursor: Long? = null
         while (true) {
-            val page = connection.call(
+            val page = stretch.call(
                 DaemonMethods.ListAvailableSessions,
                 ListAvailableSessionsParams(
                     limit = SessionsRepository.PAGE_SIZE,

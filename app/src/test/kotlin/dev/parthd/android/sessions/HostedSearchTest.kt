@@ -7,7 +7,7 @@ import dev.parthd.android.chat.await
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.FactoryRestException
 import dev.parthd.protocol.FrameCodec
 import dev.parthd.protocol.SearchSessionsResult
@@ -60,7 +60,7 @@ class HostedSearchTest {
     private val cachyos = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s1", "Fix CI", 1_000L))))
     private val aevum = ScriptedDaemon("[]", answers = mapOf(SEARCH to hits(Triple("s9", "Flaky deploy", 500L))))
 
-    private fun connect(daemon: ScriptedDaemon): DaemonConnection = runBlocking { daemons.connect(daemon) }
+    private fun connect(daemon: ScriptedDaemon): ReadyStretch = runBlocking { daemons.connect(daemon) }
 
     private class Cloud(var answer: String, val hosts: Map<String, SessionHost>) : HostedSessionSearch {
         val queries: MutableList<Pair<String, Int>> = Collections.synchronizedList(mutableListOf())
@@ -106,7 +106,7 @@ class HostedSearchTest {
 
     private val usual get() = cloud(Triple("c1", "Deploy notes", 4_000L), Triple("c2", "Old deploy", 300L), Triple("c3", "Elsewhere", 9_000L), Triple("c4", "BYOM synced", 2_000L))
 
-    private fun search(ready: MutableStateFlow<Map<String, DaemonConnection>>, cloud: Cloud) =
+    private fun search(ready: MutableStateFlow<Map<String, ReadyStretch>>, cloud: Cloud) =
         SessionSearch(scope, ready, machines = listed, hosted = cloud)
 
     private suspend fun SessionSearch.done(predicate: (SearchState.Results) -> Boolean = { true }): SearchState.Results =
@@ -163,7 +163,7 @@ class HostedSearchTest {
     @Test
     fun aMachineThatBecomesReadyReplacesItsCloudMatchesWithItsDaemonsAnswer() = runBlocking {
         val cloud = usual
-        val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val search = search(ready, cloud)
         search.search("flaky")
         search.done { it.matches.size == 3 }
@@ -278,7 +278,7 @@ class HostedSearchTest {
     fun aMachineThatBecomesReadyAfterACappedCloudAnswerLosesTheCloudCappedNote() = runBlocking {
         val many = Array(SessionSearch.HOSTED_LIMIT) { Triple("x$it", "Chat $it", it.toLong()) }
         val cloud = Cloud(hits(*many), many.associate { it.first to SessionHost(hostId = "h-aevum") })
-        val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val search = search(ready, cloud)
         search.search("flaky")
         search.done { it.cloudCapped == setOf("cachyos", "aevum") }
@@ -292,7 +292,7 @@ class HostedSearchTest {
     @Test
     fun aRenamedCloudMatchKeepsItsNewTitleWhenItsMachineShowsTheCloudAgain() = runBlocking {
         val cloud = usual
-        val ready = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val ready = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val search = search(ready, cloud)
         search.search("flaky")
         search.done { it.matches.size == 3 }

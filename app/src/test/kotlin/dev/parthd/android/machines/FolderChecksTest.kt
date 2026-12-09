@@ -4,7 +4,7 @@ import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.await
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -23,7 +23,7 @@ import org.junit.Test
 class FolderChecksTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val daemons = DaemonHarness(ApprovalsBroker())
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private val checks = FolderChecks(scope, connections)
 
     @After

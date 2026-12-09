@@ -85,7 +85,7 @@ import dev.parthd.android.sessions.SessionStatus
 import dev.parthd.android.sessions.SessionSummary
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -116,7 +116,7 @@ class TwoPaneTest {
     private var stack by mutableStateOf(NavStack())
     private val sidebar = SidebarState()
     private var fontScale by mutableStateOf(1f)
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
     private val search = SessionSearch(scope, connections)
 

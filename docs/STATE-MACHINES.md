@@ -10,11 +10,11 @@ Known gaps live in GitHub issues, not here, so this file stays true as they are 
 
 One fact causes bugs in more than one machine, so it comes first.
 
-A `DaemonConnection` reconnects its own socket. After a drop, `ConnectionReducer` moves Ready, Backoff, Connecting, Ready on the same object. `MachinesRepository.readyConnections` drops that object from its map while the socket is down and puts the same object back.
+A `DaemonConnection` reconnects its own socket. After a drop, `ConnectionReducer` moves Ready, Backoff, Connecting, Ready on the same object. Entering Ready creates a fresh `ReadyStretch` on `DaemonConnection.readyStretch`, and leaving Ready cancels that stretch's scope synchronously and clears `readyStretch` to null. `MachinesRepository.readyConnections` exposes `StateFlow<Map<String, ReadyStretch>>`, so every reconnect produces a distinct `ReadyStretch` even if a collector conflates the offline state.
 
-So a new `DaemonConnection` object is not the only sign of a reconnect. Code that compares connections with `===` to decide whether it reconnected misses the common case. Compare against a value that is new for each stretch of readiness, as `TerminalController.Link.Online` does.
+Stretch-bound work runs inside `stretch.whileActive { ... }` and calls RPCs through `stretch.call(...)` / `stretch.callMarked(...)`, which fail immediately once the stretch ends instead of leaking onto a later stretch.
 
-Tests reproduce this with `DaemonHarness.connect(daemon, sockets = 2)` and a `connections` flow built from `connection.state`, then `daemon.socket.close(1001, null)`.
+Tests reproduce same-connection reconnects with `DaemonHarness.connect(daemon, sockets = 2)` and `daemons.follow(scope, machineId, stretch.connection)`, then `daemon.socket.close(1001, null)`.
 
 ## Connection, machines, and sign-in
 

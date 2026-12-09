@@ -4,7 +4,7 @@ import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.Machine
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.SearchSessionsParams
@@ -134,7 +134,7 @@ sealed interface SearchState {
  */
 class SessionSearch(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     private val debug: DebugLog = DebugLog.None,
     private val timeout: Duration = SEARCH_TIMEOUT,
     private val machines: StateFlow<List<Machine>> = MutableStateFlow(emptyList()),
@@ -153,7 +153,7 @@ class SessionSearch(
     /** Each machine's latest request, so an answer to an older one, even on the same connection, is dropped. Guarded by [lock]. */
     private val askedOn = HashMap<String, Ask>()
 
-    private class Ask(val connection: DaemonConnection)
+    private class Ask(val stretch: ReadyStretch)
 
     /** The hosted answer for the search shown now, shared by every machine it covers. Guarded by [lock]. */
     private var cloud: Cloud = Cloud.Off
@@ -266,7 +266,7 @@ class SessionSearch(
         // Undispatched, so the machines in scope now are marked searching before this returns.
         running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val calls = HashMap<String, Job>()
-            fun step(ready: Map<String, DaemonConnection>, listed: List<Machine>) {
+            fun step(ready: Map<String, ReadyStretch>, listed: List<Machine>) {
                 val lost = synchronized(lock) {
                     if (generation != mine) return@synchronized emptySet()
                     val lost = askedOn.keys - ready.keys
@@ -275,15 +275,15 @@ class SessionSearch(
                     lost
                 }
                 lost.forEach { calls.remove(it)?.cancel() }
-                for ((machineId, connection) in ready) {
+                for ((machineId, stretch) in ready) {
                     if (machineIds != null && machineId !in machineIds) continue
                     val ask = synchronized(lock) {
-                        if (generation != mine || askedOn[machineId]?.connection === connection) return@synchronized null
+                        if (generation != mine || askedOn[machineId]?.stretch === stretch) return@synchronized null
                         update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId, onCloud = it.onCloud - machineId) }
-                        Ask(connection).also { askedOn[machineId] = it }
+                        Ask(stretch).also { askedOn[machineId] = it }
                     } ?: continue
                     calls.remove(machineId)?.cancel()
-                    calls[machineId] = launch { land(machineId, ask, searchOne(machineId, connection, text)) }
+                    calls[machineId] = launch { land(machineId, ask, searchOne(machineId, stretch, text)) }
                 }
                 if (coverByCloud(mine, text, machineIds, ready, listed)) launch { landCloud(mine, askCloud(text)) }
             }
@@ -306,7 +306,7 @@ class SessionSearch(
     }
 
     /** Hands the listed machines in scope that have no Ready connection to [cloud]. True when the hosted search should start now. */
-    private fun coverByCloud(mine: Long, text: String, machineIds: Set<String>?, ready: Map<String, DaemonConnection>, listed: List<Machine>): Boolean = synchronized(lock) {
+    private fun coverByCloud(mine: Long, text: String, machineIds: Set<String>?, ready: Map<String, ReadyStretch>, listed: List<Machine>): Boolean = synchronized(lock) {
         if (hosted == null || text.length < MIN_HOSTED_QUERY || generation != mine) return@synchronized false
         val uncovered = listed.map { it.id }.filter { it !in ready && it !in askedOn && it !in onCloud && (machineIds == null || it in machineIds) }
         if (uncovered.isEmpty()) return@synchronized false
@@ -382,10 +382,10 @@ class SessionSearch(
         _state.value = transform(current)
     }
 
-    private suspend fun searchOne(machineId: String, connection: DaemonConnection, text: String): List<SearchMatch>? = try {
+    private suspend fun searchOne(machineId: String, stretch: ReadyStretch, text: String): List<SearchMatch>? = try {
         val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = 1, contextChars = CONTEXT_CHARS)
         val started = System.nanoTime()
-        connection.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { match(machineId, it) }.also { found ->
+        stretch.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { match(machineId, it) }.also { found ->
             debug.record(Category.Sessions, "search_sessions ok", machine = machineId, data = buildJsonObject {
                 put("sessions", found.size)
                 put("ms", (System.nanoTime() - started) / 1_000_000)

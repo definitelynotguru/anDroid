@@ -7,6 +7,7 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonCredential
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
@@ -105,14 +106,13 @@ class MissionsRepositoryTest {
         servers.forEach { it.close() }
     }
 
-    private suspend fun connect(daemon: FakeDaemon): DaemonConnection {
+    private suspend fun connect(daemon: FakeDaemon): ReadyStretch {
         val server = MockWebServer().also { servers += it }
         server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build())
         server.start()
         val connection = DaemonConnection(Endpoint.Direct("ws://127.0.0.1:${server.port}"), DaemonCredential.ApiKey("synthetic-key"), client, NoAnswers, connectionScope)
         connection.connect()
-        withTimeout(5_000) { connection.state.first { it is ConnectionState.Ready } }
-        return connection
+        return withTimeout(5_000) { connection.readyStretch.first { it != null } }!!
     }
 
     private suspend fun <T> StateFlow<T>.await(predicate: (T) -> Boolean): T = withTimeout(5_000) { first(predicate) }

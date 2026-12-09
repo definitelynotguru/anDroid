@@ -24,7 +24,7 @@ import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserQuestion
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.ConfirmationDetails
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
@@ -359,7 +359,7 @@ class ApprovalPromptsTest {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private var back: OnBackPressedDispatcher? = null
 
     @After

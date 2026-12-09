@@ -12,7 +12,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +69,7 @@ class DraftRestoreTest {
         val dropping = ScriptedDaemon("[]")
         dropping.deferUntil = { method, _ -> held.takeIf { method == "daemon.add_user_message" } }
         val firstConn = daemons.connect(dropping)
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(mapOf("box" to firstConn))
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(mapOf("box" to firstConn))
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope)
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
         compose.setContent { FactoryTheme { ChatScreen(chat, null, onBack = {}) } }
@@ -84,7 +84,7 @@ class DraftRestoreTest {
         val lostId = dropping.calls.first { it.first == "daemon.add_user_message" }.second.getValue("messageId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         compose.waitUntil(5_000) { chat.draft.value.items.size == 1 }
         val restoredAttachment = chat.draft.value.items.single()

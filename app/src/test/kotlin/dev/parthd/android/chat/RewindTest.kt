@@ -304,8 +304,8 @@ class RewindTest {
             withTimeout(10_000) { while (daemon.socket === firstSocket) delay(10) }
             reconnected.countDown()
             chat.status.await { it == ChatStatus.Connecting }
-            connection.state.await { it is ConnectionState.Ready }
-            connections.value = mapOf("box" to connection)
+            val nextStretch = connection.connection.readyStretch.await { it != null && it !== connection }!!
+            connections.value = mapOf("box" to nextStretch)
 
             assertEquals(Rewound("s-rewound", "Second question"), withTimeout(10_000) { chat.rewinds.first() })
             chat.state.await { it.working }

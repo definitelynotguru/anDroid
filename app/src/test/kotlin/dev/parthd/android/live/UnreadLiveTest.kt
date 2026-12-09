@@ -39,6 +39,7 @@ import dev.parthd.android.sessions.summaries
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonCredential
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.Endpoint
@@ -96,10 +97,10 @@ class UnreadLiveTest {
         }
     }
 
-    private class Lane(val connections: MutableStateFlow<Map<String, DaemonConnection>>, val sessions: SessionsRepository, val unread: UnreadSessions)
+    private class Lane(val connections: MutableStateFlow<Map<String, ReadyStretch>>, val sessions: SessionsRepository, val unread: UnreadSessions)
 
     private fun lane(live: LiveDaemon, interval: Duration = 1.seconds): Lane {
-        val connections = MutableStateFlow(mapOf(LIVE_MACHINE to live.connection))
+        val connections = MutableStateFlow(mapOf(LIVE_MACHINE to checkNotNull(live.connection.readyStretch.value)))
         val sessions = SessionsRepository(
             CoroutineScope(scope.coroutineContext + Dispatchers.IO.limitedParallelism(1)),
             connections,
@@ -132,7 +133,7 @@ class UnreadLiveTest {
         val second = connect(live)
         lane.connections.value = emptyMap()
         compose.waitUntil(LOAD_MS) { statusOf(lane, key) == SessionStatus.Offline }
-        lane.connections.value = mapOf(LIVE_MACHINE to second)
+        lane.connections.value = mapOf(LIVE_MACHINE to checkNotNull(second.readyStretch.value))
         compose.waitUntil(LOAD_MS) { statusOf(lane, key).let { it != null && it != SessionStatus.Offline } }
         Thread.sleep(POLLS_MS)
         compose.waitForIdle()

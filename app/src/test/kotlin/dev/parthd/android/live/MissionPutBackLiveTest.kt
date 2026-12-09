@@ -35,6 +35,7 @@ import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.NoParams
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.SessionTag
 import dev.parthd.protocol.UpdateSessionSettingsParams
@@ -172,9 +173,9 @@ class MissionPutBackLiveTest {
         return Run(wanted, session, shown, notice)
     }
 
-    /** The phone's connection in the map only while [on] and its socket is up, as MachinesRepository maps it. */
-    private fun mirrored(scope: CoroutineScope, on: StateFlow<Boolean>, phone: DaemonConnection): StateFlow<Map<String, DaemonConnection>> =
-        combine(on, phone.state) { on, state -> if (on && state is ConnectionState.Ready) mapOf(LIVE_MACHINE to phone) else emptyMap() }
+    /** The phone's stretch in the map only while [on] and its socket is up, as MachinesRepository maps it. */
+    private fun mirrored(scope: CoroutineScope, on: StateFlow<Boolean>, phone: DaemonConnection): StateFlow<Map<String, ReadyStretch>> =
+        combine(on, phone.readyStretch) { on, stretch -> if (on && stretch != null) mapOf(LIVE_MACHINE to stretch) else emptyMap() }
             .stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
     private fun live() = LiveDaemon().also { opened = it }

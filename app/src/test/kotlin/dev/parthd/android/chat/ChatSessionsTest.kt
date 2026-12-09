@@ -3,7 +3,7 @@ package dev.parthd.android.chat
 import dev.parthd.android.sessions.SessionKey
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +34,7 @@ class ChatSessionsTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private var turns = 0
     private val sessions = ChatSessions(scope, connections, syntheticCredentials, broker, onTurnStarted = { turns++ })
 

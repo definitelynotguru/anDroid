@@ -190,7 +190,7 @@ class WorkstreamsUiLiveTest {
             val settled = connection?.let { runBlocking { withTimeoutOrNull(30.seconds) { it.state.first { s -> s is ConnectionState.Ready || s is ConnectionState.Offline } } } ?: it.state.value }
             println("LIVE relay $index computerFound=${computer != null} unlisted=${computer?.isListed == false} state=${settled?.let { it::class.simpleName }}")
             if (settled is ConnectionState.Ready) {
-                val chat = ChatController(computerId, workstream.id, MutableStateFlow(mapOf(computerId to connection)), CredentialSource { Credential.ApiKey(key()) }, broker, scope)
+                val chat = ChatController(computerId, workstream.id, MutableStateFlow(mapOf(computerId to checkNotNull(connection.readyStretch.value))), CredentialSource { Credential.ApiKey(key()) }, broker, scope)
                 cleanups += chat::close
                 shown = {
                     WorkstreamScreen(state, workstream.id, "", { Reach.Ready(computerId, "relay") }, chatMachine = computerId, onBack = {}, onOpen = {}, orchestratorChat = {

@@ -1,7 +1,7 @@
 package dev.parthd.android.chat
 
 import dev.parthd.protocol.ConnectionState
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -289,11 +289,11 @@ class QueuedDiscardTest {
         val reading = CountDownLatch(1)
         val handoffs = SpecHandoffs(start = { _, _ -> reading.await() })
         val connection = daemons.connect(daemon, sockets = 2)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope, specHandoffs = handoffs)
+        val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope, specHandoffs = handoffs)
         chat.status.await { it == ChatStatus.Ready }
         val phone = queue(daemon, chat, "Queued from the phone")
         val seen = Channel<SessionEvent>(Channel.UNLIMITED)
-        chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.events.collect { seen.send(it) } }
+        chatScope.launch(start = CoroutineStart.UNDISPATCHED) { connection.connection.events.collect { seen.send(it) } }
         val handoffId = handoffs.ask("box", SESSION)
         chat.stop()
         withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.interrupt_session" }) delay(10) }
@@ -326,7 +326,7 @@ class QueuedDiscardTest {
         val held = CountDownLatch(1)
         daemon.deferUntil = { method, _ -> held.takeIf { method == "daemon.interrupt_session" } }
         val connection = daemons.connect(daemon, sockets = 2)
-        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, chatScope)
+        val chat = ChatController("box", SESSION, followed(connection), syntheticCredentials, broker, chatScope)
         chat.status.await { it == ChatStatus.Ready }
         val dropped = checkNotNull(daemon.socket)
         chat.stop()
@@ -335,6 +335,7 @@ class QueuedDiscardTest {
         dropped.close(1000, "drop")
         chat.state.await { state -> state.items.any { it.key.startsWith("error/interrupt/") } }
         withTimeout(5_000) { while (daemon.socket === dropped) delay(10) }
+        chat.status.await { it == ChatStatus.Ready }
         daemon.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
 
         chat.state.await { state -> state.queued.map { it.id } == listOf("d2") }
@@ -503,26 +504,78 @@ class QueuedDiscardTest {
 
     /** Collectors still see the machine while [value] already lacks it once [gone] is set. */
     @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
-    private class Vanishing(private val shown: StateFlow<Map<String, DaemonConnection>>) : StateFlow<Map<String, DaemonConnection>> by shown {
+    private class Vanishing(private val shown: StateFlow<Map<String, ReadyStretch>>) : StateFlow<Map<String, ReadyStretch>> by shown {
         @Volatile var gone = false
         override val value get() = if (gone) emptyMap() else shown.value
     }
 
     /** As in MachinesRepository, the same connection leaves the map while its socket is down and comes back. */
-    private fun followed(connection: DaemonConnection) =
-        connection.state.map { if (it is ConnectionState.Ready) mapOf("box" to connection) else emptyMap() }
-            .stateIn(chatScope, SharingStarted.Eagerly, mapOf("box" to connection))
+    private fun followed(stretch: ReadyStretch) = daemons.follow(chatScope, "box", stretch.connection)
 
-    /** Collects [connection]'s events into the returned channel and holds the flow at the [HOLD] event until [release]. */
-    private fun holdEvents(connection: DaemonConnection, release: CompletableDeferred<Unit>): Channel<SessionEvent> {
+    /** Collects [stretch]'s connection events into the returned channel and holds the flow at the [HOLD] event until [release]. */
+    private fun holdEvents(stretch: ReadyStretch, release: CompletableDeferred<Unit>): Channel<SessionEvent> {
         val seen = Channel<SessionEvent>(Channel.UNLIMITED)
         chatScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            connection.events.collect {
+            stretch.connection.events.collect {
                 seen.send(it)
                 if ((it as? SessionEvent.Unknown)?.type == "hold") release.await()
             }
         }
         return seen
+    }
+
+    @Test
+    fun aStopRejectedBeforeSendingOnStretchDropDoesNotClaimALaterDesktopStop() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = WORKING + QUEUED_ELSEWHERE)
+        val first = daemons.connect(daemon, sockets = 2)
+        val connections = followed(first)
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        chat.state.await { state -> state.queued.any { it.requestId == "r-desk" } }
+
+        // Hold DaemonConnection.lock so chat.stop() passes readyStretch(), adds requestId to interrupts,
+        // and blocks at callOnStretch's synchronized(lock) right before mark registration.
+        val connLock = dev.parthd.protocol.DaemonConnection::class.java.getDeclaredField("lock").apply { isAccessible = true }.get(first.connection)!!
+        @Suppress("UNCHECKED_CAST")
+        val interruptsSet = ChatController::class.java.getDeclaredField("interrupts").apply { isAccessible = true }.get(chat) as MutableSet<String>
+        val dispatch = dev.parthd.protocol.DaemonConnection::class.java
+            .getDeclaredMethod("dispatch", dev.parthd.protocol.ConnectionInput::class.java)
+            .apply { isAccessible = true }
+        val lockHeld = CountDownLatch(1)
+        val readyToDrop = CountDownLatch(1)
+        val holder = Thread {
+            synchronized(connLock) {
+                lockHeld.countDown()
+                if (readyToDrop.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+                    // Re-enter dispatch on this thread while still holding connLock, so currentStretch is
+                    // cleared and socket 1 is closed strictly before callOnStretch acquires connLock.
+                    dispatch.invoke(first.connection, dev.parthd.protocol.ConnectionInput.SocketFailed("drop-before-mark"))
+                }
+            }
+        }.also { it.start() }
+        try {
+            assertTrue(lockHeld.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            chat.stop()
+            withTimeout(5_000) { while (interruptsSet.isEmpty()) delay(5) }
+            // Give callOnStretch a moment to enter wait on connLock; even if it enters later, stretch is already ended.
+            readyToDrop.countDown()
+        } finally {
+            readyToDrop.countDown()
+            holder.join(5_000)
+        }
+
+        // Wait for reconnect on the same DaemonConnection and reload.
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        connections.await { it["box"] === second }
+        chat.status.await { it == ChatStatus.Ready }
+        withTimeout(5_000) { while (interruptsSet.isNotEmpty()) delay(10) }
+
+        // A later desktop Stop on the reconnected socket must NOT drain into the phone's composer.
+        daemon.notify(discarded(listOf("r-desk"), listOf("r-desk" to "From desktop")))
+        chat.state.await { state -> state.queued.none { it.requestId == "r-desk" } }
+        assertNull(chat.takeNextRestored(300)?.text)
+        assertTrue(daemon.calls.none { it.first == "daemon.interrupt_session" })
+        chat.close()
     }
 
     private fun pendingRow(text: String): (SessionState) -> Boolean =

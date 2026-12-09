@@ -37,7 +37,7 @@ import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.CoroutineScope
@@ -74,7 +74,7 @@ class FirstTurnActivityTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private val cleanups = mutableListOf<() -> Unit>()
     private val harbor = MachineUi(Machine("box", "Harbor", Kind.BYOM, "", "", listOf("/home/dev/app"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(

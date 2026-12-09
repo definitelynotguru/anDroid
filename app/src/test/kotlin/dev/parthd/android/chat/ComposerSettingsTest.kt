@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -169,7 +169,7 @@ class ComposerSettingsTest {
     fun theLoadingChipsKeepTheRowAt320dpAndTheSettingsChipsNormalSize() = assertLoadingRow(320.dp)
 
     private fun assertLoadingRow(screen: Dp) {
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val chat = ChatController("box", SESSION, connections, syntheticCredentials, broker, scope).also { opened += it }
         setChat(chat)
         val (model, settings) = compose.onAllNodes(hasContentDescription(LOADING)).fetchSemanticsNodes().map { it.boundsInRoot.toDp() }

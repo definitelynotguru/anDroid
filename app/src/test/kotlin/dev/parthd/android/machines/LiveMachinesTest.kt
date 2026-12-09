@@ -223,7 +223,7 @@ class LiveMachinesTest {
             lines += "initialize_session ${ms(started)} ms"
 
             val events = ConcurrentLinkedQueue<String>()
-            chatScope.launch { connection.events.collect { if (it.sessionId == sessionId) events += it::class.simpleName.orEmpty() } }
+            chatScope.launch { connection.connection.events.collect { if (it.sessionId == sessionId) events += it::class.simpleName.orEmpty() } }
             val chat = chats.open(LIVE_CACHYOS, sessionId)
             started = System.nanoTime()
             withTimeout(30.seconds) { chat.status.first { it == ChatStatus.Ready || it is ChatStatus.Failed } }

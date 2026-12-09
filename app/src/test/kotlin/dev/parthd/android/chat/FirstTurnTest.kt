@@ -52,7 +52,7 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.CallTimeoutException
 import dev.parthd.protocol.ConnectionLostException
 import dev.parthd.protocol.ConnectionState
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
@@ -108,7 +108,7 @@ class FirstTurnTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
-    private val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+    private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private val box = MachineUi(Machine("box", "Box", Kind.BYOM, "", "", listOf("/repo"), null, ConnectionMode.RELAY), MachineStatus.Online)
     private val defaults = SessionDefaults(
         SessionSettings("m1", "high", interactionMode = MODE_NORMAL, autonomyLevel = "low"),
@@ -144,7 +144,7 @@ class FirstTurnTest {
         while (count(method) < count) delay(10)
     }
 
-    private suspend fun DaemonConnection.drainReplies() {
+    private suspend fun ReadyStretch.drainReplies() {
         call(DaemonMethods.GetDefaultSettings, NoParams)
     }
 
@@ -1071,7 +1071,7 @@ class FirstTurnTest {
         dropOnAdd.awaitCalls("daemon.add_user_message", 1)
 
         // Drop the socket so add_user_message returns Unanswered, then reconnect to a daemon that lacks a1.
-        firstConn.close()
+        firstConn.connection.close()
         holdAdd.countDown()
         val afterDrop = ScriptedDaemon("[]")
         connections.value = mapOf("box" to daemons.connect(afterDrop))
@@ -1389,7 +1389,7 @@ class FirstTurnTest {
 
         assertTrue(chat.send(ORDINARY))
         dropping.awaitCalls("daemon.add_user_message", 1)
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertEquals(ORDINARY, chat.takeNextRestored()?.text)
         val after = ScriptedDaemon("[]")
@@ -1428,7 +1428,7 @@ class FirstTurnTest {
         assertEquals(Submitted.Sent, chat.submit(PROMPT, firstTurnAttempt = "a1"))
         sessions.turns.await { it.isEmpty() }
 
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertEquals(ORDINARY, chat.takeNextRestored()?.text)
         val after = ScriptedDaemon("[]")
@@ -1470,7 +1470,7 @@ class FirstTurnTest {
         sessions.turns.await { it.isEmpty() }
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         chat.status.await { it != ChatStatus.Ready }
         val after = ScriptedDaemon("[]")
@@ -1516,7 +1516,7 @@ class FirstTurnTest {
 
         firstConn.drainReplies()
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         chat.status.await { it != ChatStatus.Ready }
         val after = ScriptedDaemon("""[{"id":"$freshId","role":"user","content":[{"type":"text","text":"$FRESH"}]}]""")
@@ -1564,7 +1564,7 @@ class FirstTurnTest {
 
         firstConn.drainReplies()
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "superseded ordinary send restores its draft to the composer")
 
@@ -1619,7 +1619,7 @@ class FirstTurnTest {
 
         firstConn.drainReplies()
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "superseded ordinary send restores its draft to the composer")
 
@@ -1667,7 +1667,7 @@ class FirstTurnTest {
         live.turns.await { it.isEmpty() }
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "ordinary send superseded by durable first turn restores its draft to the composer")
 
@@ -1721,15 +1721,18 @@ class FirstTurnTest {
 
         send(FRESH)
         dropping.awaitCalls("daemon.add_user_message", 2)
+        val freshId = dropping.calls
+            .first { it.first == "daemon.add_user_message" && it.second["text"]?.jsonPrimitive?.content == FRESH }
+            .second.getValue("messageId").jsonPrimitive.content
 
         firstConn.drainReplies()
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         chat.status.await { it != ChatStatus.Ready }
 
         val after = ScriptedDaemon(
-            """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]}]""",
+            """[{"id":"old-1","role":"user","content":[{"type":"text","text":"Earlier"}]},{"id":"$freshId","role":"user","content":[{"type":"text","text":"$FRESH"}]}]""",
             loadExtra = ""","hasOlderMessages":true""",
             errors = mapOf("daemon.get_session_messages" to """{"code":-32601,"message":"Method not found"}"""),
         )
@@ -1787,7 +1790,7 @@ class FirstTurnTest {
         live.turns.await { it.isEmpty() }
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         chat.status.await { it != ChatStatus.Ready }
 
@@ -1839,7 +1842,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
 
@@ -1889,7 +1892,7 @@ class FirstTurnTest {
 
         firstConn.drainReplies()
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         compose.waitUntil(5_000) { chat.draft.value.items.size == 1 }
         val restoredAttachment = chat.draft.value.items.single()
@@ -1942,7 +1945,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
 
@@ -1992,7 +1995,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         compose.waitUntil(5_000) { chat.draft.value.items.size == 1 }
         compose.waitForIdle()
@@ -2032,7 +2035,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
 
@@ -2076,7 +2079,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
 
@@ -2123,7 +2126,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
 
@@ -2166,7 +2169,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         assertComposer(ORDINARY, "lost ordinary send restores its draft to the composer")
 
@@ -2235,7 +2238,7 @@ class FirstTurnTest {
             val lostIdB = calls.first { it.second["text"]?.jsonPrimitive?.content == FRESH }.second.getValue("messageId").jsonPrimitive.content
 
             connections.value = emptyMap()
-            firstConn.close()
+            firstConn.connection.close()
             held.countDown()
             // Wait until both lost sends have settled so any merge bug would already have fired.
             chat.state.await { state -> state.items.any { it.key == "error/$lostIdA" } && state.items.any { it.key == "error/$lostIdB" } }
@@ -2333,7 +2336,7 @@ class FirstTurnTest {
         val lostIdB = calls.first { it.second["text"]?.jsonPrimitive?.content == FRESH }.second.getValue("messageId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         firstChat.state.await { state -> state.items.any { it.key == "error/$lostIdA" } && state.items.any { it.key == "error/$lostIdB" } }
         compose.waitUntil(5_000) { composer().isNotEmpty() }
@@ -2414,7 +2417,7 @@ class FirstTurnTest {
             val lostId = dropping.messageIds().single()
 
             connections.value = emptyMap()
-            firstConn.close()
+            firstConn.connection.close()
             held.countDown()
             assertComposer(initialText, "lost send restores its draft")
 
@@ -2468,7 +2471,7 @@ class FirstTurnTest {
             droppingA.awaitCalls("daemon.add_user_message", 1)
             val lostIdA = droppingA.messageIds().single()
             connections.value = emptyMap()
-            connA.close()
+            connA.connection.close()
             sendGateA.countDown()
             chat.status.await { it == ChatStatus.Connecting }
 
@@ -2493,7 +2496,7 @@ class FirstTurnTest {
             droppingB.awaitCalls("daemon.add_user_message", 1)
             val lostIdB = droppingB.messageIds().single()
             connections.value = emptyMap()
-            connB.close()
+            connB.connection.close()
             sendGateB.countDown()
             chat.state.await { state -> state.items.any { it.key == "error/$lostIdB" } }
             chat.status.await { it == ChatStatus.Connecting }
@@ -2701,7 +2704,7 @@ class FirstTurnTest {
         dropping.awaitCalls("daemon.add_user_message", 1)
         live.close("box", "s1")
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         withTimeout(5_000) { chatScope.coroutineContext.job.join() }
 
@@ -2753,7 +2756,7 @@ class FirstTurnTest {
             dropping.awaitCalls("daemon.add_user_message", 1)
             live.close("box", sessionId)
             connections.value = emptyMap()
-            conn.close()
+            conn.connection.close()
             held.countDown()
             withTimeout(5_000) { chatScope.coroutineContext.job.join() }
 
@@ -2811,7 +2814,7 @@ class FirstTurnTest {
         dropping.awaitCalls("daemon.add_user_message", 1)
         live.close("box", "s1")
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         withTimeout(5_000) { chatScope.coroutineContext.job.join() }
 
@@ -2856,7 +2859,7 @@ class FirstTurnTest {
         val sentId = dropping.messageIds().single()
         live.close("box", "s1")
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
         withTimeout(5_000) { chatScope.coroutineContext.job.join() }
 
@@ -2891,7 +2894,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         sendGate.countDown()
         chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
 
@@ -2949,7 +2952,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         sendGate.countDown()
         chat.state.await { state -> state.items.any { it is TranscriptItem.Error } }
 
@@ -3001,7 +3004,7 @@ class FirstTurnTest {
         val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         holdInit.countDown()
 
         val reconnected = ScriptedDaemon("[]")
@@ -3030,7 +3033,7 @@ class FirstTurnTest {
         send(PROMPT)
         dropping.awaitCalls("daemon.initialize_session", 1)
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         holdInit.countDown()
 
         val reconnected = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32004,"message":"Session not found"}"""))
@@ -3123,7 +3126,7 @@ class FirstTurnTest {
         dropping.awaitCalls("daemon.add_user_message", 1)
         live.close("box", "s1")
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
 
         val uncheckable = ScriptedDaemon(
@@ -3169,7 +3172,7 @@ class FirstTurnTest {
         val lostId = dropping.messageIds().single()
         live.close("box", "s1")
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         held.countDown()
 
         delay(400)
@@ -3186,6 +3189,149 @@ class FirstTurnTest {
         assertEquals(Submitted.Sent, reopened.submit(FRESH, retryAttempt = restored?.retry))
         reconnected.awaitCalls("daemon.add_user_message", 1)
         assertEquals("resending unchanged after lookup timeout must reuse messageId", lostId, reconnected.messageIds().single())
+    }
+
+    @Test
+    fun aReconnectDuringCredentialRefreshStillInitializesAndDeliversFirstPrompt(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val first = daemons.connect(daemon, sockets = 2)
+        val followed = daemons.follow(scope, "box", first.connection)
+        val inRefresh = CountDownLatch(1)
+        val releaseRefresh = CountDownLatch(1)
+        val firstRefresh = AtomicBoolean(true)
+        val pausingCredentials = dev.parthd.android.auth.CredentialSource {
+            if (firstRefresh.compareAndSet(true, false)) {
+                inRefresh.countDown()
+                kotlinx.coroutines.withContext(Dispatchers.IO) { assertTrue(releaseRefresh.await(10, TimeUnit.SECONDS)) }
+            }
+            Credential.ApiKey("synthetic-key")
+        }
+        val live = ChatSessions(
+            scope,
+            followed,
+            pausingCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 50.milliseconds,
+        )
+
+        live.create("box", "/repo", settings = null, firstMessage = PROMPT)
+        assertTrue(inRefresh.await(5, TimeUnit.SECONDS))
+
+        checkNotNull(daemon.socket).close(1001, "drop")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        followed.await { it["box"] === second }
+
+        releaseRefresh.countDown()
+        daemon.awaitCalls("daemon.initialize_session", 1)
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+    }
+
+    @Test
+    fun aReconnectDuringCredentialRefreshBeforeReadyMapUpdatesStillDeliversFirstPrompt(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val first = daemons.connect(daemon, sockets = 2)
+        val manualConnections = MutableStateFlow(mapOf("box" to first))
+        val inRefresh = CountDownLatch(1)
+        val releaseRefresh = CountDownLatch(1)
+        val firstRefresh = AtomicBoolean(true)
+        val pausingCredentials = dev.parthd.android.auth.CredentialSource {
+            if (firstRefresh.compareAndSet(true, false)) {
+                inRefresh.countDown()
+                kotlinx.coroutines.withContext(Dispatchers.IO) { assertTrue(releaseRefresh.await(10, TimeUnit.SECONDS)) }
+            }
+            Credential.ApiKey("synthetic-key")
+        }
+        val live = ChatSessions(
+            scope,
+            manualConnections,
+            pausingCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 50.milliseconds,
+        )
+
+        live.create("box", "/repo", settings = null, firstMessage = PROMPT)
+        assertTrue(inRefresh.await(5, TimeUnit.SECONDS))
+
+        // Drop socket 1 and wait for the same DaemonConnection to reach Ready (second stretch),
+        // deliberately NOT updating manualConnections yet (simulating repository map lag).
+        checkNotNull(daemon.socket).close(1001, "drop")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        assertEquals(first, manualConnections.value["box"])
+
+        releaseRefresh.countDown()
+        daemon.awaitCalls("daemon.initialize_session", 1)
+
+        // Now let the repository map catch up so the opened chat can load and deliver the first prompt.
+        manualConnections.value = mapOf("box" to second)
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+    }
+
+    @Test
+    fun aDropAndSameConnectionReconnectDuringPollRefreshDoesNotReuseOldStretchOnSecondSocket(): Unit = runBlocking {
+        val initLost = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> initLost.takeIf { method == "daemon.initialize_session" } }
+        val first = daemons.connect(daemon, sockets = 3)
+        val followed = daemons.follow(scope, "box", first.connection)
+
+        val refreshCount = AtomicInteger()
+        val pollRefreshEntered = CountDownLatch(1)
+        val releasePollRefresh = CountDownLatch(1)
+        val credentials = dev.parthd.android.auth.CredentialSource {
+            when (val n = refreshCount.incrementAndGet()) {
+                1 -> Credential.ApiKey("token-init")
+                2 -> {
+                    pollRefreshEntered.countDown()
+                    // Non-cancellable blocking wait simulating synchronous HTTP body read across drop+reconnect.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        assertTrue(releasePollRefresh.await(10, TimeUnit.SECONDS))
+                    }
+                    Credential.ApiKey("token-stretch-1")
+                }
+                else -> Credential.ApiKey("token-stretch-$n")
+            }
+        }
+        val live = ChatSessions(
+            scope,
+            followed,
+            credentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 50.milliseconds,
+        )
+
+        live.create("box", "/repo", settings = null, firstMessage = PROMPT)
+        daemon.awaitCalls("daemon.initialize_session", 1)
+
+        // Drop socket 1 to send the turn into Unknown(resume = true) reconciliation on socket 2.
+        checkNotNull(daemon.socket).close(1001, "drop-init")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        followed.await { it["box"] === second }
+        assertTrue("poll must enter freshCredential on stretch 2", pollRefreshEntered.await(5, TimeUnit.SECONDS))
+
+        // Drop socket 2 and wait for socket 3 on the SAME DaemonConnection before releasing stretch 2's refresh.
+        val socket2 = checkNotNull(daemon.socket)
+        socket2.close(1001, "drop-mid-refresh")
+        val third = first.connection.readyStretch.await { it != null && it !== second }!!
+        followed.await { it["box"] === third }
+
+        // Release stretch 2's refresh ("token-stretch-1"): stretch 2 must NOT send load_session on socket 3.
+        releasePollRefresh.countDown()
+        daemon.awaitCalls("daemon.load_session", 1)
+        delay(100)
+
+        val loadTokens = daemon.calls
+            .filter { it.first == "daemon.load_session" }
+            .mapNotNull { it.second["token"]?.jsonPrimitive?.content }
+        assertTrue("expected at least one load_session on stretch 3", loadTokens.isNotEmpty())
+        assertTrue(
+            "stale stretch-1 bearer must never be sent on socket 3 of the same reconnected DaemonConnection, saw $loadTokens",
+            loadTokens.none { it == "token-stretch-1" },
+        )
     }
 
     @Test
@@ -3255,7 +3401,7 @@ class FirstTurnTest {
         val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         holdInit.countDown()
 
         val holdLoad = CountDownLatch(1)
@@ -3310,7 +3456,7 @@ class FirstTurnTest {
         val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         holdInit.countDown()
 
         val timedOutWhileOffline = withTimeoutOrNull(450) {
@@ -3356,7 +3502,7 @@ class FirstTurnTest {
         val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         holdInit.countDown()
 
         val holdMidCheck = CountDownLatch(1)
@@ -3367,7 +3513,7 @@ class FirstTurnTest {
         try {
             flaky.awaitCalls("daemon.load_session", 1)
             connections.value = emptyMap()
-            flakyConn.close()
+            flakyConn.connection.close()
             holdMidCheck.countDown()
 
             val timedOutWhileOffline = withTimeoutOrNull(550) {
@@ -3411,7 +3557,7 @@ class FirstTurnTest {
         val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         holdInit.countDown()
 
         val holds = mutableListOf<CountDownLatch>()
@@ -3428,7 +3574,7 @@ class FirstTurnTest {
                     live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
                 }
                 connections.value = emptyMap()
-                conn.close()
+                conn.connection.close()
                 holdLoad.countDown()
             }
             val timedOut = withTimeoutOrNull(500) {
@@ -3471,20 +3617,21 @@ class FirstTurnTest {
         val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         holdInit.countDown()
 
         val holdFirstLoad = CountDownLatch(1)
         val sameDaemon = ScriptedDaemon("[]")
         sameDaemon.deferUntil = { method, _ -> holdFirstLoad.takeIf { method == "daemon.load_session" } }
-        val sharedConn = daemons.connect(sameDaemon, sockets = 2)
-        connections.value = mapOf("box" to sharedConn)
+        val firstStretch = daemons.connect(sameDaemon, sockets = 2)
+        connections.value = mapOf("box" to firstStretch)
         try {
             sameDaemon.awaitCalls("daemon.load_session", 1)
             sameDaemon.deferUntil = { _, _ -> null }
             sameDaemon.socket?.close(1011, "drop")
             holdFirstLoad.countDown()
-            sharedConn.readyStretch.await { it >= 2 }
+            val secondStretch = firstStretch.connection.readyStretch.await { it != null && it !== firstStretch }!!
+            connections.value = mapOf("box" to secondStretch)
 
             val opened = withTimeoutOrNull(5_000) { live.created.first { it != null } }
             assertEquals("same connection reconnecting to a new readyStretch must deliver without a tap", SessionKey("box", asked), opened)
@@ -3519,7 +3666,7 @@ class FirstTurnTest {
             assertTrue(live.create("box", "/repo", firstMessage = PROMPT))
             dropping.awaitCalls("daemon.initialize_session", 1)
             connections.value = emptyMap()
-            firstConn.close()
+            firstConn.connection.close()
             holdInit.countDown()
 
             val unknown = live.turns.await { turns -> turns.singleOrNull()?.phase is FirstTurnPhase.Unknown }.single()
@@ -3559,7 +3706,7 @@ class FirstTurnTest {
         val asked = dropping.calls.single { it.first == "daemon.initialize_session" }.second.getValue("sessionId").jsonPrimitive.content
 
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         holdInit.countDown()
 
         val failing = ScriptedDaemon("[]", errors = mapOf("daemon.load_session" to """{"code":-32603,"message":"Busy"}"""))
@@ -3568,7 +3715,7 @@ class FirstTurnTest {
         failing.awaitCalls("daemon.load_session", 1)
         delay(30)
         connections.value = emptyMap()
-        flakyConn.close()
+        flakyConn.connection.close()
 
         val timedOutWhileOffline = withTimeoutOrNull(450) {
             live.turns.first { turns -> (turns.singleOrNull()?.phase as? FirstTurnPhase.Unknown)?.error != null }
@@ -3610,7 +3757,7 @@ class FirstTurnTest {
         dropping.awaitCalls("daemon.add_user_message", 1)
         val lostId = dropping.messageIds().single()
         connections.value = emptyMap()
-        firstConn.close()
+        firstConn.connection.close()
         heldSend.countDown()
 
         val holdReconnectLoad = CountDownLatch(1)

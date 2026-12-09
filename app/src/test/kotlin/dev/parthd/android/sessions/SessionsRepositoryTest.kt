@@ -6,6 +6,7 @@ import dev.parthd.android.debug.RecordingDebugLog
 import dev.parthd.protocol.AskUserRequest
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonCredential
 import dev.parthd.protocol.Endpoint
 import dev.parthd.protocol.FrameCodec
@@ -106,14 +107,13 @@ class SessionsRepositoryTest {
         servers.forEach { it.close() }
     }
 
-    private suspend fun connect(daemon: FakeDaemon): DaemonConnection {
+    private suspend fun connect(daemon: FakeDaemon): ReadyStretch {
         val server = MockWebServer().also { servers += it }
         server.enqueue(MockResponse.Builder().webSocketUpgrade(daemon).build())
         server.start()
         val connection = DaemonConnection(Endpoint.Direct("ws://127.0.0.1:${server.port}"), DaemonCredential.ApiKey("synthetic-key"), client, NoAnswers, connectionScope)
         connection.connect()
-        withTimeout(5_000) { connection.state.first { it is ConnectionState.Ready } }
-        return connection
+        return withTimeout(5_000) { connection.readyStretch.first { it != null } }!!
     }
 
     private suspend fun SessionsRepository.awaitLoaded(predicate: (List<ProjectGroup>) -> Boolean) = withTimeout(5_000) {
@@ -147,7 +147,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val debug = RecordingDebugLog()
         val repository = SessionsRepository(
             scope = repoScope,
@@ -194,7 +194,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 100.milliseconds)
         connections.value = mapOf("box" to connect(first))
         repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.any { it.status == SessionStatus.Working } }
@@ -216,7 +216,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 100.milliseconds)
         connections.value = mapOf("box" to connect(first))
         repository.awaitLoaded { groups -> ids(groups).toSet() == setOf("s1", "s3") }
@@ -239,7 +239,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 100.milliseconds)
         connections.value = mapOf("box" to connect(first))
         repository.awaitLoaded { groups -> ids(groups).toSet() == setOf("s1", "s3") }
@@ -264,7 +264,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 100.milliseconds)
         connections.value = mapOf("box" to connect(first))
         repository.awaitLoaded { groups -> groups.flatMap { it.sessions }.any { it.status == SessionStatus.Working } }
@@ -289,7 +289,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(mapOf("box" to "cachyos")), openedInterval = 100.milliseconds)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { groups -> ids(groups).toSet() == setOf("s1", "s3") }
@@ -308,7 +308,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val names = MutableStateFlow(mapOf("box" to "cachyos"))
         val repository = SessionsRepository(repoScope, connections, names, openedInterval = 100.milliseconds)
         connections.value = mapOf("box" to connect(daemon))
@@ -335,7 +335,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val names = MutableStateFlow(mapOf("box" to "cachyos"))
         val repository = SessionsRepository(repoScope, connections, names, openedInterval = 100.milliseconds)
         connections.value = mapOf("box" to connect(daemon))
@@ -372,7 +372,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(
             repoScope,
             connections,
@@ -414,7 +414,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()))
         connections.value = mapOf("box" to connect(daemon))
 
@@ -442,7 +442,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(
             scope = repoScope,
             connections = connections,
@@ -490,7 +490,7 @@ class SessionsRepositoryTest {
         }
         val fast = daemon(onOpened = {}, onAvailable = { fastAvailable.incrementAndGet() })
         val slow = daemon(onOpened = { if (holdSlow.get()) held.await(10, TimeUnit.SECONDS) })
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(
             scope = repoScope,
             connections = connections,
@@ -516,7 +516,7 @@ class SessionsRepositoryTest {
 
     @Test
     fun aFailedRefreshStillEndsAndLeavesTheStampAlone() = runBlocking {
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(
             scope = repoScope,
             connections = connections,
@@ -555,7 +555,7 @@ class SessionsRepositoryTest {
         }
     }
 
-    private fun quietRepository(connections: MutableStateFlow<Map<String, DaemonConnection>>) = SessionsRepository(
+    private fun quietRepository(connections: MutableStateFlow<Map<String, ReadyStretch>>) = SessionsRepository(
         scope = repoScope,
         connections = connections,
         machineNames = MutableStateFlow(emptyMap()),
@@ -577,7 +577,7 @@ class SessionsRepositoryTest {
     fun anArchivedSessionLeftOutOfTheNextPageStaysOffHome() = runBlocking {
         val availableCalls = AtomicInteger()
         val daemon = pagesThatDropS1(availableCalls)
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s2", "s1") }
@@ -597,7 +597,7 @@ class SessionsRepositoryTest {
     @Test
     fun eachArchiveEventIsPassedOnWithItsMachine() = runBlocking {
         val changes = ConcurrentLinkedQueue<Triple<String, String, String?>>()
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(
             scope = repoScope,
             connections = connections,
@@ -620,7 +620,7 @@ class SessionsRepositoryTest {
     fun theArchiveEventAloneTakesTheSessionOffHomeAndAnUnarchiveBringsItBack() = runBlocking {
         val availableCalls = AtomicInteger()
         val daemon = pagesThatDropS1(availableCalls)
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s2", "s1") }
@@ -656,7 +656,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s2", "s1") }
@@ -697,7 +697,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s3", "s1") }
@@ -738,7 +738,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s1") }
@@ -778,7 +778,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s1") }
@@ -828,7 +828,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         assertTrue(firstAsked.await(5, TimeUnit.SECONDS))
@@ -858,7 +858,7 @@ class SessionsRepositoryTest {
     fun anArchiveEventForAnUnknownSessionChangesNothing() = runBlocking {
         val availableCalls = AtomicInteger()
         val daemon = pagesThatDropS1(availableCalls)
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s2", "s1") }
@@ -884,7 +884,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()), openedInterval = 50.milliseconds, availableInterval = 1_000.seconds)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s9") }
@@ -912,7 +912,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = quietRepository(connections)
         connections.value = mapOf("box" to connect(daemon))
         repository.awaitLoaded { ids(it) == listOf("s2", "s1") }
@@ -944,7 +944,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(
             repoScope,
             connections,
@@ -984,7 +984,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(
             repoScope,
             connections,
@@ -1031,7 +1031,7 @@ class SessionsRepositoryTest {
                 else -> null
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val repository = SessionsRepository(
             repoScope,
             connections,

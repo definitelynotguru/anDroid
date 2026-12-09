@@ -128,7 +128,7 @@ class NotifierTest {
     @Test
     fun eachRequestGetsItsOwnButtonsSoAnOldButtonCannotAnswerANewRequest() {
         val daemon = ScriptedDaemon("[]")
-        val connection = runBlocking { daemons.connect(daemon) }
+        val connection = runBlocking { daemons.connect(daemon).connection }
         // MachinesRepository does this for every connection it opens.
         broker.follow(scope, "box", connection)
         sessions.value = loaded(SessionStatus.WaitingForYou)

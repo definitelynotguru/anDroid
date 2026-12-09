@@ -3,23 +3,19 @@ package dev.parthd.android.settings
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
-import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonMethod
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.DefaultSettings
 import dev.parthd.protocol.ListModelsParams
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.NoParams
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.UpdateSessionDefaultsParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -47,9 +43,12 @@ sealed interface Refusal {
  * that read the values on screen may change them, and only while the session is open and its connection is still the computer's
  * and has not dropped since. [id] is new for every source, so a picker restored from saved state never opens over values another source read.
  */
-class Source internal constructor(internal val machineId: String, internal val connection: DaemonConnection) {
+class Source internal constructor(internal val machineId: String, internal val stretch: ReadyStretch?) {
     val id: String = UUID.randomUUID().toString()
-    internal val stretch: Int = connection.readyStretch.value
+
+    internal companion object {
+        fun preview(machineId: String) = Source(machineId, null)
+    }
 }
 
 sealed interface MachineDefaults {
@@ -91,10 +90,9 @@ sealed interface MachineDefaults {
  * offline computer still shows its last defaults. Each call goes out through the [Source] it was made for, and neither a call nor
  * an answer gets past a source that no longer holds.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 class SessionDefaultsEditor(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     private val debug: DebugLog = DebugLog.None,
 ) {
     private val _state = MutableStateFlow<Map<String, MachineDefaults>>(emptyMap())
@@ -113,9 +111,7 @@ class SessionDefaultsEditor(
 
     init {
         scope.launch {
-            connections.flatMapLatest { ready ->
-                if (ready.isEmpty()) flowOf(Unit) else combine(ready.values.map { it.readyStretch }) {}
-            }.collect { reconnected() }
+            connections.collect { reconnected() }
         }
     }
 
@@ -130,12 +126,12 @@ class SessionDefaultsEditor(
     fun load(machineId: String) {
         val source = synchronized(lock) {
             if (closed) return
-            val connection = connections.value[machineId] ?: return
+            val stretch = connections.value[machineId]?.takeIf(ReadyStretch::isActive) ?: return
             val shown = _state.value[machineId]
             // A write that is out answers with the defaults itself.
             if (shown is MachineDefaults.Loaded && shown.saving != null) return
             if (reading[machineId]?.let(::holds) == true) return
-            val next = (shown as? MachineDefaults.Loaded)?.source?.takeIf(::holds) ?: Source(machineId, connection)
+            val next = (shown as? MachineDefaults.Loaded)?.source?.takeIf(::holds) ?: Source(machineId, stretch)
             reading[machineId] = next
             if (shown !is MachineDefaults.Loaded) _state.value += machineId to MachineDefaults.Loading
             next
@@ -273,12 +269,13 @@ class SessionDefaultsEditor(
 
     /** Called under [lock]. */
     private fun holds(source: Source): Boolean =
-        !closed && connections.value[source.machineId] === source.connection && source.connection.readyStretch.value == source.stretch
+        !closed && source.stretch != null && connections.value[source.machineId] === source.stretch && source.stretch.isActive
 
-    /** Goes out only while this source holds, so nothing reaches a daemon for an account that has gone or over a replaced connection. */
+    /** Goes out only while this source holds, so nothing reaches a daemon for an account that has gone or over a replaced stretch. */
     private suspend fun <P, R> Source.call(method: DaemonMethod<P, R>, params: P): R {
+        val active = stretch ?: throw Gone()
         if (!synchronized(lock) { holds(this) }) throw Gone()
-        return connection.call(method, params)
+        return active.call(method, params)
     }
 
     /** The source a call was made for no longer holds, so the call did not go out. */

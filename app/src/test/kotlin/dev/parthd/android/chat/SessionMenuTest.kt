@@ -28,7 +28,7 @@ import dev.parthd.android.onSameMachine
 import dev.parthd.android.sessions.SessionsRepository
 import dev.parthd.android.sessions.SessionsState
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -192,7 +192,7 @@ class SessionMenuTest {
                 else -> """{"sessions":[{"sessionId":"other","updatedAt":1700000200,"title":"Other","cwd":"/repo"}],"hasMore":true,"nextCursor":1700000200}"""
             }
         }
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(mapOf("box" to daemons.connect(daemon)))
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(mapOf("box" to daemons.connect(daemon)))
         val repository = SessionsRepository(repoScope, connections, MutableStateFlow(emptyMap()), openedInterval = 1_000.seconds, availableInterval = 1_000.seconds)
         val chats = ChatSessions(chatScope, connections, syntheticCredentials, broker, onArchived = repository::markArchived)
         withTimeout(5_000) { repository.state.first { shownIds(it) == listOf("other", SESSION) } }

@@ -407,6 +407,7 @@ launch_small "13" expect_fail "Past_Review2_SharedLookupSlot.cfg" 12 "Invariant 
 launch_small "14" expect_fail "Past_Review2_BExcluded.cfg" 13 "Action property NoBExcludedFromReuse is violated." "" "NoBExcludedFromReuse" "review-2 item 4: B excluded from restored-draft retry identity"
 launch_small "15" expect_fail "Past_Review3_BPostDeliveryReuse.cfg" 13 "Action property NoBStaleReuseAfterDelivery is violated." "" "NoBStaleReuseAfterDelivery" "review-3 item 4: stale id reuse on B same-payload send after delivery"
 launch_small "16" expect_fail "Past_Review3_MergeRestoredDrafts.cfg" 13 "Action property RestoredDraftRetryReusesOriginalId is violated." "" "RestoredDraftRetryReusesOriginalId" "review-3 item 1: merging two restored drafts drops retry identity"
+launch_small "17" expect_fail "Past_Review2_PreSendDropsRetry.cfg" 12 "Invariant NoDistinctWireIdDuplicateOnRetry is violated." "NoDistinctWireIdDuplicateOnRetry" "" "pre-send NotConnectedException dropping prior RetryAttempt on 2-fault retry"
 
 wait
 failed=0
@@ -420,4 +421,4 @@ if (( failed != 0 )); then
   exit 1
 fi
 
-echo "All 20 model checks and 3 preflight self-tests matched expectations."
+echo "All 21 model checks and 3 preflight self-tests matched expectations."

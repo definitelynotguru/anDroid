@@ -32,7 +32,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -148,7 +148,7 @@ class ChatTranscriptTest {
 
     @Test
     fun theSettingsChipsHoldTheirPlaceUntilTheSessionLoads() {
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val controller = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
         compose.onAllNodesWithContentDescription("Loading session settings").assertCountEquals(2)
@@ -170,7 +170,7 @@ class ChatTranscriptTest {
 
     @Test
     fun aLongDraftSurvivesRecreation() {
-        val connections = MutableStateFlow<Map<String, DaemonConnection>>(emptyMap())
+        val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
         val controller = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
         val restoration = StateRestorationTester(compose)
         restoration.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }

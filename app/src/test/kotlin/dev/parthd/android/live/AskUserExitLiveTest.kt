@@ -19,7 +19,7 @@ import dev.parthd.android.ui.theme.LightFactoryColors
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.ArchiveSessionParams
 import dev.parthd.protocol.AskUserRequest
-import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ListAvailableSessionsParams
 import dev.parthd.protocol.ListOpenedSessionsParams
@@ -188,7 +188,7 @@ class AskUserExitLiveTest {
     fun lane07GoingOfflineClosesTheDialog() {
         val live = live()
         val id = live.newSession("anDroid live askuser offline").sessionId
-        val phone = MutableStateFlow<Map<String, DaemonConnection>>(live.connections.value)
+        val phone = MutableStateFlow<Map<String, ReadyStretch>>(live.connections.value)
         val scope = scope()
         val chat = ChatController(LIVE_MACHINE, id, phone, live.credentials, live.broker, scope)
         var opened = false

@@ -8,11 +8,11 @@ import dev.parthd.android.machines.isMissingFolder
 import dev.parthd.android.machines.missingFolderMessage
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.CwdParams
-import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.InitializeSessionParams
 import dev.parthd.protocol.MissionReadiness
 import dev.parthd.protocol.NoParams
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -71,7 +71,7 @@ private fun canReport(warning: MissionReadiness.ReadinessWarning) = warning.stat
  */
 class MissionCreator(
     private val scope: CoroutineScope,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     private val credentials: CredentialSource,
     private val debug: DebugLog = DebugLog.None,
     private val newId: () -> String = { UUID.randomUUID().toString() },
@@ -152,7 +152,7 @@ class MissionCreator(
     }
 
     /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
-    private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (DaemonConnection) -> NewMissionState): Job {
+    private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (ReadyStretch) -> NewMissionState): Job {
         _state.value = NewMissionState.Starting
         return scope.launch(start = CoroutineStart.LAZY) {
             val next = try {
@@ -167,10 +167,10 @@ class MissionCreator(
         }.also { running = it }
     }
 
-    private suspend fun launch(connection: DaemonConnection, draft: MissionDraft): NewMissionState {
+    private suspend fun launch(stretch: ReadyStretch, draft: MissionDraft): NewMissionState {
         val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
         val autonomy = try {
-            connection.call(DaemonMethods.GetDefaultSettings, NoParams).autonomyLevel
+            stretch.call(DaemonMethods.GetDefaultSettings, NoParams).autonomyLevel
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -178,7 +178,7 @@ class MissionCreator(
         }
         // Desktop picks the session id itself, so the orchestrator tag can name it as the mission.
         val sessionId = newId()
-        val result = connection.call(
+        val result = stretch.call(
             DaemonMethods.InitializeSession,
             InitializeSessionParams(
                 cwd = draft.cwd,
@@ -198,11 +198,11 @@ class MissionCreator(
             debug.record(Category.Sessions, "mission started out of mission mode", data = buildJsonObject { put("interactionMode", mode) })
             return NewMissionState.Failed("The machine started a plain session instead of a mission. Its droid may not support missions yet.")
         }
-        return sendGoal(connection, draft, result.sessionId)
+        return sendGoal(stretch, draft, result.sessionId)
     }
 
-    private suspend fun sendGoal(connection: DaemonConnection, draft: MissionDraft, sessionId: String): NewMissionState = try {
-        connection.call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, draft.goal))
+    private suspend fun sendGoal(stretch: ReadyStretch, draft: MissionDraft, sessionId: String): NewMissionState = try {
+        stretch.call(DaemonMethods.AddUserMessage, AddUserMessageParams(sessionId, draft.goal))
         NewMissionState.Created(draft.machineId, sessionId)
     } catch (e: CancellationException) {
         throw e

@@ -6,7 +6,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -14,6 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
@@ -36,13 +41,117 @@ import kotlin.time.toJavaDuration
 
 enum class FrameDirection { Up, Down }
 
-/** A call was made while the connection is idle or offline. */
-class NotConnectedException(val state: ConnectionState) : IOException("not connected: $state")
+/** A call was rejected before writing to the wire because the connection or stretch is not ready. */
+class NotConnectedException(val state: ConnectionState, message: String = "not connected: $state") : IOException(message)
 
 class CallTimeoutException(method: String, timeout: Duration) : IOException("$method got no response within $timeout")
 
 /** A [DaemonConnection.callMarked] result and the request id its [SessionEvent.ResponseMark] carries. */
 class Marked<R>(val result: R, val requestId: String)
+
+/**
+ * One contiguous stretch of [connection] being [ConnectionState.Ready]. Each transition into Ready
+ * creates a new instance (identity equality) whose [scope] is cancelled the moment the socket
+ * leaves Ready, so stretch-bound work cannot outlive the socket or touch the next stretch.
+ */
+class ReadyStretch internal constructor(
+    val connection: DaemonConnection,
+    private val gen: Int,
+    parentScope: CoroutineScope,
+) {
+    private val endLock = Any()
+    @Volatile private var ending = false
+    private val onEndCallbacks = mutableListOf<() -> Unit>()
+    private val ended = Job(parentScope.coroutineContext[Job])
+    private val job = SupervisorJob(parentScope.coroutineContext[Job])
+
+    init {
+        ended.invokeOnCompletion { end() }
+    }
+
+    /** Cancelled the instant [connection] leaves this Ready stretch. */
+    val scope: CoroutineScope = CoroutineScope(parentScope.coroutineContext + job)
+
+    val isActive: Boolean get() = !ending && ended.isActive && job.isActive
+
+    internal fun markEnding(): List<() -> Unit> = synchronized(endLock) {
+        if (ending) return emptyList()
+        ending = true
+        onEndCallbacks.toList().also { onEndCallbacks.clear() }
+    }
+
+    internal fun finishEnd(callbacks: List<() -> Unit>) {
+        callbacks.forEach { it() }
+        ended.cancel(StretchEnded())
+        job.cancel(StretchEnded())
+    }
+
+    internal fun end() {
+        finishEnd(markEnding())
+    }
+
+    /**
+     * Runs [block] serialized with [end], so termination cannot begin until [block] returns.
+     * Returns null without running [block] if this stretch has already ended or begun ending.
+     * When [onEnd] is provided and [block] completes normally, it is registered atomically before
+     * [end] can proceed and runs synchronously when this stretch ends unless disposed first.
+     */
+    fun runWhileActive(
+        onEnd: (() -> Unit)? = null,
+        block: () -> Unit,
+    ): kotlinx.coroutines.DisposableHandle? {
+        val entry = synchronized(endLock) {
+            if (!isActive) return null
+            block()
+            onEnd?.also { onEndCallbacks += it }
+        }
+        return kotlinx.coroutines.DisposableHandle {
+            if (entry != null) {
+                synchronized(endLock) { onEndCallbacks.remove(entry) }
+            }
+        }
+    }
+
+    /**
+     * Runs [block] bound to both the caller's cancellation and this stretch's lifetime. Cancels
+     * [block] and its children the instant this stretch ends and returns null; caller cancellation propagates.
+     */
+    suspend fun <T : Any> whileActive(block: suspend CoroutineScope.() -> T): T? {
+        if (!isActive) return null
+        return try {
+            coroutineScope {
+                val child = coroutineContext.job
+                val handle = ended.invokeOnCompletion { child.cancel(StretchEnded()) }
+                child.invokeOnCompletion { handle.dispose() }
+                if (!isActive) throw StretchEnded()
+                val value = block()
+                if (!isActive) throw StretchEnded()
+                value
+            }
+        } catch (e: CancellationException) {
+            if (!isActive && currentCoroutineContext().isActive) null else throw e
+        }
+    }
+
+    /** Sends [method] only on this Ready stretch; never waits for or sends on a later stretch. */
+    suspend fun <P, R> call(
+        method: DaemonMethod<P, R>,
+        params: P,
+        timeout: Duration = DaemonConnection.DEFAULT_CALL_TIMEOUT,
+        requestId: String = UUID.randomUUID().toString(),
+    ): R = connection.callOnStretch(this, gen, method, params, timeout, requestId, markSession = null)
+
+    /** [call] with a [SessionEvent.ResponseMark] for [sessionId] in wire order. */
+    suspend fun <P, R> callMarked(
+        method: DaemonMethod<P, R>,
+        params: P,
+        sessionId: String,
+        timeout: Duration = DaemonConnection.DEFAULT_CALL_TIMEOUT,
+        requestId: String = UUID.randomUUID().toString(),
+    ): Marked<R> = Marked(connection.callOnStretch(this, gen, method, params, timeout, requestId, markSession = sessionId), requestId)
+
+    private class StretchEnded : CancellationException("connection left ready stretch")
+}
 
 /**
  * One WebSocket to one daemon, directly or through the relay. It authenticates, reconnects with
@@ -77,16 +186,18 @@ class DaemonConnection(
     /** Internal so tests can read the ping interval production connections get. */
     internal val socketClient = client.newBuilder().pingInterval(pingInterval.toJavaDuration()).build()
 
+    private var currentState: ConnectionState = ConnectionState.Idle
+    private var currentStretch: ReadyStretch? = null
+    private val pendingInputs = ArrayDeque<Pair<Int?, ConnectionInput>>()
+    private var dispatchingThread: Thread? = null
+
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
 
-    private val _readyStretch = MutableStateFlow(0)
+    private val _readyStretch = MutableStateFlow<ReadyStretch?>(null)
 
-    /**
-     * How many times this connection has become [ConnectionState.Ready]. A socket that drops and
-     * comes back keeps this object, so a consumer that missed the drop tells the reconnect by this.
-     */
-    val readyStretch: StateFlow<Int> = _readyStretch.asStateFlow()
+    /** The current [ConnectionState.Ready] stretch, or null while not Ready. New instance on every reconnect. */
+    val readyStretch: StateFlow<ReadyStretch?> = _readyStretch.asStateFlow()
 
     private val _events = MutableSharedFlow<SessionEvent>()
     val events: SharedFlow<SessionEvent> = _events.asSharedFlow()
@@ -156,10 +267,36 @@ class DaemonConnection(
                 }
                 if (settled !is ConnectionState.Ready) throw NotConnectedException(settled)
                 val gen = synchronized(lock) {
-                    if (_state.value !is ConnectionState.Ready) throw ConnectionLostException("connection changed before sending")
+                    if (currentState !is ConnectionState.Ready) throw ConnectionLostException("connection changed before sending")
                     generation
                 }
-                Box(request(method, params, gen, id))
+                Box(request(method, params, gen, id, preSendNotConnected = false))
+            }
+            return box?.value ?: throw CallTimeoutException(method.name, timeout)
+        } finally {
+            if (markSession != null) synchronized(lock) { marks.remove(id)?.let { publish(SessionEvent.ResponseMark(it, id), characters = 0) } }
+        }
+    }
+
+    internal suspend fun <P, R> callOnStretch(
+        stretch: ReadyStretch,
+        gen: Int,
+        method: DaemonMethod<P, R>,
+        params: P,
+        timeout: Duration,
+        id: String,
+        markSession: String?,
+    ): R {
+        currentCoroutineContext().ensureActive()
+        synchronized(lock) {
+            if (currentStretch !== stretch || generation != gen) {
+                throw NotConnectedException(currentState, "connection left ready stretch")
+            }
+            if (markSession != null) marks[id] = markSession
+        }
+        try {
+            val box = withTimeoutOrNull(timeout) {
+                Box(request(method, params, gen, id, preSendNotConnected = true))
             }
             return box?.value ?: throw CallTimeoutException(method.name, timeout)
         } finally {
@@ -169,15 +306,27 @@ class DaemonConnection(
 
     private class Box<T>(val value: T)
 
-    private suspend fun <P, R> request(method: DaemonMethod<P, R>, params: P, gen: Int, id: String): R {
+    private suspend fun <P, R> request(
+        method: DaemonMethod<P, R>,
+        params: P,
+        gen: Int,
+        id: String,
+        preSendNotConnected: Boolean,
+    ): R {
         val deferred = CompletableDeferred<Frame.Response>()
         val encodedParams = FrameCodec.json.encodeToJsonElement(method.params, params).jsonObject
         val text = FrameCodec.encode(Frame.Request(id, method.name, encodedParams))
         try {
             synchronized(lock) {
-                if (gen != generation || socket == null) throw ConnectionLostException("connection changed before sending")
+                if (gen != generation || socket == null) {
+                    if (preSendNotConnected) throw NotConnectedException(currentState, "connection left ready stretch")
+                    throw ConnectionLostException("connection changed before sending")
+                }
                 pending[id] = deferred
-                if (!send(text)) throw ConnectionLostException("socket is not open")
+                if (!send(text)) {
+                    if (preSendNotConnected) throw NotConnectedException(currentState, "socket is not open")
+                    throw ConnectionLostException("socket is not open")
+                }
             }
             val response = deferred.await()
             response.error?.let { throw DaemonError(it.code, it.message, it.data) }
@@ -193,18 +342,123 @@ class DaemonConnection(
         return sent
     }
 
-    private fun dispatch(input: ConnectionInput) = synchronized(lock) {
-        val from = _state.value
-        val transition = reducer.reduce(from, input, clock())
-        // Counted first, so whoever sees the connection Ready also sees its new stretch and does not attach twice.
-        if (transition.state is ConnectionState.Ready && from !is ConnectionState.Ready) _readyStretch.value++
-        _state.value = transition.state
-        trace?.invoke(ConnectionTrace.Line(renderTransition(input, from, transition)))
-        transition.effects.forEach(::run)
+    internal var beforeCompleteResponseForTest: (() -> Unit)? = null
+
+    private class PendingPublish(
+        val state: ConnectionState,
+        val entered: ReadyStretch?,
+        val ended: ReadyStretch?,
+        val endedCallbacks: List<() -> Unit>,
+        val afterPublishEffects: List<ConnectionEffect>,
+        val failedCalls: List<CompletableDeferred<Frame.Response>>,
+        val failReason: String,
+        val traceLine: ConnectionTrace.Line?,
+    )
+
+    private fun dispatch(input: ConnectionInput) {
+        synchronized(lock) { pendingInputs.addLast(null to input) }
+        drainPendingInputs()
     }
 
-    private fun dispatchIfCurrent(gen: Int, input: ConnectionInput) = synchronized(lock) {
-        if (gen == generation) dispatch(input)
+    private fun dispatchIfCurrent(gen: Int, input: ConnectionInput) {
+        synchronized(lock) { pendingInputs.addLast(gen to input) }
+        drainPendingInputs()
+    }
+
+    private fun enqueueLocked(expectedGen: Int?, input: ConnectionInput) {
+        pendingInputs.addLast(expectedGen to input)
+    }
+
+    private fun drainPendingInputs() {
+        val current = Thread.currentThread()
+        synchronized(lock) {
+            if (dispatchingThread === current) return
+            while (dispatchingThread != null) {
+                try {
+                    (lock as Object).wait()
+                } catch (_: InterruptedException) {
+                    current.interrupt()
+                    return
+                }
+            }
+            if (pendingInputs.isEmpty()) return
+            dispatchingThread = current
+        }
+        try {
+            while (true) {
+                var done = false
+                val work = synchronized(lock) {
+                    val next = pendingInputs.removeFirstOrNull()
+                    if (next == null) {
+                        dispatchingThread = null
+                        (lock as Object).notifyAll()
+                        done = true
+                        return@synchronized null
+                    }
+                    val (expected, nextInput) = next
+                    if (expected != null && expected != generation) return@synchronized null
+                    val from = currentState
+                    val reduced = reducer.reduce(from, nextInput, clock())
+                    var entered: ReadyStretch? = null
+                    var ended: ReadyStretch? = null
+                    var endedCallbacks: List<() -> Unit> = emptyList()
+                    when {
+                        reduced.state is ConnectionState.Ready && from !is ConnectionState.Ready -> {
+                            entered = ReadyStretch(this, generation, scope)
+                            currentStretch = entered
+                        }
+                        from is ConnectionState.Ready && reduced.state !is ConnectionState.Ready -> {
+                            ended = currentStretch
+                            currentStretch = null
+                            // Atomically invalidate under endLock alongside currentStretch = null without invoking callbacks.
+                            if (ended != null) endedCallbacks = ended.markEnding()
+                        }
+                    }
+                    currentState = reduced.state
+                    val traceLine = trace?.let { ConnectionTrace.Line(renderTransition(nextInput, from, reduced)) }
+                    var failedCalls: List<CompletableDeferred<Frame.Response>> = emptyList()
+                    var failReason = ""
+                    val afterPublish = mutableListOf<ConnectionEffect>()
+                    for (effect in reduced.effects) {
+                        when (effect) {
+                            is ConnectionEffect.FailPending -> {
+                                failedCalls = pending.values.toList()
+                                pending.clear()
+                                failReason = effect.reason
+                            }
+                            ConnectionEffect.OpenSocket,
+                            ConnectionEffect.SendRelayAuth,
+                            ConnectionEffect.SendAuthenticate -> afterPublish += effect
+                            else -> run(effect)
+                        }
+                    }
+                    PendingPublish(reduced.state, entered, ended, endedCallbacks, afterPublish, failedCalls, failReason, traceLine)
+                }
+                if (done) return
+                if (work == null) continue
+                // Published outside lock while dispatchingThread stays set, so re-entrant observers
+                // enqueue cleanly behind this transition and other threads wait for their inputs to drain.
+                if (work.ended != null) {
+                    work.ended.finishEnd(work.endedCallbacks)
+                    _readyStretch.value = null
+                } else if (work.entered != null) {
+                    _readyStretch.value = work.entered
+                }
+                _state.value = work.state
+                work.traceLine?.let { trace?.invoke(it) }
+                if (work.afterPublishEffects.isNotEmpty()) {
+                    synchronized(lock) { work.afterPublishEffects.forEach(::run) }
+                }
+                work.failedCalls.forEach { it.completeExceptionally(ConnectionLostException(work.failReason)) }
+            }
+        } finally {
+            synchronized(lock) {
+                if (dispatchingThread === current) {
+                    dispatchingThread = null
+                    (lock as Object).notifyAll()
+                }
+            }
+        }
     }
 
     // Runs under [lock]. Every effect only enqueues work, so nothing here blocks.
@@ -252,11 +506,7 @@ class DaemonConnection(
                 listener = null
                 generation++
             }
-            is ConnectionEffect.FailPending -> {
-                val calls = pending.values.toList()
-                pending.clear()
-                calls.forEach { it.completeExceptionally(ConnectionLostException(effect.reason)) }
-            }
+            is ConnectionEffect.FailPending -> Unit // drained after publish in drainPendingInputs
             is ConnectionEffect.ScheduleRetry -> {
                 retryJob?.cancel()
                 val gen = generation
@@ -273,10 +523,10 @@ class DaemonConnection(
     private fun handleAuthenticateResponse(frame: Frame.Response) {
         authenticateId = null
         handshakeJob?.cancel()
-        frame.error?.let { return dispatch(ConnectionInput.AuthFailed(it.code, it.message, (it.data as? JsonObject)?.string("reason"))) }
+        frame.error?.let { return enqueueLocked(null, ConnectionInput.AuthFailed(it.code, it.message, (it.data as? JsonObject)?.string("reason"))) }
         val result = frame.result?.let { decodeOrNull(DaemonMethods.Authenticate.result, it) }
-            ?: return dispatch(ConnectionInput.SocketFailed("daemon.authenticate returned an unreadable result"))
-        dispatch(ConnectionInput.Authenticated(result.userId, result.orgId))
+            ?: return enqueueLocked(null, ConnectionInput.SocketFailed("daemon.authenticate returned an unreadable result"))
+        enqueueLocked(null, ConnectionInput.Authenticated(result.userId, result.orgId))
     }
 
     private fun handleText(gen: Int, text: String) {
@@ -286,24 +536,30 @@ class DaemonConnection(
             trace?.invoke(ConnectionTrace.Line("inbound frame failed to decode: ${text.take(200)}"))
             return
         }
+        var responseTarget: CompletableDeferred<Frame.Response>? = null
         synchronized(lock) {
             if (gen != generation) return
             when (frame) {
-                is Frame.RelayAuthOk -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthOk)
-                is Frame.RelayAuthError -> dispatchIfCurrent(gen, ConnectionInput.RelayAuthRejected(frame.message))
+                is Frame.RelayAuthOk -> enqueueLocked(gen, ConnectionInput.RelayAuthOk)
+                is Frame.RelayAuthError -> enqueueLocked(gen, ConnectionInput.RelayAuthRejected(frame.message))
                 is Frame.Response -> when {
                     frame.id == null -> Unit
                     frame.id == authenticateId -> handleAuthenticateResponse(frame)
                     else -> {
                         // Through the event queue, so the mark lands between the notifications read before and after it.
                         marks.remove(frame.id)?.let { publish(SessionEvent.ResponseMark(it, frame.id), characters = 0) }
-                        pending[frame.id]?.complete(frame)
+                        responseTarget = pending.remove(frame.id)
                     }
                 }
                 is Frame.Notification -> handleNotification(frame, text.length)
                 is Frame.Request -> handleServerRequest(gen, frame, text.length)
             }
         }
+        responseTarget?.let {
+            beforeCompleteResponseForTest?.invoke()
+            it.complete(frame as Frame.Response)
+        }
+        drainPendingInputs()
     }
 
     private fun handleNotification(frame: Frame.Notification, characters: Int) {
@@ -356,7 +612,7 @@ class DaemonConnection(
         // The reload after the reconnect stands in for the dropped backlog, and dropping it gives the next socket room.
         // Its marks stay, so a Stop the daemon answered still comes off the chat's list.
         queue.dropBacklog()
-        dispatch(ConnectionInput.SocketFailed("session event inbox character limit exceeded"))
+        enqueueLocked(null, ConnectionInput.SocketFailed("session event inbox character limit exceeded"))
         return false
     }
 

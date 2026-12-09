@@ -8,18 +8,17 @@ import dev.parthd.android.chat.missionSettingsTurn
 import dev.parthd.android.chat.sessionGone
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
-import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.KillWorkerSessionParams
 import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.NoParams
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SessionEvent
 import dev.parthd.protocol.UpdateSessionSettingsParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -62,7 +61,7 @@ data class MissionSettingsState(
 class MissionControls(
     private val machineId: String,
     private val orchestratorId: String,
-    private val connections: StateFlow<Map<String, DaemonConnection>>,
+    private val connections: StateFlow<Map<String, ReadyStretch>>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
     private val stopSettle: Duration = STOP_SETTLE,
@@ -101,7 +100,7 @@ class MissionControls(
     /** True while a settings change has not been answered yet or a stop is in [stopping]. */
     val busy: Boolean get() = synchronized(lock) { pending.isNotEmpty() } || _stopping.value.isNotEmpty()
 
-    private fun connection(): DaemonConnection = connections.value[machineId] ?: throw IOException("The machine is not connected.")
+    private fun stretch(): ReadyStretch = connections.value[machineId] ?: throw IOException("The machine is not connected.")
 
     fun stopWorker(workerSessionId: String) {
         val first = _stopping.getAndUpdateSet(workerSessionId)
@@ -109,7 +108,7 @@ class MissionControls(
         _stopFailures.update { it - workerSessionId }
         scope.launch {
             try {
-                connection().call(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))
+                stretch().call(DaemonMethods.KillWorkerSession, KillWorkerSessionParams(orchestratorId, workerSessionId))
                 delay(stopSettle)
                 _stopping.update { it - workerSessionId }
             } catch (e: CancellationException) {
@@ -122,12 +121,13 @@ class MissionControls(
         }
     }
 
-    /** Follows the session's mission settings on each connection until cancelled, as while the sheet shows. */
+    /** Follows the session's mission settings on each ready stretch until cancelled, as while the sheet shows. */
     suspend fun followSettings() {
-        connections.map { it[machineId] }.distinctUntilChanged().collectLatest { connection ->
-            if (connection == null) return@collectLatest
+        connections.map { it[machineId] }.distinctUntilChanged().collectLatest { stretch ->
+            if (stretch == null) return@collectLatest
+            val connection = stretch.connection
             synchronized(lock) { defaultsCurrent = false }
-            coroutineScope {
+            stretch.whileActive {
                 val echoed = CompletableDeferred<Unit>()
                 launch(start = CoroutineStart.UNDISPATCHED) { missionSettingsLost(connection, orchestratorId).collect(::lost) }
                 launch(start = CoroutineStart.UNDISPATCHED) {
@@ -141,11 +141,11 @@ class MissionControls(
                     }
                 }
                 launch {
-                    optional("get_default_settings") { connection.call(DaemonMethods.GetDefaultSettings, NoParams) }
+                    optional("get_default_settings") { stretch.call(DaemonMethods.GetDefaultSettings, NoParams) }
                         ?.missionSettings?.let { confirm(it, session = false) }
                 }
                 // The echo reaches only connections that loaded the session, so a read sent before this
-                // connection's load_session is refused or answers {} unseen, and is sent again. A gone session
+                // stretch's load_session is refused or answers {} unseen, and is sent again. A gone session
                 // is refused the same way, so only the load's own answer ends the reads.
                 sessionGone(connection, orchestratorId).collectLatest { reason ->
                     synchronized(lock) {
@@ -154,7 +154,7 @@ class MissionControls(
                     }
                     while (reason == null && !echoed.isCompleted) {
                         optional("mission settings read") {
-                            connection.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
+                            stretch.call(DaemonMethods.UpdateSessionSettings, UpdateSessionSettingsParams(orchestratorId, missionSettings = MissionSettings()))
                         }
                         withTimeoutOrNull(readRetry) { echoed.await() }
                     }
@@ -175,7 +175,7 @@ class MissionControls(
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             sender.withLock {
                 val refusal = try {
-                    val connection = connection()
+                    val connection = stretch().connection
                     missionSettingsTurn(connections, machineId, orchestratorId).withLock {
                         // Before the send, so a give up the sheet has not seen yet cannot land after this change's echo.
                         lost(missionSettingsLost(connection, orchestratorId).value)

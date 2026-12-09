@@ -39,6 +39,11 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
@@ -376,7 +381,7 @@ class DaemonConnectionTest {
         val socket = ServerSocket()
         val connection = connect(Endpoint.Direct(""), socket)
         // Unconfined runs the watcher inside the state change, before anything that follows it.
-        val seen = CompletableDeferred<Int>()
+        val seen = CompletableDeferred<ReadyStretch?>()
         val watching = scope.launch(Dispatchers.Unconfined) {
             connection.state.first { it is ConnectionState.Ready }
             seen.complete(connection.readyStretch.value)
@@ -384,8 +389,172 @@ class DaemonConnectionTest {
 
         authenticate(connection, socket)
 
-        assertEquals(1, withTimeout(5_000) { seen.await() })
+        val stretch = withTimeout(5_000) { seen.await() }
+        assertNotNull(stretch)
+        assertSame(connection, stretch!!.connection)
+        assertTrue(stretch.isActive)
         watching.cancel()
+        connection.close()
+    }
+
+    @Test
+    fun leavingReadyCancelsStretchSynchronouslyAndBlocksStaleCallsAcrossReconnect() = runBlocking {
+        val first = ServerSocket()
+        val second = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), first, backoff = BackoffPolicy(baseMillis = 20, capMillis = 50))
+        upgrade(second)
+        authenticate(connection, first)
+        val firstStretch = connection.readyStretch.value!!
+        assertTrue(firstStretch.isActive)
+
+        val activeOnDrop = CompletableDeferred<Boolean>()
+        val stretchOnDrop = CompletableDeferred<ReadyStretch?>()
+        val dropWatcher = scope.launch(Dispatchers.Unconfined) {
+            connection.state.first { it !is ConnectionState.Ready }
+            activeOnDrop.complete(firstStretch.isActive)
+            stretchOnDrop.complete(connection.readyStretch.value)
+        }
+
+        val entered = CompletableDeferred<Unit>()
+        val whileActiveResult = scope.async {
+            firstStretch.whileActive {
+                entered.complete(Unit)
+                CompletableDeferred<String>().await()
+            }
+        }
+        withTimeout(5_000) { entered.await() }
+
+        first.close(1011, "drop")
+
+        assertFalse("stretch scope must cancel synchronously before leaving Ready", withTimeout(5_000) { activeOnDrop.await() })
+        assertNull("readyStretch must be null before state leaves Ready", withTimeout(5_000) { stretchOnDrop.await() })
+        assertNull("whileActive must return null when stretch ends", withTimeout(5_000) { whileActiveResult.await() })
+        dropWatcher.cancel()
+
+        authenticate(connection, second)
+        val secondStretch = withTimeout(5_000) { connection.readyStretch.first { it != null } }!!
+        assertNotSame(firstStretch, secondStretch)
+        assertTrue(secondStretch.isActive)
+        assertFalse(firstStretch.isActive)
+
+        var rejected = false
+        try {
+            firstStretch.call(DaemonMethods.GetDefaultSettings, NoParams)
+        } catch (_: NotConnectedException) {
+            rejected = true
+        }
+        assertTrue("ended ReadyStretch must reject pre-send calls with NotConnectedException even after reconnect", rejected)
+        assertNull("ended ReadyStretch must not send any frame on the new socket", withTimeoutOrNull(150) { second.received.poll(100, TimeUnit.MILLISECONDS) })
+
+        connection.close()
+        assertFalse(secondStretch.isActive)
+        assertNull(connection.readyStretch.value)
+    }
+
+    @Test
+    fun reentrantCloseFromReadyStretchObserverLeavesConnectionIdleAndStretchCancelled() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        val observed = CompletableDeferred<ReadyStretch>()
+        val observer = scope.launch(Dispatchers.Unconfined) {
+            connection.readyStretch.collect { stretch ->
+                if (stretch != null && observed.complete(stretch)) {
+                    connection.close()
+                }
+            }
+        }
+        val auth = socket.take()
+        socket.send(authenticateResponse(auth["id"]!!.jsonPrimitive.content))
+
+        val stretch = withTimeout(5_000) { observed.await() }
+        withTimeout(5_000) { connection.state.first { it == ConnectionState.Idle } }
+        assertEquals(ConnectionState.Idle, connection.state.value)
+        assertNull(connection.readyStretch.value)
+        assertFalse(stretch.isActive)
+        observer.cancel()
+    }
+
+    @Test
+    fun reentrantCloseFromStretchCancellationCallbackRunsInOrder() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, backoff = BackoffPolicy(baseMillis = 50, capMillis = 50))
+        authenticate(connection, socket)
+        val stretch = connection.readyStretch.value!!
+        val closedFromCallback = CompletableDeferred<Unit>()
+        stretch.scope.coroutineContext[kotlinx.coroutines.Job]!!.invokeOnCompletion {
+            connection.close()
+            closedFromCallback.complete(Unit)
+        }
+
+        socket.close(1011, "drop")
+        withTimeout(5_000) { closedFromCallback.await() }
+        withTimeout(5_000) { connection.state.first { it == ConnectionState.Idle } }
+        assertEquals(ConnectionState.Idle, connection.state.value)
+        assertNull(connection.readyStretch.value)
+        assertFalse(stretch.isActive)
+    }
+
+    @Test
+    fun whileActiveCancelsLaunchedChildAfterBlockReturnsOnDrop() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val stretch = connection.readyStretch.value!!
+        val childStarted = CompletableDeferred<Unit>()
+        val childCancelled = CompletableDeferred<Unit>()
+
+        val result = scope.async {
+            stretch.whileActive {
+                launch {
+                    childStarted.complete(Unit)
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        childCancelled.complete(Unit)
+                    }
+                }
+                Unit
+            }
+        }
+        withTimeout(5_000) { childStarted.await() }
+
+        socket.close(1011, "drop")
+        withTimeout(5_000) { childCancelled.await() }
+        assertNull(withTimeout(5_000) { result.await() })
+        connection.close()
+    }
+
+    @Test
+    fun whileActiveCancelsImmediatelyEvenWhileStretchScopeRunsNonCancellable() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val stretch = connection.readyStretch.value!!
+        val inNonCancellable = CompletableDeferred<Unit>()
+        val holdNonCancellable = CompletableDeferred<Unit>()
+        val blockEntered = CompletableDeferred<Unit>()
+
+        val blocker = stretch.scope.launch {
+            withContext(kotlinx.coroutines.NonCancellable) {
+                inNonCancellable.complete(Unit)
+                holdNonCancellable.await()
+            }
+        }
+        val result = scope.async {
+            stretch.whileActive {
+                blockEntered.complete(Unit)
+                kotlinx.coroutines.awaitCancellation()
+            }
+        }
+        withTimeout(5_000) {
+            inNonCancellable.await()
+            blockEntered.await()
+        }
+
+        socket.close(1011, "drop")
+        assertNull(withTimeout(2_000) { result.await() })
+        holdNonCancellable.complete(Unit)
+        withTimeout(5_000) { blocker.join() }
         connection.close()
     }
 
@@ -1648,6 +1817,83 @@ class DaemonConnectionTest {
         }
         collector.cancelAndJoin()
         connection.close()
+    }
+
+    @Test
+    fun parentScopeCancellationCancelsWhileActiveImmediatelyEvenWhileStretchScopeRunsNonCancellable() = runBlocking {
+        val socket = ServerSocket()
+        val parentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val callerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val stuck = CompletableDeferred<Unit>()
+        val releaseStuck = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val connection = connect(Endpoint.Direct(""), socket, scope = parentScope)
+        try {
+            authenticate(connection, socket)
+            val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+            stretch.scope.launch {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    stuck.complete(Unit)
+                    releaseStuck.await()
+                }
+            }
+            withTimeout(5_000) { stuck.await() }
+            val result = callerScope.async {
+                stretch.whileActive<Unit> {
+                    entered.complete(Unit)
+                    kotlinx.coroutines.awaitCancellation()
+                }
+            }
+            withTimeout(5_000) { entered.await() }
+
+            parentScope.cancel()
+
+            assertNull(withTimeout(2_000) { result.await() })
+        } finally {
+            releaseStuck.complete(Unit)
+            callerScope.cancel()
+            parentScope.cancel()
+        }
+    }
+
+    @Test
+    fun receivedResponseRemovedBeforeDisconnectCleanupStillCompletes() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+        val reachedBoundary = CountDownLatch(1)
+        val closeCompleted = CountDownLatch(1)
+        connection.beforeCompleteResponseForTest = {
+            reachedBoundary.countDown()
+            assertTrue("close() on second thread did not complete in time", closeCompleted.await(5, TimeUnit.SECONDS))
+        }
+        val call = async { stretch.call(DaemonMethods.ListModels, ListModelsParams()) }
+        val request = socket.take()
+        val id = request["id"]!!.jsonPrimitive.content
+        try {
+            socket.send(buildJsonObject {
+                put("jsonrpc", "2.0")
+                put("type", "response")
+                put("id", id)
+                put("result", buildJsonObject { put("models", kotlinx.serialization.json.buildJsonArray {}) })
+            })
+            assertTrue("reader did not reach response completion boundary", reachedBoundary.await(5, TimeUnit.SECONDS))
+            // Run disconnect cleanup from another thread while the reader is paused before complete().
+            val closer = Thread {
+                connection.close()
+                closeCompleted.countDown()
+            }.also { it.start() }
+            assertTrue("closer thread did not finish", closeCompleted.await(5, TimeUnit.SECONDS))
+            closer.join(5_000)
+            assertTrue(connection.state.value is ConnectionState.Idle)
+
+            val result = withTimeout(5_000) { call.await() }
+            assertEquals(emptyList<ModelInfo>(), result.models)
+        } finally {
+            closeCompleted.countDown()
+            connection.close()
+        }
     }
 
 }
