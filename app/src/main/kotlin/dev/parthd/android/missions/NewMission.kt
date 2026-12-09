@@ -1,5 +1,6 @@
 package dev.parthd.android.missions
 
+import dev.parthd.android.Fenced
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
@@ -21,6 +22,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -77,84 +79,87 @@ class MissionCreator(
     private val newId: () -> String = { UUID.randomUUID().toString() },
     private val onTurnStarted: () -> Unit = {},
 ) {
+    private data class MissionCore(
+        val state: NewMissionState = NewMissionState.Idle,
+        val closed: Boolean = false,
+    )
+
     private val _state = MutableStateFlow<NewMissionState>(NewMissionState.Idle)
     val state: StateFlow<NewMissionState> = _state.asStateFlow()
 
-    private val lock = Any()
-    private var running: Job? = null
-    private var closed = false
+    private val holder: Fenced<MissionCore> = Fenced(MissionCore()) { _state.update { holder.value.state } }
 
-    fun start(draft: MissionDraft) = admit {
-        val from = _state.value
-        if (from == NewMissionState.Starting) return@admit null
+    private val jobLock = Any()
+    private var running: Job? = null
+
+    fun start(draft: MissionDraft) {
         val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
-        val unsent = (from as? NewMissionState.Failed)?.unsent
         if (clean.name.isEmpty() || clean.goal.isEmpty() || clean.cwd.isEmpty()) {
-            _state.value = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.", unsent)
-            return@admit null
-        }
-        if (unsent != null && unsent.draft.copy(goal = clean.goal) == clean) {
-            return@admit run(clean, keep = unsent) { connection -> sendGoal(connection, clean, unsent.sessionId) }
-        }
-        run(clean) { connection ->
-            // Desktop treats a readiness check that fails as ok, so it never blocks a mission, unless the folder is missing.
-            val warning = try {
-                connection.call(DaemonMethods.InspectMissionReadiness, CwdParams(clean.cwd)).warning
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                if (isMissingFolder(e)) return@run NewMissionState.Failed(missingFolderMessage(clean.cwd))
-                null
+            holder.invalidateIf({ !it.closed && it.state != NewMissionState.Starting }) { core ->
+                val unsent = (core.state as? NewMissionState.Failed)?.unsent
+                core.copy(state = NewMissionState.Failed("Name the mission, describe its goal, and choose a folder.", unsent))
             }
-            if (warning != null && warning.state != "ok") NewMissionState.NotReady(clean, readinessReason(warning), canReport(warning)) else launch(connection, clean)
+            return
+        }
+        var reused: UnsentGoal? = null
+        val ticket = holder.beginIf({ !it.closed && it.state != NewMissionState.Starting }) { core ->
+            val unsent = (core.state as? NewMissionState.Failed)?.unsent
+            reused = unsent?.takeIf { it.draft.copy(goal = clean.goal) == clean }
+            core.copy(state = NewMissionState.Starting)
+        } ?: return
+        val resend = reused
+        if (resend != null) {
+            launchWork(ticket, clean, keep = resend) { connection -> sendGoal(connection, clean, resend.sessionId) }
+        } else {
+            launchWork(ticket, clean) { connection ->
+                // Desktop treats a readiness check that fails as ok, so it never blocks a mission, unless the folder is missing.
+                val warning = try {
+                    connection.call(DaemonMethods.InspectMissionReadiness, CwdParams(clean.cwd)).warning
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    debug.record(Category.Sessions, "inspect_mission_readiness failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
+                    if (isMissingFolder(e)) return@launchWork NewMissionState.Failed(missingFolderMessage(clean.cwd))
+                    null
+                }
+                if (warning != null && warning.state != "ok") NewMissionState.NotReady(clean, readinessReason(warning), canReport(warning)) else launch(connection, clean)
+            }
         }
     }
 
     /** "Proceed anyway": acknowledges the warning for the folder and starts the mission. */
-    fun proceed() = admit {
-        val draft = (_state.value as? NewMissionState.NotReady)?.draft ?: return@admit null
-        run(draft) { connection ->
+    fun proceed() {
+        var draft: MissionDraft? = null
+        val ticket = holder.beginIf({ !it.closed && it.state is NewMissionState.NotReady }) { core ->
+            draft = (core.state as NewMissionState.NotReady).draft
+            core.copy(state = NewMissionState.Starting)
+        } ?: return
+        val chosen = draft ?: return
+        launchWork(ticket, chosen) { connection ->
             try {
-                connection.call(DaemonMethods.AcknowledgeMissionReadinessWarning, CwdParams(draft.cwd))
+                connection.call(DaemonMethods.AcknowledgeMissionReadinessWarning, CwdParams(chosen.cwd))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "acknowledge_mission_readiness_warning failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             }
-            launch(connection, draft)
+            launch(connection, chosen)
         }
     }
 
-    fun acknowledge() = synchronized(lock) {
-        if (!closed) _state.value = NewMissionState.Idle
+    fun acknowledge() {
+        holder.invalidateIf({ !it.closed }) { it.copy(state = NewMissionState.Idle) }
     }
 
     fun close() {
-        val active = synchronized(lock) {
-            closed = true
-            _state.value = NewMissionState.Idle
-            running.also { running = null }
-        }
+        holder.invalidate { MissionCore(state = NewMissionState.Idle, closed = true) }
+        val active = synchronized(jobLock) { running.also { running = null } }
         active?.cancel()
     }
 
-    /**
-     * Reads the tap's draft and admits its start under one lock, so [close] lands wholly before
-     * the read or after the job is registered. One that lands before the job starts cancels it
-     * before it sends anything.
-     */
-    private inline fun admit(tap: () -> Job?) {
-        val job = synchronized(lock) { if (closed) null else tap() } ?: return
-        // Taken before the readiness check, which the user may not wait out in the app.
-        onTurnStarted()
-        job.start()
-    }
-
     /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
-    private fun run(draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (ReadyStretch) -> NewMissionState): Job {
-        _state.value = NewMissionState.Starting
-        return scope.launch(start = CoroutineStart.LAZY) {
+    private fun launchWork(ticket: Fenced.Ticket, draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (ReadyStretch) -> NewMissionState) {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val next = try {
                 block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
             } catch (e: CancellationException) {
@@ -163,8 +168,23 @@ class MissionCreator(
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                 NewMissionState.Failed(if (isMissingFolder(e)) missingFolderMessage(draft.cwd) else describe(e), keep)
             }
-            synchronized(lock) { if (!closed) _state.value = next }
-        }.also { running = it }
+            holder.commit(ticket) { it.copy(state = next) }
+        }
+        val admitted = synchronized(jobLock) {
+            if (holder.isCurrent(ticket)) {
+                running = job
+                true
+            } else {
+                false
+            }
+        }
+        if (!admitted) {
+            job.cancel()
+            return
+        }
+        // Taken before the readiness check, which the user may not wait out in the app.
+        onTurnStarted()
+        job.start()
     }
 
     private suspend fun launch(stretch: ReadyStretch, draft: MissionDraft): NewMissionState {
