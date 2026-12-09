@@ -59,20 +59,34 @@ class ReadyStretch internal constructor(
     private val gen: Int,
     parentScope: CoroutineScope,
 ) {
-    private val ended = Job()
+    private val endLock = Any()
+    @Volatile private var ending = false
+    private val ended = Job(parentScope.coroutineContext[Job])
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
-    private val parentHandle = parentScope.coroutineContext[Job]?.invokeOnCompletion { end() }
 
     /** Cancelled the instant [connection] leaves this Ready stretch. */
     val scope: CoroutineScope = CoroutineScope(parentScope.coroutineContext + job)
 
-    val isActive: Boolean get() = ended.isActive && job.isActive
+    val isActive: Boolean get() = !ending && ended.isActive && job.isActive
 
     internal fun end() {
-        parentHandle?.dispose()
+        synchronized(endLock) { ending = true }
         ended.cancel(StretchEnded())
         job.cancel(StretchEnded())
     }
+
+    /**
+     * Runs [block] serialized with [end], so termination cannot begin until [block] returns.
+     * Returns false without running [block] if this stretch has already ended or begun ending.
+     */
+    fun runWhileActive(block: () -> Unit): Boolean = synchronized(endLock) {
+        if (!isActive) return false
+        block()
+        true
+    }
+
+    /** Runs [action] synchronously when this stretch ends (or immediately if already ended). */
+    fun onEnd(action: () -> Unit): kotlinx.coroutines.DisposableHandle = ended.invokeOnCompletion { action() }
 
     /**
      * Runs [block] bound to both the caller's cancellation and this stretch's lifetime. Cancels
@@ -504,7 +518,7 @@ class DaemonConnection(
                     else -> {
                         // Through the event queue, so the mark lands between the notifications read before and after it.
                         marks.remove(frame.id)?.let { publish(SessionEvent.ResponseMark(it, frame.id), characters = 0) }
-                        responseTarget = pending[frame.id]
+                        responseTarget = pending.remove(frame.id)
                     }
                 }
                 is Frame.Notification -> handleNotification(frame, text.length)

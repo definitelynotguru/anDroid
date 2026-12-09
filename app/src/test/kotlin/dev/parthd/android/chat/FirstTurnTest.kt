@@ -3229,6 +3229,112 @@ class FirstTurnTest {
     }
 
     @Test
+    fun aReconnectDuringCredentialRefreshBeforeReadyMapUpdatesStillDeliversFirstPrompt(): Unit = runBlocking {
+        val daemon = ScriptedDaemon("[]")
+        val first = daemons.connect(daemon, sockets = 2)
+        val manualConnections = MutableStateFlow(mapOf("box" to first))
+        val inRefresh = CountDownLatch(1)
+        val releaseRefresh = CountDownLatch(1)
+        val firstRefresh = AtomicBoolean(true)
+        val pausingCredentials = dev.parthd.android.auth.CredentialSource {
+            if (firstRefresh.compareAndSet(true, false)) {
+                inRefresh.countDown()
+                kotlinx.coroutines.withContext(Dispatchers.IO) { assertTrue(releaseRefresh.await(10, TimeUnit.SECONDS)) }
+            }
+            Credential.ApiKey("synthetic-key")
+        }
+        val live = ChatSessions(
+            scope,
+            manualConnections,
+            pausingCredentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 50.milliseconds,
+        )
+
+        live.create("box", "/repo", settings = null, firstMessage = PROMPT)
+        assertTrue(inRefresh.await(5, TimeUnit.SECONDS))
+
+        // Drop socket 1 and wait for the same DaemonConnection to reach Ready (second stretch),
+        // deliberately NOT updating manualConnections yet (simulating repository map lag).
+        checkNotNull(daemon.socket).close(1001, "drop")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        assertEquals(first, manualConnections.value["box"])
+
+        releaseRefresh.countDown()
+        daemon.awaitCalls("daemon.initialize_session", 1)
+
+        // Now let the repository map catch up so the opened chat can load and deliver the first prompt.
+        manualConnections.value = mapOf("box" to second)
+        daemon.awaitCalls("daemon.add_user_message", 1)
+        assertEquals(emptyList<FirstTurn>(), live.turns.await { it.isEmpty() })
+    }
+
+    @Test
+    fun aDropAndSameConnectionReconnectDuringPollRefreshDoesNotReuseOldStretchOnSecondSocket(): Unit = runBlocking {
+        val initLost = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        daemon.deferUntil = { method, _ -> initLost.takeIf { method == "daemon.initialize_session" } }
+        val first = daemons.connect(daemon, sockets = 3)
+        val followed = daemons.follow(scope, "box", first.connection)
+
+        val refreshCount = AtomicInteger()
+        val pollRefreshEntered = CountDownLatch(1)
+        val releasePollRefresh = CountDownLatch(1)
+        val credentials = dev.parthd.android.auth.CredentialSource {
+            when (val n = refreshCount.incrementAndGet()) {
+                1 -> Credential.ApiKey("token-init")
+                2 -> {
+                    pollRefreshEntered.countDown()
+                    // Non-cancellable blocking wait simulating synchronous HTTP body read across drop+reconnect.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+                        assertTrue(releasePollRefresh.await(10, TimeUnit.SECONDS))
+                    }
+                    Credential.ApiKey("token-stretch-1")
+                }
+                else -> Credential.ApiKey("token-stretch-$n")
+            }
+        }
+        val live = ChatSessions(
+            scope,
+            followed,
+            credentials,
+            broker,
+            firstTurns = stored,
+            reconcileRetry = 50.milliseconds,
+        )
+
+        live.create("box", "/repo", settings = null, firstMessage = PROMPT)
+        daemon.awaitCalls("daemon.initialize_session", 1)
+
+        // Drop socket 1 to send the turn into Unknown(resume = true) reconciliation on socket 2.
+        checkNotNull(daemon.socket).close(1001, "drop-init")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        followed.await { it["box"] === second }
+        assertTrue("poll must enter freshCredential on stretch 2", pollRefreshEntered.await(5, TimeUnit.SECONDS))
+
+        // Drop socket 2 and wait for socket 3 on the SAME DaemonConnection before releasing stretch 2's refresh.
+        val socket2 = checkNotNull(daemon.socket)
+        socket2.close(1001, "drop-mid-refresh")
+        val third = first.connection.readyStretch.await { it != null && it !== second }!!
+        followed.await { it["box"] === third }
+
+        // Release stretch 2's refresh ("token-stretch-1"): stretch 2 must NOT send load_session on socket 3.
+        releasePollRefresh.countDown()
+        daemon.awaitCalls("daemon.load_session", 1)
+        delay(100)
+
+        val loadTokens = daemon.calls
+            .filter { it.first == "daemon.load_session" }
+            .mapNotNull { it.second["token"]?.jsonPrimitive?.content }
+        assertTrue("expected at least one load_session on stretch 3", loadTokens.isNotEmpty())
+        assertTrue(
+            "stale stretch-1 bearer must never be sent on socket 3 of the same reconnected DaemonConnection, saw $loadTokens",
+            loadTokens.none { it == "token-stretch-1" },
+        )
+    }
+
+    @Test
     fun aHungLoadSessionEndsWithTimeoutErrorAndRetry(): Unit = runBlocking {
         val holdLoad = CountDownLatch(1)
         val daemon = ScriptedDaemon("[]")

@@ -1819,4 +1819,64 @@ class DaemonConnectionTest {
         connection.close()
     }
 
+    @Test
+    fun parentScopeCancellationCancelsWhileActiveImmediatelyEvenWhileStretchScopeRunsNonCancellable() = runBlocking {
+        val socket = ServerSocket()
+        val parentScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val callerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val stuck = CompletableDeferred<Unit>()
+        val releaseStuck = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        val connection = connect(Endpoint.Direct(""), socket, scope = parentScope)
+        try {
+            authenticate(connection, socket)
+            val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+            stretch.scope.launch {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    stuck.complete(Unit)
+                    releaseStuck.await()
+                }
+            }
+            withTimeout(5_000) { stuck.await() }
+            val result = callerScope.async {
+                stretch.whileActive<Unit> {
+                    entered.complete(Unit)
+                    kotlinx.coroutines.awaitCancellation()
+                }
+            }
+            withTimeout(5_000) { entered.await() }
+
+            parentScope.cancel()
+
+            assertNull(withTimeout(2_000) { result.await() })
+        } finally {
+            releaseStuck.complete(Unit)
+            callerScope.cancel()
+            parentScope.cancel()
+        }
+    }
+
+    @Test
+    fun receivedResponseRemovedBeforeDisconnectCleanupStillCompletes() = runBlocking {
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket)
+        authenticate(connection, socket)
+        val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+        val call = async { stretch.call(DaemonMethods.ListModels, ListModelsParams()) }
+        val request = socket.take()
+        val id = request["id"]!!.jsonPrimitive.content
+        // Deliver the response frame and immediately close the socket behind it so reader cleanup races response delivery.
+        socket.send(buildJsonObject {
+            put("jsonrpc", "2.0")
+            put("type", "response")
+            put("id", id)
+            put("result", buildJsonObject { put("models", kotlinx.serialization.json.buildJsonArray {}) })
+        })
+        socket.close(1001, "drop right after response")
+
+        val result = withTimeout(5_000) { call.await() }
+        assertEquals(emptyList<ModelInfo>(), result.models)
+        connection.close()
+    }
+
 }

@@ -84,7 +84,7 @@ ExistingSession == "s0"
 AllSessions == {"s0", "s1", "s2"}
 None == "none"
 
-NoOrdRpc == [id |-> None, claim |-> None, sid |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None]
+NoOrdRpc == [id |-> None, claim |-> None, sid |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None, priorUncertain |-> FALSE]
 NoFtRpc == [op |-> None, sid |-> None, stretch |-> 0, reached |-> FALSE, reply |-> None]
 NoRestoredDraft == [present |-> FALSE, originalId |-> None, retryId |-> None, uncertain |-> FALSE]
 
@@ -231,12 +231,21 @@ SocketDrop ==
     /\ faults < MaxFaults
     /\ connState' = "Offline"
     /\ faults' = faults + 1
-    /\ ordRpc' = IF ordRpc.id /= None /\ ordRpc.stretch = readyStretch /\ ordRpc.reply /= "lost"
-                 THEN [ordRpc EXCEPT !.reply = "lost"]
-                 ELSE ordRpc
-    /\ ordRpcB' = IF ordRpcB.id /= None /\ ordRpcB.stretch = readyStretch /\ ordRpcB.reply /= "lost"
-                  THEN [ordRpcB EXCEPT !.reply = "lost"]
-                  ELSE ordRpcB
+    \* ReadyStretch.end() runs onEnd synchronously under settingsLock, clearing Ready on this stretch.
+    /\ chatStatus' = [s \in AllSessions |->
+                        IF chatStatus[s] = "Ready" /\ chatStretch[s] = readyStretch
+                        THEN "Connecting"
+                        ELSE chatStatus[s]]
+    /\ LET ordOutcomes ==
+             IF ordRpc.id /= None /\ ordRpc.stretch = readyStretch /\ ordRpc.reply \notin {"lost", "pre_send_not_connected"}
+             THEN IF ordRpc.reached = FALSE THEN {"lost", "pre_send_not_connected"} ELSE {"lost"}
+             ELSE {ordRpc.reply}
+           ordBOutcomes ==
+             IF ordRpcB.id /= None /\ ordRpcB.stretch = readyStretch /\ ordRpcB.reply \notin {"lost", "pre_send_not_connected"}
+             THEN IF ordRpcB.reached = FALSE THEN {"lost", "pre_send_not_connected"} ELSE {"lost"}
+             ELSE {ordRpcB.reply}
+       IN /\ \E r \in ordOutcomes : ordRpc' = [ordRpc EXCEPT !.reply = r]
+          /\ \E rB \in ordBOutcomes : ordRpcB' = [ordRpcB EXCEPT !.reply = rB]
     /\ ftRpc' = IF ftRpc.op /= None /\ ftRpc.stretch = readyStretch /\ ftRpc.reply /= "lost"
                 THEN [ftRpc EXCEPT !.reply = "lost"]
                 ELSE ftRpc
@@ -245,7 +254,7 @@ SocketDrop ==
                             /\ pollStretch = readyStretch
                          THEN TRUE
                          ELSE pollCancelling
-    /\ UNCHANGED <<readyStretch, daemonSessions, daemonMessages, chatStatus, chatStretch,
+    /\ UNCHANGED <<readyStretch, daemonSessions, daemonMessages, chatStretch,
                    chatLoadedIds, chatAttachIds, unanswered, ordSession, ordState, ordAttempts, ordLogical,
                    ordLogical1Id, ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight,
                    ordSupersededByOrdinary, ordSub1Stored, ordRestoredDraft, ordLookupId,
@@ -378,7 +387,8 @@ OrdinaryPost(s) ==
                     sid |-> s,
                     stretch |-> readyStretch,
                     reached |-> FALSE,
-                    reply |-> IF connState = "Ready" /\ chatStretch[s] = readyStretch THEN None ELSE "lost"
+                    reply |-> None,
+                    priorUncertain |-> FALSE
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
                    chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSub1Stored,
@@ -422,7 +432,8 @@ OrdinaryResendRestoredDraft(s) ==
                     sid |-> s,
                     stretch |-> readyStretch,
                     reached |-> FALSE,
-                    reply |-> IF connState = "Ready" /\ chatStretch[s] = readyStretch THEN None ELSE "lost"
+                    reply |-> None,
+                    priorUncertain |-> ordRestoredDraft.uncertain
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
                    chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordLogical,
@@ -473,7 +484,8 @@ OrdinaryPostB ==
                     sid |-> ordSession,
                     stretch |-> readyStretch,
                     reached |-> FALSE,
-                    reply |-> IF connState = "Ready" /\ chatStretch[ordSession] = readyStretch THEN None ELSE "lost"
+                    reply |-> None,
+                    priorUncertain |-> FALSE
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
                    chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordState, ordAttempts,
@@ -515,7 +527,8 @@ OrdinaryResendRestoredDraftB ==
                     sid |-> ordSession,
                     stretch |-> readyStretch,
                     reached |-> FALSE,
-                    reply |-> IF connState = "Ready" /\ chatStretch[ordSession] = readyStretch THEN None ELSE "lost"
+                    reply |-> None,
+                    priorUncertain |-> ordBRestoredDraft.uncertain
                   ]
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages,
                    chatStatus, chatStretch, chatLoadedIds, chatAttachIds, ordSession, ordState, ordAttempts,
@@ -599,13 +612,27 @@ OrdinaryPostFinish ==
     /\ IF ordRpc.reply = "ok" THEN
          /\ ordState' = "Delivered"
          /\ chatLoadedIds' = [chatLoadedIds EXCEPT ![ordRpc.sid] = @ \cup {ordRpc.id}]
-         /\ UNCHANGED <<unanswered, ordRestoredDraft, ordBRestoredDraft, restoredQueue, ordLookupId>>
+         /\ UNCHANGED <<ordAttempts, unanswered, ordRestoredDraft, ordBRestoredDraft, restoredQueue, ordLookupId>>
        ELSE IF ordRpc.reply = "daemon_error" THEN
          /\ ordState' = "RetryShown"
          /\ ordRestoredDraft' = NoRestoredDraft
-         /\ UNCHANGED <<chatLoadedIds, chatAttachIds, unanswered, ordBRestoredDraft, restoredQueue, ordLookupId>>
+         /\ UNCHANGED <<ordAttempts, chatLoadedIds, unanswered, ordBRestoredDraft, restoredQueue, ordLookupId>>
+       ELSE IF ordRpc.reply = "pre_send_not_connected" THEN
+         /\ UNCHANGED <<chatLoadedIds, unanswered, ordLookupId>>
+         /\ IF ordRpc.priorUncertain THEN
+              LET collided == BugMode = "merge_restored_drafts" /\ Len(restoredQueue) > 0
+                  dropRetry == BugMode = "drop_retry_on_presend_not_connected" \/ collided
+              IN /\ ordState' = "RetryShown"
+                 /\ ordAttempts' = IF ordAttempts > 0 THEN ordAttempts - 1 ELSE 0
+                 /\ ordRestoredDraft' = [present |-> TRUE, originalId |-> ordRpc.id, retryId |-> IF dropRetry THEN None ELSE ordRpc.id, uncertain |-> TRUE]
+                 /\ ordBRestoredDraft' = IF collided THEN [ordBRestoredDraft EXCEPT !.retryId = None] ELSE ordBRestoredDraft
+                 /\ restoredQueue' = EnqueueRestored(restoredQueue, "A")
+            ELSE
+              /\ ordState' = "RetryShown"
+              /\ ordRestoredDraft' = NoRestoredDraft
+              /\ UNCHANGED <<ordAttempts, ordBRestoredDraft, restoredQueue>>
        ELSE
-         /\ UNCHANGED chatLoadedIds
+         /\ UNCHANGED <<ordAttempts, chatLoadedIds>>
          /\ unanswered' = IF UseLegacySlot /\ unanswered[ordRpc.sid] = ordRpc.claim
                           THEN [unanswered EXCEPT ![ordRpc.sid] = ordRpc.id]
                           ELSE unanswered
@@ -622,7 +649,7 @@ OrdinaryPostFinish ==
                   /\ ordLookupId' = ordRpc.id
                   /\ UNCHANGED <<ordBRestoredDraft, restoredQueue>>
     /\ UNCHANGED <<connState, readyStretch, faults, daemonSessions, daemonMessages, chatStatus,
-                   chatStretch, chatAttachIds, ordSession, ordAttempts, ordLogical, ordLogical1Id,
+                   chatStretch, chatAttachIds, ordSession, ordLogical, ordLogical1Id,
                    ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary,
                    ordSub1Stored, ordBStarted, ordBState, ordBAttempts, ordBLogical,
                    ordBLogical1Id, ordBLogical2Id, ordBSub1Stored, ordRpcB,
@@ -637,13 +664,27 @@ OrdinaryPostBFinish ==
     /\ IF ordRpcB.reply = "ok" THEN
          /\ ordBState' = "Delivered"
          /\ chatLoadedIds' = [chatLoadedIds EXCEPT ![ordRpcB.sid] = @ \cup {ordRpcB.id}]
-         /\ UNCHANGED <<unanswered, ordRestoredDraft, ordBRestoredDraft, restoredQueue, ordBLookupId>>
+         /\ UNCHANGED <<ordBAttempts, unanswered, ordRestoredDraft, ordBRestoredDraft, restoredQueue, ordBLookupId>>
        ELSE IF ordRpcB.reply = "daemon_error" THEN
          /\ ordBState' = "RetryShown"
          /\ ordBRestoredDraft' = NoRestoredDraft
-         /\ UNCHANGED <<chatLoadedIds, chatAttachIds, unanswered, ordRestoredDraft, restoredQueue, ordBLookupId>>
+         /\ UNCHANGED <<ordBAttempts, chatLoadedIds, unanswered, ordRestoredDraft, restoredQueue, ordBLookupId>>
+       ELSE IF ordRpcB.reply = "pre_send_not_connected" THEN
+         /\ UNCHANGED <<chatLoadedIds, unanswered, ordBLookupId>>
+         /\ IF ordRpcB.priorUncertain THEN
+              LET collided == BugMode = "merge_restored_drafts" /\ Len(restoredQueue) > 0
+                  dropRetry == BugMode = "drop_retry_on_presend_not_connected" \/ BugMode = "b_excluded_from_reuse" \/ collided
+              IN /\ ordBState' = "RetryShown"
+                 /\ ordBAttempts' = IF ordBAttempts > 0 THEN ordBAttempts - 1 ELSE 0
+                 /\ ordBRestoredDraft' = [present |-> TRUE, originalId |-> ordRpcB.id, retryId |-> IF dropRetry THEN None ELSE ordRpcB.id, uncertain |-> TRUE]
+                 /\ ordRestoredDraft' = IF collided THEN [ordRestoredDraft EXCEPT !.retryId = None] ELSE ordRestoredDraft
+                 /\ restoredQueue' = EnqueueRestored(restoredQueue, "B")
+            ELSE
+              /\ ordBState' = "RetryShown"
+              /\ ordBRestoredDraft' = NoRestoredDraft
+              /\ UNCHANGED <<ordBAttempts, ordRestoredDraft, restoredQueue>>
        ELSE
-         /\ UNCHANGED chatLoadedIds
+         /\ UNCHANGED <<ordBAttempts, chatLoadedIds>>
          /\ unanswered' = IF UseLegacySlot /\ unanswered[ordRpcB.sid] = ordRpcB.claim
                           THEN [unanswered EXCEPT ![ordRpcB.sid] = ordRpcB.id]
                           ELSE unanswered
@@ -663,7 +704,7 @@ OrdinaryPostBFinish ==
                    chatStretch, chatAttachIds, ordSession, ordState, ordAttempts, ordLogical, ordLogical1Id,
                    ordLogical2Id, ordRetryEnded, ordEndedWhileInFlight, ordSupersededByOrdinary,
                    ordSub1Stored, ordRpc, ordLookupId,
-                   ordBStarted, ordBAttempts, ordBLogical, ordBLogical1Id, ordBLogical2Id,
+                   ordBStarted, ordBLogical, ordBLogical1Id, ordBLogical2Id,
                    ordBSub1Stored, ftPhase, ftSessionId, ftCreated, ftResume, ftError, ftNextSid,
                    ftRetries, ftRpc, pollState, pollCancelling, pollStretch, pollBudget,
                    pollConnectedTicks, pollOfflineTicks, transientErrors>>
@@ -868,7 +909,7 @@ FirstTurnDeliverStart ==
                sid |-> ftSessionId,
                stretch |-> readyStretch,
                reached |-> FALSE,
-               reply |-> IF connState = "Ready" /\ chatStretch[ftSessionId] = readyStretch THEN None ELSE "lost"
+               reply |-> None
              ]
           /\ unanswered' = IF BugMode = "durable_keeps_unanswered_8690eb3b"
                            THEN unanswered
@@ -956,7 +997,7 @@ FirstTurnRetryRefused ==
          sid |-> ftSessionId,
          stretch |-> readyStretch,
          reached |-> FALSE,
-         reply |-> IF connState = "Ready" /\ chatStretch[ftSessionId] = readyStretch THEN None ELSE "lost"
+         reply |-> None
        ]
     /\ unanswered' = IF BugMode = "durable_keeps_unanswered_8690eb3b"
                      THEN unanswered

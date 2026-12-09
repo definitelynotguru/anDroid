@@ -801,7 +801,7 @@ class ChatController internal constructor(
                 } catch (e: Exception) {
                     reason = describe(e)
                     // Without an answer the daemon may have taken it, and it admits a messageId only once.
-                    if (e !is DaemonError && e !is NotConnectedException) answered = false
+                    if (e !is DaemonError && (e !is NotConnectedException || earlier != null)) answered = false
                     throw e
                 }
             }
@@ -851,9 +851,17 @@ class ChatController internal constructor(
         scope.launch {
             failInto("interrupt/$requestId") {
                 val active = readyStretch() ?: throw IOException("The machine is not connected.")
-                // Listed only once the call is sure to publish the mark that takes it off again.
+                // Listed before sending so a quick drain is matched; removed if rejected before mark registration.
                 interrupts += requestId
-                active.callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
+                try {
+                    active.callMarked(DaemonMethods.InterruptSession, SessionIdParams(sessionId), sessionId, requestId = requestId)
+                } catch (e: NotConnectedException) {
+                    interrupts -= requestId
+                    throw e
+                } catch (e: CancellationException) {
+                    interrupts -= requestId
+                    throw e
+                }
             }
         }
     }
@@ -1137,6 +1145,18 @@ class ChatController internal constructor(
     /** [events] is the connection's events for this session, and outlives the attachment, so a drain it did not get to reaches the next one. */
     private suspend fun attach(stretch: ReadyStretch, events: SessionEvents) = coroutineScope {
         val connection = stretch.connection
+        var publishedOnStretch = false
+        val endHandle = stretch.onEnd {
+            synchronized(settingsLock) {
+                if (activeStretch === stretch || publishedOnStretch) {
+                    publishedOnStretch = false
+                    activeStretch = null
+                    loadedStretch.value = null
+                    _status.value = ChatStatus.Connecting
+                }
+            }
+        }
+        coroutineContext.job.invokeOnCompletion { endHandle.dispose() }
         synchronized(settingsLock) {
             activeStretch = null
             loadedStretch.value = null
@@ -1177,15 +1197,19 @@ class ChatController internal constructor(
         } catch (e: Exception) {
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
-            synchronized(settingsLock) {
-                if (!stretch.isActive || connections.value[machineId] !== stretch || !coroutineContext.isActive) {
-                    throw CancellationException("connection left ready stretch")
+            val publishedFailure = stretch.runWhileActive {
+                synchronized(settingsLock) {
+                    if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
+                        throw CancellationException("connection left ready stretch")
+                    }
+                    sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
+                    publishedOnStretch = true
+                    activeStretch = null
+                    loadedStretch.value = null
+                    _status.value = ChatStatus.Failed(describe(e), gone)
                 }
-                sessionGone(connection, sessionId).value = describe(e).takeIf { gone }
-                activeStretch = null
-                loadedStretch.value = null
-                _status.value = ChatStatus.Failed(describe(e), gone)
             }
+            if (!publishedFailure) throw CancellationException("connection left ready stretch")
             outcome.complete(null)
             settleUntilCancelled(events)
         }
@@ -1196,30 +1220,34 @@ class ChatController internal constructor(
         val settled = ownSends.keys - fresh.queued.mapNotNull { it.requestId }.toSet()
         // A send whose answer was lost and that the reload shows went through, so its error goes.
         val through = fresh.items.mapTo(HashSet()) { "error/${it.key}" } + fresh.queued.map { "error/${it.id}" }
-        synchronized(settingsLock) {
-            if (!stretch.isActive || connections.value[machineId] !== stretch || !coroutineContext.isActive) {
-                throw CancellationException("connection left ready stretch")
+        val publishedReady = stretch.runWhileActive {
+            synchronized(settingsLock) {
+                if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
+                    throw CancellationException("connection left ready stretch")
+                }
+                confirmedSettings = loaded.settings
+                val kept = failedSends.filterNot { it.key in through }
+                val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
+                failedSends = kept.filter { it in items }
+                val shown = shownSettingsLocked()
+                session.update { current ->
+                    fresh.copy(
+                        items = items,
+                        settings = shown,
+                        mcpServers = current.mcpServers,
+                        turnsEnded = current.turnsEnded,
+                        olderPlan = current.settledPlan.takeIf { olderPlanNeeded },
+                    )
+                }
+                if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
+                sessionGone(connection, sessionId).value = null
+                publishedOnStretch = true
+                activeStretch = stretch
+                loadedStretch.value = stretch
+                _status.value = ChatStatus.Ready
             }
-            confirmedSettings = loaded.settings
-            val kept = failedSends.filterNot { it.key in through }
-            val items = keptInPlace(session.value.items, fresh.items, kept, wholeHistory = !loaded.hasOlderMessages)
-            failedSends = kept.filter { it in items }
-            val shown = shownSettingsLocked()
-            session.update { current ->
-                fresh.copy(
-                    items = items,
-                    settings = shown,
-                    mcpServers = current.mcpServers,
-                    turnsEnded = current.turnsEnded,
-                    olderPlan = current.settledPlan.takeIf { olderPlanNeeded },
-                )
-            }
-            if (shownLinks == null) shownLinks = pullRequestLinksIn(fresh.items)
-            sessionGone(connection, sessionId).value = null
-            activeStretch = stretch
-            loadedStretch.value = stretch
-            _status.value = ChatStatus.Ready
         }
+        if (!publishedReady) throw CancellationException("connection left ready stretch")
         debug.record(Category.Sessions, "load_session ok", data = buildJsonObject {
             put("messages", loaded.session.messages.size)
             put("ms", (System.nanoTime() - started) / 1_000_000)
@@ -2198,7 +2226,8 @@ class ChatSessions(
     }
 
     private suspend fun start(turn: FirstTurn, asked: String) {
-        if (connections.value[turn.machineId] == null) {
+        val initial = connections.value[turn.machineId]
+        if (initial == null) {
             settleTurn(turn.attempt) { FirstTurnPhase.Failed("The machine is not connected.") }
             return
         }
@@ -2216,6 +2245,7 @@ class ChatSessions(
             return
         }
         val stretch = connections.value[turn.machineId]?.takeIf(ReadyStretch::isActive)
+            ?: initial.connection.readyStretch.value?.takeIf(ReadyStretch::isActive)
         if (stretch == null) {
             settleTurn(turn.attempt) { FirstTurnPhase.Failed("The machine is not connected.") }
             return

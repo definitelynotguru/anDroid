@@ -2356,4 +2356,118 @@ class ChatControllerTest {
         val errors = updated.items.filterIsInstance<TranscriptItem.Error>()
         assertEquals(listOf("error/m-1" to ChatSessions.NOT_VERIFIED), errors.map { it.key to it.message })
     }
+
+    @Test
+    fun aRetryRejectedBeforeSendingRetainsItsOriginalMessageId() = runBlocking {
+        val firstSendDeferred = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]")
+        val sends = AtomicInteger()
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.add_user_message" && sends.incrementAndGet() == 1) firstSendDeferred else null
+        }
+        val first = daemons.connect(daemon, sockets = 3)
+        val connections = daemons.follow(chatScope, "box", first.connection)
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+
+        assertTrue(chat.send("Original prompt"))
+        withTimeout(5_000) { while (sends.get() < 1) delay(10) }
+        val originalId = daemon.calls.first { it.first == "daemon.add_user_message" }.second["messageId"]!!.jsonPrimitive.content
+
+        // Drop socket 1 while the first send is unanswered, creating a RetryAttempt.
+        checkNotNull(daemon.socket).close(1001, "drop-1")
+        val second = first.connection.readyStretch.await { it != null && it !== first }!!
+        connections.await { it["box"] === second }
+        chat.status.await { it == ChatStatus.Ready }
+
+        val restored = withTimeout(5_000) {
+            while (chat.restoredDrafts.value.isEmpty()) delay(10)
+            chat.takeRestoredDraft()!!
+        }
+        val retry = checkNotNull(restored.retry)
+        assertEquals(originalId, retry.messageId)
+
+        // Admit the retry on stretch 2, then drop stretch 2 inside beforeSend so stretch.call hits pre-send NotConnectedException.
+        val beforeSendEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val dropDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val retryDeferred = checkNotNull(
+            chat.postOrdinary(
+                restored.text,
+                emptyList(),
+                retry = retry,
+                beforeSend = {
+                    beforeSendEntered.complete(Unit)
+                    runBlocking { dropDone.await() }
+                    true
+                },
+            ),
+        )
+        withTimeout(5_000) { beforeSendEntered.await() }
+        checkNotNull(daemon.socket).close(1001, "drop-2")
+        val third = first.connection.readyStretch.await { it != null && it !== second }!!
+        dropDone.complete(Unit)
+
+        val outcome = withTimeout(5_000) { retryDeferred.await() }
+        assertTrue("pre-send rejection of an uncertain retry must preserve RetryAttempt, got $outcome", outcome is SendOutcome.Unanswered)
+        val preserved = (outcome as SendOutcome.Unanswered).retry
+        assertEquals(originalId, preserved.messageId)
+
+        // Wait for stretch 3 reload and resend with the preserved RetryAttempt: must reuse originalId.
+        connections.await { it["box"] === third }
+        chat.status.await { it == ChatStatus.Ready }
+        val finalOutcome = withTimeout(5_000) {
+            checkNotNull(chat.postOrdinary(restored.text, emptyList(), retry = preserved, beforeSend = { true })).await()
+        }
+        assertEquals(SendOutcome.Delivered, finalOutcome)
+        val sentIds = daemon.calls.filter { it.first == "daemon.add_user_message" }.map { it.second["messageId"]!!.jsonPrimitive.content }
+        assertEquals("every attempt must carry the original messageId", listOf(originalId, originalId), sentIds)
+        chat.close()
+    }
+
+    @Test
+    fun aDropAfterActiveCheckDuringAttachPublicationNeverExposesStaleReady() = runBlocking {
+        val secondLoadHeld = CountDownLatch(1)
+        val loads = AtomicInteger()
+        val daemon = ScriptedDaemon("""[{"id":"m1","role":"user","text":"hello"}]""")
+        daemon.deferUntil = { method, _ ->
+            if (method == "daemon.load_session" && loads.incrementAndGet() == 2) secondLoadHeld else null
+        }
+        val first = daemons.connect(daemon, sockets = 2)
+        val connections = MutableStateFlow(mapOf("box" to first))
+        val chat = ChatController("box", SESSION, connections, credentials, broker, chatScope)
+
+        // Trigger socket drop on a background thread the instant session.update runs inside attach's
+        // runWhileActive/settingsLock block (strictly AFTER the active check and BEFORE Ready is written).
+        val dropTriggered = AtomicBoolean(false)
+        val dropDone = CountDownLatch(1)
+        val observer = launch(Dispatchers.Unconfined) {
+            chat.state.collect { state ->
+                if (state.items.isNotEmpty() && dropTriggered.compareAndSet(false, true)) {
+                    Thread {
+                        checkNotNull(daemon.socket).close(1001, "drop-during-publish")
+                        dropDone.countDown()
+                    }.start()
+                }
+            }
+        }
+        try {
+            assertTrue(dropDone.await(5, TimeUnit.SECONDS))
+            val second = first.connection.readyStretch.await { it != null && it !== first }!!
+            // Once end() finishes on the dropped stretch, status must already be Connecting, never stale Ready.
+            assertEquals(ChatStatus.Connecting, chat.status.value)
+            assertFalse(chat.send("must not send before reload"))
+
+            connections.value = mapOf("box" to second)
+            withTimeout(5_000) { while (loads.get() < 2) delay(10) }
+            assertTrue(chat.status.value != ChatStatus.Ready)
+            assertFalse(chat.send("still loading on second stretch"))
+
+            secondLoadHeld.countDown()
+            chat.status.await { it == ChatStatus.Ready }
+        } finally {
+            secondLoadHeld.countDown()
+            observer.cancel()
+            chat.close()
+        }
+    }
 }
