@@ -1,12 +1,13 @@
 package dev.parthd.android.sessions
 
+import dev.parthd.android.Fenced
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.android.machines.Machine
-import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.FactoryRest
+import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.SearchSessionsParams
 import dev.parthd.protocol.SearchSessionsResult
 import dev.parthd.protocol.SessionHost
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -141,37 +143,6 @@ class SessionSearch(
     private val hosted: HostedSessionSearch? = null,
     private val lookupTimeout: Duration = LOOKUP_TIMEOUT,
 ) {
-    private val _state = MutableStateFlow<SearchState>(SearchState.Idle)
-    val state: StateFlow<SearchState> = _state.asStateFlow()
-
-    private var running: Job? = null
-    private val lock = Any()
-
-    /** Counts the searches started, so a replaced search's watcher, still running until it sees its cancel, asks nothing. Guarded by [lock]. */
-    private var generation = 0L
-
-    /** Each machine's latest request, so an answer to an older one, even on the same connection, is dropped. Guarded by [lock]. */
-    private val askedOn = HashMap<String, Ask>()
-
-    private class Ask(val stretch: ReadyStretch)
-
-    /** The hosted answer for the search shown now, shared by every machine it covers. Guarded by [lock]. */
-    private var cloud: Cloud = Cloud.Off
-
-    private val onCloud: Set<String> get() = (_state.value as? SearchState.Results)?.onCloud.orEmpty()
-
-    /** A session never moves to another host, so each is looked up once. Guarded by [lock]. */
-    private val hosts = HashMap<String, SessionHost>()
-
-    /** Guarded by [lock]. */
-    private var closed = false
-
-    /**
-     * Titles renamed this sign-in, by machine and session id, laid over hosted answers until one shows
-     * the new title, since the cloud index lags a rename. Guarded by [lock].
-     */
-    private val titles = HashMap<Pair<String, String>, String>()
-
     private sealed interface Cloud {
         data object Off : Cloud
 
@@ -182,7 +153,32 @@ class SessionSearch(
         class Answered(val found: List<Pair<SearchMatch, SessionHost>>, val capped: Boolean) : Cloud
     }
 
-    /** Machine and session ids archived this sign-in. Guarded by [lock]. */
+    private data class SearchCore(
+        val state: SearchState = SearchState.Idle,
+        val askedOn: Map<String, ReadyStretch> = emptyMap(),
+        val cloud: Cloud = Cloud.Off,
+        val closed: Boolean = false,
+        val ticket: Fenced.Ticket? = null,
+    )
+
+    private val _state = MutableStateFlow<SearchState>(SearchState.Idle)
+    val state: StateFlow<SearchState> = _state.asStateFlow()
+
+    private val holder: Fenced<SearchCore> = Fenced(SearchCore()) { _state.update { holder.value.state } }
+
+    private var running: Job? = null
+    private val overlayLock = Any()
+
+    /** A session never moves to another host, so each is looked up once. Guarded by [overlayLock]. */
+    private val hosts = HashMap<String, SessionHost>()
+
+    /**
+     * Titles renamed this sign-in, by machine and session id, laid over hosted answers until one shows
+     * the new title, since the cloud index lags a rename. Guarded by [overlayLock].
+     */
+    private val titles = HashMap<Pair<String, String>, String>()
+
+    /** Machine and session ids archived this sign-in. Guarded by [overlayLock]. */
     private val hidden = HashSet<Pair<String, String>>()
 
     /** The query and machines of the search shown now, so coming back to the screen does not ask again. */
@@ -190,164 +186,211 @@ class SessionSearch(
 
     /** [machineIds] limits the search to those machines; null searches every one. Main thread. */
     fun search(query: String, machineIds: Set<String>? = null) {
-        if (synchronized(lock) { closed }) return
+        if (holder.value.closed) return
         val text = query.trim()
         if (text.isEmpty()) {
             clear()
             return
         }
-        if (_state.value != SearchState.Idle && asked == (text to machineIds)) return
+        if (holder.value.state != SearchState.Idle && asked == (text to machineIds)) return
         start(text, machineIds)
     }
 
     /** Asks every machine again for the query shown now. Main thread. */
     fun retry() {
-        if (synchronized(lock) { closed }) return
+        if (holder.value.closed) return
         val (text, machineIds) = asked ?: return
         start(text, machineIds)
     }
 
     fun close() {
-        val active = synchronized(lock) {
-            closed = true
-            generation++
+        val active = synchronized(overlayLock) {
             asked = null
-            askedOn.clear()
             hidden.clear()
             hosts.clear()
             titles.clear()
-            cloud = Cloud.Off
-            _state.value = SearchState.Idle
             running.also { running = null }
+        }
+        holder.invalidate {
+            SearchCore(state = SearchState.Idle, closed = true)
         }
         active?.cancel()
     }
 
     /** Shows [title] on the session's match now, and later when its machine shows the hosted answer again. Any thread. */
-    fun renamed(machineId: String, sessionId: String, title: String) = synchronized(lock) {
-        titles[machineId to sessionId] = title
-        update { results -> results.copy(matches = results.matches.map { if (it.machineId == machineId && it.sessionId == sessionId) it.copy(title = title) else it }) }
+    fun renamed(machineId: String, sessionId: String, title: String) {
+        synchronized(overlayLock) { titles[machineId to sessionId] = title }
+        val ticket = holder.value.ticket ?: return
+        holder.commit(ticket) { core ->
+            core.updateResults { results ->
+                results.copy(matches = results.matches.map { if (it.machineId == machineId && it.sessionId == sessionId) it.copy(title = title) else it })
+            }
+        }
     }
 
     /**
      * Drops the session's match and keeps it out of later answers, since `search_sessions` still
      * returns an archived session. A null [archivedAt] unarchives it. Any thread.
      */
-    fun archived(machineId: String, sessionId: String, archivedAt: String?) = synchronized(lock) {
+    fun archived(machineId: String, sessionId: String, archivedAt: String?) {
         val key = machineId to sessionId
-        if (archivedAt == null) {
-            hidden -= key
-            return@synchronized
+        synchronized(overlayLock) {
+            if (archivedAt == null) {
+                hidden -= key
+                return
+            }
+            hidden += key
         }
-        hidden += key
-        update { results -> results.copy(matches = results.matches.filter { (it.machineId to it.sessionId) != key }) }
+        val ticket = holder.value.ticket ?: return
+        holder.commit(ticket) { core ->
+            core.updateResults { results ->
+                results.copy(matches = results.matches.filter { (it.machineId to it.sessionId) != key })
+            }
+        }
     }
 
     fun clear() {
-        running?.cancel()
-        asked = null
-        synchronized(lock) {
-            generation++
-            askedOn.clear()
-            cloud = Cloud.Off
-            _state.value = SearchState.Idle
+        val active = synchronized(overlayLock) {
+            asked = null
+            running.also { running = null }
         }
+        holder.invalidate { core ->
+            core.copy(state = SearchState.Idle, askedOn = emptyMap(), cloud = Cloud.Off, ticket = null)
+        }
+        active?.cancel()
     }
 
     private fun start(text: String, machineIds: Set<String>?) {
-        running?.cancel()
-        asked = text to machineIds
-        val mine = synchronized(lock) {
-            askedOn.clear()
-            cloud = Cloud.Off
-            _state.value = SearchState.Results(text)
-            ++generation
+        val previous = synchronized(overlayLock) {
+            asked = text to machineIds
+            running.also { running = null }
         }
+        previous?.cancel()
+        val searchTicket = holder.beginIfWithTicket({ !it.closed }) { core, ticket ->
+            core.copy(state = SearchState.Results(text), askedOn = emptyMap(), cloud = Cloud.Off, ticket = ticket)
+        } ?: return
         // Undispatched, so the machines in scope now are marked searching before this returns.
-        running = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val calls = HashMap<String, Job>()
             fun step(ready: Map<String, ReadyStretch>, listed: List<Machine>) {
-                val lost = synchronized(lock) {
-                    if (generation != mine) return@synchronized emptySet()
-                    val lost = askedOn.keys - ready.keys
-                    askedOn.keys.removeAll(lost)
-                    update { it.copy(searching = it.searching - lost, failed = it.failed + (lost intersect it.searching)) }
-                    lost
+                val lost = holder.value.askedOn.keys - ready.keys
+                if (lost.isNotEmpty()) {
+                    var dropped = emptySet<String>()
+                    holder.invalidateKeys(searchTicket, lost) { core ->
+                        dropped = core.askedOn.keys - ready.keys
+                        if (dropped.isEmpty()) {
+                            core
+                        } else {
+                            core.copy(askedOn = core.askedOn - dropped).updateResults {
+                                it.copy(searching = it.searching - dropped, failed = it.failed + (dropped intersect it.searching))
+                            }
+                        }
+                    }
+                    dropped.forEach { calls.remove(it)?.cancel() }
                 }
-                lost.forEach { calls.remove(it)?.cancel() }
                 for ((machineId, stretch) in ready) {
                     if (machineIds != null && machineId !in machineIds) continue
-                    val ask = synchronized(lock) {
-                        if (generation != mine || askedOn[machineId]?.stretch === stretch) return@synchronized null
-                        update { it.copy(asked = it.asked + machineId, searching = it.searching + machineId, onCloud = it.onCloud - machineId) }
-                        Ask(stretch).also { askedOn[machineId] = it }
+                    val machineTicket = holder.beginKeyIf(
+                        parent = searchTicket,
+                        key = machineId,
+                        predicate = { it.askedOn[machineId] !== stretch },
+                    ) { core ->
+                        core.copy(askedOn = core.askedOn + (machineId to stretch)).updateResults {
+                            it.copy(asked = it.asked + machineId, searching = it.searching + machineId, onCloud = it.onCloud - machineId)
+                        }
                     } ?: continue
                     calls.remove(machineId)?.cancel()
-                    calls[machineId] = launch { land(machineId, ask, searchOne(machineId, stretch, text)) }
+                    calls[machineId] = launch { land(machineId, machineTicket, searchOne(machineId, stretch, text)) }
                 }
-                if (coverByCloud(mine, text, machineIds, ready, listed)) launch { landCloud(mine, askCloud(text)) }
+                if (coverByCloud(searchTicket, text, machineIds, ready, listed)) launch { landCloud(searchTicket, askCloud(text)) }
             }
             step(connections.value, machines.value)
             combine(connections, machines, ::Pair).collect { (ready, listed) -> step(ready, listed) }
         }
+        val keep = synchronized(overlayLock) {
+            if (holder.isCurrent(searchTicket)) {
+                running = job
+                true
+            } else {
+                false
+            }
+        }
+        if (!keep) job.cancel()
     }
 
-    private fun land(machineId: String, ask: Ask, found: List<SearchMatch>?) = synchronized(lock) {
-        if (askedOn[machineId] !== ask) return@synchronized
-        update { results ->
-            results.copy(
-                matches = replaced(results.matches, machineId, found.orEmpty().filter { (machineId to it.sessionId) !in hidden }),
-                searching = results.searching - machineId,
-                failed = if (found == null) results.failed + machineId else results.failed - machineId,
-                capped = if (found != null && found.size >= LIMIT_SESSIONS) results.capped + machineId else results.capped - machineId,
-                cloudCapped = results.cloudCapped - machineId,
-            )
+    private fun land(machineId: String, machineTicket: Fenced.Ticket, found: List<SearchMatch>?) {
+        holder.commit(machineTicket) { core ->
+            val filtered = synchronized(overlayLock) {
+                found.orEmpty().filter { (machineId to it.sessionId) !in hidden }
+            }
+            core.updateResults { results ->
+                results.copy(
+                    matches = replaced(results.matches, machineId, filtered),
+                    searching = results.searching - machineId,
+                    failed = if (found == null) results.failed + machineId else results.failed - machineId,
+                    capped = if (found != null && found.size >= LIMIT_SESSIONS) results.capped + machineId else results.capped - machineId,
+                    cloudCapped = results.cloudCapped - machineId,
+                )
+            }
         }
     }
 
     /** Hands the listed machines in scope that have no Ready connection to [cloud]. True when the hosted search should start now. */
-    private fun coverByCloud(mine: Long, text: String, machineIds: Set<String>?, ready: Map<String, ReadyStretch>, listed: List<Machine>): Boolean = synchronized(lock) {
-        if (hosted == null || text.length < MIN_HOSTED_QUERY || generation != mine) return@synchronized false
-        val uncovered = listed.map { it.id }.filter { it !in ready && it !in askedOn && it !in onCloud && (machineIds == null || it in machineIds) }
-        if (uncovered.isEmpty()) return@synchronized false
-        update { it.copy(onCloud = it.onCloud + uncovered) }
-        val first = cloud == Cloud.Off
-        if (first) cloud = Cloud.Asking
-        uncovered.forEach { cover(it, listed) }
-        first
+    private fun coverByCloud(searchTicket: Fenced.Ticket, text: String, machineIds: Set<String>?, ready: Map<String, ReadyStretch>, listed: List<Machine>): Boolean {
+        if (hosted == null || text.length < MIN_HOSTED_QUERY) return false
+        var startCloud = false
+        holder.commit(searchTicket) { core ->
+            val currentOnCloud = (core.state as? SearchState.Results)?.onCloud.orEmpty()
+            val uncovered = listed.map { it.id }.filter { it !in ready && it !in core.askedOn && it !in currentOnCloud && (machineIds == null || it in machineIds) }
+            if (uncovered.isEmpty()) return@commit core
+            val first = core.cloud == Cloud.Off
+            startCloud = first
+            val nextCloud = if (first) Cloud.Asking else core.cloud
+            var next = core.copy(cloud = nextCloud).updateResults { it.copy(onCloud = it.onCloud + uncovered) }
+            for (id in uncovered) {
+                next = applyCloud(next, id, listed)
+            }
+            next
+        }
+        return startCloud
     }
 
-    private fun landCloud(mine: Long, answer: Cloud) = synchronized(lock) {
-        if (generation != mine) return@synchronized
-        cloud = answer
-        val listed = machines.value
-        onCloud.forEach { cover(it, listed) }
+    private fun landCloud(searchTicket: Fenced.Ticket, answer: Cloud) {
+        holder.commit(searchTicket) { core ->
+            val listed = machines.value
+            val currentOnCloud = (core.state as? SearchState.Results)?.onCloud.orEmpty()
+            var next = core.copy(cloud = answer)
+            for (id in currentOnCloud) {
+                next = applyCloud(next, id, listed)
+            }
+            next
+        }
     }
 
-    /** Shows [cloud]'s state as [machineId]'s. Holds [lock]. */
-    private fun cover(machineId: String, listed: List<Machine>) {
-        when (val answer = cloud) {
-            Cloud.Off -> Unit
-            Cloud.Asking -> update {
-                it.copy(
-                    asked = it.asked + machineId,
-                    searching = it.searching + machineId,
-                    failed = it.failed - machineId,
-                    capped = it.capped - machineId,
-                    cloudCapped = it.cloudCapped - machineId,
-                )
-            }
-            Cloud.Failed -> update {
-                it.copy(
-                    asked = it.asked + machineId,
-                    searching = it.searching - machineId,
-                    failed = it.failed + machineId,
-                    capped = it.capped - machineId,
-                    cloudCapped = it.cloudCapped - machineId,
-                )
-            }
-            is Cloud.Answered -> {
-                val found = answer.found
+    /** Shows [core.cloud]'s state as [machineId]'s. */
+    private fun applyCloud(core: SearchCore, machineId: String, listed: List<Machine>): SearchCore = when (val answer = core.cloud) {
+        Cloud.Off -> core
+        Cloud.Asking -> core.updateResults {
+            it.copy(
+                asked = it.asked + machineId,
+                searching = it.searching + machineId,
+                failed = it.failed - machineId,
+                capped = it.capped - machineId,
+                cloudCapped = it.cloudCapped - machineId,
+            )
+        }
+        Cloud.Failed -> core.updateResults {
+            it.copy(
+                asked = it.asked + machineId,
+                searching = it.searching - machineId,
+                failed = it.failed + machineId,
+                capped = it.capped - machineId,
+                cloudCapped = it.cloudCapped - machineId,
+            )
+        }
+        is Cloud.Answered -> {
+            val found = synchronized(overlayLock) {
+                answer.found
                     .filter { (_, host) -> placed(host, listed) == machineId }
                     .map { (match, _) ->
                         val key = machineId to match.sessionId
@@ -356,18 +399,23 @@ class SessionSearch(
                         match.copy(machineId = machineId, title = renamed ?: match.title)
                     }
                     .filter { (machineId to it.sessionId) !in hidden }
-                update {
-                    it.copy(
-                        matches = replaced(it.matches, machineId, found),
-                        asked = it.asked + machineId,
-                        searching = it.searching - machineId,
-                        failed = it.failed - machineId,
-                        capped = it.capped - machineId,
-                        cloudCapped = if (answer.capped) it.cloudCapped + machineId else it.cloudCapped - machineId,
-                    )
-                }
+            }
+            core.updateResults {
+                it.copy(
+                    matches = replaced(it.matches, machineId, found),
+                    asked = it.asked + machineId,
+                    searching = it.searching - machineId,
+                    failed = it.failed - machineId,
+                    capped = it.capped - machineId,
+                    cloudCapped = if (answer.capped) it.cloudCapped + machineId else it.cloudCapped - machineId,
+                )
             }
         }
+    }
+
+    private inline fun SearchCore.updateResults(transform: (SearchState.Results) -> SearchState.Results): SearchCore {
+        val current = state as? SearchState.Results ?: return this
+        return copy(state = transform(current))
     }
 
     /** The listed machine a session ran on: by its computer id, else by its host id. */
@@ -376,11 +424,6 @@ class SessionSearch(
 
     private fun replaced(matches: List<SearchMatch>, machineId: String, found: List<SearchMatch>): List<SearchMatch> =
         (matches.filter { it.machineId != machineId } + found).sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
-
-    private inline fun update(transform: (SearchState.Results) -> SearchState.Results) {
-        val current = _state.value as? SearchState.Results ?: return
-        _state.value = transform(current)
-    }
 
     private suspend fun searchOne(machineId: String, stretch: ReadyStretch, text: String): List<SearchMatch>? = try {
         val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = 1, contextChars = CONTEXT_CHARS)
@@ -429,8 +472,8 @@ class SessionSearch(
     }
 
     private suspend fun hostOf(hosted: HostedSessionSearch, sessionId: String): SessionHost? = try {
-        val cached = synchronized(lock) { if (closed) return null else hosts[sessionId] }
-        cached ?: hosted.hostOf(sessionId).also { synchronized(lock) { if (!closed) hosts[sessionId] = it } }
+        val cached = synchronized(overlayLock) { if (holder.value.closed) return null else hosts[sessionId] }
+        cached ?: hosted.hostOf(sessionId).also { synchronized(overlayLock) { if (!holder.value.closed) hosts[sessionId] = it } }
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {

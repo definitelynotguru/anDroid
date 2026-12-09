@@ -1,5 +1,7 @@
 package dev.parthd.android.chat.changes
 
+import dev.parthd.android.Fenced
+import dev.parthd.android.LatestQuery
 import dev.parthd.android.chat.describe
 import dev.parthd.android.chat.diff.FileDiff
 import dev.parthd.android.chat.diff.parseUnifiedDiff
@@ -17,18 +19,16 @@ import dev.parthd.protocol.PullRequestSubject
 import dev.parthd.protocol.ResolvePullRequestStatusesParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.concurrent.atomic.AtomicReference
 
 /** Desktop's diff sources, in its selector order. */
 enum class DiffScope { Uncommitted, Local, Committed, Branch }
@@ -50,6 +50,17 @@ data class ChangesState(
     val unavailable: Boolean get() = unavailableReason != null || unavailableMessage != null
 }
 
+private data class DiffSlice(
+    val diff: GitDiff? = null,
+    val scopes: Map<DiffScope, ScopeChanges> = emptyMap(),
+    val loading: Boolean = false,
+    val unavailableReason: String? = null,
+    val unavailableMessage: String? = null,
+    val error: String? = null,
+)
+
+private data class CommitSlice(val committing: Boolean = false, val commitError: String? = null)
+
 internal fun scopesOf(diff: GitDiff): Map<DiffScope, ScopeChanges> = mapOf(
     DiffScope.Uncommitted to ScopeChanges(diff.unstagedFiles, diff.unstagedTotalAdditions, diff.unstagedTotalDeletions, parseUnifiedDiff(diff.unstagedDiff)),
     DiffScope.Local to ScopeChanges(diff.localFiles, diff.localTotalAdditions, diff.localTotalDeletions, parseUnifiedDiff(diff.localDiff)),
@@ -65,6 +76,9 @@ class ChangesController(
     private val debug: DebugLog = DebugLog.None,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    private val fetch = LatestQuery(scope, DiffSlice()) { publish() }
+    private val committing = AtomicReference(CommitSlice())
+
     private val _state = MutableStateFlow(ChangesState())
     val state: StateFlow<ChangesState> = _state.asStateFlow()
 
@@ -72,7 +86,6 @@ class ChangesController(
     // decide on a hidden pane and then replace the full diff the pane fetched as it opened.
     private val lock = Any()
     private var visible = false
-    private var fetch: Job? = null
 
     /**
      * Desktop's reason for the next PR lookup to skip the daemon's cache, until a lookup answers. A [fresh] one asks at once.
@@ -88,6 +101,23 @@ class ChangesController(
 
     @Volatile
     private var unanswered: Unanswered? = null
+
+    private fun publish() {
+        _state.update {
+            val d = fetch.value
+            val c = committing.get()
+            ChangesState(
+                diff = d.diff,
+                scopes = d.scopes,
+                loading = d.loading,
+                unavailableReason = d.unavailableReason,
+                unavailableMessage = d.unavailableMessage,
+                error = d.error,
+                committing = c.committing,
+                commitError = c.commitError,
+            )
+        }
+    }
 
     private fun holding(diff: GitDiff) = unanswered?.let {
         it.branch == diff.branch && it.remote == diff.remoteUrl && clock() < it.at + UNANSWERED_HOLD_MS
@@ -119,91 +149,94 @@ class ChangesController(
     fun transcriptLinked() = synchronized(lock) { invalidation = Invalidation(TRANSCRIPT_LINK) }
 
     private fun start(statsOnly: Boolean) {
-        fetch?.cancel()
-        _state.update { it.copy(loading = true, error = null) }
-        val job = scope.launch(start = CoroutineStart.LAZY) {
-            val self = coroutineContext.job
-            // A cancelled fetch can still be running past its call when its successor starts.
-            fun publish(change: (ChangesState) -> ChangesState) = synchronized(lock) {
-                if (fetch === self) _state.update(change)
-            }
+        fetch.run(onStart = { it.copy(loading = true, error = null) }) { ticket ->
             try {
                 val result = connection().call(DaemonMethods.GetGitDiff, GetGitDiffParams(sessionId, statsOnly = statsOnly.takeIf { it }))
                 val data = result.data
                 if (!result.success || data == null) {
-                    publish {
+                    fetch.commit(ticket) {
                         it.copy(loading = false, diff = null, scopes = emptyMap(), unavailableReason = result.unavailableReason ?: "unknown", unavailableMessage = result.unavailableMessage)
                     }
-                    return@launch
+                    return@run
                 }
                 // A stats-only answer carries no diff text. Old hunks would no longer match the new
                 // counts, so they are dropped; opening the pane fetches a full diff again.
                 val parsed = if (statsOnly) emptyMap() else withContext(Dispatchers.Default) { scopesOf(data) }
-                publish {
-                    it.copy(
-                        loading = false,
-                        diff = data,
-                        scopes = parsed,
-                        unavailableReason = null,
-                        unavailableMessage = null,
-                    )
-                }
+                if (!fetch.commit(ticket) {
+                        it.copy(
+                            loading = false,
+                            diff = data,
+                            scopes = parsed,
+                            unavailableReason = null,
+                            unavailableMessage = null,
+                        )
+                    }
+                ) return@run
                 val asking = invalidation?.takeIf { it.fresh || !holding(data) }
                 if (data.remoteUrl != null && (asking != null || (data.pullRequestStatus == null && !holding(data)))) {
-                    val resolved = resolvePullRequestStatus(data, asking) ?: return@launch
+                    val resolved = resolvePullRequestStatus(ticket, data, asking) ?: return@run
                     val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
-                    publish { state -> if (state.diff === data) state.copy(diff = withStatus) else state }
+                    fetch.commit(ticket) { it.copy(diff = withStatus) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "get_git_diff failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                publish { it.copy(loading = false, error = describe(e)) }
+                fetch.commit(ticket) { it.copy(loading = false, error = describe(e)) }
             }
         }
-        fetch = job
-        job.start()
     }
 
-    /** `daemon.git_commit` with the user's own message, then a fresh diff, with hunks only if the pane still shows. */
     /** The daemon's diff carries only a PR status it has already resolved, so desktop asks for it. */
-    private suspend fun resolvePullRequestStatus(diff: GitDiff, asking: Invalidation?): PullRequestStatusResult? {
+    private suspend fun resolvePullRequestStatus(ticket: Fenced.Ticket, diff: GitDiff, asking: Invalidation?): PullRequestStatusResult? {
         val lookup = PullRequestLookup(PullRequestSubject(sessionId), invalidate = asking != null, reason = asking?.reason ?: BRANCH_RESOLVED)
         val result = try {
             connection().call(DaemonMethods.ResolvePullRequestStatuses, ResolvePullRequestStatusesParams(listOf(lookup))).also {
-                synchronized(lock) { if (invalidation === asking) invalidation = null }
+                synchronized(lock) { if (fetch.isCurrent(ticket) && invalidation === asking) invalidation = null }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             debug.record(Category.Sessions, "resolve_pull_request_statuses failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-            unanswered = Unanswered(diff.branch, diff.remoteUrl, clock())
-            synchronized(lock) { if (asking != null && invalidation === asking) invalidation = asking.copy(fresh = false) }
+            synchronized(lock) {
+                if (fetch.isCurrent(ticket)) {
+                    unanswered = Unanswered(diff.branch, diff.remoteUrl, clock())
+                    if (asking != null && invalidation === asking) invalidation = asking.copy(fresh = false)
+                }
+            }
             return null
         }
         val status = result.statuses.firstOrNull {
             it.subject.sessionId == sessionId && it.status != null && it.branch == diff.branch && (it.remoteUrl == null || it.remoteUrl == diff.remoteUrl)
         }
-        unanswered = if (status == null) Unanswered(diff.branch, diff.remoteUrl, clock()) else null
+        synchronized(lock) {
+            if (fetch.isCurrent(ticket)) {
+                unanswered = if (status == null) Unanswered(diff.branch, diff.remoteUrl, clock()) else null
+            }
+        }
         return status
     }
 
+    /** `daemon.git_commit` with the user's own message, then a fresh diff, with hunks only if the pane still shows. */
     fun commit(message: String, onDone: () -> Unit = {}) {
         val text = message.trim()
-        if (text.isEmpty() || _state.value.committing) return
-        _state.update { it.copy(committing = true, commitError = null) }
+        if (text.isEmpty() || committing.get().committing) return
+        committing.updateAndGet { it.copy(committing = true, commitError = null) }
+        publish()
         scope.launch {
             try {
                 val result = connection().call(DaemonMethods.GitCommit, GitCommitParams(sessionId, text))
                 if (!result.success) throw IllegalStateException(FAILED_TO_COMMIT)
-                _state.update { it.copy(committing = false) }
+                committing.updateAndGet { it.copy(committing = false) }
+                publish()
                 onDone()
                 refresh(statsOnly = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "git_commit failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                _state.update { it.copy(committing = false, commitError = describe(e)) }
+                committing.updateAndGet { it.copy(committing = false, commitError = describe(e)) }
+                publish()
             }
         }
     }
