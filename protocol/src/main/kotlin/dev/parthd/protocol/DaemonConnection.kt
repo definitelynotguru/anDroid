@@ -35,8 +35,10 @@ import okhttp3.WebSocketListener
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.ComparableTimeMark
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import kotlin.time.toJavaDuration
 
 enum class FrameDirection { Up, Down }
@@ -58,9 +60,11 @@ class ReadyStretch internal constructor(
     val connection: DaemonConnection,
     private val gen: Int,
     parentScope: CoroutineScope,
+    private val timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
 ) {
     private val endLock = Any()
     @Volatile private var ending = false
+    private var endedAt: ComparableTimeMark? = null
     private val onEndCallbacks = mutableListOf<() -> Unit>()
     private val ended = Job(parentScope.coroutineContext[Job])
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
@@ -74,8 +78,19 @@ class ReadyStretch internal constructor(
 
     val isActive: Boolean get() = !ending && ended.isActive && job.isActive
 
+    /** Monotonic timer clamped to this stretch's active lifetime so offline time after [markEnding] is never charged. */
+    inner class ActiveTimer internal constructor(private val started: ComparableTimeMark) {
+        fun elapsed(): Duration {
+            val end = synchronized(endLock) { endedAt ?: timeSource.markNow() }
+            return (end - started).coerceAtLeast(Duration.ZERO)
+        }
+    }
+
+    fun startTimer(): ActiveTimer = ActiveTimer(synchronized(endLock) { endedAt ?: timeSource.markNow() })
+
     internal fun markEnding(): List<() -> Unit> = synchronized(endLock) {
         if (ending) return emptyList()
+        endedAt = timeSource.markNow()
         ending = true
         onEndCallbacks.toList().also { onEndCallbacks.clear() }
     }
@@ -180,6 +195,7 @@ class DaemonConnection(
      * daemon both answer pings (measured 2026-11-11).
      */
     pingInterval: Duration = DEFAULT_PING_INTERVAL,
+    private val timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
 ) {
     private val reducer = ConnectionReducer(relay = endpoint is Endpoint.Relay, backoff = backoff)
 
@@ -404,7 +420,7 @@ class DaemonConnection(
                     var endedCallbacks: List<() -> Unit> = emptyList()
                     when {
                         reduced.state is ConnectionState.Ready && from !is ConnectionState.Ready -> {
-                            entered = ReadyStretch(this, generation, scope)
+                            entered = ReadyStretch(this, generation, scope, timeSource)
                             currentStretch = entered
                         }
                         from is ConnectionState.Ready && reduced.state !is ConnectionState.Ready -> {

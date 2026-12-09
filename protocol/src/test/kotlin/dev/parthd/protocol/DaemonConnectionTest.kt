@@ -7,7 +7,11 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.encoding.Decoder
+import kotlin.time.AbstractLongTimeSource
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.DurationUnit
+import kotlin.time.TimeSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
@@ -221,6 +225,16 @@ class DaemonConnectionTest {
         server.enqueue(MockResponse.Builder().webSocketUpgrade(socket).build())
     }
 
+    private class FakeTimeSource : AbstractLongTimeSource(DurationUnit.MILLISECONDS) {
+        @Volatile private var nowMs: Long = 0L
+
+        override fun read(): Long = nowMs
+
+        operator fun plusAssign(duration: Duration) {
+            nowMs += duration.inWholeMilliseconds
+        }
+    }
+
     private fun connect(
         endpoint: Endpoint,
         socket: ServerSocket,
@@ -228,6 +242,7 @@ class DaemonConnectionTest {
         backoff: BackoffPolicy = BackoffPolicy(),
         credential: DaemonCredential = DaemonCredential.ApiKey("test-key"),
         maxQueuedCharacters: Int = DaemonConnection.DEFAULT_MAX_QUEUED_CHARACTERS,
+        timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
         trace: ((ConnectionTrace) -> Unit)? = null,
     ): DaemonConnection {
         server.start()
@@ -245,6 +260,7 @@ class DaemonConnectionTest {
             backoff = backoff,
             maxQueuedCharacters = maxQueuedCharacters,
             trace = trace,
+            timeSource = timeSource,
         )
         connection.connect()
         return connection
@@ -1892,6 +1908,138 @@ class DaemonConnectionTest {
             assertEquals(emptyList<ModelInfo>(), result.models)
         } finally {
             closeCompleted.countDown()
+            connection.close()
+        }
+    }
+
+    @Test
+    fun readyStretchTimerStopsAtStretchEndAndClampsPostEndMarksToZero() = runBlocking {
+        val fakeTime = FakeTimeSource()
+        val first = ServerSocket()
+        val second = ServerSocket()
+        val connection = connect(
+            Endpoint.Direct(""),
+            first,
+            backoff = BackoffPolicy(baseMillis = 20, capMillis = 20),
+            timeSource = fakeTime,
+        )
+        upgrade(second)
+        try {
+            authenticate(connection, first)
+            val firstStretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+
+            val activeTimer = firstStretch.startTimer()
+            fakeTime += 40.milliseconds
+            assertEquals(40.milliseconds, activeTimer.elapsed())
+
+            fakeTime += 25.milliseconds
+            first.close(1011, "drop")
+            withTimeout(5_000) { connection.readyStretch.first { it == null } }
+
+            fakeTime += 5_000.milliseconds
+            assertEquals(65.milliseconds, activeTimer.elapsed())
+
+            val postEndTimer = firstStretch.startTimer()
+            assertEquals(Duration.ZERO, postEndTimer.elapsed())
+            fakeTime += 1_000.milliseconds
+            assertEquals(Duration.ZERO, postEndTimer.elapsed())
+
+            authenticate(connection, second)
+            val secondStretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+            val secondTimer = secondStretch.startTimer()
+            fakeTime += 90.milliseconds
+            assertEquals(90.milliseconds, secondTimer.elapsed())
+            assertEquals(65.milliseconds, activeTimer.elapsed())
+        } finally {
+            connection.close()
+        }
+    }
+
+    @Test
+    fun readyStretchTimerFreezesWhenParentScopeCancels() = runBlocking {
+        val fakeTime = FakeTimeSource()
+        val parentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, scope = parentScope, timeSource = fakeTime)
+        try {
+            authenticate(connection, socket)
+            val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+            val timer = stretch.startTimer()
+
+            fakeTime += 75.milliseconds
+            parentScope.cancel()
+            assertFalse(stretch.isActive)
+
+            fakeTime += 3_000.milliseconds
+            assertEquals(75.milliseconds, timer.elapsed())
+            assertEquals(Duration.ZERO, stretch.startTimer().elapsed())
+        } finally {
+            parentScope.cancel()
+            connection.close()
+        }
+    }
+
+    @Test
+    fun readyStretchTimerElapsedDoesNotCrossMarkEndingOrGoBackwards() = runBlocking {
+        val readerEnteredMarkNow = CountDownLatch(1)
+        val releaseReader = CountDownLatch(1)
+        val readerThread = java.util.concurrent.atomic.AtomicReference<Thread?>(null)
+        val blockedOnce = java.util.concurrent.atomic.AtomicBoolean(false)
+        val blockingTime = object : AbstractLongTimeSource(DurationUnit.MILLISECONDS) {
+            @Volatile var nowMs: Long = 0L
+
+            override fun read(): Long {
+                if (Thread.currentThread() === readerThread.get() && blockedOnce.compareAndSet(false, true)) {
+                    readerEnteredMarkNow.countDown()
+                    assertTrue(releaseReader.await(5, TimeUnit.SECONDS))
+                }
+                return nowMs
+            }
+        }
+        val socket = ServerSocket()
+        val connection = connect(Endpoint.Direct(""), socket, timeSource = blockingTime)
+        try {
+            authenticate(connection, socket)
+            val stretch = withTimeout(5_000) { connection.readyStretch.first { it != null }!! }
+            val timer = stretch.startTimer()
+
+            blockingTime.nowMs = 10L
+            val firstElapsed = CompletableDeferred<Duration>()
+            val reader = kotlin.concurrent.thread(name = "timer-elapsed-reader") {
+                readerThread.set(Thread.currentThread())
+                try {
+                    firstElapsed.complete(timer.elapsed())
+                } catch (t: Throwable) {
+                    firstElapsed.completeExceptionally(t)
+                }
+            }
+            assertTrue("elapsed() must enter timeSource.markNow() while stretch is active", readerEnteredMarkNow.await(5, TimeUnit.SECONDS))
+
+            val endFinished = CountDownLatch(1)
+            val ender = kotlin.concurrent.thread(name = "stretch-ender") {
+                connection.close()
+                endFinished.countDown()
+            }
+            val endedWhileReading = endFinished.await(250, TimeUnit.MILLISECONDS)
+
+            blockingTime.nowMs = 5_010L
+            releaseReader.countDown()
+
+            val duringEnd = withTimeout(5_000) { firstElapsed.await() }
+            assertTrue("close must finish once elapsed() releases", endFinished.await(5, TimeUnit.SECONDS))
+            reader.join(5_000)
+            ender.join(5_000)
+
+            blockingTime.nowMs = 6_010L
+            val afterEnd = timer.elapsed()
+            assertTrue(
+                "elapsed() must never exceed the stretch's final duration or move backwards (got $duringEnd then $afterEnd)",
+                duringEnd <= afterEnd,
+            )
+            assertEquals(afterEnd, duringEnd)
+            assertFalse("markEnding must not finish while elapsed() is sampling the clock", endedWhileReading)
+        } finally {
+            releaseReader.countDown()
             connection.close()
         }
     }

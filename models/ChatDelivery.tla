@@ -163,7 +163,8 @@ DebitAndExitPoll ==
     /\ pollState' = "Idle"
     /\ pollCancelling' = FALSE
     /\ pollStretch' = 0
-    /\ LET nextBudget == BudgetAfter(pollBudget, pollConnectedTicks, pollOfflineTicks)
+    /\ LET debitedOffline == IF BugMode = "issue181_wall_clock_debit" THEN pollOfflineTicks ELSE 0
+           nextBudget == BudgetAfter(pollBudget, pollConnectedTicks, debitedOffline)
        IN /\ pollBudget' = IF BudgetActive THEN nextBudget ELSE pollBudget
           /\ ftError' = IF BudgetActive /\ nextBudget = 0 THEN TRUE ELSE ftError
     /\ pollConnectedTicks' = 0

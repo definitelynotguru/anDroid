@@ -31,6 +31,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import kotlin.concurrent.thread
+import kotlin.time.TimeSource
 
 internal const val SESSION = "s1"
 
@@ -232,6 +233,7 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
         daemon: ScriptedDaemon,
         sockets: Int = 1,
         backoff: BackoffPolicy = BackoffPolicy(baseMillis = 20, capMillis = 50),
+        timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
     ): ReadyStretch {
         val server = MockWebServer().also { servers += it }
         daemons += daemon
@@ -244,6 +246,7 @@ internal class DaemonHarness(private val broker: ApprovalsBroker) : AutoCloseabl
             broker.handlersFor("box"),
             scope,
             backoff = backoff,
+            timeSource = timeSource,
         )
         connection.connect()
         return withTimeout(5_000) { connection.readyStretch.filterNotNull().first() }
