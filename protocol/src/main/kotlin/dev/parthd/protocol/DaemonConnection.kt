@@ -151,7 +151,7 @@ class DaemonConnection(
     private var currentState: ConnectionState = ConnectionState.Idle
     private var currentStretch: ReadyStretch? = null
     private val pendingInputs = ArrayDeque<Pair<Int?, ConnectionInput>>()
-    private var dispatching = false
+    private var dispatchingThread: Thread? = null
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
@@ -308,7 +308,6 @@ class DaemonConnection(
         val state: ConnectionState,
         val entered: ReadyStretch?,
         val ended: ReadyStretch?,
-        val afterPublishEffects: List<ConnectionEffect>,
         val failedCalls: List<CompletableDeferred<Frame.Response>>,
         val failReason: String,
         val traceLine: ConnectionTrace.Line?,
@@ -329,9 +328,19 @@ class DaemonConnection(
     }
 
     private fun drainPendingInputs() {
+        val current = Thread.currentThread()
         synchronized(lock) {
-            if (dispatching) return
-            dispatching = true
+            if (dispatchingThread === current) return
+            while (dispatchingThread != null) {
+                try {
+                    (lock as Object).wait()
+                } catch (_: InterruptedException) {
+                    current.interrupt()
+                    return
+                }
+            }
+            if (pendingInputs.isEmpty()) return
+            dispatchingThread = current
         }
         try {
             while (true) {
@@ -339,7 +348,8 @@ class DaemonConnection(
                 val work = synchronized(lock) {
                     val next = pendingInputs.removeFirstOrNull()
                     if (next == null) {
-                        dispatching = false
+                        dispatchingThread = null
+                        (lock as Object).notifyAll()
                         done = true
                         return@synchronized null
                     }
@@ -363,25 +373,21 @@ class DaemonConnection(
                     val traceLine = trace?.let { ConnectionTrace.Line(renderTransition(nextInput, from, reduced)) }
                     var failedCalls: List<CompletableDeferred<Frame.Response>> = emptyList()
                     var failReason = ""
-                    val afterPublish = mutableListOf<ConnectionEffect>()
                     for (effect in reduced.effects) {
-                        when (effect) {
-                            is ConnectionEffect.FailPending -> {
-                                failedCalls = pending.values.toList()
-                                pending.clear()
-                                failReason = effect.reason
-                            }
-                            ConnectionEffect.OpenSocket,
-                            ConnectionEffect.SendRelayAuth,
-                            ConnectionEffect.SendAuthenticate -> afterPublish += effect
-                            else -> run(effect)
+                        if (effect is ConnectionEffect.FailPending) {
+                            failedCalls = pending.values.toList()
+                            pending.clear()
+                            failReason = effect.reason
+                        } else {
+                            run(effect)
                         }
                     }
-                    PendingPublish(reduced.state, entered, ended, afterPublish, failedCalls, failReason, traceLine)
+                    PendingPublish(reduced.state, entered, ended, failedCalls, failReason, traceLine)
                 }
                 if (done) return
                 if (work == null) continue
-                // Published outside lock while dispatching stays true, so re-entrant observers enqueue cleanly behind this transition.
+                // Published outside lock while dispatchingThread stays set, so re-entrant observers
+                // enqueue cleanly behind this transition and other threads wait for their inputs to drain.
                 if (work.ended != null) {
                     work.ended.end()
                     _readyStretch.value = null
@@ -390,13 +396,15 @@ class DaemonConnection(
                 }
                 _state.value = work.state
                 work.traceLine?.let { trace?.invoke(it) }
-                if (work.afterPublishEffects.isNotEmpty()) {
-                    synchronized(lock) { work.afterPublishEffects.forEach(::run) }
-                }
                 work.failedCalls.forEach { it.completeExceptionally(ConnectionLostException(work.failReason)) }
             }
         } finally {
-            synchronized(lock) { dispatching = false }
+            synchronized(lock) {
+                if (dispatchingThread === current) {
+                    dispatchingThread = null
+                    (lock as Object).notifyAll()
+                }
+            }
         }
     }
 
