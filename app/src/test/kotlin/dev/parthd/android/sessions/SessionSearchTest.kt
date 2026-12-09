@@ -4,12 +4,18 @@ import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.ApprovalsBroker
+import dev.parthd.android.machines.ConnectionMode
+import dev.parthd.android.machines.Kind
+import dev.parthd.android.machines.Machine
 import dev.parthd.android.machines.MachinePrefs
 import dev.parthd.android.machines.MachinePrefsStorage
 import dev.parthd.android.machines.MachinesRepository
 import dev.parthd.protocol.BackoffPolicy
 import dev.parthd.protocol.FactoryRest
 import dev.parthd.protocol.FrameCodec
+import dev.parthd.protocol.SearchSessionsResult
+import dev.parthd.protocol.SessionHost
+import dev.parthd.protocol.SessionSearchResult
 import kotlinx.serialization.json.jsonObject
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -547,6 +553,60 @@ class SessionSearchTest {
 
         assertEquals(SearchState.Idle, search.state.value)
         assertEquals(1, cachyos.searches())
+    }
+
+    @Test
+    fun concurrentRenamesKeepVisibleTitleAndHostedOverlayInSync() = runBlocking {
+        val machine = Machine(
+            id = "box-1",
+            name = "box-1",
+            kind = Kind.BYOM,
+            relayClientUrl = "",
+            remoteUser = "dev",
+            repoDirs = emptyList(),
+            direct = null,
+            mode = ConnectionMode.RELAY,
+            hostId = "host-1",
+        )
+        val hosted = object : HostedSessionSearch {
+            override suspend fun search(query: String, limit: Int): SearchSessionsResult =
+                SearchSessionsResult(
+                    query = query,
+                    sessions = listOf(
+                        SessionSearchResult(
+                            sessionId = "s1",
+                            title = "Original",
+                            updatedAt = 1_000.0,
+                            hits = emptyList(),
+                        ),
+                    ),
+                )
+
+            override suspend fun hostOf(sessionId: String): SessionHost =
+                SessionHost(computerId = "box-1", hostId = "host-1")
+        }
+        val search = SessionSearch(
+            scope = scope,
+            connections = MutableStateFlow(emptyMap()),
+            machines = MutableStateFlow(listOf(machine)),
+            hosted = hosted,
+        )
+        search.search("flaky")
+        search.done { it.matches.size == 1 }
+
+        val jobs = List(8) { worker ->
+            launch(Dispatchers.Default) {
+                repeat(50) { step ->
+                    search.renamed("box-1", "s1", "title-$worker-$step")
+                }
+            }
+        }
+        jobs.forEach { it.join() }
+
+        val visibleTitle = (search.state.value as SearchState.Results).matches.single().title
+        search.retry()
+        val afterRetry = search.done { it.matches.size == 1 }.matches.single().title
+        assertEquals(visibleTitle, afterRetry)
     }
 
     private companion object {

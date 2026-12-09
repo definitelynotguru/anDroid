@@ -1,5 +1,6 @@
 package dev.parthd.android.chat
 
+import dev.parthd.android.LatestQuery
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.changes.ChangesController
 import dev.parthd.android.chat.changes.GitAction
@@ -192,10 +193,8 @@ class ChatController internal constructor(
     private val _compaction = MutableStateFlow<Compaction>(Compaction.Idle)
     val compaction: StateFlow<Compaction> = _compaction.asStateFlow()
 
-    private val _context = MutableStateFlow<ContextUsage>(ContextUsage.Loading)
-    val context: StateFlow<ContextUsage> = _context.asStateFlow()
-
-    private var contextLoad: Job? = null
+    private val contextQuery = LatestQuery<ContextUsage>(scope, ContextUsage.Loading)
+    val context: StateFlow<ContextUsage> = contextQuery.state
 
     val mentions = FileMentions(
         scope,
@@ -721,11 +720,9 @@ class ChatController internal constructor(
     fun loadContext() = loadContext(readyStretch())
 
     private fun loadContext(stretch: ReadyStretch?) {
-        contextLoad?.cancel()
-        _context.value = ContextUsage.Loading
-        contextLoad = scope.launch {
+        contextQuery.run(onStart = { ContextUsage.Loading }) { ticket ->
             val breakdown = optional("get_context_breakdown") { (stretch ?: stretch()).call(DaemonMethods.GetContextBreakdown, SessionIdParams(sessionId)) }
-            _context.value = breakdown?.let { ContextUsage.Loaded(it) } ?: ContextUsage.Failed
+            ticket.commit { breakdown?.let { ContextUsage.Loaded(it) } ?: ContextUsage.Failed }
         }
     }
 

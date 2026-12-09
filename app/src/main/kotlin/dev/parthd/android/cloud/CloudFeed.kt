@@ -1,5 +1,6 @@
 package dev.parthd.android.cloud
 
+import dev.parthd.android.Fenced
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
@@ -10,11 +11,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
@@ -22,7 +20,6 @@ import kotlinx.serialization.json.put
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
 
 sealed interface CloudState<out T> {
@@ -36,13 +33,14 @@ sealed interface CloudState<out T> {
     data class Loaded<T>(val value: T) : CloudState<T>
 }
 
-private data class Core<T>(
-    val version: Long = 0L,
+private class Pass<T>(val ticket: Fenced.Ticket<CloudCore<T>>, val job: Job)
+
+private data class CloudCore<T>(
     val shown: Int = 0,
     val closed: Boolean = false,
     val requestCount: Long = 0L,
     val refreshedBy: Long = 0L,
-    val pass: Job? = null,
+    val pass: Pass<T>? = null,
     val state: CloudState<T> = CloudState.Loading,
     val refreshing: Boolean = false,
 )
@@ -53,7 +51,8 @@ private data class Core<T>(
  * Hiding the last caller or calling [close] ends the load in flight before that call returns.
  * From then on that load admits no new logical call and publishes nothing.
  * A logical call it had already admitted is cancelled best effort, but it may still reach the server.
- * A load publishes an answer by committing it under [lock]. [state] and [refreshing] only wake collectors.
+ * A load publishes an answer through [holder] with its ticket. [state] and [refreshing] wake collectors
+ * to read the latest committed state on their own turn.
  */
 open class CloudFeed<T>(
     private val scope: CoroutineScope,
@@ -65,143 +64,172 @@ open class CloudFeed<T>(
     private val what: String,
     private val load: suspend (FactoryRest) -> T,
 ) {
-    // Leaf lock. Never emit to flows, cancel, or start coroutines while holding it.
-    private val lock = Any()
-
-    /** Single committed state, mutated only under [lock] so pass invalidation and visible state move atomically. */
-    private val core = AtomicReference<Core<T>>(Core())
-
-    /** Carries no state, only wakes collectors, which read [core] on their own turn. Bumped outside [lock]. */
-    private val tick = MutableStateFlow(0L)
+    private val holder = Fenced(CloudCore<T>())
 
     /** The state committed now. */
-    val value: CloudState<T> get() = core.get().state
+    val value: CloudState<T> get() = holder.value.state
 
     /**
      * [value] as read on each collector's own turn, never a copy queued for it, so no collector gets a state a
      * later commit such as a sign-out has replaced. A collector that falls behind skips to the latest state and
      * never gets the one it last got again.
      */
-    val state: Flow<CloudState<T>> = tick.map { value }.distinctUntilChanged()
+    val state: Flow<CloudState<T>> = holder.live { it.state }
 
     /** True from a [refresh] while loading until an ask started after it has answered or the feed stops loading. */
-    val isRefreshing: Boolean get() = core.get().refreshing
+    val isRefreshing: Boolean get() = holder.value.refreshing
 
     /** [isRefreshing], read on each collector's own turn like [state]. */
-    val refreshing: Flow<Boolean> = tick.map { isRefreshing }.distinctUntilChanged()
+    val refreshing: Flow<Boolean> = holder.live { it.refreshing }
 
-    /** Wakes a waiting pass after [show] or [refresh]. Published monotonically outside [lock]. */
+    /** Wakes a waiting pass after [show] or [refresh]. Published monotonically outside the holder lock. */
     private val requests = MutableStateFlow(0L)
 
     /** Asks at once, then every [interval] until every caller has called the result. Calling a result again does nothing. */
     fun show(): () -> Unit {
-        val (req, started) = synchronized(lock) {
-            val current = core.get()
+        while (true) {
+            val current = holder.value
             if (current.closed) return {}
-            val nextReq = current.requestCount + 1
-            val nextShown = current.shown + 1
-            val fresh = if (nextShown == 1) newPass() else null
-            commit(current.copy(requestCount = nextReq, shown = nextShown, pass = fresh ?: current.pass))
-            nextReq to fresh
+            val active = current.pass
+            if (active == null) {
+                var req = 0L
+                var started: Job? = null
+                val ticket = holder.beginIfWithTicket({ !it.closed && it.pass == null }) { c, t ->
+                    req = c.requestCount + 1
+                    val job = newPass(t)
+                    started = job
+                    c.copy(requestCount = req, shown = c.shown + 1, pass = Pass(t, job))
+                }
+                if (ticket != null) {
+                    publishRequests(req)
+                    started!!.start()
+                    break
+                }
+            } else {
+                var req = 0L
+                var closedNow = false
+                val committed = active.ticket.commit { c ->
+                    if (c.closed) {
+                        closedNow = true
+                        c
+                    } else {
+                        req = c.requestCount + 1
+                        c.copy(requestCount = req, shown = c.shown + 1)
+                    }
+                }
+                if (committed) {
+                    if (closedNow) return {}
+                    publishRequests(req)
+                    break
+                }
+            }
         }
-        publishRequests(req)
-        started?.start()
         val hidden = AtomicBoolean(false)
         return { if (hidden.compareAndSet(false, true)) hide() }
     }
 
     private fun hide() {
-        val (stopped, lastHide) = synchronized(lock) {
-            val current = core.get()
+        while (true) {
+            val current = holder.value
             if (current.closed || current.shown == 0) return
-            val nextShown = current.shown - 1
-            if (nextShown == 0) {
-                val old = current.pass
-                commit(current.copy(shown = 0, pass = null, refreshing = false))
-                old to true
+            val active = current.pass
+            if (current.shown == 1) {
+                var stopped: Job? = null
+                if (holder.invalidateIf({ !it.closed && it.shown == 1 }) { c ->
+                        stopped = c.pass?.job
+                        c.copy(shown = 0, pass = null, refreshing = false)
+                    }
+                ) {
+                    stopped?.cancel()
+                    return
+                }
             } else {
-                commit(current.copy(shown = nextShown))
-                null to false
+                if (active == null) return
+                var decremented = false
+                active.ticket.commit { c ->
+                    if (c.closed || c.shown <= 1) {
+                        c
+                    } else {
+                        decremented = true
+                        c.copy(shown = c.shown - 1)
+                    }
+                }
+                if (decremented) return
             }
         }
-        stopped?.cancel()
-        if (lastHide) notifyObservers()
     }
 
     fun refresh() {
-        val (req, startedRefreshing) = synchronized(lock) {
-            val current = core.get()
+        while (true) {
+            val current = holder.value
             if (current.closed) return
-            val nextReq = current.requestCount + 1
-            val active = current.pass != null
-            commit(
-                current.copy(
-                    requestCount = nextReq,
-                    refreshedBy = nextReq,
-                    refreshing = if (active) true else current.refreshing,
-                ),
-            )
-            nextReq to active
+            val active = current.pass
+            if (active == null) {
+                var req = 0L
+                val ticket = holder.beginIf({ !it.closed && it.pass == null }) { c ->
+                    req = c.requestCount + 1
+                    c.copy(requestCount = req, refreshedBy = req)
+                }
+                if (ticket != null) {
+                    publishRequests(req)
+                    return
+                }
+            } else {
+                var req = 0L
+                var updated = false
+                active.ticket.commit { c ->
+                    if (c.closed) {
+                        c
+                    } else {
+                        req = c.requestCount + 1
+                        updated = true
+                        c.copy(requestCount = req, refreshedBy = req, refreshing = true)
+                    }
+                }
+                if (updated) {
+                    publishRequests(req)
+                    return
+                }
+            }
         }
-        if (startedRefreshing) notifyObservers()
-        publishRequests(req)
     }
 
     fun close() {
-        val stopped = synchronized(lock) {
-            val current = core.get()
-            if (current.closed) return
-            val old = current.pass
-            commit(
-                current.copy(
-                    closed = true,
-                    pass = null,
-                    state = CloudState.Loading,
-                    refreshing = false,
-                ),
-            )
-            old
+        var stopped: Job? = null
+        holder.invalidateIf({ !it.closed }) { c ->
+            stopped = c.pass?.job
+            c.copy(closed = true, pass = null, state = CloudState.Loading, refreshing = false)
         }
         stopped?.cancel()
-        notifyObservers()
     }
 
-    /** The caller starts it after releasing [lock], since a dispatcher may run it on the spot. */
-    private fun newPass(): Job = scope.launch(start = CoroutineStart.LAZY) { poll(coroutineContext.job) }
-
-    private fun commit(next: Core<T>): Core<T> = next.copy(version = next.version + 1).also { core.set(it) }
-
-    private fun notifyObservers() {
-        val latest = core.get().version
-        tick.update { current -> maxOf(current, latest) }
-    }
+    /** The caller starts it after releasing the holder lock, since a dispatcher may run it on the spot. */
+    private fun newPass(ticket: Fenced.Ticket<CloudCore<T>>): Job = scope.launch(start = CoroutineStart.LAZY) { poll(ticket) }
 
     private fun publishRequests(count: Long) {
         requests.update { current -> maxOf(current, count) }
     }
 
-    private suspend fun poll(me: Job) {
-        // Application interceptor checked per logical call under [lock], so a stop admits no later call even if cancellation is ignored.
+    private suspend fun poll(ticket: Fenced.Ticket<CloudCore<T>>) {
+        // Application interceptor checked per logical call against the ticket, so a stop admits no later call even if cancellation is ignored.
         val admitted = client.newBuilder().addInterceptor { chain ->
-            if (synchronized(lock) { core.get().pass !== me }) throw IOException("$what load stopped")
+            if (!ticket.isCurrent) throw IOException("$what load stopped")
             chain.proceed(chain.request())
         }.build()
         while (true) {
             // A request from before this pass is answered by it, so it must not wake the wait below.
-            val seen = core.get().requestCount
+            val seen = holder.value.requestCount
             val answer = attempt(admitted)
-            synchronized(lock) {
-                val current = core.get()
-                if (current.pass !== me) return
+            val kept = ticket.commit { current ->
                 val nextState = when {
                     answer.isSuccess -> CloudState.Loaded(answer.getOrThrow())
                     current.state !is CloudState.Loaded -> CloudState.Failed
                     else -> current.state
                 }
                 val nextRefreshing = if (seen >= current.refreshedBy) false else current.refreshing
-                commit(current.copy(state = nextState, refreshing = nextRefreshing))
+                current.copy(state = nextState, refreshing = nextRefreshing)
             }
-            notifyObservers()
+            if (!kept) return
             withTimeoutOrNull(interval) { requests.first { it > seen } }
         }
     }

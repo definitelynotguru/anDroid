@@ -14,16 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.LatestQuery
 import dev.parthd.android.R
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.launch
 
 /** A token in the draft that the composer offers suggestions for, with where it sits in the draft. */
 sealed interface ComposerToken {
@@ -89,39 +86,32 @@ data class FileMatches(val query: String, val files: List<String>, val searching
  * answer never lands. A failed call finds nothing.
  */
 class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<String>, private val search: suspend (String) -> List<String>) {
-    private val queries = MutableStateFlow<String?>(null)
-    private val _matches = MutableStateFlow<FileMatches?>(null)
-    val matches: StateFlow<FileMatches?> = _matches.asStateFlow()
-
-    init {
-        scope.launch {
-            queries.collectLatest { query ->
-                if (query == null) {
-                    _matches.value = null
-                    return@collectLatest
-                }
-                // The last list stays under the line until the new answer, so the rows do not blink on each keystroke.
-                _matches.value = FileMatches(query, _matches.value?.files.orEmpty(), searching = true)
-                val files = try {
-                    if (query.isEmpty()) {
-                        list().take(MENTION_LIMIT)
-                    } else {
-                        delay(SEARCH_DELAY_MS)
-                        search(query).take(MENTION_LIMIT)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyList()
-                }
-                _matches.value = FileMatches(query, files, searching = false)
-            }
-        }
-    }
+    private val latest = LatestQuery<FileMatches?>(scope, null)
+    val matches: StateFlow<FileMatches?> = latest.state
 
     /** The query of the mention the cursor is in, or null when it is in none. */
     fun query(query: String?) {
-        queries.value = query
+        if (query == latest.value?.query) return
+        if (query == null) {
+            latest.cancel { null }
+            return
+        }
+        // The last list stays under the line until the new answer, so the rows do not blink on each keystroke.
+        latest.run(onStart = { FileMatches(query, it?.files.orEmpty(), searching = true) }) { ticket ->
+            val files = try {
+                if (query.isEmpty()) {
+                    list().take(MENTION_LIMIT)
+                } else {
+                    delay(SEARCH_DELAY_MS)
+                    search(query).take(MENTION_LIMIT)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            ticket.commit { FileMatches(query, files, searching = false) }
+        }
     }
 }
 

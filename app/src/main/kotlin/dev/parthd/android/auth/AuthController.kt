@@ -1,23 +1,19 @@
 package dev.parthd.android.auth
 
+import dev.parthd.android.Fenced
 import dev.parthd.android.debug.Category
 import dev.parthd.android.debug.DebugLog
 import dev.parthd.protocol.FactoryRestException
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.io.IOException
 
 /** Hands out a credential that is good to use right now, refreshing a WorkOS token near expiry. */
@@ -61,10 +57,11 @@ class AuthController(
     private val clock: () -> Long = System::currentTimeMillis,
     private val lifecycle: AccountLifecycle = AccountLifecycle.None,
 ) : CredentialSource {
-    private val _state = MutableStateFlow<AuthState>(AuthState.SignedOut)
-    val state: StateFlow<AuthState> = _state.asStateFlow()
+    private val auth = Fenced<AuthState>(AuthState.SignedOut)
+    val state: StateFlow<AuthState> = auth.state
 
     private var attempt: Job? = null
+    private var activeTicket: Fenced.Ticket<AuthState>? = null
     private val refreshLock = Mutex()
     private val sessionLock = Any()
 
@@ -86,13 +83,13 @@ class AuthController(
                             put("kind", kindOf(valid))
                             if (valid is Credential.WorkOs) put("expiresAtMillis", valid.expiresAtMillis)
                         })
-                        _state.value = reduceAuth(AuthState.SignedOut, AuthEvent.Restored(valid))
+                        activeTicket = auth.begin { reduceAuth(AuthState.SignedOut, AuthEvent.Restored(valid)) }
                     }
                 } catch (e: Exception) {
                     debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "restored") }, error = e)
                     false
                 }
-                if (!opened && _state.value !is AuthState.SignedIn) {
+                if (!opened && auth.value !is AuthState.SignedIn) {
                     debug.record(Category.Auth, "session restore refused: storage cleanup failed")
                 }
             } else {
@@ -101,8 +98,6 @@ class AuthController(
             }
         }
     }
-
-    private fun send(event: AuthEvent) = _state.update { reduceAuth(it, event) }
 
     /** Catches [Exception] so a lifecycle fault cannot fail a committed auth transition. [Error]s still propagate. */
     private inline fun notifyLifecycle(step: String, block: () -> Unit) {
@@ -113,18 +108,12 @@ class AuthController(
         }
     }
 
-    /** Runs [commit] only while [credential] is still the signed-in one, so a refresh cannot outlive Log out. */
-    private inline fun ifStillSignedIn(credential: Credential, commit: () -> Unit): Boolean = synchronized(sessionLock) {
-        val same = state.value == AuthState.SignedIn(credential)
-        if (same) commit()
-        same
-    }
-
-    private fun expireSession(current: Credential) {
-        ifStillSignedIn(current) {
+    private fun expireSession(ticket: Fenced.Ticket<AuthState>) = synchronized(sessionLock) {
+        if (ticket.isCurrent) {
             notifyLifecycle("expired") { lifecycle.onExpired() }
+            activeTicket = null
             vault.clear()
-            send(AuthEvent.Expired("Your session expired. Sign in again."))
+            auth.invalidate { reduceAuth(it, AuthEvent.Expired("Your session expired. Sign in again.")) }
         }
     }
 
@@ -165,20 +154,26 @@ class AuthController(
     fun cancel() = synchronized(sessionLock) {
         debug.record(Category.Auth, "sign-in cancelled")
         attempt?.cancel()
-        send(AuthEvent.Cancelled)
+        if (auth.invalidateIf({ it !is AuthState.SignedIn }) { reduceAuth(it, AuthEvent.Cancelled) }) {
+            activeTicket = null
+        }
     }
 
     fun signOut() = synchronized(sessionLock) {
         debug.record(Category.Auth, "logout")
         notifyLifecycle("sign_out") { lifecycle.onSignOut() }
         attempt?.cancel()
+        activeTicket = null
         // Cleared synchronously before SignedOut is published, so a process death after Log out cannot restore the session.
         vault.clear()
-        send(AuthEvent.SignedOut)
+        auth.invalidate { reduceAuth(it, AuthEvent.SignedOut) }
     }
 
     override suspend fun freshCredential(forceRefresh: Boolean): Credential? = refreshLock.withLock {
-        val current = (state.value as? AuthState.SignedIn)?.credential ?: return null
+        val (current, ticket) = synchronized(sessionLock) {
+            ((auth.value as? AuthState.SignedIn)?.credential) to activeTicket
+        }
+        if (current == null || ticket == null) return null
         if (current !is Credential.WorkOs) return current
         if (!forceRefresh && clock() < current.expiresAtMillis - REFRESH_MARGIN_MILLIS) return current
         debug.record(Category.Auth, "token refresh started", data = buildJsonObject { put("forced", forceRefresh) })
@@ -191,19 +186,21 @@ class AuthController(
                     "token refresh rejected",
                     data = buildJsonObject { put("reason", if (nextId == null) "missing_sub" else "sub_mismatch") },
                 )
-                expireSession(current)
+                expireSession(ticket)
                 return null
             }
-            val kept = ifStillSignedIn(current) {
-                registerSecrets(next)
-                vault.save(next)
-                send(AuthEvent.Refreshed(next))
+            val kept = synchronized(sessionLock) {
+                ticket.commit {
+                    registerSecrets(next)
+                    vault.save(next)
+                    reduceAuth(it, AuthEvent.Refreshed(next))
+                }
             }
             debug.record(Category.Auth, if (kept) "token refreshed" else "token refresh dropped: session changed")
             if (kept) next else null
         } catch (e: RefreshRejectedException) {
             debug.record(Category.Auth, "token refresh rejected", data = buildJsonObject { put("status", e.status) })
-            expireSession(current)
+            expireSession(ticket)
             null
         } catch (e: IOException) {
             // Offline or a 5xx: keep the old token, the next call retries.
@@ -212,42 +209,40 @@ class AuthController(
         }
     }
 
-    private fun canStart() = state.value.let { it == AuthState.SignedOut || it is AuthState.Error }
+    private fun canStart(state: AuthState) = state == AuthState.SignedOut || state is AuthState.Error
 
-    /** Starts a sign-in whose every effect goes through [fromAttempt], including the [emit] it hands to [obtain]. */
+    /** Starts a sign-in whose every effect is gated by its ticket, including the [emit] handed to [obtain]. */
     private fun start(obtain: suspend (emit: (AuthEvent) -> Unit) -> Credential): Unit = synchronized(sessionLock) {
-        if (!canStart()) return
-        send(AuthEvent.Working)
-        // Lazy, so the job is the current attempt before its first effect can run.
+        val ticket = auth.beginIf(::canStart) { reduceAuth(it, AuthEvent.Working) } ?: return
+        activeTicket = ticket
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            val self = currentCoroutineContext().job
             try {
-                val credential = obtain { event -> fromAttempt(self) { send(event) } }
+                val credential = obtain { event -> fromAttempt(ticket) { ticket.commit { reduceAuth(it, event) } } }
                 if (credential.accountId() == null) throw SignInException(MISSING_ACCOUNT_IDENTITY)
                 validate(credential)
-                fromAttempt(self) {
+                fromAttempt(ticket) {
                     val opened = try {
                         lifecycle.onSignedIn(credential, this@AuthController, restored = false) {
                             registerSecrets(credential)
                             vault.save(credential)
                             debug.record(Category.Auth, "sign-in succeeded", data = buildJsonObject { put("kind", kindOf(credential)) })
-                            send(AuthEvent.Succeeded(credential))
+                            ticket.commit { reduceAuth(it, AuthEvent.Succeeded(credential)) }
                         }
                     } catch (e: Exception) {
                         debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "signed_in") }, error = e)
-                        state.value is AuthState.SignedIn
+                        auth.value is AuthState.SignedIn
                     }
-                    if (!opened && state.value !is AuthState.SignedIn) {
+                    if (!opened && auth.value !is AuthState.SignedIn) {
                         debug.record(Category.Auth, "sign-in failed", data = buildJsonObject { put("message", STORAGE_CLEANUP_FAILED) })
-                        send(AuthEvent.Failed(STORAGE_CLEANUP_FAILED))
+                        ticket.commit { reduceAuth(it, AuthEvent.Failed(STORAGE_CLEANUP_FAILED)) }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                fromAttempt(self) {
+                fromAttempt(ticket) {
                     debug.record(Category.Auth, "sign-in failed", data = buildJsonObject { put("message", messageFor(e)) }, error = e)
-                    send(AuthEvent.Failed(messageFor(e)))
+                    ticket.commit { reduceAuth(it, AuthEvent.Failed(messageFor(e))) }
                 }
             }
         }
@@ -255,13 +250,8 @@ class AuthController(
         job.start()
     }
 
-    /**
-     * Runs [commit] only while [job] is the live attempt. Cancel and Log out cancel it under the
-     * same lock, and a cancelled call can still return or throw into the attempt afterwards, so
-     * this is the one check that keeps an old attempt out of the next one.
-     */
-    private inline fun fromAttempt(job: Job, commit: () -> Unit) = synchronized(sessionLock) {
-        if (attempt === job && job.isActive) commit()
+    private inline fun fromAttempt(ticket: Fenced.Ticket<AuthState>, commit: () -> Unit) = synchronized(sessionLock) {
+        if (ticket.isCurrent) commit()
     }
 
     /** Registers every secret a credential holds, so the journal can never store it. */
