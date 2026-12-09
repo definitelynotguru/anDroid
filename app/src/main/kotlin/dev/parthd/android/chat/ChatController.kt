@@ -98,7 +98,6 @@ import java.security.MessageDigest
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
-import kotlin.time.TimeSource
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -2549,7 +2548,7 @@ class ChatSessions(
             if (!keepChecking()) return null
             val budget = remaining
             if (budget != null && budget <= Duration.ZERO) return null
-            val started = budget?.let { TimeSource.Monotonic.markNow() }
+            val timer = budget?.let { stretch.startTimer() }
             val outcome = stretch.whileActive {
                 if (budget == null) {
                     pollOnStretch(stretch)
@@ -2557,9 +2556,12 @@ class ChatSessions(
                     withTimeoutOrNull(budget) { pollOnStretch(stretch) } ?: PollResult(null)
                 }
             }
-            if (budget != null && started != null) remaining = budget - started.elapsedNow()
             if (outcome != null) return outcome.check
-            if (remaining != null && remaining <= Duration.ZERO) return null
+            if (budget != null && timer != null) {
+                val next = budget - timer.elapsed()
+                remaining = next
+                if (next <= Duration.ZERO) return null
+            }
         }
     }
 
