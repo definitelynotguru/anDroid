@@ -3,6 +3,7 @@ package dev.parthd.android.chat.files
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import dev.parthd.android.Fenced
+import dev.parthd.android.FencedJob
 import dev.parthd.android.LatestQuery
 import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.describe
@@ -88,13 +89,20 @@ data class PendingLeave(val exit: SessionExit?, val failed: Boolean = false, val
 
 private data class HiddenAsk(val show: Boolean, val revision: Int)
 
+private class FolderBatch(
+    val ticket: Fenced.Ticket<TreeSlice>,
+    val scope: CoroutineScope,
+    val showHidden: Boolean,
+    val listed: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+)
+
 private data class TreeSlice(
     val tree: FileTree? = null,
     val listFailed: Boolean = false,
     val truncated: Boolean = false,
     val totalFiles: Int? = null,
     val shownFiles: Int = 0,
-    val ticket: Fenced.Ticket? = null,
+    val folders: FolderBatch? = null,
 )
 
 private data class SearchSlice(
@@ -165,12 +173,7 @@ class FilesController(
     /** Numbered for the same reason, so turning hidden files on and off before the tree reloads still reloads it. */
     private val hidden = MutableStateFlow(HiddenAsk(show = false, revision = 0))
 
-    /** Folders listed on their own because the root listing was cut short, since [folderScope] last started. */
-    private val listed = ConcurrentHashMap.newKeySet<String>()
-    private val openJob = AtomicReference<Job?>(null)
-
-    /** Scope of the folder listings for the current root listing. */
-    @Volatile private var folderScope = newFolderScope()
+    private val openJob = FencedJob()
     private val spillRestoreListeners = mutableListOf<() -> Unit>()
 
     init {
@@ -188,7 +191,14 @@ class FilesController(
         }
         scope.launch {
             combine(search.tickets, connected) { ticket, ready -> ticket.takeIf { ready } }
-                .collectLatest { ticket -> if (ticket != null) runSearch(ticket) }
+                .collectLatest { ticket ->
+                    if (ticket != null) {
+                        val current = search.value
+                        if (ticket.isCurrent && current.query.isNotBlank()) {
+                            runSearch(current.query, current.showHidden, ticket)
+                        }
+                    }
+                }
         }
     }
 
@@ -244,32 +254,43 @@ class FilesController(
     }
 
     private fun loadTree() {
-        restartFolders()
         val showHidden = hidden.value.show
-        tree.run(onStart = { it.copy(listFailed = false) }) { ticket ->
+        var replacedOnStart: FolderBatch? = null
+        tree.run(
+            onStart = {
+                replacedOnStart = it.folders
+                it.copy(listFailed = false, folders = null)
+            },
+        ) { ticket ->
             try {
                 val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = showHidden))
                 val built = withContext(Dispatchers.Default) { FileTree(list.files) }
-                if (!tree.isCurrent(ticket)) return@run
-                restartFolders()
-                val committed = tree.commit(ticket) {
+                var committedFolders: FolderBatch? = null
+                var replacedOnCommit: FolderBatch? = null
+                val committed = ticket.commit {
+                    val nextFolders = FolderBatch(ticket, newFolderScope(), showHidden)
+                    committedFolders = nextFolders
+                    replacedOnCommit = it.folders
                     it.copy(
                         tree = built,
                         truncated = list.truncated,
                         totalFiles = list.totalFiles?.takeIf { total -> total > list.files.size },
                         shownFiles = list.files.size,
-                        ticket = ticket,
+                        folders = nextFolders,
                     )
                 }
                 if (!committed) return@run
-                ui.get().expanded.forEach { listFolder(it, ticket) }
+                replacedOnCommit?.scope?.cancel()
+                val batch = committedFolders!!
+                ui.get().expanded.forEach { listFolder(it, batch) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 record("list_files failed", e)
-                tree.commit(ticket) { it.copy(listFailed = true) }
+                ticket.commit { it.copy(listFailed = true) }
             }
         }
+        replacedOnStart?.scope?.cancel()
     }
 
     fun toggle(folder: String) {
@@ -278,28 +299,20 @@ class FilesController(
         if (opening) listFolder(folder)
     }
 
-    /** Drops the folder listings in flight, whose answers belong to the tree before. */
-    private fun restartFolders() {
-        folderScope.cancel()
-        folderScope = newFolderScope()
-        listed.clear()
-    }
-
     /** A cut-short root listing may hold only part of [folder], so it is listed on its own once. */
-    private fun listFolder(folder: String, ticket: Fenced.Ticket? = tree.value.ticket) {
-        val current = ticket ?: return
-        if (!tree.value.truncated || !tree.isCurrent(current) || !listed.add(folder)) return
-        val showHidden = hidden.value.show
-        folderScope.launch {
+    private fun listFolder(folder: String, batch: FolderBatch? = tree.value.folders) {
+        val current = batch ?: return
+        if (!tree.value.truncated || !current.ticket.isCurrent || !current.listed.add(folder)) return
+        current.scope.launch {
             try {
-                val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = showHidden, path = folder))
+                val list = connection().call(DaemonMethods.ListFiles, ListFilesParams(sessionId, showHidden = current.showHidden, path = folder))
                 withContext(Dispatchers.Default) {
-                    tree.commit(current) { it.copy(tree = it.tree?.with(list.files)) }
+                    current.ticket.commit { it.copy(tree = it.tree?.with(list.files)) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                listed.remove(folder)
+                current.listed.remove(folder)
                 record("list_files for a folder failed", e)
             }
         }
@@ -310,19 +323,18 @@ class FilesController(
         search.begin { it.copy(query = query, results = null, searchFailed = false) }
     }
 
-    private suspend fun runSearch(ticket: Fenced.Ticket) {
-        val current = search.value
-        if (!search.isCurrent(ticket) || current.query.isBlank()) return
+    private suspend fun runSearch(query: String, showHidden: Boolean, ticket: Fenced.Ticket<SearchSlice>) {
+        if (!ticket.isCurrent || query.isBlank()) return
         delay(SEARCH_DELAY_MS)
         val (files, failed) = try {
-            connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, current.query, maxResults = SEARCH_LIMIT, showHidden = current.showHidden)).files to false
+            connection().call(DaemonMethods.SearchFiles, SearchFilesParams(sessionId, query, maxResults = SEARCH_LIMIT, showHidden = showHidden)).files to false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             record("search_files failed", e)
             emptyList<String>() to true
         }
-        search.commit(ticket) { it.copy(results = files, searchFailed = failed) }
+        ticket.commit { it.copy(results = files, searchFailed = failed) }
     }
 
     /** A folder result opens that folder in the tree; a file result opens the file. */
@@ -378,17 +390,17 @@ class FilesController(
         scope.launch {
             try {
                 val saved = load()
-                if (!open.isCurrent(ticket)) return@launch
+                if (!ticket.isCurrent) return@launch
                 if (saved != null && saved.editing && saved.originalContent != null && saved.path == path) {
                     withContext(Dispatchers.Main.immediate) {
-                        val committed = open.commit(ticket) {
+                        val committed = ticket.commit {
                             editor.replaceWith(saved.draft ?: saved.originalContent)
                             OpenFile(saved.path, view = FileView.Text(saved.originalContent, saved.fingerprint), editing = true)
                         }
                         if (committed) settleLeave()
                     }
                 } else {
-                    if (open.commit(ticket) { OpenFile(path, editing = false) }) {
+                    if (ticket.commit { OpenFile(path, editing = false) }) {
                         settleLeave()
                         if (!ui.get().offline) {
                             read(path, keepEditing = false, ticket = ticket)
@@ -419,8 +431,8 @@ class FilesController(
     }
 
     fun close() {
-        openJob.getAndSet(null)?.cancel()
         open.invalidate { null }
+        openJob.cancelStale()
         settleLeave()
     }
 
@@ -433,7 +445,7 @@ class FilesController(
         }
     }
 
-    private fun read(path: String, keepEditing: Boolean, ticket: Fenced.Ticket) {
+    private fun read(path: String, keepEditing: Boolean, ticket: Fenced.Ticket<OpenFile?>) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val view = try {
                 fetch(path)
@@ -443,30 +455,34 @@ class FilesController(
                 record("get_workspace_file_content failed", e)
                 FileView.Unreadable
             }
-            if (!open.isCurrent(ticket)) return@launch
-            val keep = keepEditing && open.value?.let { it.path == path && it.editing } == true
-            if (keep && view !is FileView.Text) {
+            if (!ticket.isCurrent) return@launch
+            if (keepEditing && view !is FileView.Text) {
                 // The edit keeps its last text view, so Overwrite can still write it.
-                open.commit(ticket) { it?.copy(reloading = false, reloadFound = view) }
+                ticket.commit {
+                    if (it != null && it.path == path && it.editing) it.copy(reloading = false, reloadFound = view) else it
+                }
                 return@launch
             }
-            if (keep) {
+            if (keepEditing) {
                 // The field belongs to the UI thread, which a click's own edits run on.
                 withContext(Dispatchers.Main.immediate) {
-                    val committed = open.commit(ticket) {
-                        editor.replaceWith((view as FileView.Text).content)
-                        it?.copy(view = view, editing = true, reloading = false, conflict = false, saveError = null, reloadFound = null)
+                    val committed = ticket.commit {
+                        if (it != null && it.path == path && it.editing) {
+                            editor.replaceWith((view as FileView.Text).content)
+                            it.copy(view = view, editing = true, reloading = false, conflict = false, saveError = null, reloadFound = null)
+                        } else {
+                            it
+                        }
                     }
                     if (committed) settleLeave()
                 }
             } else {
-                if (open.commit(ticket) { it?.copy(view = view, editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null) }) {
+                if (ticket.commit { it?.copy(view = view, editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null) }) {
                     settleLeave()
                 }
             }
         }
-        openJob.getAndSet(job)?.cancel()
-        if (open.isCurrent(ticket)) job.start() else job.cancel()
+        openJob.start(ticket, job)
     }
 
     /** The size comes first, so a file too large to show is never downloaded. */
@@ -491,8 +507,11 @@ class FilesController(
             replace(0, length, view.content)
             placeCursorBeforeCharAt(lineStart(view.content, line))
         }
-        open.beginIf({ it != null && it.path == current.path && it.view == view }) {
-            it!!.copy(editing = true, conflict = false, saveError = null, reloadFound = null)
+        if (open.beginIf({ it != null && it.path == current.path && it.view == view }) {
+                it!!.copy(editing = true, conflict = false, saveError = null, reloadFound = null)
+            } != null
+        ) {
+            openJob.cancelStale()
         }
     }
 
@@ -536,14 +555,13 @@ class FilesController(
 
     /** Drops the edit, which lets the held way out go. While a save waits, the edit stays and so does the prompt. */
     fun discardAndLeave() {
-        val wasRestoring = open.value?.restoring == true
-        if (wasRestoring) openJob.getAndSet(null)?.cancel()
         var reloadPath: String? = null
         val ticket = open.beginIf({ it != null && !it.saving }) { current ->
             val existing = current!!
-            if (wasRestoring && existing.view == FileView.Loading) reloadPath = existing.path
+            if (existing.restoring) reloadPath = existing.path
             existing.copy(editing = false, reloading = false, conflict = false, saveError = null, reloadFound = null)
         }
+        if (ticket != null) openJob.cancelStale()
         settleLeave()
         val path = reloadPath
         if (ticket != null && path != null && !ui.get().offline) {
@@ -599,7 +617,7 @@ class FilesController(
     fun reload() {
         val current = open.value ?: return
         if (ui.get().offline || !current.editing || current.saving || current.reloading) return
-        val ticket = open.beginIf({ it != null && it.editing && !it.saving && !it.reloading }) {
+        val ticket = open.beginIf({ it != null && it.path == current.path && it.editing && !it.saving && !it.reloading }) {
             it!!.copy(reloading = true)
         } ?: return
         read(current.path, keepEditing = true, ticket = ticket)
@@ -618,14 +636,14 @@ class FilesController(
             val failed = try {
                 val base = view.fingerprint.takeIf { withBase }
                 val result = connection().call(DaemonMethods.WriteWorkspaceFileContent, WriteFileContentParams(sessionId, current.path, text, base))
-                open.commit(ticket) { it?.copy(view = FileView.Text(text, result.fingerprint), editing = false, saving = false, conflict = false, reloadFound = null) }
+                ticket.commit { it?.copy(view = FileView.Text(text, result.fingerprint), editing = false, saving = false, conflict = false, reloadFound = null) }
                 false
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 record("write_workspace_file_content failed", e)
                 val conflict = e is DaemonError && e.code == DaemonError.CONFLICT
-                open.commit(ticket) { cur ->
+                ticket.commit { cur ->
                     if (conflict) cur?.copy(saving = false, conflict = true) else cur?.copy(saving = false, saveError = describe(e))
                 }
                 true

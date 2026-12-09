@@ -110,7 +110,7 @@ class FileMentions(scope: CoroutineScope, private val list: suspend () -> List<S
             } catch (_: Exception) {
                 emptyList()
             }
-            latest.commit(ticket) { FileMatches(query, files, searching = false) }
+            ticket.commit { FileMatches(query, files, searching = false) }
         }
     }
 }

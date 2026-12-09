@@ -14,10 +14,7 @@ import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.UpdateSessionDefaultsParams
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -45,10 +42,16 @@ sealed interface Refusal {
  * that read the values on screen may change them, and only while the session is open and its connection is still the computer's
  * and has not dropped since. [id] is new for every source, so a picker restored from saved state never opens over values another source read.
  */
+internal data class DefaultsCore(
+    val entries: Map<String, MachineDefaults> = emptyMap(),
+    val reading: Map<String, Source> = emptyMap(),
+    val closed: Boolean = false,
+)
+
 class Source internal constructor(
     internal val machineId: String,
     internal val stretch: ReadyStretch?,
-    internal val ticket: Fenced.Ticket? = null,
+    internal val ticket: Fenced.Ticket<DefaultsCore>? = null,
 ) {
     val id: String = UUID.randomUUID().toString()
 
@@ -101,16 +104,8 @@ class SessionDefaultsEditor(
     private val connections: StateFlow<Map<String, ReadyStretch>>,
     private val debug: DebugLog = DebugLog.None,
 ) {
-    private data class DefaultsCore(
-        val entries: Map<String, MachineDefaults> = emptyMap(),
-        val reading: Map<String, Source> = emptyMap(),
-        val closed: Boolean = false,
-    )
-
-    private val _state = MutableStateFlow<Map<String, MachineDefaults>>(emptyMap())
-    val state: StateFlow<Map<String, MachineDefaults>> = _state.asStateFlow()
-
-    private val holder: Fenced<DefaultsCore> = Fenced(DefaultsCore()) { _state.update { holder.value.entries } }
+    private val holder: Fenced<DefaultsCore> = Fenced(DefaultsCore())
+    val state: StateFlow<Map<String, MachineDefaults>> = holder.live { it.entries }
 
     /** Held until the answer is on screen, so a read sent before a write cannot show its old values after the write's. */
     private val calls = Mutex()
@@ -136,7 +131,7 @@ class SessionDefaultsEditor(
         val existing = (shown as? MachineDefaults.Loaded)?.source?.takeIf { holds(it, closed = false) }
         val source: Source = if (existing != null && existing.ticket != null) {
             var admitted = false
-            holder.commit(existing.ticket) { core ->
+            existing.ticket.commit { core ->
                 val curShown = core.entries[machineId]
                 if (core.closed || (curShown is MachineDefaults.Loaded && curShown.saving != null) || core.reading[machineId]?.let { holds(it, false) } == true) {
                     core
@@ -191,28 +186,16 @@ class SessionDefaultsEditor(
     /** [source] is the one that read the values the pick was made on. */
     fun write(source: Source, change: DefaultsWrite) {
         val machineId = source.machineId
-        val ticket = source.ticket
         var accepted = false
-        if (ticket != null && holder.isCurrent(ticket)) {
-            holder.commit(ticket) { core ->
-                val shown = core.entries[machineId] as? MachineDefaults.Loaded ?: return@commit core
-                if (shown.saving != null || shown.managed(change.field)) return@commit core
-                if (shown.source !== source || !holds(source, core.closed)) {
-                    core.copy(entries = core.entries + (machineId to shown.copy(refused = Refusal.Disconnected(change.field))))
-                } else {
-                    accepted = true
-                    core.copy(entries = core.entries + (machineId to shown.copy(saving = change, refused = null)))
-                }
-            }
-        } else {
-            val currentShown = holder.value.entries[machineId] as? MachineDefaults.Loaded
-            val currentTicket = currentShown?.source?.ticket
-            if (currentShown != null && currentTicket != null && currentShown.saving == null && !currentShown.managed(change.field)) {
-                holder.commit(currentTicket) { core ->
-                    val shown = core.entries[machineId] as? MachineDefaults.Loaded ?: return@commit core
-                    if (shown.saving != null || shown.managed(change.field)) core
-                    else core.copy(entries = core.entries + (machineId to shown.copy(refused = Refusal.Disconnected(change.field))))
-                }
+        holder.updateIf({ !it.closed }) { core ->
+            val shown = core.entries[machineId] as? MachineDefaults.Loaded ?: return@updateIf core
+            if (shown.saving != null || shown.managed(change.field)) return@updateIf core
+            val ticket = source.ticket
+            if (shown.source !== source || ticket == null || !ticket.isCurrent || !holds(source, core.closed)) {
+                core.copy(entries = core.entries + (machineId to shown.copy(refused = Refusal.Disconnected(change.field))))
+            } else {
+                accepted = true
+                core.copy(entries = core.entries + (machineId to shown.copy(saving = change, refused = null)))
             }
         }
         if (!accepted) return
@@ -285,7 +268,7 @@ class SessionDefaultsEditor(
     ) {
         val ticket = source.ticket ?: return
         var replaced = false
-        holder.commit(ticket) { core ->
+        ticket.commit { core ->
             val nextReading = if (finishedRead && core.reading[source.machineId] === source) core.reading - source.machineId else core.reading
             if (core.closed) return@commit core.copy(reading = nextReading)
             val shown = core.entries[source.machineId] ?: return@commit core.copy(reading = nextReading)
@@ -301,30 +284,24 @@ class SessionDefaultsEditor(
 
     /** Marks each computer's values live or not, and reads again through a connection that replaced the one that read them. */
     private fun reconnected() {
-        val snapshot = holder.value
-        if (snapshot.closed) return
         val replaced = mutableListOf<String>()
-        for ((machineId, shown) in snapshot.entries) {
-            val ticket = when (shown) {
-                is MachineDefaults.Loaded -> shown.source.ticket
-                is MachineDefaults.Failed -> shown.source?.ticket
-                MachineDefaults.Loading -> snapshot.reading[machineId]?.ticket
-            }
-            if (shown is MachineDefaults.Loaded && ticket != null) {
-                holder.commit(ticket) { core ->
-                    val current = core.entries[machineId] as? MachineDefaults.Loaded ?: return@commit core
-                    val live = holds(current.source, core.closed)
-                    if (current.live == live) core else core.copy(entries = core.entries + (machineId to current.copy(live = live)))
+        holder.updateIf({ !it.closed }) { core ->
+            var entries = core.entries
+            for ((machineId, shown) in core.entries) {
+                if (shown is MachineDefaults.Loaded) {
+                    val live = holds(shown.source, core.closed)
+                    if (shown.live != live) {
+                        entries = entries + (machineId to shown.copy(live = live))
+                    }
                 }
+                val needsReload = machineId in connections.value && when (shown) {
+                    MachineDefaults.Loading -> core.reading[machineId]?.let { holds(it, core.closed) } != true
+                    is MachineDefaults.Failed -> shown.source?.let { holds(it, core.closed) } != true
+                    is MachineDefaults.Loaded -> !holds(shown.source, core.closed)
+                }
+                if (needsReload) replaced += machineId
             }
-            val currentCore = holder.value
-            val currentShown = currentCore.entries[machineId] ?: continue
-            val needsReload = machineId in connections.value && when (currentShown) {
-                MachineDefaults.Loading -> currentCore.reading[machineId]?.let { holds(it, currentCore.closed) } != true
-                is MachineDefaults.Failed -> currentShown.source?.let { holds(it, currentCore.closed) } != true
-                is MachineDefaults.Loaded -> !holds(currentShown.source, currentCore.closed)
-            }
-            if (needsReload) replaced += machineId
+            if (entries === core.entries) core else core.copy(entries = entries)
         }
         replaced.forEach(::load)
     }
@@ -336,7 +313,7 @@ class SessionDefaultsEditor(
     private suspend fun <P, R> Source.call(method: DaemonMethod<P, R>, params: P): R {
         val active = stretch ?: throw Gone()
         val t = ticket ?: throw Gone()
-        if (!holder.isCurrent(t) || !holds(this, holder.value.closed)) throw Gone()
+        if (!t.isCurrent || !holds(this, holder.value.closed)) throw Gone()
         return active.call(method, params)
     }
 

@@ -420,4 +420,23 @@ class MissionCreatorTest {
         creator.start(draft.copy(goal = "  "))
         assertTrue(creator.state.value is NewMissionState.Failed)
     }
+
+    @Test
+    fun acknowledgeWhileStartingDoesNotDropCreatedMission() = runBlocking {
+        val release = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]").apply {
+            deferUntil = { method, _ -> release.takeIf { method == "daemon.initialize_session" } }
+        }
+        connections.value = mapOf("box" to daemons.connect(daemon))
+
+        creator.start(draft)
+        withTimeout(5_000) { while (daemon.calls.none { it.first == "daemon.initialize_session" }) delay(10) }
+        assertEquals(NewMissionState.Starting, creator.state.value)
+
+        creator.acknowledge()
+        assertEquals(NewMissionState.Starting, creator.state.value)
+
+        release.countDown()
+        assertEquals(NewMissionState.Created("box", "mission-1"), creator.state.await { it is NewMissionState.Created })
+    }
 }

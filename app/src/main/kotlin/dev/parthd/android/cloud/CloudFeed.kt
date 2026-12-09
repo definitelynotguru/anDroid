@@ -33,14 +33,14 @@ sealed interface CloudState<out T> {
     data class Loaded<T>(val value: T) : CloudState<T>
 }
 
-private class Pass(val ticket: Fenced.Ticket, val job: Job)
+private class Pass<T>(val ticket: Fenced.Ticket<CloudCore<T>>, val job: Job)
 
 private data class CloudCore<T>(
     val shown: Int = 0,
     val closed: Boolean = false,
     val requestCount: Long = 0L,
     val refreshedBy: Long = 0L,
-    val pass: Pass? = null,
+    val pass: Pass<T>? = null,
     val state: CloudState<T> = CloudState.Loading,
     val refreshing: Boolean = false,
 )
@@ -108,7 +108,7 @@ open class CloudFeed<T>(
             } else {
                 var req = 0L
                 var closedNow = false
-                val committed = holder.commit(active.ticket) { c ->
+                val committed = active.ticket.commit { c ->
                     if (c.closed) {
                         closedNow = true
                         c
@@ -146,7 +146,7 @@ open class CloudFeed<T>(
             } else {
                 if (active == null) return
                 var decremented = false
-                holder.commit(active.ticket) { c ->
+                active.ticket.commit { c ->
                     if (c.closed || c.shown <= 1) {
                         c
                     } else {
@@ -177,7 +177,7 @@ open class CloudFeed<T>(
             } else {
                 var req = 0L
                 var updated = false
-                holder.commit(active.ticket) { c ->
+                active.ticket.commit { c ->
                     if (c.closed) {
                         c
                     } else {
@@ -204,23 +204,23 @@ open class CloudFeed<T>(
     }
 
     /** The caller starts it after releasing the holder lock, since a dispatcher may run it on the spot. */
-    private fun newPass(ticket: Fenced.Ticket): Job = scope.launch(start = CoroutineStart.LAZY) { poll(ticket) }
+    private fun newPass(ticket: Fenced.Ticket<CloudCore<T>>): Job = scope.launch(start = CoroutineStart.LAZY) { poll(ticket) }
 
     private fun publishRequests(count: Long) {
         requests.update { current -> maxOf(current, count) }
     }
 
-    private suspend fun poll(ticket: Fenced.Ticket) {
+    private suspend fun poll(ticket: Fenced.Ticket<CloudCore<T>>) {
         // Application interceptor checked per logical call against the ticket, so a stop admits no later call even if cancellation is ignored.
         val admitted = client.newBuilder().addInterceptor { chain ->
-            if (!holder.isCurrent(ticket)) throw IOException("$what load stopped")
+            if (!ticket.isCurrent) throw IOException("$what load stopped")
             chain.proceed(chain.request())
         }.build()
         while (true) {
             // A request from before this pass is answered by it, so it must not wake the wait below.
             val seen = holder.value.requestCount
             val answer = attempt(admitted)
-            val kept = holder.commit(ticket) { current ->
+            val kept = ticket.commit { current ->
                 val nextState = when {
                     answer.isSuccess -> CloudState.Loaded(answer.getOrThrow())
                     current.state !is CloudState.Loaded -> CloudState.Failed

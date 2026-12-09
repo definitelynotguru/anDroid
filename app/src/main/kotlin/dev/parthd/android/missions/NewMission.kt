@@ -1,6 +1,7 @@
 package dev.parthd.android.missions
 
 import dev.parthd.android.Fenced
+import dev.parthd.android.FencedJob
 import dev.parthd.android.auth.CredentialSource
 import dev.parthd.android.chat.describe
 import dev.parthd.android.debug.Category
@@ -18,11 +19,7 @@ import dev.parthd.protocol.SessionTag
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -84,13 +81,10 @@ class MissionCreator(
         val closed: Boolean = false,
     )
 
-    private val _state = MutableStateFlow<NewMissionState>(NewMissionState.Idle)
-    val state: StateFlow<NewMissionState> = _state.asStateFlow()
+    private val holder: Fenced<MissionCore> = Fenced(MissionCore())
+    val state: StateFlow<NewMissionState> = holder.live { it.state }
 
-    private val holder: Fenced<MissionCore> = Fenced(MissionCore()) { _state.update { holder.value.state } }
-
-    private val jobLock = Any()
-    private var running: Job? = null
+    private val running = FencedJob()
 
     fun start(draft: MissionDraft) {
         val clean = draft.copy(cwd = draft.cwd.trim(), name = draft.name.trim(), goal = draft.goal.trim())
@@ -148,17 +142,16 @@ class MissionCreator(
     }
 
     fun acknowledge() {
-        holder.invalidateIf({ !it.closed }) { it.copy(state = NewMissionState.Idle) }
+        holder.invalidateIf({ !it.closed && it.state !is NewMissionState.Starting }) { it.copy(state = NewMissionState.Idle) }
     }
 
     fun close() {
         holder.invalidate { MissionCore(state = NewMissionState.Idle, closed = true) }
-        val active = synchronized(jobLock) { running.also { running = null } }
-        active?.cancel()
+        running.cancelStale()
     }
 
     /** [keep] is the unsent mission a failure still owes its goal to, so the next retry does not create another. */
-    private fun launchWork(ticket: Fenced.Ticket, draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (ReadyStretch) -> NewMissionState) {
+    private fun launchWork(ticket: Fenced.Ticket<MissionCore>, draft: MissionDraft, keep: UnsentGoal? = null, block: suspend (ReadyStretch) -> NewMissionState) {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val next = try {
                 block(connections.value[draft.machineId] ?: throw IOException("The machine is not connected."))
@@ -168,20 +161,9 @@ class MissionCreator(
                 debug.record(Category.Sessions, "new mission failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
                 NewMissionState.Failed(if (isMissingFolder(e)) missingFolderMessage(draft.cwd) else describe(e), keep)
             }
-            holder.commit(ticket) { it.copy(state = next) }
+            ticket.commit { it.copy(state = next) }
         }
-        val admitted = synchronized(jobLock) {
-            if (holder.isCurrent(ticket)) {
-                running = job
-                true
-            } else {
-                false
-            }
-        }
-        if (!admitted) {
-            job.cancel()
-            return
-        }
+        if (!running.install(ticket, job)) return
         // Taken before the readiness check, which the user may not wait out in the app.
         onTurnStarted()
         job.start()

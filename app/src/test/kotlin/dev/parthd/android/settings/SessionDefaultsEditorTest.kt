@@ -457,6 +457,42 @@ class SessionDefaultsEditorTest {
         assertEquals(0, daemon.calls.count { it.first == "daemon.update_session_defaults" })
     }
 
+    @Test
+    fun aPickAgainstAStaleSourceWhileAReplacementReadIsInFlightPublishesDisconnected() = runBlocking {
+        val firstDaemon = ScriptedDaemon("[]")
+        val replacementDaemon = ScriptedDaemon("[]")
+        val sawReplacementRead = CountDownLatch(1)
+        val releaseReplacementRead = CountDownLatch(1)
+        replacementDaemon.deferUntil = { method, _ ->
+            if (method == "daemon.get_default_settings") {
+                sawReplacementRead.countDown()
+                releaseReplacementRead
+            } else {
+                null
+            }
+        }
+        val connections = MutableStateFlow(mapOf("a" to daemons.connect(firstDaemon)))
+        val editor = SessionDefaultsEditor(scope, connections)
+        editor.load("a")
+        val loaded = editor.state.await { it["a"] is MachineDefaults.Loaded }["a"] as MachineDefaults.Loaded
+
+        connections.value = mapOf("a" to daemons.connect(replacementDaemon))
+        assertTrue("replacement read never started", sawReplacementRead.await(5, TimeUnit.SECONDS))
+
+        editor.write(loaded.source, DefaultsWrite(DefaultField.Autonomy, "low"))
+        val afterWrite = editor.state.value["a"] as MachineDefaults.Loaded
+        assertEquals(Refusal.Disconnected(DefaultField.Autonomy), afterWrite.refused)
+        assertNull(afterWrite.saving)
+        assertEquals(0, firstDaemon.calls.count { it.first == "daemon.update_session_defaults" })
+        assertEquals(0, replacementDaemon.calls.count { it.first == "daemon.update_session_defaults" })
+
+        releaseReplacementRead.countDown()
+        val refreshed = editor.state.await {
+            (it["a"] as? MachineDefaults.Loaded)?.let { cur -> cur.source !== loaded.source && cur.live } == true
+        }["a"] as MachineDefaults.Loaded
+        assertEquals(Refusal.Disconnected(DefaultField.Autonomy), refreshed.refused)
+    }
+
     private class GatedDispatcher(private val delegate: CoroutineDispatcher) : CoroutineDispatcher() {
         private val lock = Any()
         private var paused = false

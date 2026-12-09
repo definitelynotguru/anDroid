@@ -2,6 +2,7 @@ package dev.parthd.android
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -23,23 +24,23 @@ class FencedTest {
         val first = fenced.begin { "loading-1" }
         val second = fenced.begin { "loading-2" }
 
-        assertFalse(fenced.isCurrent(first))
-        assertTrue(fenced.isCurrent(second))
-        assertFalse(fenced.commit(first) { "answer-1" })
+        assertFalse(first.isCurrent)
+        assertTrue(second.isCurrent)
+        assertFalse(first.commit { "answer-1" })
         assertEquals("loading-2", fenced.value)
-        assertTrue(fenced.commit(second) { "answer-2" })
+        assertTrue(second.commit { "answer-2" })
         assertEquals("answer-2", fenced.value)
     }
 
     @Test
-    fun ticketFromAnotherHolderIsRejected() {
-        val a = Fenced("a")
-        val b = Fenced("b")
+    fun ticketFromAnotherHolderIsRejectedAsParent() {
+        val a = Fenced(mapOf("k" to "a"))
+        val b = Fenced(mapOf("k" to "b"))
         val ticketA = a.begin()
 
-        assertFalse(b.isCurrent(ticketA))
-        assertFalse(b.commit(ticketA) { "stolen" })
-        assertEquals("b", b.value)
+        assertNull(b.beginKeyIf(ticketA, "k", { true }) { it + ("k" to "stolen") })
+        assertFalse(b.invalidateKeys(ticketA, listOf("k")) { it + ("k" to "stolen") })
+        assertEquals(mapOf("k" to "b"), b.value)
     }
 
     @Test
@@ -60,16 +61,16 @@ class FencedTest {
         val b1 = fenced.beginKeyIf(search, "m2", { true }) { it }!!
         val a2 = fenced.beginKeyIf(search, "m1", { true }) { it }!!
 
-        assertFalse(fenced.commit(a1) { it + ("m1" to "stale") })
-        assertTrue(fenced.commit(b1) { it + ("m2" to "ok-b") })
-        assertTrue(fenced.commit(a2) { it + ("m1" to "ok-a") })
+        assertFalse(a1.commit { it + ("m1" to "stale") })
+        assertTrue(b1.commit { it + ("m2" to "ok-b") })
+        assertTrue(a2.commit { it + ("m1" to "ok-a") })
         assertEquals(mapOf("m1" to "ok-a", "m2" to "ok-b"), fenced.value)
 
         val nextSearch = fenced.begin { emptyMap() }
-        assertFalse(fenced.commit(a2) { it + ("m1" to "late") })
-        assertFalse(fenced.commit(b1) { it + ("m2" to "late") })
+        assertFalse(a2.commit { it + ("m1" to "late") })
+        assertFalse(b1.commit { it + ("m2" to "late") })
         assertNull(fenced.beginKeyIf(search, "m1", { true }) { it })
-        assertTrue(fenced.isCurrent(nextSearch))
+        assertTrue(nextSearch.isCurrent)
     }
 
     @Test
@@ -93,6 +94,55 @@ class FencedTest {
     }
 
     @Test
+    fun stateValueIsSynchronouslyCurrentInsideReEntrantTransition() = runBlocking {
+        val fenced = Fenced("idle")
+        var observedStateAfterInnerBegin: String? = null
+        var observedTicketAfterInnerBegin: Fenced.Ticket<String>? = null
+        var innerTicket: Fenced.Ticket<String>? = null
+        val collector = launch(Dispatchers.Unconfined) {
+            fenced.state.collect { v ->
+                if (v == "first") {
+                    innerTicket = fenced.begin { "second" }
+                    observedStateAfterInnerBegin = fenced.state.value
+                    observedTicketAfterInnerBegin = fenced.tickets.value
+                }
+            }
+        }
+        try {
+            fenced.begin { "first" }
+            assertEquals("second", observedStateAfterInnerBegin)
+            assertEquals(innerTicket, observedTicketAfterInnerBegin)
+            assertEquals("second", fenced.state.value)
+        } finally {
+            collector.cancel()
+        }
+    }
+
+    @Test
+    fun throwingOnCommittedStillAdvancesStateAndTickets() = runBlocking {
+        val fenced = Fenced("idle", onCommitted = { throw IllegalStateException("observer failed") })
+        val initialTicket = fenced.tickets.value
+        val seenTickets = mutableListOf<Fenced.Ticket<String>>()
+        val collector = launch(Dispatchers.Unconfined) {
+            fenced.tickets.collect { seenTickets += it }
+        }
+        try {
+            var threw = false
+            try {
+                fenced.begin { "next" }
+            } catch (_: IllegalStateException) {
+                threw = true
+            }
+            assertTrue(threw)
+            assertEquals("next", fenced.state.value)
+            assertNotEquals(initialTicket, fenced.tickets.value)
+            assertEquals(fenced.tickets.value, seenTickets.last())
+        } finally {
+            collector.cancel()
+        }
+    }
+
+    @Test
     fun latestQueryDropsLateAnswerFromCancelledWork() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
@@ -105,20 +155,92 @@ class FencedTest {
                 try {
                     releaseFirst.await()
                 } finally {
-                    query.commit(ticket) { "answer-1" }
+                    ticket.commit { "answer-1" }
                 }
             }
             withTimeout(5_000) { firstStarted.await() }
 
             val secondTicket = query.run(onStart = { "q2" }) { ticket ->
-                query.commit(ticket) { "answer-2" }
+                ticket.commit { "answer-2" }
             }
             releaseFirst.complete(Unit)
 
             withTimeout(5_000) { query.state.first { it == "answer-2" } }
-            assertFalse(query.commit(firstTicket) { "late-1" })
-            assertTrue(query.isCurrent(secondTicket))
+            assertFalse(firstTicket.commit { "late-1" })
+            assertTrue(secondTicket.isCurrent)
             assertEquals("answer-2", query.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun latestQueryCancelNeverCancelsNewerRun() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val firstStarted = CompletableDeferred<Unit>()
+            val secondStarted = CompletableDeferred<Unit>()
+            val releaseSecond = CompletableDeferred<Unit>()
+            var startedNewerDuringCancel = false
+            lateinit var query: LatestQuery<String>
+            query = LatestQuery(scope, "idle") {
+                if (query.value == "cancelling" && !startedNewerDuringCancel) {
+                    startedNewerDuringCancel = true
+                    query.run(onStart = { "q2" }) { ticket ->
+                        secondStarted.complete(Unit)
+                        releaseSecond.await()
+                        ticket.commit { "answer-2" }
+                    }
+                }
+            }
+
+            query.run(onStart = { "q1" }) {
+                firstStarted.complete(Unit)
+                CompletableDeferred<Unit>().await()
+            }
+            withTimeout(5_000) { firstStarted.await() }
+
+            query.cancel { "cancelling" }
+            assertTrue(startedNewerDuringCancel)
+            withTimeout(5_000) { secondStarted.await() }
+            releaseSecond.complete(Unit)
+
+            withTimeout(5_000) { query.state.first { it == "answer-2" } }
+            assertEquals("answer-2", query.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun fencedJobRejectsStaleStartWithoutCancellingNewerJob() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val fenced = Fenced("idle")
+            val slot = FencedJob()
+            val t1 = fenced.begin { "first" }
+            val t2 = fenced.begin { "second" }
+            val secondStarted = CompletableDeferred<Unit>()
+            val releaseSecond = CompletableDeferred<Unit>()
+
+            val job2 = scope.launch(start = CoroutineStart.LAZY) {
+                secondStarted.complete(Unit)
+                releaseSecond.await()
+                t2.commit { "done-2" }
+            }
+            assertTrue(slot.start(t2, job2))
+            withTimeout(5_000) { secondStarted.await() }
+
+            val job1 = scope.launch(start = CoroutineStart.LAZY) {
+                t1.commit { "done-1" }
+            }
+            assertFalse(slot.start(t1, job1))
+            assertTrue(job1.isCancelled)
+            assertFalse(job2.isCancelled)
+
+            releaseSecond.complete(Unit)
+            withTimeout(5_000) { fenced.state.first { it == "done-2" } }
+            assertEquals("done-2", fenced.value)
         } finally {
             scope.cancel()
         }

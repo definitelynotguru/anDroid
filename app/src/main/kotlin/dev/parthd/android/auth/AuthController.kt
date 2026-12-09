@@ -61,7 +61,7 @@ class AuthController(
     val state: StateFlow<AuthState> = auth.state
 
     private var attempt: Job? = null
-    private var activeTicket: Fenced.Ticket? = null
+    private var activeTicket: Fenced.Ticket<AuthState>? = null
     private val refreshLock = Mutex()
     private val sessionLock = Any()
 
@@ -108,8 +108,8 @@ class AuthController(
         }
     }
 
-    private fun expireSession(ticket: Fenced.Ticket) = synchronized(sessionLock) {
-        if (auth.isCurrent(ticket)) {
+    private fun expireSession(ticket: Fenced.Ticket<AuthState>) = synchronized(sessionLock) {
+        if (ticket.isCurrent) {
             notifyLifecycle("expired") { lifecycle.onExpired() }
             activeTicket = null
             vault.clear()
@@ -190,7 +190,7 @@ class AuthController(
                 return null
             }
             val kept = synchronized(sessionLock) {
-                auth.commit(ticket) {
+                ticket.commit {
                     registerSecrets(next)
                     vault.save(next)
                     reduceAuth(it, AuthEvent.Refreshed(next))
@@ -211,13 +211,13 @@ class AuthController(
 
     private fun canStart(state: AuthState) = state == AuthState.SignedOut || state is AuthState.Error
 
-    /** Starts a sign-in whose every effect is gated by [ticket], including the [emit] handed to [obtain]. */
+    /** Starts a sign-in whose every effect is gated by its ticket, including the [emit] handed to [obtain]. */
     private fun start(obtain: suspend (emit: (AuthEvent) -> Unit) -> Credential): Unit = synchronized(sessionLock) {
         val ticket = auth.beginIf(::canStart) { reduceAuth(it, AuthEvent.Working) } ?: return
         activeTicket = ticket
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val credential = obtain { event -> fromAttempt(ticket) { auth.commit(ticket) { reduceAuth(it, event) } } }
+                val credential = obtain { event -> fromAttempt(ticket) { ticket.commit { reduceAuth(it, event) } } }
                 if (credential.accountId() == null) throw SignInException(MISSING_ACCOUNT_IDENTITY)
                 validate(credential)
                 fromAttempt(ticket) {
@@ -226,7 +226,7 @@ class AuthController(
                             registerSecrets(credential)
                             vault.save(credential)
                             debug.record(Category.Auth, "sign-in succeeded", data = buildJsonObject { put("kind", kindOf(credential)) })
-                            auth.commit(ticket) { reduceAuth(it, AuthEvent.Succeeded(credential)) }
+                            ticket.commit { reduceAuth(it, AuthEvent.Succeeded(credential)) }
                         }
                     } catch (e: Exception) {
                         debug.record(Category.Auth, "account lifecycle failed", data = buildJsonObject { put("step", "signed_in") }, error = e)
@@ -234,7 +234,7 @@ class AuthController(
                     }
                     if (!opened && auth.value !is AuthState.SignedIn) {
                         debug.record(Category.Auth, "sign-in failed", data = buildJsonObject { put("message", STORAGE_CLEANUP_FAILED) })
-                        auth.commit(ticket) { reduceAuth(it, AuthEvent.Failed(STORAGE_CLEANUP_FAILED)) }
+                        ticket.commit { reduceAuth(it, AuthEvent.Failed(STORAGE_CLEANUP_FAILED)) }
                     }
                 }
             } catch (e: CancellationException) {
@@ -242,7 +242,7 @@ class AuthController(
             } catch (e: Exception) {
                 fromAttempt(ticket) {
                     debug.record(Category.Auth, "sign-in failed", data = buildJsonObject { put("message", messageFor(e)) }, error = e)
-                    auth.commit(ticket) { reduceAuth(it, AuthEvent.Failed(messageFor(e))) }
+                    ticket.commit { reduceAuth(it, AuthEvent.Failed(messageFor(e))) }
                 }
             }
         }
@@ -250,8 +250,8 @@ class AuthController(
         job.start()
     }
 
-    private inline fun fromAttempt(ticket: Fenced.Ticket, commit: () -> Unit) = synchronized(sessionLock) {
-        if (auth.isCurrent(ticket)) commit()
+    private inline fun fromAttempt(ticket: Fenced.Ticket<AuthState>, commit: () -> Unit) = synchronized(sessionLock) {
+        if (ticket.isCurrent) commit()
     }
 
     /** Registers every secret a credential holds, so the journal can never store it. */

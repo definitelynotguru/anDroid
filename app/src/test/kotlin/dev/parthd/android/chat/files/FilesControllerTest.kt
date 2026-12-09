@@ -194,6 +194,95 @@ class FilesControllerTest {
         assertNull(files.state.value.leave)
     }
 
+    @Test
+    fun staleOpenDoesNotCancelReadStartedByReconnect() {
+        daemon.answers = mapOf(
+            "daemon.get_workspace_file_content" to """{"path":"a.kt","content":"val a = 1\n","byteLength":10,"isBinary":false,"fingerprint":"fp-a"}""",
+        )
+        val ready = MutableStateFlow(false)
+        val connection = runBlocking { daemons.connect(daemon).connection }
+        val files = FilesController(SESSION, { connection }, ready, scope)
+        scheduler.runCurrent()
+
+        var reconnected = false
+        val watcher = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined).launch {
+            files.state.collect { state ->
+                if (state.open?.path == "a.kt" && !reconnected) {
+                    reconnected = true
+                    ready.value = true
+                    scheduler.runCurrent()
+                }
+            }
+        }
+        try {
+            files.open("a.kt")
+            assertTrue("expected reconnect to run before open() registered its read", reconnected)
+            runUntil("a.kt to load via readAgain") { files.state.value.open?.view == FileView.Text("val a = 1\n", "fp-a") }
+        } finally {
+            watcher.cancel()
+        }
+    }
+
+    @Test
+    fun staleTreeListingDoesNotCancelNewerTreesFolderLoads() {
+        val folderGate = CountDownLatch(1)
+        val folderAsked = CountDownLatch(1)
+        val oldFolderGate = CountDownLatch(1)
+        val oldFolderAsked = CountDownLatch(1)
+        val treeDaemon = ScriptedDaemon(
+            "[]",
+            answerFor = { method, params ->
+                if (method != "daemon.list_files") return@ScriptedDaemon null
+                val path = params["path"]?.jsonPrimitive?.content
+                val showHidden = params["showHidden"]?.jsonPrimitive?.booleanOrNull == true
+                when {
+                    path == null && !showHidden -> """{"files":["src/a.kt"],"truncated":true,"totalFiles":2}"""
+                    path == null && showHidden -> """{"files":["src/h.kt"],"truncated":true,"totalFiles":2}"""
+                    path == "src" && !showHidden -> """{"files":["src/a.kt","src/stale.kt"]}"""
+                    path == "src" && showHidden -> """{"files":["src/h.kt","src/extra.kt"]}"""
+                    else -> """{"files":[]}"""
+                }
+            },
+        )
+        treeDaemon.deferUntil = { method, params ->
+            if (method == "daemon.list_files" && params["path"]?.jsonPrimitive?.content == "src") {
+                if (params["showHidden"]?.jsonPrimitive?.booleanOrNull == true) {
+                    folderAsked.countDown()
+                    folderGate
+                } else {
+                    oldFolderAsked.countDown()
+                    oldFolderGate
+                }
+            } else {
+                null
+            }
+        }
+        val connection = runBlocking { daemons.connect(treeDaemon).connection }
+        val files = FilesController(SESSION, { connection }, MutableStateFlow(true), scope)
+        files.toggle("src")
+        files.show(true)
+        runUntil("old tree folder load to start") { oldFolderAsked.count == 0L }
+
+        files.showHidden(true)
+        runUntil("new tree folder load to start") { folderAsked.count == 0L }
+        oldFolderGate.countDown()
+        folderGate.countDown()
+        runUntil("newer tree folder contents to land") {
+            files.state.value.tree?.files?.contains("src/extra.kt") == true
+        }
+        val paths = files.state.value.tree!!.files
+        assertTrue(paths.contains("src/extra.kt"))
+        assertFalse(paths.contains("src/stale.kt"))
+        val folderCallsBeforeToggle = treeDaemon.calls.count { it.first == "daemon.list_files" && it.second["path"]?.jsonPrimitive?.content == "src" }
+        files.toggle("src")
+        files.toggle("src")
+        scheduler.runCurrent()
+        assertEquals(
+            folderCallsBeforeToggle,
+            treeDaemon.calls.count { it.first == "daemon.list_files" && it.second["path"]?.jsonPrimitive?.content == "src" },
+        )
+    }
+
     private fun files(): FilesController {
         val connection = runBlocking { daemons.connect(daemon).connection }
         return FilesController(SESSION, { connection }, MutableStateFlow(true), scope)

@@ -154,7 +154,7 @@ class ChangesController(
                 val result = connection().call(DaemonMethods.GetGitDiff, GetGitDiffParams(sessionId, statsOnly = statsOnly.takeIf { it }))
                 val data = result.data
                 if (!result.success || data == null) {
-                    fetch.commit(ticket) {
+                    ticket.commit {
                         it.copy(loading = false, diff = null, scopes = emptyMap(), unavailableReason = result.unavailableReason ?: "unknown", unavailableMessage = result.unavailableMessage)
                     }
                     return@run
@@ -162,7 +162,7 @@ class ChangesController(
                 // A stats-only answer carries no diff text. Old hunks would no longer match the new
                 // counts, so they are dropped; opening the pane fetches a full diff again.
                 val parsed = if (statsOnly) emptyMap() else withContext(Dispatchers.Default) { scopesOf(data) }
-                if (!fetch.commit(ticket) {
+                if (!ticket.commit {
                         it.copy(
                             loading = false,
                             diff = data,
@@ -176,30 +176,30 @@ class ChangesController(
                 if (data.remoteUrl != null && (asking != null || (data.pullRequestStatus == null && !holding(data)))) {
                     val resolved = resolvePullRequestStatus(ticket, data, asking) ?: return@run
                     val withStatus = data.copy(pullRequestStatus = resolved.status, pullRequestProvider = resolved.provider ?: data.pullRequestProvider)
-                    fetch.commit(ticket) { it.copy(diff = withStatus) }
+                    ticket.commit { it.copy(diff = withStatus) }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 debug.record(Category.Sessions, "get_git_diff failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
-                fetch.commit(ticket) { it.copy(loading = false, error = describe(e)) }
+                ticket.commit { it.copy(loading = false, error = describe(e)) }
             }
         }
     }
 
     /** The daemon's diff carries only a PR status it has already resolved, so desktop asks for it. */
-    private suspend fun resolvePullRequestStatus(ticket: Fenced.Ticket, diff: GitDiff, asking: Invalidation?): PullRequestStatusResult? {
+    private suspend fun resolvePullRequestStatus(ticket: Fenced.Ticket<DiffSlice>, diff: GitDiff, asking: Invalidation?): PullRequestStatusResult? {
         val lookup = PullRequestLookup(PullRequestSubject(sessionId), invalidate = asking != null, reason = asking?.reason ?: BRANCH_RESOLVED)
         val result = try {
             connection().call(DaemonMethods.ResolvePullRequestStatuses, ResolvePullRequestStatusesParams(listOf(lookup))).also {
-                synchronized(lock) { if (fetch.isCurrent(ticket) && invalidation === asking) invalidation = null }
+                synchronized(lock) { if (ticket.isCurrent && invalidation === asking) invalidation = null }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             debug.record(Category.Sessions, "resolve_pull_request_statuses failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             synchronized(lock) {
-                if (fetch.isCurrent(ticket)) {
+                if (ticket.isCurrent) {
                     unanswered = Unanswered(diff.branch, diff.remoteUrl, clock())
                     if (asking != null && invalidation === asking) invalidation = asking.copy(fresh = false)
                 }
@@ -210,7 +210,7 @@ class ChangesController(
             it.subject.sessionId == sessionId && it.status != null && it.branch == diff.branch && (it.remoteUrl == null || it.remoteUrl == diff.remoteUrl)
         }
         synchronized(lock) {
-            if (fetch.isCurrent(ticket)) {
+            if (ticket.isCurrent) {
                 unanswered = if (status == null) Unanswered(diff.branch, diff.remoteUrl, clock()) else null
             }
         }

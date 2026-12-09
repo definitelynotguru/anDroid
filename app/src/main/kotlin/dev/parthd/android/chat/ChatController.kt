@@ -722,7 +722,7 @@ class ChatController internal constructor(
     private fun loadContext(stretch: ReadyStretch?) {
         contextQuery.run(onStart = { ContextUsage.Loading }) { ticket ->
             val breakdown = optional("get_context_breakdown") { (stretch ?: stretch()).call(DaemonMethods.GetContextBreakdown, SessionIdParams(sessionId)) }
-            contextQuery.commit(ticket) { breakdown?.let { ContextUsage.Loaded(it) } ?: ContextUsage.Failed }
+            ticket.commit { breakdown?.let { ContextUsage.Loaded(it) } ?: ContextUsage.Failed }
         }
     }
 
