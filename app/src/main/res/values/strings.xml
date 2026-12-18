@@ -598,6 +598,8 @@
     <string name="files_clear_search">Clear search</string>
     <string name="terminal_menu">Terminal options</string>
     <string name="terminal_header_fallback">Terminal</string>
+    <string name="terminal_modifier_armed">Armed</string>
+    <string name="terminal_modifier_off">Off</string>
     <!-- Desktop's rotating status phrases, in its order. -->
     <string-array name="status_ponders">
         <item>Following a thread here…</item>

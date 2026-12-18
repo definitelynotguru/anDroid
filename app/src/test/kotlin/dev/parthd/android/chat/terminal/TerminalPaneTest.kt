@@ -12,11 +12,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
@@ -486,6 +490,41 @@ class TerminalPaneTest {
             assertTrue("key ${labels[index]} width ${rect.width}px should be within ${tolerancePx}px of ${expectedKeyPx}px", diff <= tolerancePx)
         }
         assertTrue("last key right (${bounds.last().right}) should reach bar right ($barWidthPx)", kotlin.math.abs(bounds.last().right - barWidthPx) <= 1f)
+    }
+
+    @Test
+    fun modifierExtraKeysExposeArmedStateSemanticsForTalkBack() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+
+        val ctrl = compose.onNodeWithContentDescription("Ctrl")
+        val alt = compose.onNodeWithContentDescription("Alt")
+        ctrl.assertIsOff().assert(hasStateDescription("Off"))
+        alt.assertIsOff().assert(hasStateDescription("Off"))
+
+        ctrl.performClick()
+        ctrl.assertIsOn().assert(hasStateDescription("Armed"))
+        alt.assertIsOff().assert(hasStateDescription("Off"))
+
+        ctrl.performClick()
+        ctrl.assertIsOff().assert(hasStateDescription("Off"))
+
+        alt.performClick()
+        alt.assertIsOn().assert(hasStateDescription("Armed"))
+
+        compose.runOnUiThread {
+            findTerminalView()!!.onKeyDown(KeyEvent.KEYCODE_B, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_B))
+        }
+        compose.waitForIdle()
+        alt.assertIsOff().assert(hasStateDescription("Off"))
     }
 
     private fun firstVisibleLine(view: TerminalView): String =

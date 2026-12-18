@@ -12,16 +12,18 @@ import dev.parthd.android.chat.ScriptedDaemon
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.ReadyStretch
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -36,6 +38,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** The Terminal tab's controller against a scripted daemon, with Termux's emulator on the main looper. */
 @RunWith(RobolectricTestRunner::class)
@@ -501,6 +504,44 @@ class TerminalControllerTest {
         terminals.state.value.tabs.single().session.updateSize(80, 24, 10, 20)
 
         assertEquals("/work/repo", awaitCall(daemon, CREATE).string("cwd"))
+    }
+
+    @Test
+    fun createTerminalUsesAuthoritativeCwdSynchronouslyEvenWhenFolderFlowIsDelayed() {
+        val daemon = ScriptedDaemon("[]", answers = mapOf(LIST to """{"terminals":[]}""", CREATE to """{"success":true}"""))
+        val connection = runBlocking { daemons.connect(daemon) }
+        val ready = MutableStateFlow<ReadyStretch?>(null)
+        val currentCwd = AtomicReference<String?>(null)
+        val folderGate = CompletableDeferred<Unit>()
+        val delayedFolder = flow {
+            folderGate.await()
+            emit(currentCwd.get())
+        }
+        val terminals = TerminalController(
+            SESSION,
+            MutableStateFlow(connection),
+            ready,
+            scope,
+            folder = delayedFolder,
+            currentFolder = { currentCwd.get() },
+        )
+        terminals.show()
+        terminals.create()
+        val tab = terminals.state.value.tabs.single()
+        tab.session.updateSize(80, 24, 10, 20)
+
+        // Session loads its authoritative cwd and becomes ready while the reactive folder collector is still delayed.
+        currentCwd.set("/work/authoritative-repo")
+        ready.value = connection
+
+        val create = awaitCall(daemon, CREATE)
+        assertEquals("/work/authoritative-repo", create["cwd"]?.jsonPrimitive?.content)
+        assertEquals("/work/authoritative-repo", terminals.state.value.cwd)
+
+        // Later reactive emissions from folder still update the header live.
+        currentCwd.set("/work/updated-repo")
+        folderGate.complete(Unit)
+        runBlocking { terminals.state.awaitValue { it.cwd == "/work/updated-repo" } }
     }
 
     @Test

@@ -194,10 +194,10 @@ private fun FileSearchField(controller: FilesController) {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 44.dp)
                     .background(colors.surface, SearchBoxShape)
                     .border(1.dp, colors.borderInner, SearchBoxShape)
-                    .padding(start = 10.dp, end = if (controller.searchField.text.isNotEmpty()) 4.dp else 10.dp),
+                    .padding(start = 10.dp, end = if (controller.searchField.text.isNotEmpty()) 0.dp else 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -216,7 +216,7 @@ private fun FileSearchField(controller: FilesController) {
                 if (controller.searchField.text.isNotEmpty()) {
                     Box(
                         Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clickable(role = Role.Button, onClickLabel = clearLabel) { controller.searchField.clearText() }
                             .semantics { contentDescription = clearLabel },
                         contentAlignment = Alignment.Center,

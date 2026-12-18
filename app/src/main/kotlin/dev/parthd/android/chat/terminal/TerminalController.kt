@@ -89,10 +89,18 @@ class TerminalController(
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
     /** The session's folder once loaded. The daemon starts a PTY without one in its own folder. */
-    folder: Flow<String?> = emptyFlow(),
+    private val folder: Flow<String?> = emptyFlow(),
+    /** Synchronous authoritative folder read when readiness arrives before [folder] collects. */
+    private val currentFolder: (() -> String?)? = null,
 ) {
-    private val _state = MutableStateFlow(TerminalsState())
+    private val _state = MutableStateFlow(TerminalsState(cwd = resolveCwd(fallback = null)))
     val state: StateFlow<TerminalsState> = _state.asStateFlow()
+
+    private fun resolveCwd(fallback: String? = _state.value.cwd): String? = when {
+        currentFolder != null -> currentFolder.invoke()?.takeIf(String::isNotBlank)
+        folder is StateFlow<String?> -> folder.value?.takeIf(String::isNotBlank)
+        else -> fallback
+    }
 
     /** Routes session callbacks to the view showing the selected terminal, if any. */
     val client = TerminalClient()
@@ -179,7 +187,7 @@ class TerminalController(
                         // Taken before the link lets a waiting PTY start. One created after may be missing from the list, so only these can be gone.
                         val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
                         link.value = Link.Online(stretch)
-                        _state.update { it.copy(offline = false) }
+                        _state.update { it.copy(offline = false, cwd = resolveCwd()) }
                         // Undispatched, so each sync takes its place at the lock before the next link is read.
                         launch(start = CoroutineStart.UNDISPATCHED) { syncs.withLock { sync(stretch, reconnected, before) } }
                     }
@@ -433,7 +441,7 @@ class TerminalController(
                     sizes.compareAndSet(null, columns to rows)
                 } else {
                     val result = call("create_terminal") {
-                        stretch().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = _state.value.cwd))
+                        stretch().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = resolveCwd()))
                     }
                     if (result?.success != true) {
                         val reason = result?.error ?: "The terminal did not start."

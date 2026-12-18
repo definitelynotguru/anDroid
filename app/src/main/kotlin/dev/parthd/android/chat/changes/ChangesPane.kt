@@ -300,7 +300,7 @@ fun ChangesPane(
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
-                state.unavailable -> Notice(stringResource(R.string.diff_unavailable), unavailableText(state))
+                state.unavailable -> Notice(stringResource(R.string.diff_unavailable), unavailableText(state), onRetry = onRefresh)
                 diff == null && state.error != null -> Notice(stringResource(R.string.diff_unavailable), state.error, onRetry = onRefresh)
                 diff == null -> Row(Modifier.align(Alignment.Center), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Spinner()
@@ -683,10 +683,10 @@ private fun FileFilterBar(field: TextFieldState, onClose: () -> Unit) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = 44.dp)
                         .background(colors.surface, FilterShape)
                         .border(1.dp, colors.borderInner, FilterShape)
-                        .padding(start = 10.dp, end = 4.dp),
+                        .padding(start = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -704,7 +704,7 @@ private fun FileFilterBar(field: TextFieldState, onClose: () -> Unit) {
                     }
                     Box(
                         Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clickable(role = Role.Button, onClickLabel = clearLabel, onClick = onClose)
                             .semantics { contentDescription = clearLabel },
                         contentAlignment = Alignment.Center,

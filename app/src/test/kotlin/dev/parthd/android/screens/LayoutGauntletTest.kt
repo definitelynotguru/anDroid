@@ -42,6 +42,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.chat.ApprovalsBroker
@@ -719,7 +720,7 @@ class LayoutGauntletTest {
 
             compose.onNodeWithContentDescription("Filter changed files").performClick()
             compose.waitForIdle()
-            control("Clear filter", compose.onNodeWithContentDescription("Clear filter"), minWidth = 24.dp, minHeight = 24.dp)
+            control("Clear filter", compose.onNodeWithContentDescription("Clear filter"), minWidth = 44.dp, minHeight = 44.dp)
             compose.onNodeWithContentDescription("Clear filter").performClick()
             compose.waitForIdle()
 
@@ -736,9 +737,13 @@ class LayoutGauntletTest {
         val daemon = ScriptedDaemon(
             "[]",
             answerFor = { method, _ ->
-                if (method == "daemon.list_files") {
-                    """{"files":["README.md","app/build.gradle.kts","src/main/kotlin/dev/example/DeeplyNestedResponsiveTreeEntry.kt",".env.local"],"totalFiles":4,"truncated":false}"""
-                } else null
+                when (method) {
+                    "daemon.list_files" ->
+                        """{"files":["README.md","app/build.gradle.kts","src/main/kotlin/dev/example/DeeplyNestedResponsiveTreeEntry.kt",".env.local"],"totalFiles":4,"truncated":false}"""
+                    "daemon.search_files" ->
+                        """{"files":["README.md"]}"""
+                    else -> null
+                }
             },
         )
         val connection = runBlocking { daemons.connect(daemon).connection }
@@ -768,9 +773,15 @@ class LayoutGauntletTest {
             )
             assertNoRowOverlap(header)
 
-            control("Files search", compose.onNodeWithTag(FILE_SEARCH_TAG), minWidth = 100.dp, minHeight = 32.dp)
+            control("Files search", compose.onNodeWithTag(FILE_SEARCH_TAG), minWidth = 100.dp, minHeight = 44.dp)
             assertHorizontallyInViewport("README row", compose.onNodeWithText("README.md"), minWidth = 36.dp, minHeight = 14.dp)
             assertHorizontallyInViewport("src folder row", compose.onNodeWithText("src"), minWidth = 20.dp, minHeight = 14.dp)
+
+            compose.onNodeWithTag(FILE_SEARCH_TAG).performTextInput("READ")
+            compose.waitForIdle()
+            control("Clear search", compose.onNodeWithContentDescription("Clear search"), minWidth = 44.dp, minHeight = 44.dp)
+            compose.onNodeWithContentDescription("Clear search").performClick()
+            compose.waitForIdle()
         }
     }
 

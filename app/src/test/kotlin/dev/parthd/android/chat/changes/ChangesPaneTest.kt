@@ -225,6 +225,29 @@ class ChangesPaneTest {
         compose.onAllNodesWithText("Hide commit box").assertCountEquals(0)
     }
 
+    @Test
+    fun unavailableDiffNoticeExposesRefreshAction() {
+        var refreshes = 0
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.height(800.dp)) {
+                    ChangesPane(
+                        ChangesState(unavailableReason = "not_git_repository"),
+                        working = false,
+                        onRefresh = { refreshes++ },
+                        onCommit = { _, _ -> },
+                        onAction = {},
+                        onOpenMenu = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Git diff unavailable").assertIsDisplayed()
+        compose.onNodeWithText("This session working directory is not a Git repository.").assertIsDisplayed()
+        compose.onNodeWithText("Retry").performClick()
+        assertEquals(1, refreshes)
+    }
+
     private fun show(diff: GitDiff, error: String? = null, onRefresh: () -> Unit = {}) = compose.setContent {
         FactoryTheme {
             Box(Modifier.height(800.dp)) {

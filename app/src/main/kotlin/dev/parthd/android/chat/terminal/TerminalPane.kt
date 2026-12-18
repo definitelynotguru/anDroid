@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -55,6 +56,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -475,6 +477,7 @@ private fun ExtraKeys(
                         active = active,
                         enabled = enabled,
                         repeats = key is ExtraKey.Code && key.repeats,
+                        toggleable = key == ExtraKey.Ctrl || key == ExtraKey.Alt,
                         onPress = press,
                     )
                 }
@@ -543,21 +546,38 @@ private fun Key(
     active: Boolean,
     enabled: Boolean,
     repeats: Boolean,
+    toggleable: Boolean,
     onPress: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
     // The gesture block is keyed on what cannot change mid-press, and reads the action through this.
     val press by rememberUpdatedState(onPress)
     val scope = rememberCoroutineScope()
+    val modifierState = if (toggleable) {
+        stringResource(if (active) R.string.terminal_modifier_armed else R.string.terminal_modifier_off)
+    } else {
+        null
+    }
     Box(
         Modifier
             .heightIn(min = 48.dp)
             .semantics {
-                role = Role.Button
                 contentDescription = a11yLabel
+                if (modifierState != null) {
+                    stateDescription = modifierState
+                } else {
+                    role = Role.Button
+                }
             }
             .then(
-                if (!enabled) {
+                if (toggleable) {
+                    Modifier.toggleable(
+                        value = active,
+                        enabled = enabled,
+                        role = Role.Button,
+                        onValueChange = { press() },
+                    )
+                } else if (!enabled) {
                     Modifier
                 } else if (repeats) {
                     Modifier.pointerInput(Unit) {

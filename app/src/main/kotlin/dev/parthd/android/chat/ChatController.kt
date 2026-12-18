@@ -284,6 +284,7 @@ class ChatController internal constructor(
         scope = scope,
         debug = debug,
         folder = sessionFolder,
+        currentFolder = { session.value.cwd },
     )
 
     private val _draft = MutableStateFlow(AttachmentDraft())
