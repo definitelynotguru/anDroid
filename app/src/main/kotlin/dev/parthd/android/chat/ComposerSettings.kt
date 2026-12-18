@@ -1,6 +1,9 @@
 package dev.parthd.android.chat
 
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,14 +13,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -50,10 +58,11 @@ internal fun SessionSettingsChip(settings: SessionSettings, enabled: Boolean = t
     }
     val autonomy = level?.let { stringResource(R.string.session_settings_autonomy, autonomyLabel(it)) }
     val description = stringResource(R.string.session_settings_chip, listOfNotNull(autonomy, modeLabel(settings)).joinToString(", "))
+    val highlighted = isSpec(settings) || isMission(settings)
     Row(
         Modifier
             .heightIn(min = 40.dp)
-            .modeChipFrame(isSpec(settings) || isMission(settings))
+            .then(if (highlighted) Modifier.modeChipFrame(true) else Modifier)
             .alpha(if (enabled) 1f else 0.5f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description }
@@ -75,7 +84,7 @@ internal fun ColumnScope.SessionSettingsList(
     onOpen: (ComposerPicker) -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    SectionLabel(stringResource(R.string.session_settings), Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp))
+    SectionLabel(stringResource(R.string.session_settings), Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp))
     settings.autonomyLevel?.let { level ->
         SettingRow(stringResource(R.string.chat_autonomy), autonomyLabel(level), mark = { Bars(autonomyBars(level), 3) }) { onOpen(ComposerPicker.Autonomy) }
     }
@@ -100,6 +109,138 @@ internal fun ColumnScope.SessionSettingsList(
     )
     Spacer(Modifier.height(8.dp))
 }
+
+/** The composer's "+" sheet (artboard H): Connectors, Skills, Spec Mode toggle, Add photos, Add files, Take a photo. */
+@Composable
+internal fun ColumnScope.ComposerMenuSheet(
+    settings: SessionSettings?,
+    mcpServers: List<SessionEvent.McpServer>?,
+    skills: List<SkillInfo>?,
+    ready: Boolean,
+    onOpenPicker: (ComposerPicker) -> Unit,
+    onToggleSpec: (Boolean) -> Unit,
+    onAddPhotos: () -> Unit,
+    onAddFiles: () -> Unit,
+    onTakePhoto: () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    var hasTop = false
+    mcpServers?.let { servers ->
+        hasTop = true
+        MenuActionRow(
+            icon = R.drawable.ic_link,
+            label = stringResource(R.string.composer_menu_connectors),
+            trailing = servers.size.takeIf { it > 0 }?.toString(),
+            enabled = true,
+            onClick = { onOpenPicker(ComposerPicker.Mcp) },
+        )
+    }
+    skills?.let { list ->
+        hasTop = true
+        MenuActionRow(
+            icon = R.drawable.ic_file_text,
+            label = stringResource(R.string.skills),
+            trailing = list.size.takeIf { it > 0 }?.toString(),
+            enabled = true,
+            onClick = { onOpenPicker(ComposerPicker.Skills) },
+        )
+    }
+    if (settings != null && !isMission(settings)) {
+        if (hasTop) MenuDivider()
+        val spec = isSpec(settings)
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .alpha(if (ready) 1f else 0.4f)
+                .toggleable(value = spec, enabled = ready, role = Role.Switch, onValueChange = onToggleSpec)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(painterResource(R.drawable.ic_list), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+            BasicText(
+                stringResource(R.string.mode_spec),
+                Modifier.weight(1f),
+                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                maxLines = 1,
+            )
+            CompactSwitch(checked = spec)
+        }
+        MenuDivider()
+    } else if (hasTop) {
+        MenuDivider()
+    }
+    MenuActionRow(
+        icon = R.drawable.ic_paperclip,
+        label = stringResource(R.string.composer_menu_add_photos),
+        onClick = onAddPhotos,
+    )
+    MenuActionRow(
+        icon = R.drawable.ic_file_plus,
+        label = stringResource(R.string.composer_menu_add_files),
+        onClick = onAddFiles,
+    )
+    MenuActionRow(
+        icon = R.drawable.ic_camera,
+        label = stringResource(R.string.composer_menu_take_photo),
+        onClick = onTakePhoto,
+    )
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun MenuActionRow(
+    @DrawableRes icon: Int,
+    label: String,
+    trailing: String? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .alpha(if (enabled) 1f else 0.4f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(icon), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        BasicText(label, Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1)
+        trailing?.let { BasicText(it, style = FactoryTheme.type.mono.copy(color = colors.textTertiary), maxLines = 1) }
+    }
+}
+
+@Composable
+private fun CompactSwitch(checked: Boolean) {
+    val colors = FactoryTheme.colors
+    val track = RoundedCornerShape(10.dp)
+    Box(
+        Modifier
+            .size(width = 36.dp, height = 20.dp)
+            .then(
+                if (checked) {
+                    Modifier.background(colors.accentFill, track)
+                } else {
+                    Modifier.background(colors.hover, track).border(1.dp, colors.borderStrong, track)
+                },
+            ),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            Modifier
+                .offset(x = if (checked) 18.dp else 3.dp)
+                .size(14.dp)
+                .background(if (checked) colors.onAccent else colors.textSecondary, CircleShape),
+        )
+    }
+}
+
+@Composable
+private fun MenuDivider() = Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp).height(1.dp).background(FactoryTheme.colors.borderOuter))
 
 @Composable
 private fun modeLabel(settings: SessionSettings) = stringResource(

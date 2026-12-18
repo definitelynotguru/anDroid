@@ -109,7 +109,6 @@
     <string name="chat_status_streaming">Droid is streaming…</string>
     <string name="chat_status_waiting">Waiting for your input…</string>
     <string name="chat_status_compacting">Compressing history…</string>
-    <string name="chat_model">Model</string>
     <string name="chat_models_empty">No models available</string>
     <string name="model_search">Search Models</string>
     <string name="model_no_match">No models match “%1$s”</string>
@@ -323,13 +322,11 @@
     <string name="chat_ask_exit_abort">Abort Message</string>
     <string name="chat_submit">Submit</string>
 
-    <string name="new_session_machine">Machine</string>
     <string name="new_session_no_machine">Connect a machine to start a session.</string>
     <string name="new_session_machine_offline">Computer offline</string>
     <string name="new_session_machine_offline_chip">Computer offline. Pick another computer</string>
     <string name="new_session_folder">Folder</string>
     <string name="new_session_folder_hint">/home/you/project</string>
-    <string name="new_session_recent">Recent folders</string>
     <string name="new_session_creating">Initializing Session</string>
     <string name="new_session_failed">Could not start the session. %1$s</string>
     <plurals name="new_session_more_failed">
@@ -827,4 +824,23 @@
     <string name="workstream_off">Off</string>
     <string name="workstream_usage_share">Usage share · %1$s, %2$s</string>
     <string name="workstream_percent">%d%%</string>
+    <string name="chat_approval_waiting">Waiting for your approval</string>
+    <string name="model_section_recent">Recent</string>
+    <string name="model_section_all">All models</string>
+    <string name="model_effort">Effort</string>
+    <string name="composer_menu_connectors">Connectors</string>
+    <string name="composer_menu_add_photos">Add photos</string>
+    <string name="composer_menu_add_files">Add files</string>
+    <string name="composer_menu_take_photo">Take a photo</string>
+    <string name="session_panel_environment">Environment</string>
+    <string name="session_panel_changes">Changes</string>
+    <string name="session_copy_markdown">Copy as Markdown</string>
+    <string name="session_no_transcript">No messages to copy yet</string>
+    <string name="clipboard_label_id">Session ID</string>
+    <string name="clipboard_label_directory">Working directory</string>
+    <string name="clipboard_label_transcript">Session transcript</string>
+    <string name="machine_kind_local_body">Use this machine\'s files and tools</string>
+    <string name="machine_kind_cloud_body">An environment or Droid Computer</string>
+    <string name="machine_search_projects">Search</string>
+    <string name="machine_add_project">Add new project</string>
 </resources>

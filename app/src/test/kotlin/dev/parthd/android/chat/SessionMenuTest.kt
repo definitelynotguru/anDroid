@@ -306,6 +306,18 @@ class SessionMenuTest {
     }
 
     @Test
+    fun transcriptAsMarkdownOmitsBlankTitleAndNonTextItems() {
+        val items = listOf(
+            TranscriptItem.Thinking("th1", "m1", "internal reasoning", streaming = false),
+            TranscriptItem.ToolRun("t1", "Read", "Read", "a.kt", ToolStatus.Done, result = "secret"),
+            TranscriptItem.UserMessage("u1", "Hi"),
+        )
+        assertEquals("## User\n\nHi", transcriptAsMarkdown(null, items))
+        assertEquals("## User\n\nHi", transcriptAsMarkdown("   ", items))
+        assertEquals("", transcriptAsMarkdown("Only tools", items.dropLast(1)))
+    }
+
+    @Test
     fun detailsFromTheMenuNameTheMachineAndTheSession() {
         val chat = ready(ScriptedDaemon("[]"))
         compose.setContent(screen(chat))

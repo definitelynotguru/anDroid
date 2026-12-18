@@ -375,6 +375,8 @@ class FirstTurnTest {
         compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
         compose.onNodeWithText("Lantern").performClick()
         compose.waitForIdle()
+        compose.onAllNodesWithText("builder").onLast().performClick()
+        compose.waitForIdle()
         send(PROMPT)
         state = turn("a1", FirstTurnPhase.Creating("s1"), "dc", "/home/builder")
         online = listOf(harbor)
@@ -734,12 +736,14 @@ class FirstTurnTest {
             }
         }
         compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
-        compose.onAllNodesWithText("/home/dev/custom").onLast().performClick()
+        compose.onAllNodesWithText("custom").onLast().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("custom").assertIsDisplayed()
 
         compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
         compose.onNodeWithText("Lantern").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("app").onLast().performClick()
         compose.waitForIdle()
         send(PROMPT)
         state = turn("a1", FirstTurnPhase.Creating("s1"), "dc", "/home/builder/app")
@@ -749,6 +753,8 @@ class FirstTurnTest {
 
         compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
         compose.onNodeWithText("Harbor").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("custom").onLast().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("custom").assertIsDisplayed()
     }

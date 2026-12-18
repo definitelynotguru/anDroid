@@ -2,21 +2,27 @@ package dev.parthd.android.machines
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -25,19 +31,25 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.R
+import dev.parthd.android.chat.SheetSearchField
 import dev.parthd.android.home.KindBadge
 import dev.parthd.android.home.statusColor
 import dev.parthd.android.home.statusText
+import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
@@ -46,6 +58,9 @@ import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.Endpoint
+
+private val CardShape = RoundedCornerShape(8.dp)
+
 /**
  * A bottom sheet over Home. [machine] null hides it; the last machine stays on screen while the
  * sheet slides out.
@@ -86,32 +101,58 @@ private fun SheetBody(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BasicText(ui.machine.name, style = FactoryTheme.type.title.copy(color = colors.textPrimary))
-            Spacer(Modifier.width(8.dp))
-            KindBadge(ui.machine.kind)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            StatusDot(statusColor(ui.status))
-            Spacer(Modifier.width(8.dp))
-            val using = when (endpoint) {
-                is Endpoint.Direct -> stringResource(R.string.machine_using_direct, endpoint.url)
-                is Endpoint.Relay -> stringResource(R.string.machine_using_relay)
-                null -> null
-            }
-            BasicText(
-                text = listOfNotNull(statusText(ui.status), using, ui.machine.remoteUser.takeIf { it.isNotEmpty() }).joinToString("  ·  "),
-                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.selected, CardShape)
+                .border(1.dp, colors.borderInner, CardShape)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painterResource(if (ui.machine.kind == Kind.MANAGED) R.drawable.ic_cloud else R.drawable.ic_monitor),
+                null,
+                Modifier.size(18.dp),
+                colorFilter = ColorFilter.tint(colors.textSecondary),
             )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(
+                        ui.machine.name,
+                        Modifier.weight(1f, fill = false),
+                        style = FactoryTheme.type.title.copy(color = colors.textPrimary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    KindBadge(ui.machine.kind)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusDot(statusColor(ui.status))
+                    Spacer(Modifier.width(6.dp))
+                    val using = when (endpoint) {
+                        is Endpoint.Direct -> stringResource(R.string.machine_using_direct, endpoint.url)
+                        is Endpoint.Relay -> stringResource(R.string.machine_using_relay)
+                        null -> null
+                    }
+                    BasicText(
+                        text = listOfNotNull(statusText(ui.status), using, ui.machine.remoteUser.takeIf { it.isNotEmpty() }).joinToString("  ·  "),
+                        style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
         statusExplanation(ui.status)?.let {
             BasicText(stringResource(it, ui.machine.name), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
         }
 
-        SectionLabel(stringResource(R.string.machine_connection), Modifier.padding(top = 12.dp))
+        SectionLabel(stringResource(R.string.machine_connection), Modifier.padding(top = 4.dp))
         ModePicker(mode) { mode = it }
         BasicText(
             text = stringResource(
@@ -125,7 +166,7 @@ private fun SheetBody(
         )
 
         if (needsAddress) {
-            SectionLabel(stringResource(R.string.machine_address), Modifier.padding(top = 8.dp))
+            SectionLabel(stringResource(R.string.machine_address), Modifier.padding(top = 4.dp))
             FactoryTextField(state = address, placeholder = "ws://192.168.1.20:47125", keyboardType = KeyboardType.Uri)
             if (typed.isNotBlank() && normalized == null) {
                 BasicText(stringResource(R.string.machine_address_invalid), style = FactoryTheme.type.caption.copy(color = colors.errorText))
@@ -135,7 +176,7 @@ private fun SheetBody(
                     text = stringResource(R.string.machine_plain_ws_warning),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, colors.warningFill, FactoryTheme.shapes.control)
+                        .border(1.dp, colors.warningFill, CardShape)
                         .padding(10.dp),
                     style = FactoryTheme.type.caption.copy(color = colors.warningText),
                 )
@@ -160,12 +201,14 @@ private fun SheetBody(
 @Composable
 private fun ModePicker(mode: ConnectionMode, onChange: (ConnectionMode) -> Unit) {
     val colors = FactoryTheme.colors
-    val shape = FactoryTheme.shapes.control
+    val innerShape = RoundedCornerShape(6.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, colors.borderInner, shape)
-            .padding(2.dp),
+            .background(colors.surface, CardShape)
+            .border(1.dp, colors.borderInner, CardShape)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         ConnectionMode.entries.forEach { option ->
             val selected = option == mode
@@ -173,8 +216,9 @@ private fun ModePicker(mode: ConnectionMode, onChange: (ConnectionMode) -> Unit)
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 44.dp)
-                    .background(fill, shape)
+                    .heightIn(min = 40.dp)
+                    .clip(innerShape)
+                    .background(fill, innerShape)
                     .semantics { this.selected = selected }
                     .clickable(role = Role.Tab) { onChange(option) },
                 contentAlignment = Alignment.Center,
@@ -192,6 +236,192 @@ private fun ModePicker(mode: ConnectionMode, onChange: (ConnectionMode) -> Unit)
                         textAlign = TextAlign.Center,
                     ),
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Machine card row matching artboard I: icon (monitor/cloud), machine name + subtitle, and an
+ * orange active dot on the selected machine.
+ */
+@Composable
+internal fun MachineCardRow(
+    ui: MachineUi,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FactoryTheme.colors
+    val subtitle = stringResource(
+        if (ui.machine.kind == Kind.MANAGED) R.string.machine_kind_cloud_body else R.string.machine_kind_local_body,
+    )
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(CardShape)
+            .background(if (selected) colors.selected else Color.Transparent, CardShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painterResource(if (ui.machine.kind == Kind.MANAGED) R.drawable.ic_cloud else R.drawable.ic_monitor),
+            null,
+            Modifier.size(16.dp),
+            colorFilter = ColorFilter.tint(colors.textSecondary),
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            BasicText(
+                ui.machine.name,
+                style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            BasicText(
+                subtitle,
+                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (selected) Box(Modifier.size(7.dp).background(colors.accentFill, CircleShape))
+    }
+}
+
+/** Selectable project/folder row matching artboard I: rounded highlight + orange active dot. */
+@Composable
+internal fun ProjectPickRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = FactoryTheme.colors
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(CardShape)
+            .background(if (selected) colors.selected else Color.Transparent, CardShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        BasicText(
+            label,
+            Modifier.weight(1f),
+            style = FactoryTheme.type.ui.copy(color = if (selected) colors.textPrimary else colors.textSecondary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) Box(Modifier.size(7.dp).background(colors.accentFill, CircleShape))
+    }
+}
+
+/**
+ * Combined machine and project picker sheet body matching artboard I: machine cards, search box,
+ * selectable project list, and "+ Add new project" custom path entry.
+ */
+@Composable
+internal fun ColumnScope.MachineProjectPicker(
+    machines: List<MachineUi>,
+    selectedMachineId: String?,
+    projects: List<String>,
+    selectedProject: String?,
+    onSelectMachine: (MachineUi) -> Unit,
+    onSelectProject: (String) -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        machines.forEach { ui ->
+            MachineCardRow(
+                ui = ui,
+                selected = ui.machine.id == selectedMachineId,
+                onClick = { onSelectMachine(ui) },
+            )
+        }
+        if (selectedMachineId != null) {
+            if (machines.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
+            }
+            key(selectedMachineId) {
+                val query = rememberTextFieldState()
+                var adding by rememberSaveable { mutableStateOf(false) }
+                val customPath = rememberTextFieldState()
+                SheetSearchField(query, stringResource(R.string.machine_search_projects), Modifier.padding(bottom = 6.dp))
+                val allProjects = remember(projects, selectedProject) {
+                    val current = selectedProject?.trim().orEmpty()
+                    if (current.isNotEmpty() && current !in projects) listOf(current) + projects else projects
+                }
+                val segmentCounts = remember(allProjects) { allProjects.groupingBy { lastSegment(it).ifBlank { it } }.eachCount() }
+                val filter = query.text.toString().trim()
+                val shownProjects = if (filter.isEmpty()) {
+                    allProjects
+                } else {
+                    allProjects.filter { it.contains(filter, ignoreCase = true) || lastSegment(it).contains(filter, ignoreCase = true) }
+                }
+                shownProjects.forEach { path ->
+                    val seg = lastSegment(path).ifBlank { path }
+                    val label = if ((segmentCounts[seg] ?: 0) > 1) path else seg
+                    ProjectPickRow(
+                        label = label,
+                        selected = path == selectedProject,
+                        onClick = { onSelectProject(path) },
+                    )
+                }
+                Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
+                if (!adding) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(CardShape)
+                            .clickable(role = Role.Button) { adding = true }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(painterResource(R.drawable.ic_plus), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+                        BasicText(stringResource(R.string.machine_add_project), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+                    }
+                } else {
+                    val trimmed = customPath.text.toString().trim()
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FactoryTextField(
+                            state = customPath,
+                            placeholder = stringResource(R.string.new_session_folder_hint),
+                            keyboardType = KeyboardType.Uri,
+                            onDone = {
+                                if (trimmed.isNotEmpty()) {
+                                    onSelectProject(trimmed)
+                                    customPath.setTextAndPlaceCursorAtEnd("")
+                                    adding = false
+                                }
+                            },
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                            FactoryButton(stringResource(R.string.cancel), { adding = false }, style = ButtonStyle.Text)
+                            FactoryButton(
+                                stringResource(R.string.save),
+                                {
+                                    onSelectProject(trimmed)
+                                    customPath.setTextAndPlaceCursorAtEnd("")
+                                    adding = false
+                                },
+                                enabled = trimmed.isNotEmpty(),
+                            )
+                        }
+                    }
+                }
             }
         }
     }

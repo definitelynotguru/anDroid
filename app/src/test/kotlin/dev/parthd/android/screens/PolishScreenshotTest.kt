@@ -161,7 +161,7 @@ class PolishScreenshotTest {
             waitForIdle()
             if (pickOther) {
                 onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
-                onAllNodesWithText("/repo").onLast().performClick()
+                onAllNodesWithText("repo").onLast().performClick()
                 waitForIdle()
             }
         }) {
