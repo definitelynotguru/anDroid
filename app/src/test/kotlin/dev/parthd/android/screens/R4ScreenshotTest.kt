@@ -115,7 +115,7 @@ class R4ScreenshotTest {
             {"id":"opus-5-5","displayName":"Opus 5.5","shortDisplayName":"Opus 5.5","modelProvider":"anthropic","supportedReasoningEfforts":["low","medium","high"],"defaultReasoningEffort":"high","tokenMultiplier":1.6},
             {"id":"sonnet-5-5","displayName":"Sonnet 5.5","shortDisplayName":"Sonnet 5.5","modelProvider":"anthropic","supportedReasoningEfforts":["low","medium","high"],"defaultReasoningEffort":"high","tokenMultiplier":0.8}
         ]}"""
-        val gitDiff = """{"success":true,"data":{"diff":"","unstagedDiff":"","branch":"fix-queued-discard","baseBranch":"main","unstagedFiles":[{"path":"app/ChatController.kt","additions":31,"deletions":6,"status":"modified"},{"path":"app/Composer.kt","additions":10,"deletions":3,"status":"modified"}],"stagedFiles":[],"untrackedFiles":[]}}"""
+        val gitDiff = """{"success":true,"data":{"diff":"","unstagedDiff":"","branch":"fix-queued-discard","baseBranch":"main","unstagedFiles":[{"path":"app/ChatController.kt","additions":31,"deletions":6,"status":"modified"},{"path":"app/Composer.kt","additions":10,"deletions":3,"status":"modified"}],"unstagedTotalAdditions":41,"unstagedTotalDeletions":9,"stagedFiles":[],"untrackedFiles":[]}}"""
         val daemon = ScriptedDaemon(
             transcript,
             skills = """[{"name":"review"},{"name":"commit"},{"name":"verify"}]""",

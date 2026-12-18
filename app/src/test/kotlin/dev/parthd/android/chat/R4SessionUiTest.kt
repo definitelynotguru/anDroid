@@ -96,7 +96,7 @@ class R4SessionUiTest {
 
     private fun readyChat(
         transcript: String = "[]",
-        gitDiff: String = """{"success":true,"data":{"diff":"","unstagedDiff":"","branch":"fix-queued-discard","baseBranch":"main","unstagedFiles":[{"path":"app/Chat.kt","additions":18,"deletions":6,"status":"modified"}],"stagedFiles":[],"untrackedFiles":[]}}""",
+        gitDiff: String = """{"success":true,"data":{"diff":"","unstagedDiff":"","branch":"fix-queued-discard","baseBranch":"main","unstagedFiles":[{"path":"app/Chat.kt","additions":18,"deletions":6,"status":"modified"}],"unstagedTotalAdditions":18,"unstagedTotalDeletions":6,"stagedFiles":[],"untrackedFiles":[]}}""",
         loadExtra: String = ""","cwd":"/workspace/anDroid"""",
     ): Pair<ScriptedDaemon, ChatController> {
         val daemon = ScriptedDaemon(transcript, loadExtra = loadExtra, gitDiff = gitDiff)
@@ -348,7 +348,11 @@ class R4SessionUiTest {
     fun setReasoningEffortValidatesAndSendsDaemonUpdate() {
         val (daemon, chat) = readyChat()
         chat.setReasoningEffort("low")
-        runBlocking { chat.state.await { it.settings?.reasoningEffort == "low" } }
+        runBlocking {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (daemon.calls.none { it.first == "daemon.update_session_settings" }) kotlinx.coroutines.delay(10)
+            }
+        }
         val sent = daemon.calls.filter { it.first == "daemon.update_session_settings" }
         assertEquals(1, sent.size)
         assertEquals(SESSION, sent.first().second["sessionId"]?.toString()?.trim('"'))
@@ -521,5 +525,34 @@ class R4SessionUiTest {
         compose.waitForIdle()
         compose.onNodeWithText("1 message queued").assertIsDisplayed()
         compose.onNode(hasContentDescription("Model:", substring = true)).assertIsDisplayed()
+    }
+
+    @Test
+    fun composerMenuSheetDisablesSpecWhenNotReadyAndHidesItInMissionMode() {
+        val toggles = mutableListOf<Boolean>()
+        var settings by mutableStateOf(SessionSettings("glm-5-3-flash", "high", interactionMode = MODE_NORMAL, autonomyLevel = "high"))
+        compose.setContent {
+            FactoryTheme {
+                Column {
+                    ComposerMenuSheet(
+                        settings = settings,
+                        mcpServers = null,
+                        skills = emptyList(),
+                        ready = false,
+                        onOpenPicker = {},
+                        onToggleSpec = { toggles += it },
+                        onAddFiles = {},
+                        onTakePhoto = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Spec Mode").performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<Boolean>(), toggles)
+
+        settings = settings.copy(interactionMode = dev.parthd.android.missions.MODE_MISSION)
+        compose.waitForIdle()
+        assertEquals(0, compose.onAllNodes(hasText("Spec Mode")).fetchSemanticsNodes().size)
     }
 }

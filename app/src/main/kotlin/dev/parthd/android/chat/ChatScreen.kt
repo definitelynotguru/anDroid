@@ -978,8 +978,8 @@ private fun ChatScreenBody(
                     },
                     title = currentTitle,
                     branch = changes.diff?.branch,
-                    additions = changes.diff?.unstagedFiles?.sumOf { it.additions },
-                    deletions = changes.diff?.unstagedFiles?.sumOf { it.deletions },
+                    additions = changes.diff?.unstagedTotalAdditions,
+                    deletions = changes.diff?.unstagedTotalDeletions,
                     canRename = status == ChatStatus.Ready,
                     onRename = {
                         renameField.setTextAndSelectAll(state.title.orEmpty())

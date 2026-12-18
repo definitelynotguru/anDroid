@@ -85,7 +85,7 @@ Status legend.
 | F | Model picker sheet | 1QZ-0 | Built | `chat/Composer.kt`. Search field (`Search Models`), Recent and All Models section headers, rounded model rows with mono multiplier and checkmark, and bottom Effort slider/selector wired to `setReasoningEffort`. |
 | G | Autonomy sheet | 1SM-0 | Built | `chat/Composer.kt`. Rounded autonomy level rows with 3-bar orange meter, title, 1-line description, selected highlight and border, and orange checkmark. Learn more link omitted (no help URL wired). |
 | H | Composer plus menu | 1YP-0 | Built | `chat/ComposerSettings.kt` (`ComposerMenuSheet`). Connectors (when MCP servers exist), Skills (when loaded), Spec Mode toggle switch, Add files and images, and Take a photo. |
-| I | Machine and project sheet | 21A-0 | Built | `machines/MachineSheet.kt` (`MachineProjectPicker`, `MachineCardRow`, `ProjectPickRow`, `MachineSheet`). Machine cards with active orange dot, project search, selectable folder rows, and "+ Add new project" custom path entry. |
+| I | Machine and project sheet | 21A-0 | Restyle | `machines/MachineSheet.kt` (`MachineSheet`, `MachineCardRow`, `ProjectPickRow`, `MachineProjectPicker`). `NewSessionScreen` uses `MachineCardRow` and `ProjectPickRow` in separate Machine and Folder sheets; wiring the combined `MachineProjectPicker` with project search and "+ Add new project" into `NewSessionScreen` remains open. |
 | J | Search | 25X-0 | Restyle | `sessions/SessionSearch.kt`, `home/AllSessionsScreen.kt`. Desktop tabs are All, Sessions, Pages, Settings, Actions. |
 | K | Automations | 28F-0 | New UI | `daemon.list_automations`, `run_automation`, `pause_automation` and the rest exist on desktop. |
 | L | Mission Control | 2A4-0 | Restyle | `missions/MissionsScreen.kt`. |
