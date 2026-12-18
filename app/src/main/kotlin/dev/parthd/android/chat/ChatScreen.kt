@@ -798,8 +798,18 @@ private fun ChatScreenBody(
         val addFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) controller.attachLater({ uris.map { context.picked(it) } })
         }
-        val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-            if (bitmap != null) controller.attachLater({ listOf(bitmapToPickedFile(bitmap)) })
+        var pendingPhotoPath by rememberSaveable { mutableStateOf<String?>(null) }
+        val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+            val path = pendingPhotoPath
+            pendingPhotoPath = null
+            if (path != null) {
+                val file = java.io.File(path)
+                if (captured && file.exists() && file.length() > 0L) {
+                    controller.attachLater({ listOf(cameraPhotoToPickedFile(file)) })
+                } else {
+                    file.delete()
+                }
+            }
         }
         BottomSheet(
             shownSheet == ChatSheet.ComposerMenu,
@@ -817,11 +827,21 @@ private fun ChatScreenBody(
                 },
                 onAddFiles = {
                     if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null
-                    addFilesLauncher.launch(arrayOf("image/*", DocumentKind.Pdf.mediaType, DocumentKind.Text.mediaType))
+                    try {
+                        addFilesLauncher.launch(arrayOf("image/*", DocumentKind.Pdf.mediaType, DocumentKind.Text.mediaType))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                    }
                 },
                 onTakePhoto = {
                     if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null
-                    takePhotoLauncher.launch(null)
+                    val (file, uri) = createCameraPhotoTarget(context)
+                    pendingPhotoPath = file.absolutePath
+                    try {
+                        takePhotoLauncher.launch(uri)
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        pendingPhotoPath = null
+                        file.delete()
+                    }
                 },
             )
         }
@@ -878,13 +898,27 @@ private fun ChatScreenBody(
         BottomSheet(shownSheet == ChatSheet.Context, onDismiss = { if (activeSheet == ChatSheet.Context) activeSheet = null }) { ContextSheet(contextUsage) }
         val clipboard = LocalClipboard.current
         val scope = rememberCoroutineScope()
-        val copy: (String) -> Unit = { text -> scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(text, text))) } }
+        val copyIdLabel = stringResource(R.string.clipboard_label_id)
+        val copyDirLabel = stringResource(R.string.clipboard_label_directory)
+        val copyTranscriptLabel = stringResource(R.string.clipboard_label_transcript)
+        val copy: (String, String) -> Unit = { label, text ->
+            if (text.isNotEmpty()) {
+                val safeText = clipSafeText(text)
+                scope.launch {
+                    runCatching { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(label, safeText))) }
+                }
+            }
+        }
         val shownSession = (shownSheet as? ChatSheet.Session)?.sheet
         val dismissSession: () -> Unit = { if (activeSheet is ChatSheet.Session) activeSheet = null }
         val currentTitle = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
         BottomSheet(shownSession != null, onDismiss = dismissSession) {
             when (shownSession) {
-                SessionSheet.Menu -> SessionMenu(ready = status == ChatStatus.Ready, cwd = state.cwd) { action ->
+                SessionSheet.Menu -> SessionMenu(
+                    ready = status == ChatStatus.Ready,
+                    cwd = state.cwd,
+                    hasTranscript = transcriptHasText(state.items),
+                ) { action ->
                     dismissSession()
                     when (action) {
                         SessionAction.Rename -> {
@@ -897,9 +931,12 @@ private fun ChatScreenBody(
                         }
                         SessionAction.Archive -> activeSheet = ChatSheet.Session(SessionSheet.Archive)
                         SessionAction.OpenTerminal -> panel.open(PanelTab.Terminal)
-                        SessionAction.CopyId -> copy(controller.sessionId)
-                        SessionAction.CopyDirectory -> state.cwd?.let(copy)
-                        SessionAction.CopyMarkdown -> copy(transcriptAsMarkdown(currentTitle, state.items))
+                        SessionAction.CopyId -> copy(copyIdLabel, controller.sessionId)
+                        SessionAction.CopyDirectory -> state.cwd?.let { copy(copyDirLabel, it) }
+                        SessionAction.CopyMarkdown -> {
+                            val markdown = transcriptAsMarkdown(currentTitle, state.items)
+                            if (markdown.isNotBlank()) copy(copyTranscriptLabel, markdown)
+                        }
                         SessionAction.Details -> activeSheet = ChatSheet.Session(SessionSheet.Details)
                     }
                 }

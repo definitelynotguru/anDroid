@@ -56,26 +56,58 @@ internal enum class SessionAction(val label: Int, val icon: Int, val group: Int)
  * Why [action] cannot run now, or null. Rename, Fork, and Archive need the session loaded; Copy
  * Working Directory needs a known folder.
  */
-internal fun sessionActionBlocked(action: SessionAction, ready: Boolean, cwd: String?): Int? = when (action) {
+internal fun transcriptHasText(items: List<TranscriptItem>): Boolean = items.any { item ->
+    when (item) {
+        is TranscriptItem.UserMessage -> item.text.isNotBlank()
+        is TranscriptItem.AssistantText -> item.text.isNotBlank()
+        else -> false
+    }
+}
+
+internal fun sessionActionBlocked(
+    action: SessionAction,
+    ready: Boolean,
+    cwd: String?,
+    hasTranscript: Boolean = true,
+): Int? = when (action) {
     SessionAction.Rename, SessionAction.Fork, SessionAction.Archive -> if (ready) null else R.string.session_action_not_ready
     SessionAction.CopyDirectory -> if (cwd.isNullOrBlank()) R.string.session_no_directory else null
-    SessionAction.OpenTerminal, SessionAction.CopyId, SessionAction.CopyMarkdown, SessionAction.Details -> null
+    SessionAction.CopyMarkdown -> if (hasTranscript) null else R.string.session_no_transcript
+    SessionAction.OpenTerminal, SessionAction.CopyId, SessionAction.Details -> null
+}
+
+private const val MAX_CLIPBOARD_CHARS = 250_000
+private const val CLIPBOARD_TRUNCATED_SUFFIX = "\n\n...(truncated for clipboard)"
+
+/** Caps clipboard payloads safely below Android's 1 MiB Binder transaction limit. */
+internal fun clipSafeText(text: String, maxChars: Int = MAX_CLIPBOARD_CHARS): String {
+    if (text.length <= maxChars) return text
+    val keep = (maxChars - CLIPBOARD_TRUNCATED_SUFFIX.length).coerceAtLeast(0)
+    return text.substring(0, keep) + CLIPBOARD_TRUNCATED_SUFFIX
 }
 
 /** Renders the loaded transcript as plain Markdown for Copy as Markdown. */
-internal fun transcriptAsMarkdown(title: String?, items: List<TranscriptItem>): String = buildString {
-    if (!title.isNullOrBlank()) append("# ").append(title.trim()).append("\n\n")
-    items.forEach { item ->
-        when (item) {
-            is TranscriptItem.UserMessage -> if (item.text.isNotBlank()) append("## User\n\n").append(item.text.trim()).append("\n\n")
-            is TranscriptItem.AssistantText -> if (item.text.isNotBlank()) append("## Assistant\n\n").append(item.text.trim()).append("\n\n")
-            else -> Unit
+internal fun transcriptAsMarkdown(title: String?, items: List<TranscriptItem>): String {
+    if (!transcriptHasText(items)) return ""
+    return buildString {
+        if (!title.isNullOrBlank()) append("# ").append(title.trim()).append("\n\n")
+        items.forEach { item ->
+            when (item) {
+                is TranscriptItem.UserMessage -> if (item.text.isNotBlank()) append("## User\n\n").append(item.text.trim()).append("\n\n")
+                is TranscriptItem.AssistantText -> if (item.text.isNotBlank()) append("## Assistant\n\n").append(item.text.trim()).append("\n\n")
+                else -> Unit
+            }
         }
-    }
-}.trimEnd()
+    }.trimEnd()
+}
 
 @Composable
-internal fun ColumnScope.SessionMenu(ready: Boolean, cwd: String?, onAction: (SessionAction) -> Unit) {
+internal fun ColumnScope.SessionMenu(
+    ready: Boolean,
+    cwd: String?,
+    hasTranscript: Boolean = true,
+    onAction: (SessionAction) -> Unit,
+) {
     val colors = FactoryTheme.colors
     Column(Modifier.padding(top = 4.dp, bottom = 12.dp)) {
         var previousGroup: Int? = null
@@ -90,7 +122,7 @@ internal fun ColumnScope.SessionMenu(ready: Boolean, cwd: String?, onAction: (Se
                 )
             }
             previousGroup = action.group
-            val blocked = sessionActionBlocked(action, ready, cwd)
+            val blocked = sessionActionBlocked(action, ready, cwd, hasTranscript)
             Row(
                 Modifier
                     .fillMaxWidth()

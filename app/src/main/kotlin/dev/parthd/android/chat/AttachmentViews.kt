@@ -1,7 +1,6 @@
 package dev.parthd.android.chat
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -252,14 +251,22 @@ internal fun AttachButton(
     }
 }
 
-internal fun bitmapToPickedFile(bitmap: Bitmap): PickedFile = PickedFile(
-    name = "photo.jpg",
+internal fun createCameraPhotoTarget(context: Context): Pair<java.io.File, Uri> {
+    val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+    val file = java.io.File(dir, "photo-${java.util.UUID.randomUUID()}.jpg")
+    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    return file to uri
+}
+
+internal fun cameraPhotoToPickedFile(file: java.io.File): PickedFile = PickedFile(
+    name = file.name,
     mimeType = "image/jpeg",
-    size = null,
+    size = file.length().takeIf { it > 0L },
 ) {
-    java.io.ByteArrayOutputStream().use { out ->
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
-        out.toByteArray()
+    try {
+        readPicked(file.inputStream())
+    } finally {
+        file.delete()
     }
 }
 

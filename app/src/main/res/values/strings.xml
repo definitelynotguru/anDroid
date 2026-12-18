@@ -820,6 +820,10 @@
     <string name="session_panel_environment">Environment</string>
     <string name="session_panel_changes">Changes</string>
     <string name="session_copy_markdown">Copy as Markdown</string>
+    <string name="session_no_transcript">No messages to copy yet</string>
+    <string name="clipboard_label_id">Session ID</string>
+    <string name="clipboard_label_directory">Working directory</string>
+    <string name="clipboard_label_transcript">Session transcript</string>
     <string name="machine_kind_local_body">Use this machine\'s files and tools</string>
     <string name="machine_kind_cloud_body">An environment or Droid Computer</string>
     <string name="machine_search_projects">Search</string>

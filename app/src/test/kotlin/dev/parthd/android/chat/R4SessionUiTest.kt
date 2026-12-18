@@ -25,7 +25,12 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.machines.ConnectionMode
@@ -337,5 +342,184 @@ class R4SessionUiTest {
         compose.onAllNodes(hasSetTextAction())[1].performScrollTo().performTextInput("/workspace/custom-app")
         compose.onNode(hasText("Save") and hasClickAction()).performScrollTo().performClick()
         assertEquals(listOf("/workspace/forge", "/workspace/custom-app"), pickedProjects)
+    }
+
+    @Test
+    fun setReasoningEffortValidatesAndSendsDaemonUpdate() {
+        val (daemon, chat) = readyChat()
+        chat.setReasoningEffort("low")
+        runBlocking { chat.state.await { it.settings?.reasoningEffort == "low" } }
+        val sent = daemon.calls.filter { it.first == "daemon.update_session_settings" }
+        assertEquals(1, sent.size)
+        assertEquals(SESSION, sent.first().second["sessionId"]?.toString()?.trim('"'))
+        assertEquals("low", sent.first().second["reasoningEffort"]?.toString()?.trim('"'))
+
+        // Same effort and unsupported effort must be ignored without extra RPCs.
+        chat.setReasoningEffort("low")
+        chat.setReasoningEffort("unsupported-tier")
+        assertEquals(1, daemon.calls.count { it.first == "daemon.update_session_settings" })
+    }
+
+    @Test
+    fun effortBarTapAndContinuousDragSelectEveryStep() {
+        val models = listOf(
+            ModelInfo("glm-5-3-flash", "GLM-5.3-Flash", "GLM-5.3-Flash", "factory", listOf("low", "medium", "high"), "low"),
+        )
+        val picked = mutableListOf<String>()
+        var currentEffort by mutableStateOf("low")
+        compose.setContent {
+            FactoryTheme {
+                Column {
+                    PickerContent(
+                        picker = ComposerPicker.Model,
+                        settings = SessionSettings("glm-5-3-flash", currentEffort),
+                        models = models,
+                        skills = emptyList(),
+                        mcpServers = emptyList(),
+                        onModel = {},
+                        onAutonomy = {},
+                        onMode = {},
+                        onEffort = {
+                            picked += it
+                            currentEffort = it
+                        },
+                    )
+                }
+            }
+        }
+        val track = compose.onNodeWithTag(EFFORT_TRACK_TAG)
+        // Single continuous drag from low -> medium -> high even as currentEffort updates optimistically.
+        track.performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(left + 2f, centerY))
+            moveTo(androidx.compose.ui.geometry.Offset(centerX, centerY))
+            moveTo(androidx.compose.ui.geometry.Offset(right - 2f, centerY))
+            up()
+        }
+        compose.waitForIdle()
+        assertEquals(listOf("medium", "high"), picked)
+
+        // Tap start, middle, end to verify tap math independently.
+        picked.clear()
+        track.performTouchInput { click(androidx.compose.ui.geometry.Offset(left + 2f, centerY)) }
+        compose.waitForIdle()
+        track.performTouchInput { click(androidx.compose.ui.geometry.Offset(centerX, centerY)) }
+        compose.waitForIdle()
+        track.performTouchInput { click(androidx.compose.ui.geometry.Offset(right - 2f, centerY)) }
+        compose.waitForIdle()
+        assertEquals(listOf("low", "medium", "high"), picked)
+    }
+
+    @Test
+    fun copyAsMarkdownBlockedWhenTranscriptEmptyAndCapsOversizedText() {
+        val (_, chat) = readyChat(transcript = "[]")
+        compose.setContent {
+            FactoryTheme { ChatScreen(chat, "Empty session", onBack = {}, machineName = "dev-workstation") }
+        }
+        compose.onNodeWithContentDescription("Session menu").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("No messages to copy yet").assertIsDisplayed()
+
+        // Oversized text is capped cleanly below Android's Binder transaction limit.
+        val huge = "a".repeat(300_000)
+        val safe = clipSafeText(huge)
+        assertTrue(safe.length <= 250_000)
+        assertTrue(safe.endsWith("...(truncated for clipboard)"))
+    }
+
+    @Test
+    fun takePhotoWithoutCameraAppDoesNotCrashAndReadsFullResTempFile() {
+        val (_, chat) = readyChat()
+        compose.setContent {
+            FactoryTheme { ChatScreen(chat, "Camera check", onBack = {}, machineName = "dev-workstation") }
+        }
+        compose.onNodeWithContentDescription("Attach file").performClick()
+        compose.waitForIdle()
+        // Robolectric has no camera activity registered; tapping Take a photo must not throw.
+        compose.onNodeWithText("Take a photo").performClick()
+        compose.waitForIdle()
+
+        val temp = java.io.File.createTempFile("r4-camera-", ".jpg").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val picked = cameraPhotoToPickedFile(temp)
+        assertEquals(4L, picked.size)
+        assertEquals(4, picked.read().size)
+        assertTrue(!temp.exists())
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w640dp-h400dp-xxhdpi")
+    fun shortLandscapeScreenWithChangesChipKeepsAllApprovalChoicesReachable() {
+        val (daemon, chat) = readyChat()
+        daemon.request(
+            "perm-short-1",
+            "daemon.request_permission",
+            """{"sessionId":"$SESSION","toolUses":[
+                {"toolUse":{"id":"t1","name":"Execute","input":{"summary":"Run unit tests","command":"./gradlew :app:testDebugUnitTest"}},"confirmationType":"exec","details":{"impactLevel":"medium"}},
+                {"toolUse":{"id":"t2","name":"Edit","input":{"file_path":"app/src/main/kotlin/dev/parthd/android/chat/ChatScreen.kt"}},"confirmationType":"edit","details":{"impactLevel":"low","filePath":"app/src/main/kotlin/dev/parthd/android/chat/ChatScreen.kt"}}
+            ],"options":[
+                {"label":"Yes, allow","value":"proceed_once"},
+                {"label":"Yes, and always allow low impact commands","value":"proceed_auto_run_low"},
+                {"label":"No, cancel","value":"cancel"}
+            ]}""",
+        )
+        runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
+        compose.setContent {
+            FactoryTheme { ChatScreen(chat, "Short screen approval", onBack = {}, machineName = "dev-workstation") }
+        }
+        compose.waitUntil(5_000) { chat.changes.state.value.diff != null }
+        compose.waitForIdle()
+        compose.onNodeWithText("No, cancel").assertIsDisplayed().performClick()
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w340dp-h720dp-xxhdpi")
+    fun narrowSpecModeComposerWithExtraHighAndDraftKeepsModelPickerReachable() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.load_session" to """{"session":{"messages":[],"title":"Narrow composer","cwd":"/workspace/anDroid"},"settings":{"modelId":"claude-opus-5-5","reasoningEffort":"xhigh","interactionMode":"spec","autonomyLevel":"high","availableAutonomyLevels":["off","low","medium","high"]}}""",
+                "daemon.list_models" to """{"models":[{"id":"claude-opus-5-5","displayName":"Claude Opus 5.5","shortDisplayName":"Opus 5.5","modelProvider":"anthropic","supportedReasoningEfforts":["low","medium","high","xhigh"],"defaultReasoningEffort":"high"}]}""",
+            ),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val chat = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { opened += it }
+        runBlocking {
+            chat.status.await { it == ChatStatus.Ready }
+            chat.models.await { it.isNotEmpty() }
+            chat.state.await { it.settings != null }
+        }
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"thinking"}""")
+        runBlocking { chat.state.await { it.working } }
+        compose.setContent {
+            FactoryTheme { ChatScreen(chat, "Narrow composer", onBack = {}, machineName = "dev-workstation") }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("follow-up")
+        compose.waitForIdle()
+        val modelBox = compose.onNode(hasContentDescription("Model: Opus 5.5")).assertIsDisplayed().getBoundsInRoot()
+        val effortBox = compose.onNode(hasContentDescription("Reasoning Level: Extra High")).assertIsDisplayed().getBoundsInRoot()
+        assertTrue("Model picker target too narrow: ${modelBox.right - modelBox.left}", (modelBox.right - modelBox.left).value >= 24f)
+        assertTrue("Effort target too narrow: ${effortBox.right - effortBox.left}", (effortBox.right - effortBox.left).value >= 20f)
+        compose.onNode(hasContentDescription("Model: Opus 5.5")).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Search Models").assertIsDisplayed()
+    }
+
+    @Test
+    fun pendingApprovalKeepsStatusLineQueuedCountAndControls() {
+        val (daemon, chat) = readyChat(
+            loadExtra = ""","cwd":"/workspace/anDroid","queuedMessages":[{"id":"q-1","text":"next prompt"}]""",
+        )
+        daemon.notify("""{"type":"droid_working_state_changed","newState":"waiting_for_user_input"}""")
+        daemon.request(
+            "perm-status-1",
+            "daemon.request_permission",
+            """{"sessionId":"$SESSION","toolUses":[{"toolUse":{"id":"t1","name":"Execute","input":{"command":"ls"}},"confirmationType":"exec"}],"options":[{"label":"Yes, allow","value":"proceed_once"},{"label":"No, cancel","value":"cancel"}]}""",
+        )
+        runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() && it.queued.isNotEmpty() } }
+        compose.setContent {
+            FactoryTheme { ChatScreen(chat, "Status line check", onBack = {}, machineName = "dev-workstation") }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("1 message queued").assertIsDisplayed()
+        compose.onNode(hasContentDescription("Model:", substring = true)).assertIsDisplayed()
     }
 }

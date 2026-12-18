@@ -18,6 +18,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ColumnScope
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -49,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -68,6 +71,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import kotlin.math.roundToInt
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -141,57 +145,54 @@ internal fun Composer(
 ) {
     val colors = FactoryTheme.colors
     val shape = RoundedCornerShape(12.dp)
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surfaceRaised)
-            .border(1.dp, colors.borderInner, shape),
-    ) {
-        if (answer != null) {
-            answer()
-            if (working) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val bounded = constraints.hasBoundedHeight
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(colors.surfaceRaised)
+                .border(1.dp, colors.borderInner, shape),
+        ) {
+            if (status != StatusMode.Idle || queued > 0) {
+                StatusLine(status, queued, rotatePhrases)
                 SegmentDivider()
+            }
+            if (answer != null) {
+                if (bounded) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) { answer() }
+                } else {
+                    answer()
+                }
+                SegmentDivider()
+            } else {
+                if (attachments != null) {
+                    attachments()
+                    SegmentDivider()
+                }
+                InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
+                    Modifier.weight(1f).padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        Modifier.weight(1f).padding(horizontal = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = controls,
-                    )
-                    StopButton(ready, onStop)
+                    content = controls,
+                )
+                if (answer == null) {
+                    VoiceButton(onText = { spoken ->
+                        draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") }
+                        onUserEdit?.invoke(draft.text)
+                    })
+                }
+                if (working) StopButton(ready, onStop)
+                if (answer == null && (!working || draft.text.isNotBlank() || hasAttachments)) {
+                    SendButton(block, noImagesModel, noPdfsModel, onSend)
                 }
             }
-            return@Column
-        }
-        if (status != StatusMode.Idle || queued > 0) {
-            StatusLine(status, queued, rotatePhrases)
-            SegmentDivider()
-        }
-        if (attachments != null) {
-            attachments()
-            SegmentDivider()
-        }
-        InputSegment(draft, placeholder(prompt), onPasteImages, onUserEdit)
-        Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, end = 6.dp, top = 2.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                Modifier.weight(1f).padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                content = controls,
-            )
-            VoiceButton(onText = { spoken ->
-                draft.edit { append(if (length == 0 || toString().endsWith(' ')) spoken else " $spoken") }
-                onUserEdit?.invoke(draft.text)
-            })
-            if (working) StopButton(ready, onStop)
-            if (!working || draft.text.isNotBlank() || hasAttachments) SendButton(block, noImagesModel, noPdfsModel, onSend)
         }
     }
 }
@@ -478,6 +479,7 @@ internal fun ModelChip(
             chipModelLabel(settings.modelId, models),
             Modifier
                 .weight(1f, fill = false)
+                .widthIn(min = 32.dp)
                 .heightIn(min = 40.dp)
                 .clickable(enabled = enabled, role = Role.Button, onClick = onOpen)
                 .semantics { contentDescription = title }
@@ -488,8 +490,10 @@ internal fun ModelChip(
             overflow = TextOverflow.Ellipsis,
         )
         if (meter != null) {
-            val effortText = effortLabel(shownEffort(settings.reasoningEffort, supported))
-            val level = stringResource(R.string.reasoning_level, effortText)
+            val shown = shownEffort(settings.reasoningEffort, supported)
+            val fullEffort = effortLabel(shown)
+            val compactEffort = chipEffortLabel(shown)
+            val level = stringResource(R.string.reasoning_level, fullEffort)
             Box(
                 Modifier
                     .heightIn(min = 40.dp)
@@ -499,10 +503,11 @@ internal fun ModelChip(
                 contentAlignment = Alignment.Center,
             ) {
                 BasicText(
-                    effortText,
+                    compactEffort,
                     Modifier.clearAndSetSemantics {},
                     style = chipText().copy(color = colors.textTertiary),
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -765,16 +770,29 @@ internal fun SheetSearchField(state: TextFieldState, placeholder: String, modifi
     )
 }
 
+internal const val EFFORT_TRACK_TAG = "effort_slider_track"
+
+@Composable
+internal fun chipEffortLabel(effort: String): String = when (effort.lowercase()) {
+    "xhigh" -> "XHigh"
+    "medium" -> "Med"
+    else -> effortLabel(effort)
+}
+
 @Composable
 private fun EffortBar(efforts: List<String>, current: String, onEffort: (String) -> Unit) {
     val colors = FactoryTheme.colors
     val index = efforts.indexOf(current).coerceAtLeast(0)
     val last = (efforts.size - 1).coerceAtLeast(1)
     val fraction = index.toFloat() / last
-    fun pickAt(x: Float, width: Int) {
-        if (width <= 0) return
+    val latestCurrent by rememberUpdatedState(current)
+    val latestOnEffort by rememberUpdatedState(onEffort)
+    fun pickAt(x: Float, width: Int, active: String): String {
+        if (width <= 0 || efforts.isEmpty()) return active
         val next = ((x / width).coerceIn(0f, 1f) * last).roundToInt().coerceIn(0, efforts.lastIndex)
-        if (efforts[next] != current) onEffort(efforts[next])
+        val picked = efforts[next]
+        if (picked != active) latestOnEffort(picked)
+        return picked
     }
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
@@ -786,14 +804,21 @@ private fun EffortBar(efforts: List<String>, current: String, onEffort: (String)
                 Modifier
                     .fillMaxWidth()
                     .height(24.dp)
-                    .pointerInput(efforts, current) {
-                        detectTapGestures { offset -> pickAt(offset.x, size.width) }
+                    .testTag(EFFORT_TRACK_TAG)
+                    .pointerInput(efforts) {
+                        detectTapGestures { offset -> pickAt(offset.x, size.width, latestCurrent) }
                     }
-                    .pointerInput(efforts, current) {
-                        detectHorizontalDragGestures { change, _ ->
-                            change.consume()
-                            pickAt(change.position.x, size.width)
-                        }
+                    .pointerInput(efforts) {
+                        var dragged = latestCurrent
+                        detectHorizontalDragGestures(
+                            onDragStart = { start ->
+                                dragged = pickAt(start.x, size.width, latestCurrent)
+                            },
+                            onHorizontalDrag = { change, _ ->
+                                change.consume()
+                                dragged = pickAt(change.position.x, size.width, dragged)
+                            },
+                        )
                     }
                     .drawBehind {
                         val cy = size.height / 2f
