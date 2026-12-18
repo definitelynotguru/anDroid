@@ -665,12 +665,12 @@ internal fun SessionPanel(
     /** Keyed by tab, so each pane finds its scroll again when its pill is picked after another or the panel opens again. */
     panes: SaveableStateHolder,
     placement: PanelPlacement,
+    onAddPanel: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable (PanelTab) -> Unit,
 ) {
     val shown = panel.shown ?: return
     val colors = FactoryTheme.colors
-    var adding by rememberSaveable { mutableStateOf(false) }
     val insets = if (placement == PanelPlacement.Page) WindowInsets.safeDrawing else WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical)
     // An empty pointerInput makes blank panel space a hit target, so a tap there never reaches the scrim under an overlay.
     Box(modifier.background(colors.page).pointerInput(Unit) {}.testTag(PANEL_TAG)) {
@@ -684,21 +684,12 @@ internal fun SessionPanel(
                 ) {
                     panel.tabs.forEach { tab -> PanelPill(tab, tab == shown) { panel.open(tab) } }
                 }
-                PanelButton(R.drawable.ic_plus, stringResource(R.string.panel_add), onClick = { adding = true })
+                PanelButton(R.drawable.ic_plus, stringResource(R.string.panel_add), onClick = onAddPanel)
                 if (placement != PanelPlacement.Page) PanelButton(R.drawable.ic_panel_left, stringResource(R.string.panel_close), panel::close, mirrored = true)
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
             Box(Modifier.fillMaxWidth().weight(1f)) { panes.SaveableStateProvider(shown.name) { content(shown) } }
         }
-        NewPanelSheet(
-            visible = adding,
-            panel = panel,
-            onPick = {
-                adding = false
-                panel.open(it)
-            },
-            onDismiss = { adding = false },
-        )
     }
 }
 

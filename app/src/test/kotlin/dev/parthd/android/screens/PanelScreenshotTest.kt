@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import dev.parthd.android.AdaptiveNav
+import dev.parthd.android.NavRouter
 import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
 import dev.parthd.android.Screen
@@ -79,9 +80,8 @@ class PanelScreenshotTest {
         compose.setContent {
             FactoryTheme(dark = dark) {
                 AdaptiveNav(
-                    stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, TITLE)))),
+                    router = remember { NavRouter(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, TITLE))))) },
                     sidebarState = remember { SidebarState() },
-                    onBack = {},
                     sidebar = { toggle -> ShotSidebar(sessions, toggle, selected = SESSION) },
                     home = {},
                     screen = { ChatScreen(chat, TITLE, onBack = {}) },

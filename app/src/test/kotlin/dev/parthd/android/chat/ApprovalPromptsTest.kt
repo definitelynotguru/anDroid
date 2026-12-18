@@ -2,6 +2,7 @@ package dev.parthd.android.chat
 
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -19,6 +20,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
+import dev.parthd.android.ui.components.LocalSurfaceFocus
+import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserQuestion
@@ -84,7 +87,7 @@ class ApprovalPromptsTest {
     private val askAnswers = mutableListOf<AskUserAnswer>()
 
     private fun showPermission(request: PermissionRequest = permission, total: Int = 1, online: Boolean = true) =
-        compose.setContent { FactoryTheme { PermissionPrompt(request, 1, total, online) { permissionAnswers += it } } }
+        compose.setContent { FactoryTheme { CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(autoFocusApprovals = true)) { PermissionPrompt(request, 1, total, online) { permissionAnswers += it } } } }
 
     private var cancels = 0
 
@@ -131,7 +134,7 @@ class ApprovalPromptsTest {
     @Test
     fun theNextRequestStartsAtTheFirstOptionEvenWithTheSameOptions() {
         var request by mutableStateOf(permission)
-        compose.setContent { FactoryTheme { PermissionPrompt(request, 1, 2, online = true) { permissionAnswers += it } } }
+        compose.setContent { FactoryTheme { CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(autoFocusApprovals = true)) { PermissionPrompt(request, 1, 2, online = true) { permissionAnswers += it } } } }
         compose.onNode(isFocused()).performKeyInput {
             pressKey(Key.DirectionDown)
             pressKey(Key.DirectionDown)

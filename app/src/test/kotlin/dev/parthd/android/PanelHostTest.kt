@@ -138,7 +138,7 @@ class PanelHostTest {
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
     private val cleanups = mutableListOf<() -> Unit>()
-    private var stack by mutableStateOf(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, TITLE)))))
+    private var router = NavRouter(NavStack(listOf(Screen.Session(OpenSession("box", SESSION, TITLE)))))
     private val sidebar = SidebarState()
 
     /** A sheet of the sidebar's, such as the account sheet, open over the content. */
@@ -166,9 +166,9 @@ class PanelHostTest {
         back()
         assertPanelClosed("Back")
         chatShows()
-        assertEquals("Back closes the page, not the session", 1, stack.screens.size)
+        assertEquals("Back closes the page, not the session", 1, router.screens.size)
         back()
-        assertTrue("the next Back leaves the session", stack.screens.isEmpty())
+        assertTrue("the next Back leaves the session", router.screens.isEmpty())
     }
 
     @Test
@@ -196,7 +196,7 @@ class PanelHostTest {
         compose.waitForIdle()
         assertPanelClosed("the scrim")
         compose.onNodeWithText("half a thought").assertIsDisplayed()
-        assertEquals(1, stack.screens.size)
+        assertEquals(1, router.screens.size)
     }
 
     @Test
@@ -206,7 +206,7 @@ class PanelHostTest {
         openChanges()
         back()
         assertPanelClosed("Back")
-        assertEquals("Back closes the overlay, not the session", 1, stack.screens.size)
+        assertEquals("Back closes the overlay, not the session", 1, router.screens.size)
     }
 
     @Test
@@ -234,7 +234,7 @@ class PanelHostTest {
         openChanges()
         back()
         assertPanelClosed("Back")
-        assertEquals(1, stack.screens.size)
+        assertEquals(1, router.screens.size)
         assertTrue("the sidebar comes back as it was left", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
         compose.onNode(hasContentDescription("Toggle sidebar")).assertIsDisplayed()
     }
@@ -1160,7 +1160,7 @@ class PanelHostTest {
         awaitText("Save changes before closing the editor?")
         compose.onNodeWithText("Discard").performClick()
         compose.waitForIdle()
-        stack = NavStack()
+        router.requestFromHome(null)
         compose.waitForIdle()
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
@@ -2215,9 +2215,8 @@ class PanelHostTest {
     @Composable
     private fun Nav() {
         AdaptiveNav(
-            stack = stack,
+            router = router,
             sidebarState = sidebar,
-            onBack = { stack = stack.pop() },
             sidebar = { toggle ->
                 Column {
                     SidebarToggle(toggle)
@@ -2226,7 +2225,7 @@ class PanelHostTest {
             },
             home = { BasicText("New session screen", Modifier.testTag("home")) },
             screen = { screen ->
-                if (screen is Screen.Session) key(screen.open.sessionId) { ChatScreen(chat, TITLE, onBack = { stack = stack.close(screen) }) }
+                if (screen is Screen.Session) key(screen.open.sessionId) { ChatScreen(chat, TITLE, onBack = { router.requestClose(screen) }) }
             },
             overlay = {
                 if (sheetOpen) {

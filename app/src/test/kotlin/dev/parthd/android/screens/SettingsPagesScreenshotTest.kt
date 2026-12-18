@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.AdaptiveNav
+import dev.parthd.android.NavRouter
 import dev.parthd.android.NavStack
 import dev.parthd.android.Screen
 import dev.parthd.android.SidebarState
@@ -80,9 +81,8 @@ class SettingsPagesScreenshotTest {
         ) {
             Box(Modifier.size(width.dp, height.dp)) {
                 AdaptiveNav(
-                    stack = NavStack(listOf(Screen.Settings, open).distinct()),
+                    router = remember(open) { NavRouter(NavStack(listOf(Screen.Settings, open).distinct())) },
                     sidebarState = remember { SidebarState() },
-                    onBack = {},
                     sidebar = { toggle -> ShotSidebar(SessionsState.Loaded(emptyList()), toggle) },
                     home = {},
                     screen = { Page(it, dark) },

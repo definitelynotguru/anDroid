@@ -33,6 +33,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.termux.terminal.TerminalSession
 import com.termux.view.TerminalView
 import dev.parthd.android.AdaptiveNav
+import dev.parthd.android.NavRouter
 import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
 import dev.parthd.android.SIDEBAR_TAG
@@ -68,7 +69,7 @@ class PanelsLiveTest {
 
     private var opened: LiveDaemon? = null
     private val cleanups = mutableListOf<() -> Unit>()
-    private var stack by mutableStateOf(NavStack())
+    private var router = NavRouter()
     private val sidebar = SidebarState()
 
     @After
@@ -167,13 +168,12 @@ class PanelsLiveTest {
         val id = live.newSession(title).sessionId
         val chat = live.chat(id)
         cleanups += { chat.terminals.state.value.tabs.forEach { chat.terminals.close(it.id) } }
-        stack = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, title))))
+        router = NavRouter(NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, title)))))
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 AdaptiveNav(
-                    stack = stack,
+                    router = router,
                     sidebarState = sidebar,
-                    onBack = { stack = stack.pop() },
                     sidebar = { toggle ->
                         Column {
                             SidebarToggle(toggle)

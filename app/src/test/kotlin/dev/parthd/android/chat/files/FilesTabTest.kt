@@ -61,18 +61,13 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.OpenSession
 import dev.parthd.android.AdaptiveNav
+import dev.parthd.android.NavRouter
 import dev.parthd.android.NavStack
 import dev.parthd.android.Screen
 import dev.parthd.android.SIDEBAR_TAG
 import dev.parthd.android.SidebarState
 import dev.parthd.android.WindowClass
-import dev.parthd.android.moveTo
-import dev.parthd.android.openFromHome
-import dev.parthd.android.landNewSession
-import dev.parthd.android.logOut
-import dev.parthd.android.mayLeave
 import dev.parthd.android.onSameMachine
-import dev.parthd.android.openInPlace
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
 import dev.parthd.android.chat.ChatScreen
@@ -82,7 +77,6 @@ import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.RewindGate
 import dev.parthd.android.chat.SESSION
 import dev.parthd.android.chat.ScriptedDaemon
-import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.await
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.machines.ConnectionMode
@@ -950,7 +944,7 @@ class FilesTabTest {
         held.countDown()
         awaitText("Opened s2")
         assertEquals("mine\n", disk["src/hello.kt"])
-        assertEquals(listOf(SessionExit.Open("box", "s2")), left)
+        assertEquals(Screen.Session(OpenSession("box", "s2", "")), router.top)
         assertEquals(1, closes)
     }
 
@@ -981,7 +975,7 @@ class FilesTabTest {
         compose.activityRule.scenario.recreate()
         held.countDown()
         awaitText("Opened s2")
-        assertEquals(listOf(SessionExit.Open("box", "s2")), left)
+        assertEquals(Screen.Session(OpenSession("box", "s2", "")), router.top)
         assertEquals(1, closes)
     }
 
@@ -1118,13 +1112,30 @@ class FilesTabTest {
         val daemon = editInSessionRoute()
         compose.closePanel()
         val now = mutableListOf<Boolean>()
-        compose.runOnUiThread { now += chats.mayLeave(routed!!, SessionExit.Open("box", "m1", mission = true)) }
+        compose.runOnUiThread {
+            now += router.requestLandMission(OpenSession("box", "m1", ""), closeOrigin = Screen.Session(routed!!))
+        }
         assertEquals(listOf(false), now)
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Save").performClick()
         awaitText("Opened m1")
-        assertEquals(listOf(SessionExit.Open("box", "m1", mission = true)), left)
+        assertEquals(listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m1", ""))), router.screens)
         assertEquals(1, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    fun aMissionLandingOverAnEditedWorkerSessionAsksBeforeTruncatingIt() {
+        val daemon = editInSessionRoute(under = listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m1", ""))))
+        compose.closePanel()
+        val now = mutableListOf<Boolean>()
+        compose.runOnUiThread { now += router.requestLandMission(OpenSession("box", "m2", "")) }
+        assertEquals(listOf(false), now)
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Save").performClick()
+        awaitText("Opened m2")
+        assertEquals(listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m2", ""))), router.screens)
+        assertEquals("mine\n", disk["src/hello.kt"])
+        assertEquals(1, closes)
     }
 
     @Test
@@ -1286,7 +1297,7 @@ class FilesTabTest {
     fun aNewSessionStartedAfterLeavingNewSessionIsOnlyListed() {
         editInSessionRoute()
         var listed = 0
-        compose.runOnUiThread { chats.landNewSession(startShown = false, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { navigate(stack.showSession(it)) } }
+        compose.runOnUiThread { router.requestLandNewSession(OpenSession("box", "s-new", ""), startShown = false, onListed = { listed++ }) }
         idleFor(QUIET_MS)
         assertEquals(1, listed)
         assertEquals(SESSION, routed?.sessionId)
@@ -1300,12 +1311,12 @@ class FilesTabTest {
         editInSessionRoute()
         compose.closePanel()
         var listed = 0
-        compose.runOnUiThread { chats.landNewSession(startShown = true, routed, OpenSession("box", "s-new", ""), list = { listed++ }) { navigate(stack.showSession(it)) } }
+        compose.runOnUiThread { router.requestLandNewSession(OpenSession("box", "s-new", ""), startShown = true, onListed = { listed++ }) }
         awaitText(LEAVE_TITLE)
         assertEquals(SESSION, routed?.sessionId)
         compose.onNodeWithText("Save").performClick()
         awaitText("Opened s-new")
-        assertEquals(listOf(SessionExit.Open("box", "s-new")), left)
+        assertEquals(Screen.Session(OpenSession("box", "s-new", "")), router.top)
         assertEquals("mine\n", disk["src/hello.kt"])
         assertEquals(0, listed)
         assertEquals(1, closes)
@@ -1329,7 +1340,7 @@ class FilesTabTest {
         awaitText(LEAVE_TITLE)
         assertEquals(SESSION, routed?.sessionId)
         compose.onNodeWithText("Discard").performClick()
-        awaitUntil("the session to close") { stack.top == null }
+        awaitUntil("the session to close") { router.top == null }
         assertEquals(1, closes)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
         assertEquals("fun main() {}\n", disk["src/hello.kt"])
@@ -1354,7 +1365,7 @@ class FilesTabTest {
         awaitText(LEAVE_TITLE)
         compose.onNodeWithText("Discard").performClick()
         awaitText("Opened Settings")
-        assertEquals(listOf<Screen>(Screen.Settings), stack.screens)
+        assertEquals(listOf<Screen>(Screen.Settings), router.screens)
         assertEquals(1, closes)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
     }
@@ -1373,7 +1384,7 @@ class FilesTabTest {
         assertEquals(SESSION, routed?.sessionId)
         held.countDown()
         awaitText("Opened s2")
-        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", "s2", ""))), stack.screens)
+        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", "s2", ""))), router.screens)
         assertEquals("mine\n", disk["src/hello.kt"])
         assertEquals(1, closes)
     }
@@ -1381,13 +1392,12 @@ class FilesTabTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun tappingTheOpenSessionInHomeOverAnotherScreenKeepsTheEditWithoutAsking() {
-        val daemon = editInSessionRoute(width = 1280)
-        compose.runOnUiThread { stack = NavStack(listOf(Screen.Inbox) + stack.screens) }
+        val daemon = editInSessionRoute(width = 1280, under = listOf(Screen.Inbox))
         compose.closePanel()
         compose.onNodeWithText(TAP_ROUTED).performClick()
         idleFor(QUIET_MS)
         assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
-        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", SESSION, "Title"))), stack.screens)
+        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", SESSION, "Title"))), router.screens)
         assertEquals("mine\n", chat.files.editor.text.toString())
         assertEquals(0, closes)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
@@ -1438,7 +1448,7 @@ class FilesTabTest {
         held.countDown()
         awaitUntil("the sign-out") { SIGNED_OUT in events }
         assertEquals(listOf(SIGNED_OUT, "closed $SESSION"), events.toList())
-        assertEquals(NavStack(), stack)
+        assertEquals(NavStack(), router.stack)
         assertEquals("mine\n", disk["src/hello.kt"])
     }
 
@@ -1452,7 +1462,7 @@ class FilesTabTest {
         compose.onNodeWithText("Discard").performClick()
         awaitUntil("the sign-out") { SIGNED_OUT in events }
         assertEquals(listOf(SIGNED_OUT, "closed $SESSION"), events.toList())
-        assertEquals(NavStack(), stack)
+        assertEquals(NavStack(), router.stack)
         assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
         assertEquals("fun main() {}\n", disk["src/hello.kt"])
     }
@@ -1460,16 +1470,14 @@ class FilesTabTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun inTwoPanesLogOutClosesEveryOpenSessionAndMissionChatBeforeSigningOut() {
-        openSessionRoute(width = 1280)
+        openSessionRoute(width = 1280, under = listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m1", ""))))
         val missionChat = chats.open("box", "m1")
         cleanups += { chats.close("box", "m1") }
         val sessionChat = chat
-        compose.runOnUiThread { stack = NavStack(listOf(Screen.Missions, Screen.Mission(OpenSession("box", "m1", ""))) + stack.screens) }
-        compose.waitForIdle()
         compose.onNodeWithText(TAP_LOG_OUT).performClick()
         awaitUntil("the sign-out") { SIGNED_OUT in events }
         assertEquals(listOf(SIGNED_OUT, "closed m1", "closed $SESSION"), events.toList())
-        assertEquals(NavStack(), stack)
+        assertEquals(NavStack(), router.stack)
         assertNotSame("the mission's chat must close", missionChat, chats.open("box", "m1"))
         assertNotSame("the session's chat must close", sessionChat, chats.open("box", SESSION))
     }
@@ -1903,34 +1911,20 @@ class FilesTabTest {
         return daemon
     }
 
-    private var stack by mutableStateOf(NavStack())
+    private lateinit var router: NavRouter
 
     /** What MainActivity's session lists say of the routed session's rewind. */
     private var rewindGate by mutableStateOf(RewindGate.On)
 
-    /** The session on top, which MainActivity's notification and New session paths hand to [openInPlace]. */
-    private val routed: OpenSession? get() = (stack.top as? Screen.Session)?.open
+    /** The session on top, which MainActivity's notification and New session paths route over. */
+    private val routed: OpenSession? get() = (router.top as? Screen.Session)?.open
 
     /** How often the routed session's chat closed. */
     private var closes = 0
     private lateinit var chats: ChatSessions
 
-    /** Each way out the routed ChatScreen handed back to the app. */
-    private val left = mutableListOf<SessionExit.Open>()
-
-    /** Each chat [navigate] closed and each sign-out, in order. */
+    /** Each chat [router] closed and each sign-out, in order. */
     private val events = CopyOnWriteArrayList<String>()
-
-    /** Home's Log out, as MainActivity hands it over. */
-    private fun logOut() = chats.logOut(stack, sidebar, ::navigate) { events += SIGNED_OUT }
-
-    private fun navigate(next: NavStack) {
-        stack = stack.moveTo(next, closeChat = { machineId, sessionId ->
-            events += "closed $sessionId"
-            if (sessionId == SESSION) closes++
-            chats.close(machineId, sessionId)
-        }, clearSearch = {})
-    }
 
     /** Whether Home's machine sheet shows over [openSessionRoute]. */
     private var machineSheet by mutableStateOf(false)
@@ -1945,6 +1939,7 @@ class FilesTabTest {
         width: Int = 360,
         fontScale: Float = 1f,
         openedAfterHome: Boolean = false,
+        under: List<Screen> = emptyList(),
         capture: (@Composable () -> Unit) -> Unit = {},
     ): ScriptedDaemon {
         val daemon = scripted()
@@ -1952,23 +1947,31 @@ class FilesTabTest {
         val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
         this.chats = chats
         cleanups += { chats.close("box", SESSION) }
-        val routedStack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Title"))))
-        stack = if (openedAfterHome) NavStack() else routedStack
+        val sessionScreen = Screen.Session(OpenSession("box", SESSION, "Title"))
+        val initial = if (openedAfterHome) NavStack() else NavStack(under + sessionScreen)
+        router = NavRouter(
+            initial = initial,
+            closeChat = { machineId, sessionId ->
+                events += "closed $sessionId"
+                if (sessionId == SESSION) closes++
+                chats.close(machineId, sessionId)
+            },
+            onLogOut = { events += SIGNED_OUT },
+        )
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                     Column(Modifier.width(width.dp)) {
                         AdaptiveNav(
-                            stack = stack,
+                            router = router,
                             sidebarState = sidebar,
-                            onBack = { navigate(stack.pop()) },
                             overlayShown = machineSheet,
                             sidebar = {
                                 Column {
-                                    BasicText(TAP_SETTINGS, Modifier.clickable { tapInHome(Screen.Settings) })
-                                    BasicText(TAP_S2, Modifier.clickable { tapInHome(Screen.Session(OpenSession("box", "s2", ""))) })
-                                    BasicText(TAP_ROUTED, Modifier.clickable { tapInHome(Screen.Session(OpenSession("box", SESSION, "Title"))) })
-                                    BasicText(TAP_LOG_OUT, Modifier.clickable { logOut() })
+                                    BasicText(TAP_SETTINGS, Modifier.clickable { router.requestFromHome(Screen.Settings, sidebar) })
+                                    BasicText(TAP_S2, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession("box", "s2", "")), sidebar) })
+                                    BasicText(TAP_ROUTED, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession("box", SESSION, "Title")), sidebar) })
+                                    BasicText(TAP_LOG_OUT, Modifier.clickable { router.requestLogOut(sidebar) })
                                 }
                             },
                             home = { BasicText(HOME) },
@@ -1991,17 +1994,12 @@ class FilesTabTest {
         compose.setContent(content)
         compose.waitForIdle()
         if (openedAfterHome) {
-            compose.runOnUiThread { stack = routedStack }
+            compose.runOnUiThread { router.requestFromHome(sessionScreen) }
             compose.waitForIdle()
         }
         runBlocking { chat.status.await { it == ChatStatus.Ready } }
         return daemon
     }
-
-    /** What a tap in the sidebar asked for while the routed session asks about an unsaved edit. */
-    private var homeTap: Screen? = null
-
-    private fun tapInHome(screen: Screen?) = chats.openFromHome(stack, screen, hold = { homeTap = it }, navigate = ::navigate)
 
     @Composable
     private fun RoutedScreen(screen: Screen) {
@@ -2017,20 +2015,13 @@ class FilesTabTest {
             ChatScreen(
                 controller,
                 "Title",
-                onBack = { navigate(stack.close(screen)) },
-                onOpenSession = { forked -> navigate(stack.showSession(session.onSameMachine(forked))) },
-                onArchived = { navigate(stack.close(screen)) },
-                onSpecHandoff = { handoff -> navigate(stack.showSession(session.onSameMachine(handoff.sessionId))) },
-                onLeave = { exit ->
-                    left += exit
-                    val target = OpenSession(exit.machineId, exit.sessionId, "")
-                    navigate(if (exit.mission) stack.close(screen).landMission(target) else stack.showSession(target))
-                },
-                onHome = { homeTap?.let { navigate(stack.fromHome(it)) } },
-                onLogOut = ::logOut,
+                onBack = { router.requestClose(screen) },
+                onOpenSession = { forked -> router.requestShowSession(session.onSameMachine(forked)) },
+                onArchived = { router.requestClose(screen) },
+                onSpecHandoff = { handoff -> router.requestShowSession(session.onSameMachine(handoff.sessionId)) },
                 onRewound = { rewound ->
                     chats.rewound(session.machineId, session.sessionId, rewound)
-                    navigate(stack.showSession(session.onSameMachine(rewound.sessionId)))
+                    router.requestShowSession(session.onSameMachine(rewound.sessionId))
                 },
                 rewindGate = rewindGate,
             )
@@ -2041,9 +2032,10 @@ class FilesTabTest {
         width: Int = 360,
         fontScale: Float = 1f,
         openedAfterHome: Boolean = false,
+        under: List<Screen> = emptyList(),
         capture: (@Composable () -> Unit) -> Unit = {},
     ): ScriptedDaemon {
-        val daemon = openSessionRoute(width, fontScale, openedAfterHome, capture)
+        val daemon = openSessionRoute(width, fontScale, openedAfterHome, under, capture)
         compose.showPanel("Files")
         openHello()
         compose.onNodeWithText("Edit").performClick()
@@ -2061,7 +2053,7 @@ class FilesTabTest {
 
     /** A notification for [sessionId] tapped, as MainActivity hands it over. */
     private fun notifyFor(sessionId: String) {
-        compose.runOnUiThread { chats.openInPlace(routed, OpenSession("box", sessionId, "")) { navigate(stack.showSession(it)) } }
+        compose.runOnUiThread { router.requestShowSession(OpenSession("box", sessionId, "")) }
         compose.waitForIdle()
     }
 
