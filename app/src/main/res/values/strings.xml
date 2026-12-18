@@ -861,7 +861,6 @@
     <string name="automations_status_active">Active</string>
     <string name="automations_status_paused">Paused</string>
     <string name="automations_status_degraded">Degraded</string>
-    <string name="automations_status_failed">Failed</string>
     <string name="automations_privacy_private">Private</string>
     <string name="automations_privacy_shared">Shared with organization</string>
     <string name="automations_detail_section">Details</string>

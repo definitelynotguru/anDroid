@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -43,9 +45,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -131,8 +136,11 @@ internal fun AutomationsScreen(
 
     val parentFocus = LocalSurfaceFocus.current
     val covered = parentFocus.covered || filterSheetOpen || selectedItem != null
+    var contentFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
 
     Box(Modifier.fillMaxSize()) {
+        LaunchedEffect(covered) { if (covered && contentFocused) focusManager.clearFocus() }
         CompositionLocalProvider(
             LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false),
         ) {
@@ -140,6 +148,9 @@ internal fun AutomationsScreen(
                 Modifier
                     .fillMaxSize()
                     .background(colors.page)
+                    .onFocusChanged { contentFocused = it.hasFocus }
+                    .focusProperties { onEnter = { if (covered) cancelFocusChange() } }
+                    .focusGroup()
                     .safeDrawingPadding(),
             ) {
                 val sidebarToggle = LocalSidebarToggle.current
@@ -381,6 +392,7 @@ private fun SearchAndFilterRow(
     onOpenFilter: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
+    val covered = LocalSurfaceFocus.current.covered
     val placeholder = stringResource(R.string.automations_search_placeholder)
     val clearLabel = stringResource(R.string.automations_clear_search)
     val filterLabel = stringResource(R.string.automations_filter)
@@ -393,7 +405,10 @@ private fun SearchAndFilterRow(
     ) {
         BasicTextField(
             state = searchState,
-            modifier = Modifier.weight(1f).testTag(AUTOMATIONS_SEARCH_TAG),
+            modifier = Modifier
+                .weight(1f)
+                .focusProperties { canFocus = !covered }
+                .testTag(AUTOMATIONS_SEARCH_TAG),
             textStyle = FactoryTheme.type.ui.copy(color = colors.textPrimary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
             lineLimits = TextFieldLineLimits.SingleLine,
@@ -534,8 +549,6 @@ private fun AutomationRow(
     val colors = FactoryTheme.colors
     val subtitle = rowSubtitle(item)
     val runsOn = item.runsOnLabel(cloudLabel)
-    val failure = item.hasFailureIndicator()
-    val paused = item.status == AutomationStatus.Paused
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -551,10 +564,10 @@ private fun AutomationRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (failure) {
-                        StatusDot(colors.errorFill)
-                    } else if (paused) {
-                        StatusDot(colors.warningFill)
+                    when (item.status) {
+                        AutomationStatus.Degraded -> StatusDot(colors.errorFill)
+                        AutomationStatus.Paused -> StatusDot(colors.warningFill)
+                        AutomationStatus.Active -> Unit
                     }
                     BasicText(
                         item.title.ifBlank { stringResource(R.string.automations_untitled) },
@@ -588,21 +601,18 @@ private fun AutomationRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (failure) {
-                    BasicText(
-                        stringResource(
-                            if (item.status == AutomationStatus.Degraded) R.string.automations_status_degraded
-                            else R.string.automations_status_failed,
-                        ),
+                when (item.status) {
+                    AutomationStatus.Degraded -> BasicText(
+                        stringResource(R.string.automations_status_degraded),
                         style = FactoryTheme.type.label.copy(color = colors.errorText, textAlign = TextAlign.End),
                         maxLines = 1,
                     )
-                } else if (paused) {
-                    BasicText(
+                    AutomationStatus.Paused -> BasicText(
                         stringResource(R.string.automations_status_paused),
                         style = FactoryTheme.type.label.copy(color = colors.warningText, textAlign = TextAlign.End),
                         maxLines = 1,
                     )
+                    AutomationStatus.Active -> Unit
                 }
             }
         }
@@ -975,7 +985,7 @@ private fun ColumnScope.WorkflowDetailContent(
             }
         }
     }
-    val githubUrl = workflow.githubUrl?.takeIf(::isSafeWebUrl)
+    val githubUrl = trustedGithubWorkflowUrl(workflow.githubUrl)
     ReadOnlyFooter(
         webUrl = githubUrl ?: AUTOMATIONS_WEB_URL,
         webLabel = if (githubUrl != null) {
@@ -996,7 +1006,7 @@ private fun CiJobCard(job: CiJob, nowMs: Long, onOpenWeb: ((String) -> Unit)?) {
         "pending" -> colors.warningFill
         else -> colors.textTertiary
     }
-    val prUrl = job.prUrl?.takeIf(::isSafeWebUrl)
+    val prUrl = trustedGithubPrUrl(job.prUrl)
     Column(
         Modifier
             .fillMaxWidth()
@@ -1098,13 +1108,14 @@ private fun ColumnScope.ReadOnlyFooter(
         stringResource(R.string.automations_read_only_note),
         style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
     )
-    if (onOpenWeb != null && isSafeWebUrl(webUrl)) {
+    val trustedUrl = trustedGithubWorkflowUrl(webUrl) ?: trustedFactoryWebUrl(webUrl)
+    if (onOpenWeb != null && trustedUrl != null) {
         Spacer(Modifier.height(8.dp))
         Row(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 44.dp)
-                .clickable(role = Role.Button) { onOpenWeb(webUrl) },
+                .clickable(role = Role.Button) { onOpenWeb(trustedUrl) },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

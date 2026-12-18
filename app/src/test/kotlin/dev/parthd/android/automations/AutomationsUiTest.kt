@@ -6,6 +6,7 @@ import dev.parthd.protocol.CiWorkflow
 import dev.parthd.protocol.GithubAuthor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,7 +36,7 @@ class AutomationsUiTest {
         id = "a3",
         name = "Escalation summary",
         triggerType = "slack",
-        status = "degraded",
+        status = "active",
         privacyLevel = "organization",
         lastRunStatus = "failed",
     )
@@ -85,10 +86,10 @@ class AutomationsUiTest {
         val shared = lists.itemsFor(AutomationsTab.Shared)
         assertEquals(listOf("Escalation summary", "Droid Review"), shared.map { it.title })
 
+        // Failed CI edit jobs attach to the workflow for detail display without marking the running workflow degraded.
         val wfItem = shared[1] as AutomationItem.Workflow
         assertEquals(listOf("j1", "j0"), wfItem.jobs.map { it.id })
-        assertEquals(AutomationStatus.Degraded, wfItem.status)
-        assertTrue(wfItem.hasFailureIndicator())
+        assertEquals(AutomationStatus.Active, wfItem.status)
     }
 
     @Test
@@ -110,6 +111,31 @@ class AutomationsUiTest {
     }
 
     @Test
+    fun triggerAndStatusMappingsCoverApiValuesAndStayDisjoint() {
+        assertEquals(TriggerFilter.Schedule, triggerFilterFor("schedule"))
+        assertEquals(TriggerFilter.Schedule, triggerFilterFor("cron"))
+        assertEquals(TriggerFilter.GitHub, triggerFilterFor("ci"))
+        assertEquals(TriggerFilter.GitHub, triggerFilterFor("GitHub"))
+        assertEquals(TriggerFilter.Webhook, triggerFilterFor("Webhook"))
+        assertEquals(TriggerFilter.Slack, triggerFilterFor(" slack "))
+        assertEquals(TriggerFilter.Automation, triggerFilterFor("automation"))
+        assertEquals(TriggerFilter.Automation, triggerFilterFor("custom"))
+
+        assertEquals(AutomationStatus.Paused, automationStatusFor("disabled"))
+        assertEquals(AutomationStatus.Paused, automationStatusFor("paused", lastRunStatus = "failed"))
+        assertEquals(AutomationStatus.Degraded, automationStatusFor("error"))
+        assertEquals(AutomationStatus.Degraded, automationStatusFor("active", lastRunStatus = "failed"))
+        assertEquals(AutomationStatus.Active, automationStatusFor(null))
+        assertEquals(AutomationStatus.Active, automationStatusFor("active", lastRunStatus = "success"))
+
+        val failedRunItem = AutomationItem.Managed(sharedSlack)
+        assertEquals(AutomationStatus.Degraded, failedRunItem.status)
+        assertTrue(failedRunItem.matches("", TriggerFilter.Slack, StatusFilter.Degraded, "Cloud"))
+        assertFalse(failedRunItem.matches("", TriggerFilter.Slack, StatusFilter.Active, "Cloud"))
+        assertFalse(failedRunItem.matches("", TriggerFilter.Webhook, StatusFilter.All, "Cloud"))
+    }
+
+    @Test
     fun matchesFiltersByTriggerStatusAndQuery() {
         val scheduleItem = AutomationItem.Managed(privateSchedule)
         val pausedItem = AutomationItem.Managed(privateGithub)
@@ -124,20 +150,44 @@ class AutomationsUiTest {
         assertTrue(pausedItem.matches("cloud", TriggerFilter.GitHub, StatusFilter.Paused, "Cloud"))
         assertFalse(pausedItem.matches("cloud", TriggerFilter.GitHub, StatusFilter.Active, "Cloud"))
 
-        assertTrue(wfItem.matches("pull request target", TriggerFilter.GitHub, StatusFilter.Degraded, "Cloud"))
+        assertTrue(wfItem.matches("pull request target", TriggerFilter.GitHub, StatusFilter.Active, "Cloud"))
+        assertFalse(wfItem.matches("pull request target", TriggerFilter.GitHub, StatusFilter.Degraded, "Cloud"))
         assertTrue(wfItem.matches("example-author", TriggerFilter.All, StatusFilter.All, "Cloud"))
     }
 
     @Test
-    fun urlValidationAllowsHttpsOnlyAndSanitizesAutomationIds() {
-        assertTrue(isSafeWebUrl("https://app.factory.ai/automations/a1"))
-        assertTrue(isSafeWebUrl("https://github.com/example-org/example-repo/pull/1"))
-        assertFalse(isSafeWebUrl("http://example.com"))
-        assertFalse(isSafeWebUrl("javascript:alert(1)"))
-        assertFalse(isSafeWebUrl("file:///etc/passwd"))
-        assertFalse(isSafeWebUrl("https://"))
-        assertFalse(isSafeWebUrl("https://example.com/with space"))
-        assertFalse(isSafeWebUrl(null))
+    fun trustedUrlValidationRestrictsHostsUserInfoAndPaths() {
+        assertEquals(
+            "https://github.com/example-org/example-repo/blob/main/.github/workflows/ci.yml",
+            trustedGithubWorkflowUrl("https://github.com/example-org/example-repo/blob/main/.github/workflows/ci.yml"),
+        )
+        assertEquals(
+            "https://github.com/example-org/example-repo/actions/workflows/ci.yml",
+            trustedGithubWorkflowUrl("https://github.com/example-org/example-repo/actions/workflows/ci.yml"),
+        )
+        assertNull(trustedGithubWorkflowUrl("https://github.com@evil.example/org/repo/blob/main/.github/workflows/ci.yml"))
+        assertNull(trustedGithubWorkflowUrl("https://evil.example/org/repo/blob/main/.github/workflows/ci.yml"))
+        assertNull(trustedGithubWorkflowUrl("http://github.com/org/repo/blob/main/.github/workflows/ci.yml"))
+        assertNull(trustedGithubWorkflowUrl("javascript:alert(1)"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com:8443/org/repo/blob/main/ci.yml"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/../../evil"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/pull/1"))
+        assertNull(trustedGithubWorkflowUrl(null))
+
+        assertEquals(
+            "https://github.com/example-org/example-repo/pull/12",
+            trustedGithubPrUrl("https://github.com/example-org/example-repo/pull/12"),
+        )
+        assertNull(trustedGithubPrUrl("https://github.com@evil.example/org/repo/pull/12"))
+        assertNull(trustedGithubPrUrl("https://evil.example/org/repo/pull/12"))
+        assertNull(trustedGithubPrUrl("http://github.com/org/repo/pull/12"))
+        assertNull(trustedGithubPrUrl("https://github.com/org/repo/issues/12"))
+        assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12/../../evil"))
+        assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12 with space"))
+
+        assertEquals("https://app.factory.ai/automations/a1", trustedFactoryWebUrl("https://app.factory.ai/automations/a1"))
+        assertNull(trustedFactoryWebUrl("https://app.factory.ai@evil.example/automations/a1"))
+        assertNull(trustedFactoryWebUrl("https://evil.example/automations/a1"))
 
         assertEquals("https://app.factory.ai/automations/auto_1-2.3", automationWebUrl("auto_1-2.3"))
         assertEquals("https://app.factory.ai/automations", automationWebUrl("../escape"))

@@ -3,6 +3,7 @@ package dev.parthd.android.automations
 import dev.parthd.protocol.Automation
 import dev.parthd.protocol.CiJob
 import dev.parthd.protocol.CiWorkflow
+import java.net.URI
 
 internal const val AUTOMATIONS_WEB_URL = "https://app.factory.ai/automations"
 
@@ -43,15 +44,15 @@ internal sealed interface AutomationItem {
         override val key: String = "automation:${automation.id}"
         override val title: String = automation.name
         override val triggerFilter: TriggerFilter = triggerFilterFor(automation.triggerType)
-        override val status: AutomationStatus = automationStatusFor(automation.status)
+        override val status: AutomationStatus = automationStatusFor(automation.status, automation.lastRunStatus)
     }
 
     data class Workflow(val workflow: CiWorkflow, val jobs: List<CiJob>) : AutomationItem {
         override val key: String = "workflow:${workflow.repoFullName}:${workflow.filePath}"
         override val title: String = workflow.workflowName
         override val triggerFilter: TriggerFilter = TriggerFilter.GitHub
-        override val status: AutomationStatus =
-            if (jobs.firstOrNull()?.status.isFailureStatus()) AutomationStatus.Degraded else AutomationStatus.Active
+        // CiJob tracks pending workflow edits/PRs, not workflow runs, so edit failures stay in Recent jobs.
+        override val status: AutomationStatus = AutomationStatus.Active
     }
 }
 
@@ -75,11 +76,6 @@ internal fun AutomationLists.countFor(tab: AutomationsTab): Int = itemsFor(tab).
 internal fun AutomationItem.runsOnLabel(cloudLabel: String): String = when (this) {
     is AutomationItem.Managed -> automation.computerName?.trim()?.takeIf { it.isNotEmpty() } ?: cloudLabel
     is AutomationItem.Workflow -> workflow.repoFullName.trim().ifEmpty { cloudLabel }
-}
-
-internal fun AutomationItem.hasFailureIndicator(): Boolean = when (this) {
-    is AutomationItem.Managed -> status == AutomationStatus.Degraded || automation.lastRunStatus.isFailureStatus()
-    is AutomationItem.Workflow -> jobs.firstOrNull()?.status.isFailureStatus()
 }
 
 internal fun AutomationItem.matches(
@@ -121,7 +117,7 @@ private fun AutomationItem.matchesStatus(filter: StatusFilter): Boolean = when (
     StatusFilter.All -> true
     StatusFilter.Active -> status == AutomationStatus.Active
     StatusFilter.Paused -> status == AutomationStatus.Paused
-    StatusFilter.Degraded -> status == AutomationStatus.Degraded || hasFailureIndicator()
+    StatusFilter.Degraded -> status == AutomationStatus.Degraded
 }
 
 private fun triggerSearchKeyword(filter: TriggerFilter): String = when (filter) {
@@ -142,14 +138,16 @@ internal fun triggerFilterFor(triggerType: String): TriggerFilter = when (trigge
     else -> TriggerFilter.Automation
 }
 
-internal fun automationStatusFor(status: String?): AutomationStatus = when (status?.trim()?.lowercase()) {
-    "paused", "disabled" -> AutomationStatus.Paused
-    "degraded", "failed", "error" -> AutomationStatus.Degraded
-    else -> AutomationStatus.Active
-}
-
-internal fun String?.isFailureStatus(): Boolean =
-    this?.trim()?.lowercase() in setOf("failed", "error", "degraded")
+internal fun automationStatusFor(status: String?, lastRunStatus: String? = null): AutomationStatus =
+    when (status?.trim()?.lowercase()) {
+        "paused", "disabled" -> AutomationStatus.Paused
+        "degraded", "failed", "error" -> AutomationStatus.Degraded
+        else -> if (lastRunStatus?.trim()?.lowercase() in FAILURE_STATUSES) {
+            AutomationStatus.Degraded
+        } else {
+            AutomationStatus.Active
+        }
+    }
 
 internal fun formatEventName(event: String): String =
     event.trim().replace('_', ' ')
@@ -183,12 +181,28 @@ internal fun formatSchedule(cron: String): String {
     return trimmed
 }
 
-internal fun isSafeWebUrl(url: String?): Boolean {
-    val trimmed = url?.trim() ?: return false
-    if (!trimmed.startsWith("https://", ignoreCase = true)) return false
-    if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return false
-    val host = trimmed.substring(8).substringBefore('/').substringBefore('?').substringBefore('#')
-    return host.isNotEmpty()
+internal fun trustedGithubWorkflowUrl(url: String?): String? =
+    trustedHttpsUrl(url, host = "github.com", pathPattern = GITHUB_WORKFLOW_PATH)
+
+internal fun trustedGithubPrUrl(url: String?): String? =
+    trustedHttpsUrl(url, host = "github.com", pathPattern = GITHUB_PR_PATH)
+
+internal fun trustedFactoryWebUrl(url: String?): String? =
+    trustedHttpsUrl(url, host = "app.factory.ai", pathPattern = FACTORY_AUTOMATION_PATH)
+
+private fun trustedHttpsUrl(url: String?, host: String, pathPattern: Regex): String? {
+    val trimmed = url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    val rawPath = uri.rawPath.orEmpty()
+    val hasTraversal = rawPath.split('/').any { it == ".." || it.equals("%2e%2e", ignoreCase = true) }
+    val ok = uri.scheme?.equals("https", ignoreCase = true) == true &&
+        uri.rawUserInfo == null &&
+        uri.port == -1 &&
+        uri.host?.lowercase() == host &&
+        !hasTraversal &&
+        pathPattern.matches(rawPath)
+    return if (ok) uri.toString() else null
 }
 
 internal fun automationWebUrl(id: String): String {
@@ -197,5 +211,9 @@ internal fun automationWebUrl(id: String): String {
     return "$AUTOMATIONS_WEB_URL/$safeId"
 }
 
+private val FAILURE_STATUSES = setOf("failed", "error", "degraded")
 private val WHITESPACE = Regex("\\s+")
 private val SAFE_PATH_SEGMENT = Regex("[A-Za-z0-9._-]+")
+private val GITHUB_WORKFLOW_PATH = Regex("^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:blob|tree|actions)/.+$")
+private val GITHUB_PR_PATH = Regex("^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/\\d+(?:/.*)?$")
+private val FACTORY_AUTOMATION_PATH = Regex("^/automations(?:/[A-Za-z0-9._-]+)?$")

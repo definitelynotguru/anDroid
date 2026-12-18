@@ -4,19 +4,24 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.requestFocus
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
@@ -48,7 +53,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w412dp-h915dp")
@@ -85,7 +90,7 @@ class AutomationsScreenTest {
                 name = "Org digest",
                 description = "Weekly engineering summary",
                 triggerType = "slack",
-                status = "degraded",
+                status = "active",
                 privacyLevel = "organization",
                 lastRunStatus = "failed",
             ),
@@ -132,6 +137,14 @@ class AutomationsScreenTest {
 
         // Private tab is active by default with 2 items; Shared shows count 2 (1 shared automation + 1 CI workflow).
         compose.onNodeWithTag(AUTOMATIONS_TAB_PRIVATE_TAG).assertIsSelected()
+        compose.onNode(
+            hasTestTag(AUTOMATIONS_TAB_PRIVATE_TAG) and hasAnyDescendant(hasText("2")),
+            useUnmergedTree = true,
+        ).assertExists()
+        compose.onNode(
+            hasTestTag(AUTOMATIONS_TAB_SHARED_TAG) and hasAnyDescendant(hasText("2")),
+            useUnmergedTree = true,
+        ).assertExists()
         compose.onNodeWithText("Nightly gate on main").assertIsDisplayed()
         compose.onNodeWithText("Schedule · every day 02:00").assertIsDisplayed()
         compose.onNodeWithText("build-runner").assertIsDisplayed()
@@ -163,10 +176,23 @@ class AutomationsScreenTest {
         compose.onNodeWithContentDescription("Clear search").performClick()
         compose.onNodeWithText("Nightly gate on main").assertIsDisplayed()
 
-        // Filter sheet filters by status and resets cleanly.
+        // Filter sheet filters by trigger and status and resets cleanly.
         compose.onNodeWithTag(AUTOMATIONS_FILTER_TAG).performClick()
         compose.onNodeWithTag(AUTOMATIONS_FILTER_SHEET_TAG, useUnmergedTree = true).assertIsDisplayed()
-        compose.onNode(hasText("Paused") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)).performScrollTo().performClick()
+        compose.onNode(hasText("Scheduled") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .performScrollTo()
+            .performClick()
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Nightly gate on main").assertIsDisplayed()
+        compose.onNodeWithText("Triage new GitHub issues").assertDoesNotExist()
+        compose.onNodeWithText("Clear filters").performClick()
+        compose.onNodeWithText("Triage new GitHub issues").assertIsDisplayed()
+
+        compose.onNodeWithTag(AUTOMATIONS_FILTER_TAG).performClick()
+        compose.onNode(hasText("Paused") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton))
+            .performScrollTo()
+            .performClick()
         compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         compose.waitForIdle()
         compose.onNodeWithText("Triage new GitHub issues").assertIsDisplayed()
@@ -174,13 +200,19 @@ class AutomationsScreenTest {
         compose.onNodeWithText("Clear filters").performClick()
         compose.onNodeWithText("Nightly gate on main").assertIsDisplayed()
 
-        // Switch to Shared tab and inspect CI workflow detail with recent job + PR link.
+        // Switch to Shared tab: row and detail sheet agree on Degraded for an active automation whose last run failed.
         compose.onNodeWithTag(AUTOMATIONS_TAB_SHARED_TAG).performClick()
         compose.onNodeWithTag(AUTOMATIONS_TAB_SHARED_TAG).assertIsSelected()
         compose.onNodeWithText("Org digest").assertIsDisplayed()
+        compose.onNodeWithText("Degraded").assertIsDisplayed()
+        compose.onNodeWithTag(automationRowTag("automation:a3")).performClick()
+        compose.onNodeWithText("Degraded · Shared with organization").assertIsDisplayed()
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+
+        // Inspect CI workflow detail with recent job + PR link.
         compose.onNodeWithText("Droid Review").assertIsDisplayed()
         compose.onNodeWithText("example-org/example-repo").assertIsDisplayed()
-
         compose.onNodeWithTag(automationRowTag("workflow:example-org/example-repo:.github/workflows/droid-review.yml")).performClick()
         compose.onNodeWithTag(AUTOMATIONS_DETAIL_SHEET_TAG, useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText(".github/workflows/droid-review.yml").assertIsDisplayed()
@@ -195,6 +227,92 @@ class AutomationsScreenTest {
             ),
             openedUrls,
         )
+    }
+
+    @Test
+    fun unsafeWorkflowAndJobUrlsNeverReachOnOpenWeb() {
+        val openedUrls = mutableListOf<String>()
+        val lists = AutomationLists(
+            automations = emptyList(),
+            ciWorkflows = listOf(
+                CiWorkflow(
+                    repoFullName = "example-org/example-repo",
+                    filePath = ".github/workflows/ci.yml",
+                    workflowName = "Hostile links",
+                    githubUrl = "javascript:alert(1)",
+                ),
+                CiWorkflow(
+                    repoFullName = "example-org/example-repo",
+                    filePath = ".github/workflows/spoof.yml",
+                    workflowName = "Spoofed host",
+                    githubUrl = "https://github.com@evil.example/example-org/example-repo/blob/main/.github/workflows/spoof.yml",
+                ),
+            ),
+            ciJobs = listOf(
+                CiJob(
+                    id = "j-bad",
+                    repoFullName = "example-org/example-repo",
+                    filePath = ".github/workflows/ci.yml",
+                    action = "update",
+                    status = "ready",
+                    prUrl = "http://example.com/pull/1",
+                ),
+            ),
+            githubConnected = true,
+        )
+        compose.setContent {
+            FactoryTheme {
+                AutomationsScreen(
+                    state = CloudState.Loaded(lists),
+                    onOpenWeb = { openedUrls += it },
+                )
+            }
+        }
+
+        compose.onNodeWithTag(AUTOMATIONS_TAB_SHARED_TAG).performClick()
+        compose.onNodeWithTag(automationRowTag("workflow:example-org/example-repo:.github/workflows/ci.yml")).performClick()
+        compose.onNodeWithTag(AUTOMATIONS_DETAIL_SHEET_TAG, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("View on GitHub").assertDoesNotExist()
+        compose.onNodeWithText("View pull request").assertDoesNotExist()
+        compose.onNodeWithText("Open on Factory web").performScrollTo().performClick()
+        assertEquals(listOf("https://app.factory.ai/automations"), openedUrls)
+
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        compose.onNodeWithTag(automationRowTag("workflow:example-org/example-repo:.github/workflows/spoof.yml")).performClick()
+        compose.onNodeWithText("View on GitHub").assertDoesNotExist()
+        compose.onNodeWithText("Open on Factory web").performScrollTo().performClick()
+        assertEquals(listOf("https://app.factory.ai/automations", "https://app.factory.ai/automations"), openedUrls)
+    }
+
+    @Test
+    fun openingSheetClearsAndBlocksSearchFocusUntilDismissed() {
+        compose.setContent {
+            FactoryTheme {
+                AutomationsScreen(state = CloudState.Loaded(sampleLists))
+            }
+        }
+
+        val search = compose.onNodeWithTag(AUTOMATIONS_SEARCH_TAG)
+        search.performClick()
+        search.assertIsFocused()
+        search.performTextInput("Nightly")
+
+        compose.onNodeWithTag(AUTOMATIONS_FILTER_TAG).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(AUTOMATIONS_FILTER_SHEET_TAG, useUnmergedTree = true).assertIsDisplayed()
+        search.assertIsNotFocused()
+
+        // Focus cannot re-enter the covered search field while the sheet is open.
+        search.requestFocus()
+        compose.waitForIdle()
+        search.assertIsNotFocused()
+
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        search.requestFocus()
+        compose.waitForIdle()
+        search.assertIsFocused()
     }
 
     @Test
@@ -224,6 +342,17 @@ class AutomationsScreenTest {
         compose.onNodeWithText("No private automations yet.").assertIsDisplayed()
         compose.onNodeWithTag(AUTOMATIONS_TAB_SHARED_TAG).performClick()
         compose.onNodeWithText("No shared automations yet. Connect GitHub on Factory web to scan CI workflows.").assertIsDisplayed()
+
+        // Connected GitHub empty state and filtered empty state with Clear filters button.
+        state = CloudState.Loaded(AutomationLists(emptyList(), emptyList(), emptyList(), githubConnected = true))
+        compose.waitForIdle()
+        compose.onNodeWithText("No shared automations yet.").assertIsDisplayed()
+
+        compose.onNodeWithTag(AUTOMATIONS_TAB_PRIVATE_TAG).performClick()
+        compose.onNodeWithTag(AUTOMATIONS_SEARCH_TAG).performTextInput("zzz")
+        compose.onNodeWithText("No automations match the current filters.").assertIsDisplayed()
+        compose.onNodeWithText("Clear filters").performClick()
+        compose.onNodeWithText("No private automations yet.").assertIsDisplayed()
     }
 
     @Test
@@ -246,7 +375,7 @@ class AutomationsScreenTest {
             credentials = CredentialSource { Credential.ApiKey("k") },
             client = OkHttpClient(),
             baseUrl = server.url("/").toString().removeSuffix("/"),
-            interval = 1.hours,
+            interval = 200.milliseconds,
         )
         var shown by mutableStateOf(true)
         try {
@@ -263,10 +392,20 @@ class AutomationsScreenTest {
                 compose.onAllNodesWithTextSafe("Live scheduled check")
             }
             compose.onNodeWithText("Live scheduled check").assertIsDisplayed()
-            assertTrue(server.requestCount >= 3)
+            val beforeRefresh = server.requestCount
+            assertTrue(beforeRefresh >= 3)
 
+            // Refresh button fetches all three endpoints.
+            compose.onNodeWithTag(AUTOMATIONS_REFRESH_TAG).performClick()
+            compose.waitUntil(5_000) { server.requestCount >= beforeRefresh + 3 }
+
+            // Removing the screen calls hide() and stops periodic polling.
             shown = false
             compose.waitForIdle()
+            Thread.sleep(100)
+            val afterHide = server.requestCount
+            Thread.sleep(600)
+            assertEquals(afterHide, server.requestCount)
         } finally {
             repo.close()
             scope.cancel()
