@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.AdaptiveNav
+import dev.parthd.android.NavRouter
 import dev.parthd.android.NavStack
 import dev.parthd.android.Screen
 import dev.parthd.android.SidebarState
@@ -85,9 +86,8 @@ class WorkstreamsScreenshotTest {
         compose.screenshot(name, dark = dark, dir = File("build/screenshots/workstreams"), width = width.dp, prepare = { prepare() }) {
             Box(Modifier.size(width.dp, height.dp)) {
                 AdaptiveNav(
-                    stack = stack,
+                    router = remember(stack) { NavRouter(stack) },
                     sidebarState = remember { sidebar },
-                    onBack = {},
                     sidebar = { toggle -> ShotSidebar(sessions, toggle, workstreams = workstreams, selectedWorkstream = (stack.top as? Screen.Workstream)?.id) },
                     home = {},
                     screen = {

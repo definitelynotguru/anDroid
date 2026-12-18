@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -55,7 +56,9 @@ import dev.parthd.android.cloud.CloudState
 import dev.parthd.android.home.LoadingRow
 import dev.parthd.android.sessions.relativeAge
 import dev.parthd.android.ui.components.BottomSheet
+import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.StatusDot
+import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.SessionRef
 import dev.parthd.protocol.Workstream
@@ -97,34 +100,39 @@ internal fun WorkstreamScreen(
     key(id) {
         var tab by rememberSaveable { mutableStateOf(id) }
         var sheetOpen by rememberSaveable { mutableStateOf(false) }
+        val parentFocus = LocalSurfaceFocus.current
         // Keeps the orchestrator's chat, its draft included, while an agent's tab shows.
         val chats = rememberSaveableStateHolder()
         Box(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
-                Header(
-                    title = workstream?.title ?: fallbackTitle.ifEmpty { stringResource(R.string.workstream_untitled) },
-                    machineLabel = workstream?.settings?.defaultMachineLabel,
-                    onBack = onBack,
-                    onMore = workstream?.let { { sheetOpen = true } },
-                )
-                when {
-                    workstream != null -> {
-                        // An agent that left the list since its tab was picked hands the screen back to the orchestrator.
-                        val selected = workstream.agents.firstOrNull { it.id == tab } ?: workstream.orchestrator
-                        key(workstream.id) { Tabs(workstream, selected.id) { tab = it } }
-                        Box(Modifier.fillMaxWidth().weight(1f)) {
-                            if (selected.id == workstream.id) {
-                                OrchestratorPane(workstream, reachOf, chatMachine, now, onOpen) { machineId ->
-                                    chats.SaveableStateProvider(machineId) { orchestratorChat(machineId) }
+            CompositionLocalProvider(
+                LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || (workstream != null && sheetOpen), autoFocusApprovals = false),
+            ) {
+                Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
+                    Header(
+                        title = workstream?.title ?: fallbackTitle.ifEmpty { stringResource(R.string.workstream_untitled) },
+                        machineLabel = workstream?.settings?.defaultMachineLabel,
+                        onBack = onBack,
+                        onMore = workstream?.let { { sheetOpen = true } },
+                    )
+                    when {
+                        workstream != null -> {
+                            // An agent that left the list since its tab was picked hands the screen back to the orchestrator.
+                            val selected = workstream.agents.firstOrNull { it.id == tab } ?: workstream.orchestrator
+                            key(workstream.id) { Tabs(workstream, selected.id) { tab = it } }
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                if (selected.id == workstream.id) {
+                                    OrchestratorPane(workstream, reachOf, chatMachine, now, onOpen) { machineId ->
+                                        chats.SaveableStateProvider(machineId) { orchestratorChat(machineId) }
+                                    }
+                                } else {
+                                    Cards(listOf(selected), workstream, reachOf, now, onOpen)
                                 }
-                            } else {
-                                Cards(listOf(selected), workstream, reachOf, now, onOpen)
                             }
                         }
+                        state is CloudState.Loaded -> Message(stringResource(R.string.workstream_gone))
+                        state is CloudState.Failed -> Message(stringResource(R.string.workstream_failed))
+                        else -> Box(Modifier.padding(horizontal = 6.dp)) { LoadingRow(stringResource(R.string.workstream_loading)) }
                     }
-                    state is CloudState.Loaded -> Message(stringResource(R.string.workstream_gone))
-                    state is CloudState.Failed -> Message(stringResource(R.string.workstream_failed))
-                    else -> Box(Modifier.padding(horizontal = 6.dp)) { LoadingRow(stringResource(R.string.workstream_loading)) }
                 }
             }
             if (workstream != null) {

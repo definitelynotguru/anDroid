@@ -41,7 +41,6 @@ import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.auth.AuthState
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.accountId
-import dev.parthd.android.logOut
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -886,12 +885,7 @@ class FirstTurnTest {
             session.chats.turns.await { it.size == 1 }
 
             allowCommit.set(false)
-            session.chats.logOut(
-                stack = dev.parthd.android.NavStack(),
-                sidebar = dev.parthd.android.SidebarState(),
-                navigate = {},
-                signOut = { auth.signOut() },
-            )
+            dev.parthd.android.NavRouter(onLogOut = { auth.signOut() }).requestLogOut(dev.parthd.android.SidebarState())
             assertEquals(AuthState.SignedOut, auth.state.value)
             assertEquals(null, accountSessions.current.value)
             assertEquals(null, vault.load())
@@ -1093,15 +1087,12 @@ class FirstTurnTest {
 
         allowCommit.set(false)
         var signedOut = false
-        sessions.logOut(
-            stack = dev.parthd.android.NavStack(),
-            sidebar = dev.parthd.android.SidebarState(),
-            navigate = {},
-            signOut = {
+        dev.parthd.android.NavRouter(
+            onLogOut = {
                 sessions.close(purge = true)
                 signedOut = true
             },
-        )
+        ).requestLogOut(dev.parthd.android.SidebarState())
         assertTrue("signOut must still run when disk cleanup fails", signedOut)
         assertEquals("in-memory session turns are cleared on sign-out", emptyList<FirstTurn>(), sessions.turns.value)
         assertEquals("disk still holds the uncleaned turn until next open's prepare()", 1, FirstTurnStore(prefsContext.restart(AtomicBoolean(true))).load().size)

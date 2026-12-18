@@ -50,7 +50,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.parthd.android.ui.components.LocalCovered
+import dev.parthd.android.ui.components.LocalSurfaceFocus
+import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 
 /** A screen over the New session screen. The sidebar's sheets are not screens; they draw over whatever is open. */
@@ -76,11 +77,24 @@ private fun Screen.sameAs(other: Screen): Boolean = when (this) {
     else -> this == other
 }
 
+private fun Screen.routeKey(): String = when (this) {
+    Screen.Settings -> "settings"
+    Screen.SettingsGeneral -> "settings-general"
+    Screen.SettingsAppearance -> "settings-appearance"
+    Screen.Inbox -> "inbox"
+    Screen.AllSessions -> "all-sessions"
+    Screen.Missions -> "missions"
+    is Screen.Mission -> "mission:${open.machineId}:${open.sessionId}"
+    is Screen.Session -> "session:${open.machineId}:${open.sessionId}"
+    is Screen.Workstream -> "workstream:$id"
+}
+
 private fun OpenSession.sameSession(other: OpenSession) = machineId == other.machineId && sessionId == other.sessionId
 
 /**
- * The screens over the New session screen, bottom first. Empty is New session alone. Every window size draws the top screen,
- * so a resize changes only where the sidebar goes.
+ * Read-only snapshot of the screens over the New session screen, bottom first. Empty is New session
+ * alone. All transitions live inside [NavRouter] so no caller can mutate the stack without
+ * consulting the active screen's [LeaveGuard].
  */
 @Immutable
 internal data class NavStack(val screens: List<Screen> = emptyList()) {
@@ -92,102 +106,38 @@ internal data class NavStack(val screens: List<Screen> = emptyList()) {
         is Screen.Mission -> top.open
         else -> null
     }
-
-    /** A tap in the sidebar replaces what is open, with [screen] or, when null, the New session screen. */
-    fun fromHome(screen: Screen?): NavStack = when {
-        screen == null -> NavStack()
-        screens.size == 1 && screens[0].sameAs(screen) -> this
-        else -> NavStack(listOf(screen))
-    }
-
-    /** A tap inside an open screen opens over it, so Back returns to it. */
-    fun push(screen: Screen): NavStack = NavStack(screens + screen)
-
-    fun pop(): NavStack = NavStack(screens.dropLast(1))
-
-    /** [screen] in place of the same screen, once it learned what it did not know when it opened. */
-    fun learned(screen: Screen): NavStack = NavStack(screens.map { if (it.sameAs(screen)) screen else it })
-
-    /** Back or a close from [screen]. A callback can land after its screen left the top, and must not close what replaced it. */
-    fun close(screen: Screen): NavStack = if (top?.sameAs(screen) == true) pop() else this
-
-    /** A started, forked, or handed-off session, or a notification's, replaces the session on top or opens over any other screen. */
-    fun showSession(open: OpenSession): NavStack {
-        val top = top
-        if (top is Screen.Session && top.open.sameSession(open)) return this
-        return NavStack((if (top is Screen.Session) screens.dropLast(1) else screens) + Screen.Session(open))
-    }
-
-    /** A created mission opens over Mission Control, which comes back under it when it was not open. */
-    fun landMission(created: OpenSession): NavStack {
-        val missions = screens.indexOf(Screen.Missions)
-        val under = if (missions >= 0) screens.take(missions + 1) else screens + Screen.Missions
-        return NavStack(under + Screen.Mission(created))
-    }
-
-    /** The screens here that [next] no longer holds, whose chats and searches end. */
-    fun closedBy(next: NavStack): List<Screen> = screens.filter { old -> next.screens.none { it.sameAs(old) } }
-
-    companion object {
-        /** Saved across rotation and process death as a flat list of strings, a kind and then a session's three fields. */
-        val Saver = Saver<NavStack, ArrayList<String>>(
-            save = { stack -> ArrayList(stack.screens.flatMap(::saved)) },
-            restore = { NavStack(restored(it)) },
-        )
-
-        private fun saved(screen: Screen): List<String> = when (screen) {
-            Screen.Settings -> listOf(SETTINGS)
-            Screen.SettingsGeneral -> listOf(SETTINGS_GENERAL)
-            Screen.SettingsAppearance -> listOf(SETTINGS_APPEARANCE)
-            Screen.Inbox -> listOf(INBOX)
-            Screen.AllSessions -> listOf(ALL_SESSIONS)
-            Screen.Missions -> listOf(MISSIONS)
-            is Screen.Mission -> listOf(MISSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
-            is Screen.Session -> listOf(SESSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
-            is Screen.Workstream -> listOf(WORKSTREAM, screen.id, screen.title, screen.machineId.orEmpty())
-        }
-
-        private fun restored(saved: List<String>): List<Screen> {
-            val screens = mutableListOf<Screen>()
-            var at = 0
-            while (at < saved.size) {
-                val kind = saved[at]
-                if (kind == MISSION || kind == SESSION) {
-                    val open = OpenSession(saved[at + 1], saved[at + 2], saved[at + 3])
-                    screens += if (kind == MISSION) Screen.Mission(open) else Screen.Session(open)
-                    at += 4
-                } else if (kind == WORKSTREAM) {
-                    screens += Screen.Workstream(saved[at + 1], saved[at + 2], saved[at + 3].ifEmpty { null })
-                    at += 4
-                } else {
-                    screens += when (kind) {
-                        SETTINGS -> Screen.Settings
-                        SETTINGS_GENERAL -> Screen.SettingsGeneral
-                        SETTINGS_APPEARANCE -> Screen.SettingsAppearance
-                        INBOX -> Screen.Inbox
-                        ALL_SESSIONS -> Screen.AllSessions
-                        else -> Screen.Missions
-                    }
-                    at += 1
-                }
-            }
-            return screens
-        }
-
-        private const val SETTINGS = "settings"
-        private const val SETTINGS_GENERAL = "settings general"
-        private const val SETTINGS_APPEARANCE = "settings appearance"
-        private const val INBOX = "inbox"
-        private const val ALL_SESSIONS = "all sessions"
-        private const val MISSIONS = "missions"
-        private const val MISSION = "mission"
-        private const val SESSION = "session"
-        private const val WORKSTREAM = "workstream"
-    }
 }
 
-/** Moves to [next] and ends what each screen leaving the stack held open: a session's or a mission's chat, or All sessions' search. */
-internal fun NavStack.moveTo(next: NavStack, closeChat: (machineId: String, sessionId: String) -> Unit, clearSearch: () -> Unit): NavStack {
+private fun NavStack.fromHome(screen: Screen?): NavStack = when {
+    screen == null -> NavStack()
+    screens.size == 1 && screens[0].sameAs(screen) -> this
+    else -> NavStack(listOf(screen))
+}
+
+private fun NavStack.push(screen: Screen): NavStack = NavStack(screens + screen)
+
+private fun NavStack.pop(): NavStack = NavStack(screens.dropLast(1))
+
+private fun NavStack.learned(screen: Screen): NavStack = NavStack(screens.map { if (it.sameAs(screen)) screen else it })
+
+// A callback can land after its screen left the top, and must not close what replaced it.
+private fun NavStack.close(screen: Screen): NavStack = if (top?.sameAs(screen) == true) pop() else this
+
+private fun NavStack.showSession(open: OpenSession): NavStack {
+    val top = top
+    if (top is Screen.Session && top.open.sameSession(open)) return this
+    return NavStack((if (top is Screen.Session) screens.dropLast(1) else screens) + Screen.Session(open))
+}
+
+private fun NavStack.landMission(created: OpenSession): NavStack {
+    val missions = screens.indexOf(Screen.Missions)
+    val under = if (missions >= 0) screens.take(missions + 1) else screens + Screen.Missions
+    return NavStack(under + Screen.Mission(created))
+}
+
+private fun NavStack.closedBy(next: NavStack): List<Screen> = screens.filter { old -> next.screens.none { it.sameAs(old) } }
+
+private fun NavStack.moveTo(next: NavStack, closeChat: (machineId: String, sessionId: String) -> Unit, clearSearch: () -> Unit): NavStack {
     // A mission and a session screen for one session share its chat, so the chat ends only when neither stays.
     val kept = next.screens.mapNotNull { it.chat }.toSet()
     for (gone in closedBy(next)) {
@@ -204,6 +154,286 @@ private val Screen.chat: OpenSession? get() = when (this) {
     is Screen.Workstream -> machineId?.let { OpenSession(it, id, "") }
     else -> null
 }
+
+/**
+ * Gate consulted by [NavRouter] before committing any transition that leaves the guarded screen.
+ * Return true to proceed now, or false after presenting a confirmation prompt that will later call
+ * [ScreenLeaveHost.proceed] or [ScreenLeaveHost.cancel].
+ */
+internal fun interface LeaveGuard {
+    fun requestLeave(): Boolean
+}
+
+/** A navigation transition held while the leaving screen's [LeaveGuard] confirms with the user. */
+internal sealed interface PendingMove {
+    data object Back : PendingMove
+    data class Push(val screen: Screen) : PendingMove
+    data class Close(val screen: Screen, val refreshSessions: Boolean = false) : PendingMove
+    data class FromHome(val screen: Screen?) : PendingMove
+    data class ShowSession(val open: OpenSession) : PendingMove
+    data class LandMission(val created: OpenSession, val closeOrigin: Screen? = null) : PendingMove
+    data object LogOut : PendingMove
+}
+
+/**
+ * Single choke point for all screen-stack transitions. Every transition that leaves the active
+ * screen consults its registered [LeaveGuard] before mutating [stack] or running cleanup hooks.
+ */
+@Stable
+internal class NavRouter(
+    initial: NavStack = NavStack(),
+    pending: PendingMove? = null,
+    private var closeChat: (machineId: String, sessionId: String) -> Unit = { _, _ -> },
+    private var clearSearch: () -> Unit = {},
+    private var onLogOut: () -> Unit = {},
+    private var onRefreshSessions: () -> Unit = {},
+    private var onNavigate: () -> Unit = {},
+) {
+    var stack by mutableStateOf(initial)
+        private set
+
+    var pending by mutableStateOf(pending)
+        private set
+
+    val top: Screen? get() = stack.top
+    val session: OpenSession? get() = stack.session
+    val screens: List<Screen> get() = stack.screens
+
+    private val guards = mutableListOf<Pair<Screen, LeaveGuard>>()
+
+    fun bind(
+        closeChat: (machineId: String, sessionId: String) -> Unit = this.closeChat,
+        clearSearch: () -> Unit = this.clearSearch,
+        onLogOut: () -> Unit = this.onLogOut,
+        onRefreshSessions: () -> Unit = this.onRefreshSessions,
+        onNavigate: () -> Unit = this.onNavigate,
+    ) {
+        this.closeChat = closeChat
+        this.clearSearch = clearSearch
+        this.onLogOut = onLogOut
+        this.onRefreshSessions = onRefreshSessions
+        this.onNavigate = onNavigate
+    }
+
+    fun registerLeaveGuard(screen: Screen, guard: LeaveGuard): () -> Unit {
+        val entry = screen to guard
+        guards += entry
+        return { guards.remove(entry) }
+    }
+
+    fun requestFromHome(screen: Screen?, sidebar: SidebarState? = null): Boolean {
+        sidebar?.closeDrawer()
+        return request(PendingMove.FromHome(screen))
+    }
+
+    fun requestPush(screen: Screen): Boolean = request(PendingMove.Push(screen))
+
+    fun requestBack(): Boolean = request(PendingMove.Back)
+
+    fun requestClose(screen: Screen, refreshSessions: Boolean = false): Boolean =
+        request(PendingMove.Close(screen, refreshSessions))
+
+    fun requestShowSession(open: OpenSession): Boolean =
+        request(PendingMove.ShowSession(open))
+
+    fun requestLandNewSession(created: OpenSession, startShown: Boolean = top == null, onListed: () -> Unit = {}): Boolean {
+        if (!startShown) {
+            onListed()
+            return false
+        }
+        return requestShowSession(created)
+    }
+
+    fun requestLandMission(created: OpenSession, closeOrigin: Screen? = null): Boolean =
+        request(PendingMove.LandMission(created, closeOrigin))
+
+    fun requestLogOut(sidebar: SidebarState? = null): Boolean {
+        sidebar?.closeDrawer()
+        return request(PendingMove.LogOut)
+    }
+
+    fun learned(screen: Screen) {
+        stack = stack.learned(screen)
+    }
+
+    fun proceedHeld(): Boolean {
+        val move = pending ?: return false
+        pending = null
+        execute(move)
+        return true
+    }
+
+    fun cancelHeld() {
+        pending = null
+    }
+
+    private fun request(move: PendingMove): Boolean {
+        val next = targetFor(move)
+        if (next == stack && move !is PendingMove.LogOut) {
+            if (move is PendingMove.Close && move.refreshSessions) onRefreshSessions()
+            return true
+        }
+        val blocking = stack.top?.takeIf { current -> next.top?.sameAs(current) != true }
+        if (pending != null && blocking == null && move !is PendingMove.LogOut) return true
+        val guard = blocking?.let { current -> guards.lastOrNull { it.first.sameAs(current) }?.second }
+        if (guard != null && !guard.requestLeave()) {
+            pending = move
+            return false
+        }
+        if (blocking != null || move is PendingMove.LogOut) pending = null
+        execute(move)
+        return true
+    }
+
+    private fun execute(move: PendingMove) {
+        val next = targetFor(move)
+        when (move) {
+            PendingMove.LogOut -> {
+                onLogOut()
+                commit(next, forceNotify = true)
+            }
+            is PendingMove.Close -> {
+                commit(next)
+                if (move.refreshSessions) onRefreshSessions()
+            }
+            else -> commit(next)
+        }
+    }
+
+    private fun targetFor(move: PendingMove): NavStack = when (move) {
+        PendingMove.Back -> stack.pop()
+        is PendingMove.Push -> stack.push(move.screen)
+        is PendingMove.Close -> stack.close(move.screen)
+        is PendingMove.FromHome -> stack.fromHome(move.screen)
+        is PendingMove.ShowSession -> stack.showSession(move.open)
+        is PendingMove.LandMission -> (if (move.closeOrigin != null) stack.close(move.closeOrigin) else stack).landMission(move.created)
+        PendingMove.LogOut -> NavStack()
+    }
+
+    private fun commit(next: NavStack, forceNotify: Boolean = false) {
+        val changed = next != stack
+        stack = stack.moveTo(next, closeChat, clearSearch)
+        if (changed || forceNotify) onNavigate()
+    }
+
+    companion object {
+        val Saver = Saver<NavRouter, ArrayList<String>>(
+            save = { router ->
+                val out = ArrayList<String>()
+                val screenTokens = router.stack.screens.flatMap(::savedScreen)
+                out += screenTokens.size.toString()
+                out += screenTokens
+                out += savedMove(router.pending)
+                out
+            },
+            restore = { saved ->
+                val count = saved.firstOrNull()?.toIntOrNull()?.coerceIn(0, (saved.size - 1).coerceAtLeast(0)) ?: 0
+                val screens = if (count > 0) restoredScreens(saved.subList(1, 1 + count)) else emptyList()
+                val move = if (1 + count < saved.size) restoredMove(saved.subList(1 + count, saved.size)) else null
+                NavRouter(NavStack(screens), move)
+            },
+        )
+
+        private fun savedScreen(screen: Screen): List<String> = when (screen) {
+            Screen.Settings -> listOf(SETTINGS)
+            Screen.SettingsGeneral -> listOf(SETTINGS_GENERAL)
+            Screen.SettingsAppearance -> listOf(SETTINGS_APPEARANCE)
+            Screen.Inbox -> listOf(INBOX)
+            Screen.AllSessions -> listOf(ALL_SESSIONS)
+            Screen.Missions -> listOf(MISSIONS)
+            is Screen.Mission -> listOf(MISSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
+            is Screen.Session -> listOf(SESSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
+            is Screen.Workstream -> listOf(WORKSTREAM, screen.id, screen.title, screen.machineId.orEmpty())
+        }
+
+        private fun restoredScreens(saved: List<String>): List<Screen> {
+            val screens = mutableListOf<Screen>()
+            var at = 0
+            while (at < saved.size) {
+                val (screen, next) = readScreen(saved, at)
+                screens += screen
+                at = next
+            }
+            return screens
+        }
+
+        private fun readScreen(saved: List<String>, at: Int): Pair<Screen, Int> = when (saved[at]) {
+            MISSION -> Screen.Mission(OpenSession(saved[at + 1], saved[at + 2], saved[at + 3])) to (at + 4)
+            SESSION -> Screen.Session(OpenSession(saved[at + 1], saved[at + 2], saved[at + 3])) to (at + 4)
+            WORKSTREAM -> Screen.Workstream(saved[at + 1], saved[at + 2], saved[at + 3].ifEmpty { null }) to (at + 4)
+            SETTINGS -> Screen.Settings to (at + 1)
+            SETTINGS_GENERAL -> Screen.SettingsGeneral to (at + 1)
+            SETTINGS_APPEARANCE -> Screen.SettingsAppearance to (at + 1)
+            INBOX -> Screen.Inbox to (at + 1)
+            ALL_SESSIONS -> Screen.AllSessions to (at + 1)
+            else -> Screen.Missions to (at + 1)
+        }
+
+        private fun savedMove(move: PendingMove?): List<String> = when (move) {
+            null -> emptyList()
+            PendingMove.Back -> listOf(MOVE_BACK)
+            is PendingMove.Push -> listOf(MOVE_PUSH) + savedScreen(move.screen)
+            PendingMove.LogOut -> listOf(MOVE_LOG_OUT)
+            is PendingMove.Close -> listOf(MOVE_CLOSE, if (move.refreshSessions) "1" else "0") + savedScreen(move.screen)
+            is PendingMove.FromHome -> if (move.screen == null) listOf(MOVE_HOME_EMPTY) else listOf(MOVE_HOME) + savedScreen(move.screen)
+            is PendingMove.ShowSession -> listOf(MOVE_SHOW, move.open.machineId, move.open.sessionId, move.open.title)
+            is PendingMove.LandMission -> listOf(
+                MOVE_LAND_MISSION,
+                move.created.machineId,
+                move.created.sessionId,
+                move.created.title,
+                if (move.closeOrigin != null) "1" else "0",
+            ) + (move.closeOrigin?.let(::savedScreen) ?: emptyList())
+        }
+
+        private fun restoredMove(saved: List<String>): PendingMove? = when (saved.firstOrNull()) {
+            null -> null
+            MOVE_BACK -> PendingMove.Back
+            MOVE_PUSH -> PendingMove.Push(readScreen(saved, 1).first)
+            MOVE_LOG_OUT -> PendingMove.LogOut
+            MOVE_CLOSE -> PendingMove.Close(readScreen(saved, 2).first, refreshSessions = saved[1] == "1")
+            MOVE_HOME_EMPTY -> PendingMove.FromHome(null)
+            MOVE_HOME -> PendingMove.FromHome(readScreen(saved, 1).first)
+            MOVE_SHOW -> PendingMove.ShowSession(OpenSession(saved[1], saved[2], saved[3]))
+            MOVE_LAND_MISSION -> {
+                val created = OpenSession(saved[1], saved[2], saved[3])
+                val closeOrigin = if (saved[4] == "1") readScreen(saved, 5).first else null
+                PendingMove.LandMission(created, closeOrigin)
+            }
+            else -> null
+        }
+
+        private const val SETTINGS = "settings"
+        private const val SETTINGS_GENERAL = "settings general"
+        private const val SETTINGS_APPEARANCE = "settings appearance"
+        private const val INBOX = "inbox"
+        private const val ALL_SESSIONS = "all sessions"
+        private const val MISSIONS = "missions"
+        private const val MISSION = "mission"
+        private const val SESSION = "session"
+        private const val WORKSTREAM = "workstream"
+        private const val MOVE_BACK = "move:back"
+        private const val MOVE_PUSH = "move:push"
+        private const val MOVE_LOG_OUT = "move:logout"
+        private const val MOVE_CLOSE = "move:close"
+        private const val MOVE_HOME = "move:home"
+        private const val MOVE_HOME_EMPTY = "move:home-empty"
+        private const val MOVE_SHOW = "move:show"
+        private const val MOVE_LAND_MISSION = "move:land-mission"
+    }
+}
+
+internal class ScreenLeaveHost(
+    private val router: NavRouter,
+    private val screen: Screen,
+) {
+    val hasPending: Boolean get() = router.pending != null
+    fun register(guard: LeaveGuard): () -> Unit = router.registerLeaveGuard(screen, guard)
+    fun proceed() { router.proceedHeld() }
+    fun cancel() { router.cancelHeld() }
+}
+
+internal val LocalLeaveHost = compositionLocalOf<ScreenLeaveHost?> { null }
 
 /** One of the sheets the sidebar opens over what is open. */
 internal sealed interface HomeSheet {
@@ -223,6 +453,12 @@ internal class HomeSheets(open: HomeSheet? = null) {
 
     val machineId: String? get() = (open as? HomeSheet.Machine)?.id
 
+    fun isShown(hasMachine: (String) -> Boolean): Boolean = when (val sheet = open) {
+        null -> false
+        is HomeSheet.Machine -> hasMachine(sheet.id)
+        HomeSheet.Account, HomeSheet.NewMission -> true
+    }
+
     /** Returns the sheet [sheet] replaced, which the caller dismisses as Back would have. */
     fun show(sheet: HomeSheet): HomeSheet? {
         val replaced = open?.takeIf { it != sheet }
@@ -233,6 +469,12 @@ internal class HomeSheets(open: HomeSheet? = null) {
     /** Closes [sheet] only while it is the one open, so a sheet another replaced cannot close its replacement. */
     fun close(sheet: HomeSheet) {
         if (open == sheet) open = null
+    }
+
+    /** Clears a restored machine sheet whose machine is not loaded, so it cannot reappear after navigation moves away. */
+    fun clearUnloaded(hasMachine: (String) -> Boolean) {
+        val sheet = open as? HomeSheet.Machine ?: return
+        if (!hasMachine(sheet.id)) open = null
     }
 
     companion object {
@@ -330,24 +572,21 @@ internal const val SIDEBAR_TAG = "sidebar"
 internal const val CONTENT_TAG = "content"
 
 /**
- * The sidebar beside or over the content: [home], the New session screen, with nothing open, else the [stack]'s top screen.
- * Expanded and Large windows dock it, Compact and Medium draw it as a drawer over a scrim. [overlay] holds the sidebar's sheets,
- * which [overlayShown] says are open, over the content alone. Back closes the drawer, then pops the stack; with nothing open it
- * leaves the app. A session panel the content reports through [LocalPanelOpen] puts the docked sidebar aside where the window
- * class says, and the sidebar comes back as it was when the panel closes.
+ * The sidebar beside or over the content, coordinated with [router] and top-level overlays.
+ * Back and keyboard focus obey one layer order: Home [overlay] ([overlayShown]), then the
+ * narrow-window drawer, then the active screen content, then [NavRouter.requestBack].
  */
 @Composable
 internal fun AdaptiveNav(
-    stack: NavStack,
+    router: NavRouter,
     sidebarState: SidebarState,
-    onBack: () -> Unit,
     sidebar: @Composable (toggle: () -> Unit) -> Unit,
     home: @Composable () -> Unit,
     screen: @Composable (Screen) -> Unit,
     overlay: @Composable () -> Unit = {},
     overlayShown: Boolean = false,
 ) {
-    val top = stack.top
+    val top = router.top
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
     val window = WindowClass.of(width)
     // Not saved: the screen reports its panel again as it composes after a recreation.
@@ -358,12 +597,13 @@ internal fun AdaptiveNav(
     val docked = shown && window.docksSidebar && !sidebarAside
     val drawer = shown && !window.docksSidebar
     val toggle = { sidebarState.toggle(window) }
-    BackHandler(enabled = top != null, onBack = onBack)
+    BackHandler(enabled = top != null && !overlayShown && !drawer, onBack = { router.requestBack() })
     // One instance for both places, so its scroll and collapsed groups survive crossing 840dp, and saved state for the
     // drawer, which leaves the composition each time it closes.
     val currentSidebar by rememberUpdatedState(sidebar)
     val sidebarSaved = rememberSaveableStateHolder()
     val sidebarContent = remember { movableContentOf { onToggle: () -> Unit -> sidebarSaved.SaveableStateProvider(SIDEBAR_TAG) { currentSidebar(onToggle) } } }
+    val leaveHost = top?.let { active -> remember(router, active.routeKey()) { ScreenLeaveHost(router, active) } }
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
             if (docked) {
@@ -373,7 +613,8 @@ internal fun AdaptiveNav(
             // The content is called from one place at every size, so its saved state (draft, tab, scroll) is found again after a resize.
             Box(Modifier.weight(1f).fillMaxHeight().then(if (docked) Modifier.consumeWindowInsets(startInsets) else Modifier).testTag(CONTENT_TAG)) {
                 CompositionLocalProvider(
-                    LocalCovered provides overlayShown,
+                    LocalSurfaceFocus provides SurfaceFocus(covered = overlayShown || drawer, autoFocusApprovals = false),
+                    LocalLeaveHost provides leaveHost,
                     LocalSidebarToggle provides toggle.takeIf { !docked && !sidebarAside },
                     LocalPanelOpen provides reportPanel,
                 ) {
@@ -403,7 +644,11 @@ internal fun AdaptiveNav(
                 if (!docked) sidebarContent(toggle)
             }
         }
-        Box(Modifier.fillMaxSize().padding(start = if (docked) window.sidebarWidth + PaneBorder else 0.dp)) { overlay() }
+        Box(Modifier.fillMaxSize().padding(start = if (docked) window.sidebarWidth + PaneBorder else 0.dp)) {
+            CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = false, autoFocusApprovals = false)) {
+                overlay()
+            }
+        }
     }
 }
 

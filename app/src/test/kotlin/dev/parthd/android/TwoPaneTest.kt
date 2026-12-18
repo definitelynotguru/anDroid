@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -113,22 +114,20 @@ class TwoPaneTest {
     private val broker = ApprovalsBroker()
     private val daemons = DaemonHarness(broker)
     private val cleanups = mutableListOf<() -> Unit>()
-    private var stack by mutableStateOf(NavStack())
     private val sidebar = SidebarState()
     private var fontScale by mutableStateOf(1f)
     private val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
     private val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
     private val search = SessionSearch(scope, connections)
+    private var router = NavRouter(closeChat = chats::close, clearSearch = search::clear)
 
-    /** As MainActivity moves, so a screen that leaves ends its chat or search. */
-    private fun move(next: NavStack) {
-        stack = stack.moveTo(next, chats::close, search::clear)
+    private fun seed(vararg screens: Screen) {
+        router = NavRouter(NavStack(screens.toList()), closeChat = chats::close, clearSearch = search::clear)
     }
 
     /** As MainActivity takes a sidebar tap: the drawer closes and the tap replaces what is open. */
     private fun tap(screen: Screen?) {
-        sidebar.closeDrawer()
-        move(stack.fromHome(screen))
+        router.requestFromHome(screen, sidebar)
     }
 
     @After
@@ -245,7 +244,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun theDockedSidebarCollapsesAndTheContentsToggleBringsItBack() {
-        stack = NavStack(listOf(Screen.Inbox))
+        seed(Screen.Inbox)
         show()
         compose.onNode(hasContentDescription("Toggle sidebar") and hasAnyAncestor(hasTestTag(SIDEBAR_TAG))).performClick()
         compose.waitForIdle()
@@ -262,7 +261,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun backBesideTheDockedSidebarClosesTheTopScreenThenLeavesTheApp() {
-        stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
+        seed(Screen.Inbox, Screen.Session(OPEN))
         show()
         compose.onNodeWithText("Session s1").assertIsDisplayed()
         back()
@@ -276,7 +275,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w411dp-h900dp")
     fun backOnAPhoneClosesTheDrawerThenTheTopScreenThenLeavesTheApp() {
-        stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
+        seed(Screen.Inbox, Screen.Session(OPEN))
         show()
         openDrawer()
         back()
@@ -292,7 +291,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun aSidebarTapReplacesTheOpenScreenSoBackDoesNotReturnToIt() {
-        stack = NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))
+        seed(Screen.Inbox, Screen.Session(OPEN))
         show()
         compose.onNodeWithText("Open s2").performClick()
         compose.onNodeWithText("Session s2").assertIsDisplayed()
@@ -303,7 +302,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun aSheetOverTheContentKeepsItsFormWhenASidebarTapReplacesTheScreenUnderIt() {
-        stack = NavStack(listOf(Screen.Missions))
+        seed(Screen.Missions)
         show(overlay = { BasicTextField(rememberTextFieldState(), Modifier.testTag("sheet field")) })
         compose.onNodeWithTag("sheet field").performTextInput("Checkout redesign")
         compose.onNodeWithText("Open s2").performClick()
@@ -321,7 +320,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w411dp-h900dp")
     fun onAPhoneTheSidebarsSheetsCoverTheWholeWindow() {
-        stack = NavStack(listOf(Screen.Inbox))
+        seed(Screen.Inbox)
         show(overlay = { BasicText("Sheet", Modifier.testTag("sheet")) })
         compose.onNodeWithTag("sheet").assertLeftPositionInRootIsEqualTo(0.dp)
     }
@@ -356,7 +355,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w412dp-h915dp")
     fun theDrawerKeepsMoreAndACollapsedProjectWhenItClosesAndOpensAgain() {
-        stack = NavStack(listOf(Screen.Inbox))
+        seed(Screen.Inbox)
         show(realSidebar = true)
         openDrawer()
         compose.onNodeWithText("More").performClick()
@@ -379,7 +378,7 @@ class TwoPaneTest {
             override val isWindowFocused = true
             override val containerSize: IntSize get() = IntSize((widthDp * density).toInt(), (900 * density).toInt())
         }
-        stack = NavStack(listOf(Screen.Inbox))
+        seed(Screen.Inbox)
         sidebar.toggle(WindowClass.Medium)
         compose.setContent {
             CompositionLocalProvider(LocalWindowInfo provides window) {
@@ -404,7 +403,7 @@ class TwoPaneTest {
             override val containerSize: IntSize get() = IntSize((widthDp * density).toInt(), (900 * density).toInt())
         }
         val sheets = HomeSheets()
-        stack = NavStack(listOf(Screen.Inbox))
+        seed(Screen.Inbox)
         sidebar.toggle(WindowClass.Medium)
         compose.setContent {
             CompositionLocalProvider(LocalWindowInfo provides window) {
@@ -438,7 +437,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun theSidebarMarksTheOpenSessionAsSelected() {
-        stack = NavStack(listOf(Screen.Session(OpenSession("box", "s2", ""))))
+        seed(Screen.Session(OpenSession("box", "s2", "")))
         show(realSidebar = true)
         compose.onNodeWithText("Fix the login race").assert(isSelected())
         compose.onNodeWithText("Add the Changes tab").assert(!isSelected())
@@ -447,7 +446,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun theSidebarReachesNewSessionMissionControlInboxAllSessionsAndSettings() {
-        stack = NavStack(listOf(Screen.Session(OPEN)))
+        seed(Screen.Session(OPEN))
         show(realSidebar = true)
         compose.onNodeWithText("New Session").performClick()
         compose.onNodeWithText(HOME).assertIsDisplayed()
@@ -457,14 +456,14 @@ class TwoPaneTest {
 
         compose.onNodeWithText("More").performClick()
         compose.onNodeWithText("Mission Control").performClick()
-        assertEquals(NavStack(listOf(Screen.Missions)), stack)
+        assertEquals(NavStack(listOf(Screen.Missions)), router.stack)
         compose.onNodeWithText("Inbox").performClick()
         compose.onNodeWithText("Inbox screen").assertIsDisplayed()
 
         compose.onNodeWithContentDescriptionInSidebar("Filter sessions").performClick()
         compose.onNodeWithText("All sessions screen").assertIsDisplayed()
         compose.onNodeWithContentDescriptionInSidebar("Settings").performClick()
-        assertEquals(NavStack(listOf(Screen.Settings)), stack)
+        assertEquals(NavStack(listOf(Screen.Settings)), router.stack)
         back()
         compose.onNodeWithText(HOME).assertIsDisplayed()
     }
@@ -473,7 +472,7 @@ class TwoPaneTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun crossingTo600dpKeepsTheSessionItsDraftAndItsScroll() {
         val chat = openChat()
-        stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Thread"))))
+        seed(Screen.Session(OpenSession("box", SESSION, "Thread")))
         val content = show(chat = chat)
         compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
@@ -491,7 +490,7 @@ class TwoPaneTest {
     @Config(qualifiers = "w600dp-h900dp")
     fun crossingTo1280dpKeepsTheSessionItsTabAndItsDraft() {
         val chat = openChat()
-        stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Thread"))))
+        seed(Screen.Session(OpenSession("box", SESSION, "Thread")))
         val content = show(chat = chat)
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
         compose.showPanel("Changes")
@@ -510,12 +509,11 @@ class TwoPaneTest {
     fun aStackKeptInRememberSaveableComesBackAfterCrossingTo1280dp() {
         val content: @Composable () -> Unit = {
             FactoryTheme {
-                var saved by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))) }
+                val saved = rememberSaveable(saver = NavRouter.Saver) { NavRouter(NavStack(listOf(Screen.Inbox, Screen.Session(OPEN)))) }
                 val state = rememberSaveable(saver = SidebarState.Saver) { SidebarState() }
                 AdaptiveNav(
-                    stack = saved,
+                    router = saved,
                     sidebarState = state,
-                    onBack = { saved = saved.pop() },
                     sidebar = { BasicText("Sidebar list") },
                     home = { BasicText(HOME) },
                     screen = { screen -> BasicText(if (screen is Screen.Session) "Session ${screen.open.sessionId}" else "Inbox screen") },
@@ -540,7 +538,7 @@ class TwoPaneTest {
     @Config(qualifiers = "w1280dp-h800dp")
     fun aResizeAcross840dpWithoutRecreationKeepsTheSessionAndItsDraft() {
         val chat = openChat()
-        stack = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Thread"))))
+        seed(Screen.Session(OpenSession("box", SESSION, "Thread")))
         var width by mutableStateOf(1280)
         compose.setContent {
             val density = LocalDensity.current
@@ -571,7 +569,7 @@ class TwoPaneTest {
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun backClosesTheSessionsChatAndASidebarTapClearsTheSearchItReplaced() {
-        stack = NavStack(listOf(Screen.AllSessions, Screen.Session(OPEN)))
+        seed(Screen.AllSessions, Screen.Session(OPEN))
         show()
         val chat = chats.open("box", "s1")
         compose.runOnUiThread { search.search("login") }
@@ -584,6 +582,67 @@ class TwoPaneTest {
         compose.onNodeWithText("Open s2").performClick()
         compose.onNodeWithText("Session s2").assertIsDisplayed()
         assertEquals(SearchState.Idle, search.state.value)
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun anUnloadedMachineSheetDoesNotBlockBackOnDrawerOrScreen() {
+        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        val machines = emptyList<MachineUi>()
+        seed(Screen.Inbox)
+        sidebar.toggle(WindowClass.Compact)
+        compose.setContent {
+            FactoryTheme {
+                Nav(
+                    chat = null,
+                    home = { FakeHome() },
+                    overlay = { Sheets(sheets, machines) },
+                    realSidebar = true,
+                    overlayShown = sheets.isShown { id -> machines.any { it.machine.id == id } },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
+
+        back()
+        assertDrawerClosed("Back with an unloaded machine sheet")
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        back()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun anUnloadedMachineSheetDoesNotReappearAfterBackLeavesItsScreen() {
+        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        var machines by mutableStateOf(emptyList<MachineUi>())
+        seed(Screen.Inbox)
+        compose.setContent {
+            SideEffect {
+                router.bind(onNavigate = { sheets.clearUnloaded { id -> machines.any { it.machine.id == id } } })
+            }
+            FactoryTheme {
+                Nav(
+                    chat = null,
+                    home = { FakeHome() },
+                    overlay = { Sheets(sheets, machines) },
+                    realSidebar = true,
+                    overlayShown = sheets.isShown { id -> machines.any { it.machine.id == id } },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        back()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
+
+        machines = listOf(MACHINE)
+        compose.waitForIdle()
+        compose.onNodeWithText("CONNECTION").assertDoesNotExist()
+        assertEquals(null, sheets.open)
     }
 
     @Test
@@ -667,7 +726,7 @@ class TwoPaneTest {
     }
 
     private fun assertDocked(width: Int, sidebarWidth: Int) {
-        stack = NavStack(listOf(Screen.Inbox))
+        seed(Screen.Inbox)
         show()
         compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed().assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(sidebarWidth.dp)
         compose.onNodeWithText("Sidebar list").assertIsDisplayed()
@@ -678,7 +737,7 @@ class TwoPaneTest {
     }
 
     private fun assertDrawer(width: Int, drawerWidth: Int) {
-        stack = NavStack(listOf(Screen.Inbox))
+        seed(Screen.Inbox)
         show()
         assertTrue("the sidebar must not dock beside a screen", compose.onAllNodesWithTag(SIDEBAR_TAG).fetchSemanticsNodes().isEmpty())
         compose.onNodeWithTag(CONTENT_TAG).assertLeftPositionInRootIsEqualTo(0.dp).assertWidthIsEqualTo(width.dp)
@@ -731,16 +790,15 @@ class TwoPaneTest {
         overlayShown: Boolean = false,
     ) {
         AdaptiveNav(
-            stack = stack,
+            router = router,
             sidebarState = sidebar,
-            onBack = { move(stack.pop()) },
             sidebar = { toggle -> if (realSidebar) RealSidebar(toggle, onAccount) else FakeSidebar(toggle) },
             home = home,
             screen = { screen ->
                 when (screen) {
                     is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
                         if (chat != null) {
-                            ChatScreen(chat, screen.open.title, onBack = { move(stack.pop()) })
+                            ChatScreen(chat, screen.open.title, onBack = { router.requestBack() })
                         } else {
                             chats.open(screen.open.machineId, screen.open.sessionId)
                             Column {
@@ -804,7 +862,7 @@ class TwoPaneTest {
             onSession = { tap(Screen.Session(OpenSession(it.machineId, it.id, it.title))) },
             onAccount = onAccount,
             onSettings = { tap(Screen.Settings) },
-            selected = { row -> stack.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
+            selected = { row -> router.session?.let { it.machineId == row.machineId && it.sessionId == row.id } == true },
         )
     }
 

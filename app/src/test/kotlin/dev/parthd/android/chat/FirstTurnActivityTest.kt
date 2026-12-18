@@ -25,12 +25,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.AdaptiveNav
-import dev.parthd.android.NavStack
+import dev.parthd.android.NavRouter
 import dev.parthd.android.OpenSession
 import dev.parthd.android.Screen
 import dev.parthd.android.SidebarState
-import dev.parthd.android.landNewSession
-import dev.parthd.android.moveTo
+import androidx.compose.runtime.SideEffect
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
@@ -132,9 +131,9 @@ class FirstTurnActivityTest {
 
     @Composable
     private fun Shell(chats: ChatSessions, openSession: MutableStateFlow<OpenSession?> = MutableStateFlow(null)) {
-        var stack by rememberSaveable(stateSaver = NavStack.Saver) { mutableStateOf(NavStack()) }
+        val router = rememberSaveable(saver = NavRouter.Saver) { NavRouter() }
+        SideEffect { router.bind(closeChat = chats::close) }
         val sidebar = rememberSaveable(saver = SidebarState.Saver) { SidebarState() }
-        val navigate = { next: NavStack -> stack = stack.moveTo(next, chats::close, {}) }
         val saved = rememberSaveableStateHolder()
         val turns by chats.turns.collectAsState()
         val started by chats.created.collectAsState()
@@ -142,22 +141,19 @@ class FirstTurnActivityTest {
         LaunchedEffect(started) {
             started?.let {
                 chats.acknowledge(it)
-                chats.landNewSession(stack.top == null, (stack.top as? Screen.Session)?.open, OpenSession(it.machineId, it.sessionId, ""), list = {}) { target ->
-                    navigate(stack.showSession(target))
-                }
+                router.requestLandNewSession(OpenSession(it.machineId, it.sessionId, ""))
             }
         }
         LaunchedEffect(requested) {
             requested?.let { target ->
                 openSession.value = null
-                navigate(stack.showSession(target))
+                router.requestShowSession(target)
             }
         }
         FactoryTheme {
             AdaptiveNav(
-                stack = stack,
+                router = router,
                 sidebarState = sidebar,
-                onBack = { navigate(stack.pop()) },
                 sidebar = { BasicText("Sidebar") },
                 home = {
                     saved.SaveableStateProvider("new session") {
@@ -176,7 +172,7 @@ class FirstTurnActivityTest {
                 screen = { screen ->
                     when (screen) {
                         is Screen.Session -> key(screen.open.machineId, screen.open.sessionId) {
-                            ChatScreen(chats.open(screen.open.machineId, screen.open.sessionId), null, onBack = { navigate(stack.close(screen)) })
+                            ChatScreen(chats.open(screen.open.machineId, screen.open.sessionId), null, onBack = { router.requestClose(screen) })
                         }
                         else -> BasicText("Other")
                     }

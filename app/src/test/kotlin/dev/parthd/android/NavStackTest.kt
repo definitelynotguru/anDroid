@@ -4,7 +4,6 @@ import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,90 +14,125 @@ class NavStackTest {
 
     @Test
     fun aHomeTapReplacesEverythingOpen() {
-        val stack = NavStack(listOf(Screen.Inbox, s1))
-        assertEquals(NavStack(listOf(s2)), stack.fromHome(s2))
-        assertEquals(NavStack(listOf(Screen.Settings)), stack.fromHome(Screen.Settings))
+        val router = NavRouter(NavStack(listOf(Screen.Inbox, s1)))
+        router.requestFromHome(s2)
+        assertEquals(NavStack(listOf(s2)), router.stack)
+        router.requestFromHome(Screen.Settings)
+        assertEquals(NavStack(listOf(Screen.Settings)), router.stack)
     }
 
     @Test
     fun aHomeTapOnTheScreenAlreadyOpenKeepsIt() {
-        val stack = NavStack(listOf(s1))
-        assertSame(stack, stack.fromHome(Screen.Session(OpenSession("box", "s1", ""))))
+        val router = NavRouter(NavStack(listOf(s1)))
+        var guarded = 0
+        router.registerLeaveGuard(s1) { guarded++; false }
+        assertTrue(router.requestFromHome(Screen.Session(OpenSession("box", "s1", ""))))
+        assertEquals(NavStack(listOf(s1)), router.stack)
+        assertEquals(0, guarded)
     }
 
     @Test
     fun aTapInsideOpensOverAndBackReturns() {
-        val stack = NavStack(listOf(Screen.Inbox)).push(s1)
-        assertEquals(NavStack(listOf(Screen.Inbox, s1)), stack)
-        assertEquals(NavStack(listOf(Screen.Inbox)), stack.pop())
-        assertEquals(NavStack(), stack.pop().pop())
+        val router = NavRouter(NavStack(listOf(Screen.Inbox)))
+        router.requestPush(s1)
+        assertEquals(NavStack(listOf(Screen.Inbox, s1)), router.stack)
+        router.requestBack()
+        assertEquals(NavStack(listOf(Screen.Inbox)), router.stack)
+        router.requestBack()
+        assertEquals(NavStack(), router.stack)
     }
 
     @Test
     fun closingTheTopIgnoresTheTitleItLearnedSinceItOpened() {
         val opened = Screen.Session(OpenSession("box", "s1", ""))
         // A Home tap on the open session replaces it with Home's title while its chat stays composed.
-        val stack = NavStack(listOf(Screen.Inbox, opened)).fromHome(s1)
-        assertEquals(NavStack(), stack.close(opened))
+        val router = NavRouter(NavStack(listOf(Screen.Inbox, opened)))
+        router.requestFromHome(s1)
+        router.requestClose(opened)
+        assertEquals(NavStack(), router.stack)
     }
 
     @Test
     fun closingAScreenThatIsNoLongerOnTopChangesNothing() {
-        val stack = NavStack(listOf(s2))
-        assertSame(stack, stack.close(s1))
+        val router = NavRouter(NavStack(listOf(s2)))
+        router.requestClose(s1)
+        assertEquals(NavStack(listOf(s2)), router.stack)
     }
 
     @Test
     fun aStartedSessionReplacesTheSessionOnTop() {
-        assertEquals(NavStack(listOf(Screen.Inbox, s2)), NavStack(listOf(Screen.Inbox, s1)).showSession(s2.open))
+        val router = NavRouter(NavStack(listOf(Screen.Inbox, s1)))
+        router.requestShowSession(s2.open)
+        assertEquals(NavStack(listOf(Screen.Inbox, s2)), router.stack)
     }
 
     @Test
     fun aStartedSessionOpensOverAnyOtherScreen() {
-        assertEquals(NavStack(listOf(Screen.Missions, s2)), NavStack(listOf(Screen.Missions)).showSession(s2.open))
-        assertEquals(NavStack(listOf(s2)), NavStack().showSession(s2.open))
+        val overMissions = NavRouter(NavStack(listOf(Screen.Missions)))
+        overMissions.requestShowSession(s2.open)
+        assertEquals(NavStack(listOf(Screen.Missions, s2)), overMissions.stack)
+
+        val overHome = NavRouter()
+        overHome.requestShowSession(s2.open)
+        assertEquals(NavStack(listOf(s2)), overHome.stack)
     }
 
     @Test
     fun aNotificationForTheSessionOnTopChangesNothing() {
-        val stack = NavStack(listOf(s1))
-        assertSame(stack, stack.showSession(OpenSession("box", "s1", "")))
+        val router = NavRouter(NavStack(listOf(s1)))
+        var guarded = 0
+        router.registerLeaveGuard(s1) { guarded++; false }
+        assertTrue(router.requestShowSession(OpenSession("box", "s1", "")))
+        assertEquals(NavStack(listOf(s1)), router.stack)
+        assertEquals(0, guarded)
     }
 
     @Test
     fun aCreatedMissionLandsOverMissionControl() {
         val created = OpenSession("box", "m2", "")
-        assertEquals(NavStack(listOf(Screen.Missions, Screen.Mission(created))), NavStack(listOf(Screen.Missions)).landMission(created))
-        assertEquals(NavStack(listOf(Screen.Missions, Screen.Mission(created))), NavStack(listOf(Screen.Missions, mission, s1)).landMission(created))
-        assertEquals(NavStack(listOf(Screen.Inbox, Screen.Missions, Screen.Mission(created))), NavStack(listOf(Screen.Inbox)).landMission(created))
-    }
+        val fromMissions = NavRouter(NavStack(listOf(Screen.Missions)))
+        fromMissions.requestLandMission(created)
+        assertEquals(NavStack(listOf(Screen.Missions, Screen.Mission(created))), fromMissions.stack)
 
-    @Test
-    fun closedByListsTheScreensTheNextStackDropped() {
-        val stack = NavStack(listOf(Screen.AllSessions, s1))
-        assertEquals(listOf(Screen.AllSessions, s1), stack.closedBy(stack.fromHome(s2)))
-        assertEquals(listOf(s1), stack.closedBy(stack.pop()))
-        // The session stays open, so its chat is not closed and opened again.
-        assertEquals(listOf(Screen.AllSessions), stack.closedBy(stack.fromHome(Screen.Session(OpenSession("box", "s1", "")))))
+        val fromWorker = NavRouter(NavStack(listOf(Screen.Missions, mission, s1)))
+        fromWorker.requestLandMission(created)
+        assertEquals(NavStack(listOf(Screen.Missions, Screen.Mission(created))), fromWorker.stack)
+
+        val fromInbox = NavRouter(NavStack(listOf(Screen.Inbox)))
+        fromInbox.requestLandMission(created)
+        assertEquals(NavStack(listOf(Screen.Inbox, Screen.Missions, Screen.Mission(created))), fromInbox.stack)
     }
 
     @Test
     fun aHomeTapEndsTheChatsAndTheSearchItReplaced() {
-        val stack = NavStack(listOf(Screen.AllSessions, mission, s1))
-        val ended = ended(stack, stack.fromHome(s2))
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.AllSessions, mission, s1), ended)
+        router.requestFromHome(s2)
         assertEquals(listOf("chat box m1", "chat box s1", "search"), ended.sorted())
     }
 
     @Test
+    fun aHomeTapOnTheTopSessionKeepsItsChatAndClearsReplacedScreens() {
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.AllSessions, s1), ended)
+        router.requestFromHome(Screen.Session(OpenSession("box", "s1", "")))
+        assertEquals(listOf("search"), ended)
+    }
+
+    @Test
     fun backFromAWorkerEndsOnlyTheWorkersChat() {
-        val stack = NavStack(listOf(Screen.Missions, mission, s1))
-        assertEquals(listOf("chat box s1"), ended(stack, stack.pop()))
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Missions, mission, s1), ended)
+        router.requestBack()
+        assertEquals(listOf("chat box s1"), ended)
     }
 
     @Test
     fun aHomeTapOnAMissionsOwnSessionKeepsItsChat() {
-        val stack = NavStack(listOf(Screen.Missions, mission))
-        assertEquals(emptyList<String>(), ended(stack, stack.fromHome(Screen.Session(mission.open))))
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Missions, mission), ended)
+        router.requestFromHome(Screen.Session(mission.open))
+        assertEquals(emptyList<String>(), ended)
     }
 
     @Test
@@ -110,55 +144,250 @@ class NavStackTest {
 
     @Test
     fun leavingAScreenWithNothingOpenEndsNothing() {
-        val stack = NavStack(listOf(Screen.Inbox))
-        assertEquals(emptyList<String>(), ended(stack, stack.pop()))
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Inbox), ended)
+        router.requestBack()
+        assertEquals(emptyList<String>(), ended)
     }
 
     @Test
     fun leavingAWorkstreamEndsItsOrchestratorsChat() {
-        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box")))
-        assertEquals(listOf("chat box o1"), ended(stack, stack.fromHome(null)))
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", "box")), ended)
+        router.requestFromHome(null)
+        assertEquals(listOf("chat box o1"), ended)
     }
 
     @Test
     fun anAgentOpenedOverAWorkstreamKeepsTheOrchestratorsChat() {
-        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box")))
-        assertEquals(emptyList<String>(), ended(stack, stack.push(Screen.Session(OpenSession("box", "a1", "Lantern agent")))))
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", "box")), ended)
+        router.requestPush(Screen.Session(OpenSession("box", "a1", "Lantern agent")))
+        assertEquals(emptyList<String>(), ended)
     }
 
     @Test
     fun aWorkstreamOnNoListedMachineEndsNoChat() {
-        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", null)))
-        assertEquals(emptyList<String>(), ended(stack, stack.pop()))
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", null)), ended)
+        router.requestBack()
+        assertEquals(emptyList<String>(), ended)
     }
 
     @Test
     fun aHomeTapOnTheOpenWorkstreamKeepsItWhateverTitleItHas() {
-        val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box")))
-        assertSame(stack, stack.fromHome(Screen.Workstream("o1", "Renamed", "box")))
+        val router = NavRouter(NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box"))))
+        router.requestFromHome(Screen.Workstream("o1", "Renamed", "box"))
+        assertEquals(NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box"))), router.stack)
     }
 
     @Test
     fun aWorkstreamSurvivesSavingWithOrWithoutItsMachine() {
         val stack = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", "box"), Screen.Workstream("o2", "Beacon", null), s1))
-        val saved = with(NavStack.Saver) { SaverScope { true }.save(stack) }!!
-        assertEquals(stack, NavStack.Saver.restore(saved))
+        val saved = with(NavRouter.Saver) { SaverScope { true }.save(NavRouter(stack)) }!!
+        assertEquals(stack, NavRouter.Saver.restore(saved)?.stack)
     }
 
     @Test
     fun aWorkstreamThatLearnsItsMachineEndsThatChatWhenItLeaves() {
-        val opened = NavStack(listOf(Screen.Workstream("o1", "Lighthouse", null), s1))
-        val learned = opened.learned(Screen.Workstream("o1", "Lighthouse", "box"))
-        assertEquals(listOf(Screen.Workstream("o1", "Lighthouse", "box"), s1), learned.screens)
-        assertEquals(emptyList<String>(), ended(opened, learned))
-        assertEquals(listOf("chat box o1", "chat box s1"), ended(learned, NavStack()))
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Workstream("o1", "Lighthouse", null), s1), ended)
+        router.learned(Screen.Workstream("o1", "Lighthouse", "box"))
+        assertEquals(listOf(Screen.Workstream("o1", "Lighthouse", "box"), s1), router.screens)
+        assertEquals(emptyList<String>(), ended)
+        router.requestFromHome(null)
+        assertEquals(listOf("chat box o1", "chat box s1"), ended)
     }
 
-    private fun ended(from: NavStack, to: NavStack): List<String> {
-        val ended = mutableListOf<String>()
-        assertSame(to, from.moveTo(to, { machine, session -> ended += "chat $machine $session" }, { ended += "search" }))
-        return ended
+    @Test
+    fun everyTransitionThatDropsAGuardedScreenConsultsItsLeaveGuard() {
+        val created = OpenSession("box", "m2", "")
+        val cases = listOf<Pair<String, (NavRouter) -> Boolean>>(
+            "back" to { it.requestBack() },
+            "close" to { it.requestClose(s1) },
+            "fromHome" to { it.requestFromHome(Screen.Settings) },
+            "showSession" to { it.requestShowSession(s2.open) },
+            "landMission" to { it.requestLandMission(created) },
+            "logOut" to { it.requestLogOut() },
+        )
+        for ((name, action) in cases) {
+            val ended = mutableListOf<String>()
+            var signedOut = 0
+            val router = NavRouter(
+                initial = NavStack(listOf(Screen.Missions, mission, s1)),
+                closeChat = { m, s -> ended += "chat $m $s" },
+                onLogOut = { signedOut++ },
+            )
+            var asks = 0
+            router.registerLeaveGuard(s1) { asks++; false }
+
+            assertFalse("$name must pause at the leave guard", action(router))
+            assertEquals(1, asks)
+            assertEquals(listOf(Screen.Missions, mission, s1), router.screens)
+            assertTrue(ended.isEmpty())
+            assertEquals(0, signedOut)
+
+            assertTrue("$name must commit on proceedHeld", router.proceedHeld())
+            assertNull(router.pending)
+            assertFalse("$name must leave s1 once approved", s1 in router.screens)
+            assertTrue("$name must close s1 chat", "chat box s1" in ended)
+            if (name == "logOut") assertEquals(1, signedOut)
+        }
     }
+
+    @Test
+    fun requestPushFromAGuardedScreenConsultsItsLeaveGuardAndHoldsMove() {
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Inbox, s1), ended)
+        var asks = 0
+        router.registerLeaveGuard(s1) { asks++; false }
+
+        assertFalse(router.requestPush(s2))
+        assertEquals(1, asks)
+        assertEquals(PendingMove.Push(s2), router.pending)
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
+        assertTrue(ended.isEmpty())
+
+        // Pushing the screen already on top while a move is held keeps pending intact without duplicating top.
+        assertTrue(router.requestPush(s1))
+        assertEquals(PendingMove.Push(s2), router.pending)
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
+
+        assertTrue(router.proceedHeld())
+        assertNull(router.pending)
+        assertEquals(listOf(Screen.Inbox, s1, s2), router.screens)
+        assertTrue(ended.isEmpty())
+    }
+
+    @Test
+    fun clearingAnUnloadedMachineSheetRunsOnCommittedNavigationOnly() {
+        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        var loadedMachines = emptySet<String>()
+        val router = NavRouter(
+            initial = NavStack(listOf(Screen.Inbox, s1)),
+            onNavigate = { sheets.clearUnloaded { it in loadedMachines } },
+        )
+        router.registerLeaveGuard(s1) { false }
+
+        assertFalse(router.requestBack())
+        assertEquals(HomeSheet.Machine("box"), sheets.open)
+
+        assertTrue(router.proceedHeld())
+        assertNull(sheets.open)
+
+        sheets.show(HomeSheet.Machine("box"))
+        loadedMachines = setOf("box")
+        assertTrue(router.requestBack())
+        assertEquals(HomeSheet.Machine("box"), sheets.open)
+
+        sheets.show(HomeSheet.Account)
+        assertTrue(router.requestFromHome(Screen.Settings))
+        assertEquals(HomeSheet.Account, sheets.open)
+    }
+
+    @Test
+    fun aNonLeavingRequestKeepsAHeldMoveIntact() {
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Inbox, s1), ended)
+        router.registerLeaveGuard(s1) { false }
+
+        assertFalse(router.requestFromHome(s2))
+        assertEquals(PendingMove.FromHome(s2), router.pending)
+
+        assertTrue(router.requestShowSession(OpenSession("box", "s1", "")))
+        assertEquals(PendingMove.FromHome(s2), router.pending)
+
+        assertTrue(router.requestFromHome(Screen.Session(OpenSession("box", "s1", ""))))
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
+        assertEquals(PendingMove.FromHome(s2), router.pending)
+
+        assertTrue(router.requestFromHome(s1))
+        assertEquals(PendingMove.FromHome(s2), router.pending)
+
+        assertTrue(router.proceedHeld())
+        assertEquals(listOf(s2), router.screens)
+        assertEquals(listOf("chat box s1"), ended)
+    }
+
+    @Test
+    fun aNonLeavingTapWhileBackIsHeldKeepsTheReturnStack() {
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Inbox, s1), ended)
+        router.registerLeaveGuard(s1) { false }
+
+        assertFalse(router.requestBack())
+        assertEquals(PendingMove.Back, router.pending)
+
+        assertTrue(router.requestFromHome(s1))
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
+        assertEquals(PendingMove.Back, router.pending)
+
+        assertTrue(router.proceedHeld())
+        assertEquals(listOf(Screen.Inbox), router.screens)
+        assertEquals(listOf("chat box s1"), ended)
+    }
+
+    @Test
+    fun chatSheetSaverPreservesEverySheetKind() {
+        val sheets = listOf(
+            null,
+            dev.parthd.android.chat.ChatSheet.Settings,
+            dev.parthd.android.chat.ChatSheet.Picker(dev.parthd.android.chat.ComposerPicker.Model),
+            dev.parthd.android.chat.ChatSheet.Context,
+            dev.parthd.android.chat.ChatSheet.Session(dev.parthd.android.chat.SessionSheet.Rename),
+            dev.parthd.android.chat.ChatSheet.Rewind("msg-1"),
+            dev.parthd.android.chat.ChatSheet.GitActions,
+            dev.parthd.android.chat.ChatSheet.OpenPanel,
+            dev.parthd.android.chat.ChatSheet.ExitQuestion("req-1"),
+        )
+        for (sheet in sheets) {
+            val saved = with(dev.parthd.android.chat.ChatSheet.Saver) { SaverScope { true }.save(sheet) }!!
+            assertEquals(sheet, dev.parthd.android.chat.ChatSheet.Saver.restore(saved))
+        }
+    }
+
+    @Test
+    fun cancellingAHeldMoveClearsPendingWithoutLeaving() {
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Inbox, s1), ended)
+        router.registerLeaveGuard(s1) { false }
+        assertFalse(router.requestFromHome(Screen.Settings))
+        router.cancelHeld()
+        assertNull(router.pending)
+        assertFalse(router.proceedHeld())
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
+        assertTrue(ended.isEmpty())
+    }
+
+    @Test
+    fun routerSaverPreservesStackAndEveryPendingMove() {
+        val moves = listOf(
+            null,
+            PendingMove.Back,
+            PendingMove.Push(s2),
+            PendingMove.Close(s1, refreshSessions = true),
+            PendingMove.FromHome(null),
+            PendingMove.FromHome(Screen.Settings),
+            PendingMove.ShowSession(s2.open),
+            PendingMove.LandMission(mission.open, closeOrigin = null),
+            PendingMove.LandMission(mission.open, closeOrigin = s1),
+            PendingMove.LogOut,
+        )
+        val stack = NavStack(listOf(Screen.Inbox, s1))
+        for (move in moves) {
+            val router = NavRouter(stack, move)
+            val saved = with(NavRouter.Saver) { SaverScope { true }.save(router) }!!
+            val restored = NavRouter.Saver.restore(saved)!!
+            assertEquals(stack, restored.stack)
+            assertEquals(move, restored.pending)
+        }
+    }
+
+    private fun routerWith(screens: List<Screen>, ended: MutableList<String>) = NavRouter(
+        initial = NavStack(screens),
+        closeChat = { machine, session -> ended += "chat $machine $session" },
+        clearSearch = { ended += "search" },
+    )
 
     @Test
     fun aSheetOpenedBesideAnotherReplacesIt() {
@@ -197,7 +426,9 @@ class NavStackTest {
 
     @Test
     fun aSidebarTapOnNewSessionEmptiesTheStack() {
-        assertEquals(NavStack(), NavStack(listOf(Screen.Inbox, s1)).fromHome(null))
+        val router = NavRouter(NavStack(listOf(Screen.Inbox, s1)))
+        router.requestFromHome(null)
+        assertEquals(NavStack(), router.stack)
     }
 
     @Test
@@ -219,7 +450,7 @@ class NavStackTest {
     @Test
     fun theStackSurvivesSavingAsStrings() {
         val stack = NavStack(listOf(Screen.Inbox, Screen.AllSessions, Screen.Settings, Screen.SettingsGeneral, Screen.SettingsAppearance, Screen.Missions, mission, s1))
-        val saved = with(NavStack.Saver) { SaverScope { true }.save(stack) }!!
-        assertEquals(stack, NavStack.Saver.restore(saved))
+        val saved = with(NavRouter.Saver) { SaverScope { true }.save(NavRouter(stack)) }!!
+        assertEquals(stack, NavRouter.Saver.restore(saved)?.stack)
     }
 }

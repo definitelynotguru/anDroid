@@ -86,6 +86,7 @@ import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.LocalAnimate
+import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -636,7 +637,7 @@ private fun ColumnScope.ModelPicker(
     val legacy = confirming?.let { id -> groups.legacy.firstOrNull { it.id == id } }
     val replacement = confirming?.let { groups.replacements[it] }
     if (legacy != null && replacement != null) {
-        BackHandler { confirming = null }
+        BackHandler(enabled = !LocalSurfaceFocus.current.covered) { confirming = null }
         LegacyConfirmation(
             modelLabel(legacy.id, models),
             modelLabel(replacement.id, models),
