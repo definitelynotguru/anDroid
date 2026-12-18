@@ -44,7 +44,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -175,6 +177,44 @@ class FilesTabTest {
         compose.onNodeWithText("src").performClick()
         compose.waitForIdle()
         assertTrue(compose.onAllNodesWithText("hello.kt").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun projectFolderNameAndMissingCwdFallbackToFilesHeader() {
+        assertEquals("Files", projectFolderName(null, "Files"))
+        assertEquals("Files", projectFolderName("   ", "Files"))
+        assertEquals("Files", projectFolderName("/", "Files"))
+        assertEquals("repo", projectFolderName("/work/repo/", "Files"))
+
+        val daemon = scripted()
+        val connection = runBlocking { daemons.connect(daemon).connection }
+        val folder = MutableStateFlow<String?>(null)
+        val controller = FilesController(SESSION, { connection }, MutableStateFlow(true), scope, folder = folder)
+        controller.show(true)
+        runBlocking { controller.state.await { it.tree != null } }
+        compose.setContent { FactoryTheme { FilesPane(controller, GitMarks.None) } }
+        awaitText("Files")
+        compose.onNodeWithText("Files").assertIsDisplayed()
+
+        // A folder arriving after FilesController starts still updates state.cwd and the header live.
+        folder.value = "/work/repo"
+        runBlocking { controller.state.await { it.cwd == "/work/repo" } }
+        awaitText("repo")
+        compose.onNodeWithText("repo").assertIsDisplayed()
+    }
+
+    @Test
+    fun clearSearchButtonEmptiesTheFieldAndRestoresTheTree() {
+        openFiles()
+        awaitText("README.md")
+        compose.onNodeWithTag(FILE_SEARCH_TAG).performTextInput("zzz")
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Clear search").assertIsDisplayed().performClick()
+        compose.waitForIdle()
+        assertTrue(compose.onAllNodesWithContentDescription("Clear search").fetchSemanticsNodes().isEmpty())
+        assertEquals("", chat.files.searchField.text.toString())
+        awaitText("README.md")
+        compose.onNodeWithText("src").assertIsDisplayed()
     }
 
     @Test

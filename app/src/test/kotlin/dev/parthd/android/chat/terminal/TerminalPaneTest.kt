@@ -2,6 +2,7 @@ package dev.parthd.android.chat.terminal
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -11,12 +12,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import com.termux.view.TerminalView
 import dev.parthd.android.chat.ApprovalsBroker
@@ -78,16 +85,20 @@ class TerminalPaneTest {
         compose.onNodeWithText("Terminal 1").assertExists()
 
         compose.onNodeWithContentDescription("Esc").performClick()
+        compose.onNodeWithContentDescription("Tab").performClick()
         compose.onNodeWithContentDescription("Ctrl").performClick()
-        compose.onNodeWithContentDescription("/").performClick()
+        compose.runOnUiThread {
+            findTerminalView()!!.onKeyDown(KeyEvent.KEYCODE_C, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C))
+        }
         compose.onNodeWithContentDescription("↑").performClick()
         val deadline = System.nanoTime() + 5_000_000_000
-        while (writes(daemon) != "\u001b\u001f\u001b[A") {
+        while (writes(daemon) != "\u001b\t\u0003\u001b[A") {
             compose.waitForIdle()
             check(System.nanoTime() < deadline) { "writes were <${writes(daemon)}>" }
             Thread.sleep(10)
         }
 
+        compose.onNodeWithContentDescription("Terminal options").performClick()
         compose.onNodeWithContentDescription("Close Terminal 1").performClick()
         await(daemon, "daemon.close_terminal")
         compose.onNodeWithText("Create new terminal").assertExists()
@@ -231,6 +242,7 @@ class TerminalPaneTest {
         assertEquals("width+height resize must keep the exact top line", topLineBefore, firstVisibleLine(viewAfterResize))
         assertFalse("bottom prompt stays off screen while reading history", visibleAfterResize.contains("prompt$"))
 
+        compose.onNodeWithContentDescription("Terminal options").performClick()
         compose.onNodeWithContentDescription("Create new terminal").performClick()
         awaitUntil("second tab") { terminals.state.value.tabs.size == 2 }
         compose.onNodeWithText("Terminal 1").performClick()
@@ -357,6 +369,7 @@ class TerminalPaneTest {
         val topPrefix = topLineBefore.take(9)
         assertTrue("top line is in history ($topLineBefore)", topPrefix.startsWith("line-"))
 
+        compose.onNodeWithContentDescription("Terminal options").performClick()
         compose.onNodeWithContentDescription("Create new terminal").performClick()
         awaitUntil("second tab active") { terminals.state.value.tabs.size == 2 && terminals.state.value.selected != firstTab.id }
 
@@ -375,6 +388,143 @@ class TerminalPaneTest {
         val viewAfter = findTerminalView()!!
         val topAfter = firstVisibleLine(viewAfter)
         assertEquals("inactive tab must apply pending output shifts before resize reflow", topPrefix, topAfter.take(9))
+    }
+
+    @Test
+    fun altExtraKeyAppliesOneShotEscapePrefixToTheNextKey() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+
+        compose.onNodeWithContentDescription("Alt").performClick()
+        compose.runOnUiThread {
+            findTerminalView()!!.onKeyDown(KeyEvent.KEYCODE_B, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_B))
+            findTerminalView()!!.onKeyDown(KeyEvent.KEYCODE_C, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C))
+        }
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(daemon) != "\u001bbc") {
+            compose.waitForIdle()
+            check(System.nanoTime() < deadline) { "writes were <${writes(daemon)}>" }
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun swipingHorizontallyFromAnArrowKeyScrollsWithoutSendingAnArrow() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(240.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+
+        val beforeLeft = compose.onNodeWithContentDescription("←").fetchSemanticsNode().boundsInRoot.left
+        compose.onNodeWithContentDescription("←").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        Thread.sleep(150)
+        compose.waitForIdle()
+        val afterLeft = compose.onNodeWithContentDescription("←").fetchSemanticsNode().boundsInRoot.left
+        assertTrue("extra-key strip should scroll left on swipe (before=$beforeLeft after=$afterLeft)", afterLeft < beforeLeft)
+        assertEquals("swiping from an arrow key must not send arrow input", "", writes(daemon))
+    }
+
+    @Test
+    fun shortHomePathAndLiveFolderFlowUpdateTheTerminalHeader() {
+        assertEquals("~/x", shortHomePath("/home/dev/x"))
+        assertEquals("~/x", shortHomePath("/Users/dev/x"))
+        assertEquals("~", shortHomePath("/home/dev"))
+        assertEquals("/opt/work", shortHomePath("/opt/work"))
+
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val folder = MutableStateFlow<String?>(null)
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope, folder = folder)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+        compose.onNodeWithText("Terminal 1").assertIsDisplayed()
+
+        // A folder arriving after the terminal opened still updates the header live.
+        folder.value = "/home/dev/workspace/app"
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("~/workspace/app", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("~/workspace/app", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w800dp-h900dp")
+    fun extraKeysFillTheBarEvenlyWhenWide() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(720.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+
+        val labels = listOf("Esc", "Tab", "Ctrl", "Alt", "←", "↑", "↓", "→")
+        val bounds = labels.map { compose.onNodeWithContentDescription(it).fetchSemanticsNode().boundsInRoot }
+        val density = compose.activity.resources.displayMetrics.density
+        val barWidthPx = 720f * density
+        val expectedKeyPx = barWidthPx / labels.size
+        val tolerancePx = 1f * density
+        bounds.forEachIndexed { index, rect ->
+            val diff = kotlin.math.abs(rect.width - expectedKeyPx)
+            assertTrue("key ${labels[index]} width ${rect.width}px should be within ${tolerancePx}px of ${expectedKeyPx}px", diff <= tolerancePx)
+        }
+        assertTrue("last key right (${bounds.last().right}) should reach bar right ($barWidthPx)", kotlin.math.abs(bounds.last().right - barWidthPx) <= 1f)
+    }
+
+    @Test
+    fun modifierExtraKeysExposeArmedStateSemanticsForTalkBack() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+
+        val ctrl = compose.onNodeWithContentDescription("Ctrl")
+        val alt = compose.onNodeWithContentDescription("Alt")
+        ctrl.assertIsOff().assert(hasStateDescription("Off"))
+        alt.assertIsOff().assert(hasStateDescription("Off"))
+
+        ctrl.performClick()
+        ctrl.assertIsOn().assert(hasStateDescription("Armed"))
+        alt.assertIsOff().assert(hasStateDescription("Off"))
+
+        ctrl.performClick()
+        ctrl.assertIsOff().assert(hasStateDescription("Off"))
+
+        alt.performClick()
+        alt.assertIsOn().assert(hasStateDescription("Armed"))
+
+        compose.runOnUiThread {
+            findTerminalView()!!.onKeyDown(KeyEvent.KEYCODE_B, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_B))
+        }
+        compose.waitForIdle()
+        alt.assertIsOff().assert(hasStateDescription("Off"))
     }
 
     private fun firstVisibleLine(view: TerminalView): String =

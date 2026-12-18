@@ -576,7 +576,7 @@
     <string name="diff_unavailable_no_git">Git is not available in this session environment.</string>
     <string name="diff_unavailable_unknown">Git diff is unavailable for this session.</string>
     <string name="diff_commit_message">Commit message…</string>
-    <string name="diff_commit_hint">Commit uses this message. The button below asks Droid, which writes its own.</string>
+    <string name="diff_commit_hint">Commit uses this message. The button above asks Droid, which writes its own.</string>
     <string name="diff_refresh">Refresh</string>
     <string name="diff_collapse_all">Collapse all diffs</string>
     <string name="diff_expand_all">Expand all diffs</string>
@@ -584,6 +584,22 @@
     <string name="diff_renamed_only">Renamed without content changes.</string>
     <string name="diff_no_content">No content changes.</string>
     <string name="diff_loading">Loading…</string>
+    <string name="diff_scope_select">Select diff scope</string>
+    <string name="diff_more_actions">More changes actions</string>
+    <string name="diff_filter_files">Filter changed files</string>
+    <string name="diff_clear_filter">Clear filter</string>
+    <string name="diff_show_commit">Commit changes…</string>
+    <string name="diff_hide_commit">Hide commit box</string>
+    <string name="diff_no_matching_files">No matching files.</string>
+    <plurals name="diff_show_more_lines">
+        <item quantity="one">Show %d more line</item>
+        <item quantity="other">Show %d more lines</item>
+    </plurals>
+    <string name="files_clear_search">Clear search</string>
+    <string name="terminal_menu">Terminal options</string>
+    <string name="terminal_header_fallback">Terminal</string>
+    <string name="terminal_modifier_armed">Armed</string>
+    <string name="terminal_modifier_off">Off</string>
     <!-- Desktop's rotating status phrases, in its order. -->
     <string-array name="status_ponders">
         <item>Following a thread here…</item>

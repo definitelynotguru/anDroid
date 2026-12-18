@@ -115,6 +115,16 @@ class ChatControllerTest {
     }
 
     @Test
+    fun sessionFolderReachesFilesAndTaskFilesControllers() = runBlocking {
+        val daemon = ScriptedDaemon("[]", loadExtra = ""","cwd":"/work/repo"""")
+        val stretch = connect(daemon)
+        val chat = ChatController("box", SESSION, followed(stretch), credentials, broker, chatScope)
+        chat.status.await { it == ChatStatus.Ready }
+        assertEquals("/work/repo", chat.files.state.value.cwd)
+        assertEquals("/work/repo", chat.filesFor(7).state.value.cwd)
+    }
+
+    @Test
     fun aDropAfterLoadSessionReturnsCannotPublishStaleReady() = runBlocking {
         val daemon = ScriptedDaemon("[]")
         val first = daemons.connect(daemon, sockets = 2)

@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
@@ -107,7 +108,7 @@ class ChatTabsTest {
 
         compose.activityRule.scenario.recreate()
         compose.waitForIdle()
-        assertTrue("the Changes tab did not come back", compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isNotEmpty())
+        assertTrue("the Changes tab did not come back", compose.onAllNodesWithText("Branch", substring = true).fetchSemanticsNodes().isNotEmpty())
         Thread.sleep(QUIET_MS)
         assertEquals(listOf("true", null), statsOnly(daemon))
 
@@ -157,7 +158,8 @@ class ChatTabsTest {
         val (daemon, _) = openChanges(diff = DIFF_WITH_PR)
         assertTrue(lookups(daemon).isEmpty())
 
-        compose.onNodeWithContentDescription("Refresh").performClick()
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Refresh").performClick()
         awaitDiffs(daemon, 3)
         val deadline = System.nanoTime() + 5_000_000_000
         while (lookups(daemon).isEmpty()) {
