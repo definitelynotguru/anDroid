@@ -260,7 +260,7 @@ class ComposerPolishTest {
 
     private fun pickFolder(path: String) {
         compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).performClick()
-        compose.onAllNodesWithText(path).onLast().performClick()
+        compose.onAllNodesWithText(dev.parthd.android.missions.lastSegment(path).ifBlank { path }).onLast().performClick()
         compose.waitForIdle()
     }
 
@@ -276,6 +276,8 @@ class ComposerPolishTest {
         failFirstStart(listOf(machine("box", "Box"), machine("box2", "Second box")))
         compose.onNodeWithTag(NEW_SESSION_MACHINE_TAG).performClick()
         compose.onNodeWithText("Second box").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("gone").onLast().performClick()
         compose.waitForIdle()
         // The folder chip shows the folder's last segment, so the new machine's own /gone reads "gone".
         compose.onNodeWithText("gone").assertIsDisplayed()

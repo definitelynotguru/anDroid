@@ -98,6 +98,14 @@ class NewSessionScreenTest {
         compose.waitForIdle()
     }
 
+    private fun addCustomFolder(path: String) {
+        compose.onNodeWithText("Add new project").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction()).onLast().performScrollTo().performTextInput(path)
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
     @Test
     fun itShowsDesktopsHeroThePlaceholderAndTheMachineAndFolderChips() {
         show()
@@ -146,9 +154,7 @@ class NewSessionScreenTest {
         compose.onNodeWithText("Fix the login race").assertIsDisplayed()
 
         openFolders()
-        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
-        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/elsewhere")
-        closeSheet()
+        addCustomFolder("/elsewhere")
         compose.onNodeWithText("Could not start the session.", substring = true).assertDoesNotExist()
     }
 
@@ -191,9 +197,7 @@ class NewSessionScreenTest {
         send()
 
         openFolders()
-        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
-        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/gone")
-        closeSheet()
+        addCustomFolder("/gone")
         missing = emptySet()
         compose.waitForIdle()
         missing = setOf("/gone")
@@ -226,8 +230,7 @@ class NewSessionScreenTest {
         openMachines()
         compose.onNodeWithText("aevum").performClick()
         compose.waitForIdle()
-        openFolders()
-        compose.onNodeWithText("/home/factory-user").performClick()
+        compose.onNodeWithText("factory-user").performClick()
         compose.waitForIdle()
         send()
 
@@ -261,10 +264,7 @@ class NewSessionScreenTest {
         openMachines()
         compose.onNodeWithText("aevum").performClick()
         compose.waitForIdle()
-        openFolders()
-        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
-        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/srv/typed")
-        closeSheet()
+        addCustomFolder("/srv/typed")
 
         online = listOf(home)
         compose.waitForIdle()
@@ -296,13 +296,13 @@ class NewSessionScreenTest {
         }
         openFolders()
         // The sheet's catch-all click merges its content into one node, so scroll inside the sheet's own viewport.
-        compose.onNodeWithText(folders.last(), useUnmergedTree = true).performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("repo-16", useUnmergedTree = true).performScrollTo().assertIsDisplayed().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("repo-16").assertIsDisplayed()
         openFolders()
         compose.waitForIdle()
-        compose.onNodeWithText("FOLDER", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNodeWithText(folders.first(), useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Search", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("repo-1", useUnmergedTree = true).assertIsDisplayed()
         closeSheet()
         send()
         assertEquals(listOf(folders.last()), starts)
@@ -329,9 +329,7 @@ class NewSessionScreenTest {
         show()
         pickSpecMode()
         openFolders()
-        compose.onAllNodes(hasSetTextAction())[1].performTextClearance()
-        compose.onAllNodes(hasSetTextAction())[1].performTextInput("/srv/typed")
-        closeSheet()
+        addCustomFolder("/srv/typed")
         compose.onAllNodes(hasSetTextAction())[0].performTextInput("half a thought")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("half a thought").assertIsDisplayed()
@@ -416,12 +414,12 @@ class NewSessionScreenTest {
         pickSpecMode()
         openMachines()
         compose.onNodeWithText("Second box").performClick()
-        compose.waitForIdle()
+        closeSheet()
         compose.onNodeWithText(NORMAL).assertIsDisplayed()
 
         openMachines()
         compose.onNodeWithText("Box").performClick()
-        compose.waitForIdle()
+        closeSheet()
         compose.onNodeWithText(SPEC).assertIsDisplayed()
         send()
         assertEquals(MODE_SPEC, started.last()?.interactionMode)
@@ -467,14 +465,14 @@ class NewSessionScreenTest {
         val chip = compose.onNodeWithTag(NEW_SESSION_FOLDER_TAG).fetchSemanticsNode().boundsInRoot
         assertTrue("the folder chip has no width", chip.width > 0f)
         openFolders()
-        assertTrue("the folder sheet did not open", compose.onAllNodesWithText("/repo").fetchSemanticsNodes().isNotEmpty())
+        assertTrue("the combined picker sheet did not open", compose.onAllNodesWithText("Add new project").fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test
     fun theModelChipShowsItsNameAndOpensTheModelSheet() {
         show()
         compose.onNodeWithText("Model One").assertIsDisplayed().performClick()
-        compose.onNodeWithText("MODEL").assertIsDisplayed()
+        compose.onNodeWithText("Search Models").assertIsDisplayed()
     }
 
     @Test
@@ -955,6 +953,66 @@ class NewSessionScreenTest {
         send()
 
         assertNull(started.last())
+    }
+
+    @Test
+    fun combinedPickerSearchesProjectsSwitchesMachinesAndAddsCustomProject() {
+        val local = MachineUi(Machine("m-local", "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val cloud = MachineUi(Machine("m-cloud", "Cloud", Kind.MANAGED, "", "", listOf("/workspace/nebula", "/workspace/orbit"), null, ConnectionMode.RELAY), MachineStatus.Online)
+        val starts = mutableListOf<Pair<String, String>>()
+        compose.setContent {
+            FactoryTheme {
+                NewSessionScreen(
+                    machines = listOf(local, cloud),
+                    folders = { it.machine.repoDirs },
+                    defaults = { defaults },
+                    onLoadDefaults = {},
+                    turn = null,
+                    onStart = { machineId, cwd, _, _, _ ->
+                        starts += machineId to cwd
+                        true
+                    },
+                )
+            }
+        }
+        openFolders()
+        compose.onAllNodes(hasSetTextAction())[1].performTextInput("forge")
+        compose.waitForIdle()
+        compose.onAllNodesWithText("forge").onLast().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("forge").assertIsDisplayed()
+
+        openMachines()
+        compose.onNodeWithText("Cloud").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("nebula").onLast().assertIsDisplayed()
+        // Blank custom path keeps Save disabled and leaves the sheet open.
+        compose.onNodeWithText("Add new project").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onAllNodes(hasSetTextAction()).onLast().performScrollTo().performTextInput("   ")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Save").assertIsDisplayed()
+
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextClearance()
+        compose.onAllNodes(hasSetTextAction()).onLast().performTextInput("/workspace/custom-cloud")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("custom-cloud").assertIsDisplayed()
+
+        // Switching to Local and back to Cloud preserves both machines' folders via rememberMachineFolder.
+        openMachines()
+        compose.onNodeWithText("Local").performClick()
+        closeSheet()
+        compose.onNodeWithText("forge").assertIsDisplayed()
+
+        openMachines()
+        compose.onNodeWithText("Cloud").performClick()
+        closeSheet()
+        compose.onNodeWithText("custom-cloud").assertIsDisplayed()
+
+        send()
+        assertEquals(listOf("m-cloud" to "/workspace/custom-cloud"), starts)
     }
 
     @Test

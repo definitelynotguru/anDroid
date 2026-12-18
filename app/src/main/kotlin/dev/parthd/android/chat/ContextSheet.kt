@@ -62,7 +62,7 @@ internal fun ColumnScope.ContextSheet(usage: ContextUsage) {
     val caption = FactoryTheme.type.caption
     BasicText(
         stringResource(R.string.context_title),
-        Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp),
         style = FactoryTheme.type.title.copy(color = colors.textPrimary),
     )
     when (usage) {
@@ -99,7 +99,7 @@ private fun Breakdown(breakdown: ContextBreakdown) {
     val segments = breakdown.categories.filter { it.tokens > 0 }.mapIndexed { index, category -> Triple(category.name, category.tokens, palette[index % palette.size]) } +
         Triple(stringResource(R.string.context_free), breakdown.freeTokens, colors.borderInner)
     val total = segments.sumOf { it.second }.coerceAtLeast(1)
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(8.dp).clip(RoundedCornerShape(2.dp))) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).height(8.dp).clip(RoundedCornerShape(4.dp))) {
         segments.filter { it.second > 0 }.forEach { (_, tokens, color) ->
             Box(Modifier.weight(tokens.toFloat() / total).height(8.dp).background(color))
         }

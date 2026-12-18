@@ -46,7 +46,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,13 +54,12 @@ import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.R
 import dev.parthd.android.SidebarToggle
 import dev.parthd.android.StartNotice
+import dev.parthd.android.machines.MachineProjectPicker
 import dev.parthd.android.machines.MachineUi
 import dev.parthd.android.missions.lastSegment
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
-import dev.parthd.android.ui.components.FactoryTextField
-import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.FrameCodec
@@ -73,8 +71,7 @@ internal const val NEW_SESSION_MACHINE_TAG = "new session machine"
 internal const val NEW_SESSION_FOLDER_TAG = "new session folder"
 
 private sealed interface StartPicker {
-    data object Machine : StartPicker
-    data object Folder : StartPicker
+    data object Place : StartPicker
     data class Setting(val picker: ComposerPicker) : StartPicker
 }
 
@@ -171,7 +168,7 @@ fun NewSessionScreen(
     var lastPicker by remember { mutableStateOf<StartPicker?>(null) }
     picker?.let { lastPicker = it }
     LaunchedEffect(picker) {
-        val placeClosed = picker == null && (lastPicker == StartPicker.Machine || lastPicker == StartPicker.Folder)
+        val placeClosed = picker == null && lastPicker == StartPicker.Place
         if (placeClosed && attempted != "$machineId\n${folder.text}") attempted = null
     }
     val start = {
@@ -316,7 +313,7 @@ fun NewSessionScreen(
                                 stringResource(R.string.new_session_machine_chip, machine.machine.name),
                                 Modifier.weight(1f, fill = false),
                                 NEW_SESSION_MACHINE_TAG,
-                            ) { picker = StartPicker.Machine }
+                            ) { picker = StartPicker.Place }
                             val path = folder.text.toString()
                             PlaceChip(
                                 R.drawable.ic_folder,
@@ -324,7 +321,7 @@ fun NewSessionScreen(
                                 stringResource(R.string.new_session_folder_chip, path.ifEmpty { stringResource(R.string.new_session_no_folder) }),
                                 Modifier.weight(1f, fill = false),
                                 NEW_SESSION_FOLDER_TAG,
-                            ) { picker = StartPicker.Folder }
+                            ) { picker = StartPicker.Place }
                         } else if (intended != null && machines.isNotEmpty()) {
                             PlaceChip(
                                 R.drawable.ic_monitor,
@@ -332,7 +329,7 @@ fun NewSessionScreen(
                                 stringResource(R.string.new_session_machine_offline_chip),
                                 Modifier.weight(1f, fill = false),
                                 NEW_SESSION_MACHINE_TAG,
-                            ) { picker = StartPicker.Machine }
+                            ) { picker = StartPicker.Place }
                         } else {
                             BasicText(
                                 stringResource(R.string.new_session_no_machine),
@@ -469,29 +466,22 @@ fun NewSessionScreen(
         },
     ) {
         when (shown) {
-            StartPicker.Machine -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel(stringResource(R.string.new_session_machine))
-                machines.forEach { ui ->
-                    PickRow(ui.machine.name, selected = ui == machine) {
-                        picked = ui.machine.id
-                        intended = null
-                        picker = null
-                    }
-                }
-            }
-            StartPicker.Folder -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel(stringResource(R.string.new_session_folder))
-                FactoryTextField(folder, placeholder = stringResource(R.string.new_session_folder_hint), keyboardType = KeyboardType.Uri)
-                if (suggestions.isNotEmpty()) {
-                    SectionLabel(stringResource(R.string.new_session_recent), Modifier.padding(top = 8.dp))
-                    suggestions.forEach { path ->
-                        PickRow(path, selected = folder.text.toString() == path) {
-                            folder.setTextAndPlaceCursorAtEnd(path)
-                            picker = null
-                        }
-                    }
-                }
-            }
+            StartPicker.Place -> MachineProjectPicker(
+                machines = machines,
+                selectedMachineId = machineId,
+                projects = suggestions,
+                selectedProject = folder.text.toString().takeIf { it.isNotBlank() },
+                onSelectMachine = { ui ->
+                    if (ui.machine.id != machineId && attempted != null) attempted = null
+                    picked = ui.machine.id
+                    intended = null
+                },
+                onSelectProject = { path ->
+                    folder.setTextAndPlaceCursorAtEnd(path)
+                    if (attempted != "$machineId\n$path") attempted = null
+                    picker = null
+                },
+            )
             is StartPicker.Setting -> if (loaded != null && settings != null) {
                 val pickModel = { model: ModelInfo ->
                     if (model.id != settings.modelId) {
@@ -520,9 +510,9 @@ fun NewSessionScreen(
                             if (it != current) pick { copy(interactionMode = it) }
                             picker = null
                         },
-                        legacyOverrides = machineId?.let(legacyOverrides).orEmpty(),
+                        legacyOverrides = legacyOverrides(machineId),
                         onKeepLegacy = { model ->
-                            machineId?.let { onKeepLegacy(it, model) }
+                            onKeepLegacy(machineId, model)
                             pickModel(model)
                         },
                     )

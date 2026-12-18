@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -17,9 +18,13 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,6 +39,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,6 +59,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -286,6 +293,8 @@ private fun ApprovalButton(
     )
 }
 
+private val OptionRowShape = RoundedCornerShape(6.dp)
+
 /** The rows a tap can pick, numbered from 1. The highlighted row has the selected fill. */
 @Composable
 private fun OptionRow(
@@ -304,8 +313,8 @@ private fun OptionRow(
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .background(if (highlighted) colors.selected else Color.Transparent, FactoryTheme.shapes.control)
+            .heightIn(min = 44.dp)
+            .background(if (highlighted) colors.selected else Color.Transparent, OptionRowShape)
             .focusProperties { canFocus = !covered }
             .then(
                 if (selected != null) {
@@ -314,8 +323,8 @@ private fun OptionRow(
                     Modifier.clickable(enabled = enabled, role = role, onClick = click)
                 },
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText("$number", Modifier.widthIn(min = 12.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
@@ -337,6 +346,7 @@ internal fun PermissionPrompt(
     newChatAllowed: Boolean = false,
     onAnswer: (PermissionAnswer) -> Unit,
 ) {
+    val colors = FactoryTheme.colors
     val covered = LocalSurfaceFocus.current.covered
     key(request.requestId) {
         var sent by remember { mutableStateOf(false) }
@@ -347,20 +357,58 @@ internal fun PermissionPrompt(
                 onAnswer(answer)
             }
         }
-        Column(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
-            PendingToolsPanel(request, position, total)
-            SegmentDivider()
-            if (!online) OfflineNote()
-            val offer = specOffer(request, newChatAllowed)
-            if (offer != null) {
-                SpecApprovalBar(offer, enabled = online && !sent, onAnswer = send)
-            } else {
-                PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
-                if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+        BoxWithConstraints(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
+            val bounded = constraints.hasBoundedHeight
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(7.dp).background(colors.accentFill, CircleShape))
+                    BasicText(
+                        stringResource(R.string.chat_approval_waiting),
+                        Modifier.weight(1f),
+                        style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (total > 1) {
+                        BasicText(
+                            stringResource(R.string.chat_approval_position, position, total),
+                            style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                SegmentDivider()
+                val offer = specOffer(request, newChatAllowed)
+                if (offer != null) {
+                    PendingToolsPanel(request, if (bounded) Modifier.weight(1f, fill = false) else Modifier)
+                    SegmentDivider()
+                    if (!online) OfflineNote()
+                    SpecApprovalBar(offer, enabled = online && !sent, onAnswer = send)
+                } else {
+                    // One bounded scroll holds both tool previews and choices so short screens never squeeze out details or clip options.
+                    Column(
+                        (if (bounded) Modifier.weight(1f, fill = false) else Modifier)
+                            .fillMaxWidth()
+                            .heightIn(max = PERMISSION_BODY_MAX_HEIGHT)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        PendingToolsContent(request)
+                        SegmentDivider()
+                        if (!online) OfflineNote()
+                        PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
+                        if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+                    }
+                }
             }
         }
     }
 }
+
+private val PERMISSION_BODY_MAX_HEIGHT = 520.dp
 
 /**
  * Desktop's spec review bar: Approve Spec and Keep iterating. Approve Spec opens "Proceed with
@@ -456,44 +504,85 @@ private fun EditUnsupportedNote() {
 private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
     val colors = FactoryTheme.colors
     val surfaceFocus = LocalSurfaceFocus.current
+    val focusManager = LocalFocusManager.current
+    val canRestore by rememberUpdatedState(surfaceFocus.canRestoreApprovalFocus)
     // Latched once per request key, so uncovering later never hands keyboard focus to an older prompt.
     val autoFocus = remember { surfaceFocus.canAutoFocusApprovals }
     var highlight by remember(options) { mutableIntStateOf(0) }
+    var revealTick by remember(options) { mutableIntStateOf(0) }
+    val requesters = remember(options) { List(options.size) { BringIntoViewRequester() } }
     var parentFocused by remember { mutableStateOf(false) }
+    var subtreeFocused by remember { mutableStateOf(false) }
+    var prevCovered by remember { mutableStateOf(surfaceFocus.covered) }
+    var restoreOnUncover by remember { mutableStateOf(false) }
+    if (surfaceFocus.covered != prevCovered) {
+        if (surfaceFocus.covered) restoreOnUncover = subtreeFocused
+        prevCovered = surfaceFocus.covered
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { if (autoFocus) focus.requestFocus() }
+    LaunchedEffect(revealTick) {
+        if (revealTick > 0) requesters.getOrNull(highlight)?.bringIntoView()
+    }
+    LaunchedEffect(surfaceFocus.covered) {
+        if (surfaceFocus.covered) {
+            if (subtreeFocused) focusManager.clearFocus()
+        } else if (restoreOnUncover) {
+            restoreOnUncover = false
+            if (canRestore) focus.requestFocus()
+        }
+    }
     Column(
         Modifier
             .fillMaxWidth()
             .focusRequester(focus)
-            .onFocusChanged { parentFocused = it.isFocused }
+            .focusProperties { canFocus = !surfaceFocus.covered }
+            .onFocusChanged {
+                subtreeFocused = it.hasFocus
+                parentFocused = it.isFocused
+            }
             .onPreviewKeyEvent { event ->
                 if (surfaceFocus.covered || !parentFocused || event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
                 when (event.key) {
-                    Key.DirectionUp -> highlight = (highlight - 1).coerceAtLeast(0)
-                    Key.DirectionDown -> highlight = (highlight + 1).coerceAtMost(options.lastIndex)
+                    Key.DirectionUp -> {
+                        highlight = (highlight - 1).coerceAtLeast(0)
+                        revealTick++
+                    }
+                    Key.DirectionDown -> {
+                        highlight = (highlight + 1).coerceAtMost(options.lastIndex)
+                        revealTick++
+                    }
                     Key.Enter, Key.NumPadEnter -> onSelect(options[highlight])
                     else -> return@onPreviewKeyEvent false
                 }
                 true
             }
             .focusable()
-            .padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEachIndexed { index, option ->
+            val highlighted = index == highlight
             OptionRow(
                 number = index + 1,
-                highlighted = index == highlight,
+                highlighted = highlighted,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = { onSelect(option) },
-                modifier = Modifier.onFocusChanged { if (it.isFocused) highlight = index },
+                modifier = Modifier
+                    .bringIntoViewRequester(requesters[index])
+                    .onFocusChanged { if (it.isFocused) highlight = index },
             ) {
                 BasicText(
                     option.label,
                     Modifier.weight(1f),
-                    style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary),
+                    style = FactoryTheme.type.ui.copy(
+                        color = when {
+                            !enabled -> colors.textTertiary
+                            highlighted -> colors.textPrimary
+                            else -> colors.textSecondary
+                        },
+                    ),
                 )
             }
         }
@@ -502,20 +591,19 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
 
 /** Desktop's pending-commands panel. Spec plans and mission proposals render in full, since a phone has no other place to read them. */
 @Composable
-private fun PendingToolsPanel(request: PermissionRequest, position: Int, total: Int) {
+private fun PendingToolsPanel(request: PermissionRequest, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+        PendingToolsContent(request)
+    }
+}
+
+@Composable
+private fun PendingToolsContent(request: PermissionRequest) {
     val colors = FactoryTheme.colors
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (total > 1) {
-            BasicText(
-                stringResource(R.string.chat_approval_position, position, total),
-                Modifier.align(Alignment.End),
-                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-                maxLines = 1,
-            )
-        }
         pendingTools(request).forEach { tool ->
             PendingToolRow(tool)
             reviewMarkdown(tool)?.let { Markdown(it, FactoryTheme.type.caption.copy(color = colors.textPrimary)) }
@@ -647,7 +735,9 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
         if (next == null) submit() else current = next
     }
 
-    Column(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
+    BoxWithConstraints(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
+        val bounded = constraints.hasBoundedHeight
+        Column(Modifier.fillMaxWidth()) {
         if (!online) OfflineNote()
         if (questions.size > 1) {
             TopicTabs(questions, current, enabled) { current = it }
@@ -666,10 +756,14 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
         }
         if (question != null && typedState != null) {
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                (if (bounded) Modifier.weight(1f, fill = false) else Modifier)
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Column(Modifier.padding(horizontal = 4.dp, vertical = 2.dp).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Markdown(question.question, FactoryTheme.type.body.copy(color = colors.textPrimary))
                     if (question.multiSelect) {
                         BasicText(stringResource(R.string.chat_ask_select_all), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
@@ -693,24 +787,32 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
                         },
                     ) {
                         if (question.multiSelect) Checkbox(checked)
-                        BasicText(option, Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary))
+                        BasicText(
+                            option,
+                            Modifier.weight(1f),
+                            style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary),
+                        )
                     }
                 }
                 FreeTextRow(question.options.size + 1, typedState, enabled, onDone = commitCurrent)
             }
         }
+        SegmentDivider()
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ApprovalButton(stringResource(R.string.cancel), onClick = onCancel, style = ButtonStyle.Secondary, enabled = enabled)
             val othersOpen = questions.withIndex().any { (position, it) -> position != current && it.index !in answers }
+            val readySubmit = enabled && (question == null || canCommit)
             ApprovalButton(
                 stringResource(if (othersOpen) R.string.chat_ask_next else R.string.chat_submit),
                 onClick = commitCurrent,
-                enabled = enabled && (question == null || canCommit),
+                style = if (readySubmit) ButtonStyle.Primary else ButtonStyle.Secondary,
+                enabled = readySubmit,
             )
+        }
         }
     }
 }
@@ -738,8 +840,8 @@ private fun TopicTabs(questions: List<AskUserQuestion>, current: Int, enabled: B
     val covered = LocalSurfaceFocus.current.covered
     val caption = FactoryTheme.type.caption
     FlowRow(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         questions.forEachIndexed { position, question ->
@@ -750,8 +852,8 @@ private fun TopicTabs(questions: List<AskUserQuestion>, current: Int, enabled: B
                     .heightIn(min = 36.dp)
                     .focusProperties { canFocus = !covered }
                     .clickable(enabled = enabled, role = Role.Tab) { if (!covered) onSelect(position) }
-                    .padding(horizontal = 4.dp, vertical = 9.dp),
-                style = caption.copy(color = if (position == current) colors.accentFill else colors.textSecondary),
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                style = caption.copy(color = if (position == current) colors.accentText else colors.textSecondary),
             )
         }
     }
