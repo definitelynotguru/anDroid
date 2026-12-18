@@ -584,6 +584,35 @@ class TwoPaneTest {
     }
 
     @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun anUnloadedMachineSheetDoesNotBlockBackOnDrawerOrScreen() {
+        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        val machines = emptyList<MachineUi>()
+        seed(Screen.Inbox)
+        sidebar.toggle(WindowClass.Compact)
+        compose.setContent {
+            FactoryTheme {
+                Nav(
+                    chat = null,
+                    home = { FakeHome() },
+                    overlay = { Sheets(sheets, machines) },
+                    realSidebar = true,
+                    overlayShown = sheets.isShown { id -> machines.any { it.machine.id == id } },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
+
+        back()
+        assertDrawerClosed("Back with an unloaded machine sheet")
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        back()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
+    }
+
+    @Test
     @Config(qualifiers = "w1280dp-h800dp")
     fun aMachineTapInTheAccountSheetShowsOnlyTheMachineSheet() {
         val sheets = HomeSheets()

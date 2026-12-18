@@ -412,6 +412,24 @@ class PanelHostTest {
         assertNull("Enter answered a permission that arrived under a Home sheet", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun aPermissionArrivingUnderAnOpenDrawerTakesNoFocusAndAnswersNoEnter() {
+        show()
+        compose.onNode(hasContentDescription("Toggle sidebar")).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
+        askPermission()
+        assertTrue(
+            "a permission under an open drawer must not focus the chat",
+            compose.onAllNodes(isFocused() and !hasAnyAncestor(hasTestTag(SIDEBAR_TAG))).fetchSemanticsNodes().isEmpty(),
+        )
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter answered a permission that arrived under an open drawer", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
     @Test
     @Config(qualifiers = "w900dp-h600dp")
     fun besideTheChatAnArrivingPermissionLeavesTheFocusedFilesSearchAlone() {

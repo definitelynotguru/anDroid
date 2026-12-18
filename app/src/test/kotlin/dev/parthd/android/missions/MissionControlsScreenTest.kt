@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -171,6 +172,85 @@ class MissionControlsScreenTest {
         assertEquals(0, compose.onAllNodesWithText("Stop this worker?").fetchSemanticsNodes().size)
         Thread.sleep(200)
         assertEquals(emptyList<Any>(), daemon.sent(KILL))
+    }
+
+    @Test
+    fun settingsSheetSurvivesStateRestoration() {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.echoOnRead()
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        val restorer = StateRestorationTester(compose)
+        restorer.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionContent(
+                        orchestratorId = SESSION,
+                        title = "Checkout",
+                        mission = mission,
+                        listed = null,
+                        status = ChatStatus.Ready,
+                        nowMs = 0,
+                        tab = MissionTab.Workers,
+                        onTab = {},
+                        waitOf = { null },
+                        onBack = {},
+                        onRetry = {},
+                        onPause = {},
+                        onResume = { true },
+                        onOpenWorker = {},
+                        chat = {},
+                        controls = controls,
+                        models = models,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithContentDescription("Mission settings").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Model One").fetchSemanticsNodes().isNotEmpty() }
+        restorer.emulateSavedInstanceStateRestore()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Model One").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Model One").assertIsDisplayed()
+    }
+
+    @Test
+    fun stopWorkerSheetSurvivesStateRestorationAndConfirmsStop() {
+        val daemon = ScriptedDaemon("[]")
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        val restorer = StateRestorationTester(compose)
+        restorer.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionContent(
+                        orchestratorId = SESSION,
+                        title = "Checkout",
+                        mission = mission,
+                        listed = null,
+                        status = ChatStatus.Ready,
+                        nowMs = 0,
+                        tab = MissionTab.Workers,
+                        onTab = {},
+                        waitOf = { null },
+                        onBack = {},
+                        onRetry = {},
+                        onPause = {},
+                        onResume = { true },
+                        onOpenWorker = {},
+                        chat = {},
+                        controls = controls,
+                        models = models,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Stop worker").performClick()
+        compose.onNodeWithText("Stop this worker?").assertIsDisplayed()
+        restorer.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Stop this worker?").assertIsDisplayed()
+        compose.onAllNodesWithText("Stop worker").onLast().performClick()
+        compose.waitUntil(5_000) { daemon.sent(KILL).isNotEmpty() }
+        assertEquals("w3", daemon.sent(KILL).single().getValue("workerSessionId").jsonPrimitive.content)
     }
 
     @Test

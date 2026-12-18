@@ -236,6 +236,30 @@ class NavStackTest {
     }
 
     @Test
+    fun aNonLeavingRequestKeepsAHeldMoveIntact() {
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Inbox, s1), ended)
+        router.registerLeaveGuard(s1) { false }
+
+        assertFalse(router.requestFromHome(s2))
+        assertEquals(PendingMove.FromHome(s2), router.pending)
+
+        assertTrue(router.requestShowSession(OpenSession("box", "s1", "")))
+        assertEquals(PendingMove.FromHome(s2), router.pending)
+
+        assertTrue(router.requestFromHome(Screen.Session(OpenSession("box", "s1", ""))))
+        assertEquals(listOf(Screen.Session(OpenSession("box", "s1", ""))), router.screens)
+        assertEquals(PendingMove.FromHome(s2), router.pending)
+
+        assertTrue(router.requestFromHome(s1))
+        assertEquals(PendingMove.FromHome(s2), router.pending)
+
+        assertTrue(router.proceedHeld())
+        assertEquals(listOf(s2), router.screens)
+        assertEquals(listOf("chat box s1"), ended)
+    }
+
+    @Test
     fun cancellingAHeldMoveClearsPendingWithoutLeaving() {
         val ended = mutableListOf<String>()
         val router = routerWith(listOf(Screen.Inbox, s1), ended)

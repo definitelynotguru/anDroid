@@ -1391,6 +1391,24 @@ class FilesTabTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
+    fun tappingTheCurrentSessionBesideAnOpenLeavePromptStillOpensTheHeldDestination() {
+        val daemon = editInSessionRoute(width = 1280, under = listOf(Screen.Inbox))
+        compose.closePanel()
+        compose.onNodeWithText(TAP_S2).performClick()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText(TAP_ROUTED).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(TAP_ROUTED).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Discard").performClick()
+        awaitText("Opened s2")
+        assertEquals(listOf<Screen>(Screen.Session(OpenSession("box", "s2", ""))), router.screens)
+        assertEquals(1, closes)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
     fun tappingTheOpenSessionInHomeOverAnotherScreenKeepsTheEditWithoutAsking() {
         val daemon = editInSessionRoute(width = 1280, under = listOf(Screen.Inbox))
         compose.closePanel()

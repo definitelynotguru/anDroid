@@ -222,7 +222,8 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                    val sheetOpen = sheets.open != null
+                    val machineSheet = openMachine?.let { id -> machines.firstOrNull { it.machine.id == id } }
+                    val sheetOpen = sheets.isShown { id -> machineSheet?.machine?.id == id }
                     LaunchedEffect(startedSession) {
                         startedSession?.let {
                             session.chats.acknowledge(it)
@@ -488,7 +489,7 @@ class MainActivity : ComponentActivity() {
                                 updatedAt = sessionsUpdatedAt,
                             )
                             MachineSheet(
-                                machine = machines.firstOrNull { it.machine.id == openMachine },
+                                machine = machineSheet,
                                 prefs = openMachine?.let(session.machines::prefsFor) ?: MachinePrefs(),
                                 endpoint = openMachine?.let(session.machines::endpointOf),
                                 onSave = { prefs -> openMachine?.let { session.machines.savePrefs(it, prefs) } },

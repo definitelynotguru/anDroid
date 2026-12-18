@@ -270,7 +270,6 @@ internal class NavRouter(
     private fun request(move: PendingMove): Boolean {
         val next = targetFor(move)
         if (next == stack && move !is PendingMove.LogOut) {
-            pending = null
             if (move is PendingMove.Close && move.refreshSessions) onRefreshSessions()
             return true
         }
@@ -281,7 +280,7 @@ internal class NavRouter(
             pending = move
             return false
         }
-        pending = null
+        if (blocking != null || move is PendingMove.LogOut) pending = null
         execute(move)
         return true
     }
@@ -446,6 +445,12 @@ internal class HomeSheets(open: HomeSheet? = null) {
         private set
 
     val machineId: String? get() = (open as? HomeSheet.Machine)?.id
+
+    fun isShown(hasMachine: (String) -> Boolean): Boolean = when (val sheet = open) {
+        null -> false
+        is HomeSheet.Machine -> hasMachine(sheet.id)
+        HomeSheet.Account, HomeSheet.NewMission -> true
+    }
 
     /** Returns the sheet [sheet] replaced, which the caller dismisses as Back would have. */
     fun show(sheet: HomeSheet): HomeSheet? {
