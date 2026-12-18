@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -507,6 +509,8 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
     // Latched once per request key, so uncovering later never hands keyboard focus to an older prompt.
     val autoFocus = remember { surfaceFocus.canAutoFocusApprovals }
     var highlight by remember(options) { mutableIntStateOf(0) }
+    var revealTick by remember(options) { mutableIntStateOf(0) }
+    val requesters = remember(options) { List(options.size) { BringIntoViewRequester() } }
     var parentFocused by remember { mutableStateOf(false) }
     var subtreeFocused by remember { mutableStateOf(false) }
     var prevCovered by remember { mutableStateOf(surfaceFocus.covered) }
@@ -517,6 +521,9 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
     }
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { if (autoFocus) focus.requestFocus() }
+    LaunchedEffect(revealTick) {
+        if (revealTick > 0) requesters.getOrNull(highlight)?.bringIntoView()
+    }
     LaunchedEffect(surfaceFocus.covered) {
         if (surfaceFocus.covered) {
             if (subtreeFocused) focusManager.clearFocus()
@@ -537,8 +544,14 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
             .onPreviewKeyEvent { event ->
                 if (surfaceFocus.covered || !parentFocused || event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
                 when (event.key) {
-                    Key.DirectionUp -> highlight = (highlight - 1).coerceAtLeast(0)
-                    Key.DirectionDown -> highlight = (highlight + 1).coerceAtMost(options.lastIndex)
+                    Key.DirectionUp -> {
+                        highlight = (highlight - 1).coerceAtLeast(0)
+                        revealTick++
+                    }
+                    Key.DirectionDown -> {
+                        highlight = (highlight + 1).coerceAtMost(options.lastIndex)
+                        revealTick++
+                    }
                     Key.Enter, Key.NumPadEnter -> onSelect(options[highlight])
                     else -> return@onPreviewKeyEvent false
                 }
@@ -556,7 +569,9 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = { onSelect(option) },
-                modifier = Modifier.onFocusChanged { if (it.isFocused) highlight = index },
+                modifier = Modifier
+                    .bringIntoViewRequester(requesters[index])
+                    .onFocusChanged { if (it.isFocused) highlight = index },
             ) {
                 BasicText(
                     option.label,

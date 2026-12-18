@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -72,6 +73,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -507,6 +509,49 @@ class R4SessionUiTest {
         compose.onNodeWithText("Run unit tests").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Yes, allow").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("No, cancel").performScrollTo().assertIsDisplayed().performClick()
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w640dp-h400dp-xxhdpi")
+    fun shortWindowArrowNavigationRevealsOffscreenApprovalChoiceBeforeEnter() {
+        val (daemon, chat) = readyChat(
+            loadExtra = ""","cwd":"/workspace/anDroid","queuedMessages":[{"id":"q-1","text":"Follow up after approval"}]""",
+        )
+        daemon.request(
+            "perm-short-keys",
+            "daemon.request_permission",
+            """{"sessionId":"$SESSION","toolUses":[
+                {"toolUse":{"id":"t1","name":"Execute","input":{"summary":"Run first verification step","command":"./gradlew :app:testDebugUnitTest --tests dev.parthd.android.chat.R4SessionUiTest"}},"confirmationType":"exec","details":{"impactLevel":"medium"}},
+                {"toolUse":{"id":"t2","name":"Execute","input":{"summary":"Run second verification step","command":"./gradlew :app:lintRelease"}},"confirmationType":"exec","details":{"impactLevel":"medium"}},
+                {"toolUse":{"id":"t3","name":"Edit","input":{"file_path":"app/src/main/kotlin/dev/parthd/android/chat/Approvals.kt"}},"confirmationType":"edit","details":{"impactLevel":"low","filePath":"app/src/main/kotlin/dev/parthd/android/chat/Approvals.kt"}}
+            ],"options":[
+                {"label":"Yes, allow","value":"proceed_once"},
+                {"label":"Yes, and always allow low impact commands","value":"proceed_auto_run_low"},
+                {"label":"No, cancel","value":"cancel"}
+            ]}""",
+        )
+        runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() && it.queued.isNotEmpty() } }
+        compose.setContent {
+            FactoryTheme { ChatScreen(chat, "Short screen keys", onBack = {}, machineName = "dev-workstation") }
+        }
+        compose.waitUntil(5_000) { chat.changes.state.value.diff != null }
+        compose.waitForIdle()
+
+        // Scroll up to the first tool preview so the final option is below the fold.
+        compose.onNodeWithText("Run first verification step").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("No, cancel").assertIsNotDisplayed()
+
+        // Arrow navigation brings the newly highlighted choice into view before Enter submits it.
+        compose.onRoot().performKeyInput {
+            pressKey(Key.DirectionDown)
+            pressKey(Key.DirectionDown)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("No, cancel").assertIsDisplayed()
+
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        val response = daemon.responses.poll(5, java.util.concurrent.TimeUnit.SECONDS)!!
+        assertEquals("cancel", response.getValue("result").jsonObject.getValue("selectedOption").jsonPrimitive.content)
     }
 
     @Test
