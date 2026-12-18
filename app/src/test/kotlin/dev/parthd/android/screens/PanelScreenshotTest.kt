@@ -90,7 +90,8 @@ class PanelScreenshotTest {
         }
         awaitText("Review")
         compose.onNodeWithText("Review").performClick()
-        awaitText("Uncommitted")
+        awaitText("Uncommitted", substring = true)
+        awaitText("Queue.kt", substring = true)
         if (tab != "Changes" || picking) compose.onNode(hasContentDescription("Add panel")).performClick()
         when (tab) {
             "Files" -> {
@@ -134,9 +135,9 @@ class PanelScreenshotTest {
         return chat
     }
 
-    private fun awaitText(text: String) {
+    private fun awaitText(text: String, substring: Boolean = false) {
         val deadline = System.nanoTime() + 5_000_000_000
-        while (compose.onAllNodesWithText(text).fetchSemanticsNodes().isEmpty()) {
+        while (compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isEmpty()) {
             check(System.nanoTime() < deadline) { "timed out waiting for \"$text\"" }
             compose.waitForIdle()
             Thread.sleep(10)

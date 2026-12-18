@@ -19,18 +19,18 @@ internal object TerminalPalette {
         "#59514d", "#d9363e", "#5b8e63", "#e3992a", "#378bc8", "#ee6018", "#378bc8", "#000000",
     )
 
-    fun properties(dark: Boolean, background: String): Properties = Properties().apply {
+    fun properties(dark: Boolean, background: String, cursor: String? = null): Properties = Properties().apply {
         (if (dark) DARK_ANSI else LIGHT_ANSI).forEachIndexed { index, color -> setProperty("color$index", color) }
         setProperty("background", background)
         val foreground = if (dark) "#f2f0f0" else "#000000"
         setProperty("foreground", foreground)
-        setProperty("cursor", foreground)
+        setProperty("cursor", cursor ?: foreground)
     }
 
-    private var applied: Pair<Boolean, String>? = null
+    private var applied: Triple<Boolean, String, String?>? = null
 
     /** The theme each session last drew in, so one from a chat that was away resets on its return. */
-    private val drawnIn = WeakHashMap<TerminalSession, Pair<Boolean, String>>()
+    private val drawnIn = WeakHashMap<TerminalSession, Triple<Boolean, String, String?>>()
 
     /**
      * Termux keeps one scheme for the process, so the theme is applied there, then each emulator
@@ -39,11 +39,11 @@ internal object TerminalPalette {
      * for the first time has no emulator yet, and its emulator copies the scheme when it starts.
      * Main thread only. Returns true when it changed the scheme.
      */
-    fun apply(dark: Boolean, background: String, sessions: List<TerminalSession>): Boolean {
-        val theme = dark to background
+    fun apply(dark: Boolean, background: String, sessions: List<TerminalSession>, cursor: String? = null): Boolean {
+        val theme = Triple(dark, background, cursor)
         val changed = applied != theme
         if (changed) {
-            TerminalColors.COLOR_SCHEME.updateWith(properties(dark, background))
+            TerminalColors.COLOR_SCHEME.updateWith(properties(dark, background, cursor))
             applied = theme
         }
         sessions.forEach { session ->

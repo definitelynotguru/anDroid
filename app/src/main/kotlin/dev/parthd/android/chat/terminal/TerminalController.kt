@@ -67,6 +67,7 @@ data class TerminalsState(
     val error: String? = null,
     /** The session loaded, then lost its connection. Keys typed now are not sent. */
     val offline: Boolean = false,
+    val cwd: String? = null,
 )
 
 /**
@@ -173,7 +174,7 @@ class TerminalController(
                         // Taken before the link lets a waiting PTY start. One created after may be missing from the list, so only these can be gone.
                         val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
                         link.value = Link.Online(stretch)
-                        _state.update { it.copy(offline = false) }
+                        _state.update { it.copy(offline = false, cwd = folder()?.takeIf { dir -> dir.isNotBlank() } ?: it.cwd) }
                         // Undispatched, so each sync takes its place at the lock before the next link is read.
                         launch(start = CoroutineStart.UNDISPATCHED) { syncs.withLock { sync(stretch, reconnected, before) } }
                     }
@@ -189,7 +190,9 @@ class TerminalController(
 
     /** The Terminal tab is on screen. The first call lists the terminals already running. */
     fun show() {
-        if (!opened.value) _state.update { it.copy(loading = true) }
+        val dir = folder()?.takeIf { it.isNotBlank() }
+        if (!opened.value) _state.update { it.copy(loading = true, cwd = dir ?: it.cwd) }
+        else if (dir != null && _state.value.cwd != dir) _state.update { it.copy(cwd = dir) }
         opened.value = true
     }
 

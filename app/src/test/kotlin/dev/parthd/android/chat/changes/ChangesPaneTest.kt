@@ -3,12 +3,18 @@ package dev.parthd.android.chat.changes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.screens.saveShot
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -32,6 +38,7 @@ class ChangesPaneTest {
     fun onTheDefaultBranchCommittedAndBranchSayThereIsNoBaseToCompare() {
         show(onMaster)
         for (scope in listOf("Committed", "Branch")) {
+            compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.DropdownList)).performClick()
             compose.onNodeWithText(scope).performClick()
             compose.onNodeWithText("On master, so there is no base branch to compare.").assertIsDisplayed()
             compose.onAllNodesWithText("Comparing master to master").assertCountEquals(0)
@@ -42,7 +49,9 @@ class ChangesPaneTest {
     @Test
     fun theCommitBoxSaysWhichCommitUsesItsMessage() {
         show(onMaster)
-        compose.onNodeWithText("Commit uses this message. The button below asks Droid, which writes its own.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Commit changes…").performClick()
+        compose.onNodeWithText("Commit uses this message. The button above asks Droid, which writes its own.").assertIsDisplayed()
         compose.saveShot("110-uncommitted")
     }
 
@@ -54,6 +63,22 @@ class ChangesPaneTest {
         compose.onNodeWithText("README.md").assertIsDisplayed()
         compose.onNodeWithText("Retry").performClick()
         assertEquals(1, refreshes)
+    }
+
+    @Test
+    fun fileFilterNarrowsVisibleDiffsAndLongFilesExpandOnDemand() {
+        show(multiAndLong)
+        compose.onNodeWithText("Show 8 more lines").assertIsDisplayed()
+        compose.onNodeWithText("Show 8 more lines").performClick()
+        compose.onAllNodesWithText("Show 8 more lines").assertCountEquals(0)
+
+        compose.onNodeWithContentDescription("Filter changed files").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("notes")
+        compose.onNodeWithText("notes.md").assertIsDisplayed()
+        compose.onAllNodesWithText("Long.kt").assertCountEquals(0)
+
+        compose.onNodeWithContentDescription("Clear filter").performClick()
+        compose.onNodeWithText("Long.kt").assertIsDisplayed()
     }
 
     private fun show(diff: GitDiff, error: String? = null, onRefresh: () -> Unit = {}) = compose.setContent {
@@ -74,6 +99,19 @@ diff --git a/README.md b/README.md
 +A tiny command-line budget tracker.
 """.trimStart()
 
+private val longFilePatch = buildString {
+    appendLine("diff --git a/Long.kt b/Long.kt")
+    appendLine("--- a/Long.kt")
+    appendLine("+++ b/Long.kt")
+    appendLine("@@ -1,1 +1,28 @@")
+    for (i in 1..27) appendLine("+val line$i = $i")
+    appendLine("diff --git a/notes.md b/notes.md")
+    appendLine("--- a/notes.md")
+    appendLine("+++ b/notes.md")
+    appendLine("@@ -0,0 +1,1 @@")
+    appendLine("+Remember to verify the diff filter.")
+}
+
 /** The QA repo: work left uncommitted on master, the default branch, with no remote. */
 private val onMaster = GitDiff(
     diff = readme,
@@ -85,4 +123,16 @@ private val onMaster = GitDiff(
     unstagedDiff = readme,
     unstagedFiles = listOf(GitDiffFile("README.md", 1, 0, "modified")),
     unstagedTotalAdditions = 1,
+)
+
+private val multiAndLong = GitDiff(
+    diff = longFilePatch,
+    branch = "feature/filter",
+    baseBranch = "main",
+    defaultBranch = "main",
+    files = listOf(GitDiffFile("Long.kt", 27, 0, "modified"), GitDiffFile("notes.md", 1, 0, "added")),
+    totalAdditions = 28,
+    unstagedDiff = longFilePatch,
+    unstagedFiles = listOf(GitDiffFile("Long.kt", 27, 0, "modified"), GitDiffFile("notes.md", 1, 0, "added")),
+    unstagedTotalAdditions = 28,
 )

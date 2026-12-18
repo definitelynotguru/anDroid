@@ -242,6 +242,7 @@ class TerminalLiveTest {
             awaitPrompt(live.connection, sessionId, first)
             typeInView("ls --color\r")
             awaitScreen(first.session) { "gradlew" in it && "SPEC.md" in it }
+            onNodeWithContentDescription("Terminal options").performClick()
             onNodeWithContentDescription("Create new terminal").performClick()
             awaitUntil("a second tab") { terminals.state.value.tabs.size == 2 }
             val second = terminals.state.value.tabs[1]

@@ -258,7 +258,7 @@ class ChatController internal constructor(
             val childJob = SupervisorJob(scope.coroutineContext.job)
             val childScope = CoroutineScope(scope.coroutineContext + childJob)
             TaskFiles(
-                FilesController(sessionId, { stretch().connection }, ready = _status.map { it == ChatStatus.Ready }, scope = childScope, debug = debug),
+                FilesController(sessionId, { stretch().connection }, ready = _status.map { it == ChatStatus.Ready }, scope = childScope, debug = debug, folder = { state.value.cwd }),
                 childJob,
             )
         }.controller

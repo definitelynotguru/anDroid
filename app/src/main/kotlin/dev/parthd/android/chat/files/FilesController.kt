@@ -135,6 +135,7 @@ data class FilesState(
     /** Desktop's "Show hidden files", sent as `showHidden` on every listing and search. */
     val showHidden: Boolean = false,
     val leave: PendingLeave? = null,
+    val cwd: String? = null,
 )
 
 /**
@@ -148,6 +149,7 @@ class FilesController(
     ready: Flow<Boolean>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
+    private val folder: () -> String? = { null },
 ) {
     private val tree = LatestQuery(scope, TreeSlice()) { publish() }
     private val search = Fenced(SearchSlice()) { publish() }
@@ -222,6 +224,7 @@ class FilesController(
             offline = u.offline,
             showHidden = s.showHidden,
             leave = u.leave,
+            cwd = folder()?.takeIf { it.isNotBlank() },
         )
     }
 

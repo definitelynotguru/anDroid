@@ -8,7 +8,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,14 +20,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -38,8 +43,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -49,9 +57,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import dev.parthd.android.R
 import dev.parthd.android.chat.diff.DiffRow
 import dev.parthd.android.chat.diff.FileDiff
@@ -67,11 +79,19 @@ import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.GitDiff
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /** Files past this many diff lines stay plain, so one huge file does not stall highlighting. */
 private const val HIGHLIGHT_LINE_LIMIT = 3_000
+
+/** Long diffs show this many lines initially under a "Show N more lines" expansion band. */
+private const val FILE_PREVIEW_LINES = 20
+
+private val SplitButtonShape = RoundedCornerShape(6.dp)
+private val FilterShape = RoundedCornerShape(6.dp)
 
 @DrawableRes
 internal fun gitActionIcon(action: GitAction): Int = when {
@@ -164,6 +184,13 @@ private fun scopeEmpty(scope: DiffScope) = when (scope) {
     DiffScope.Branch -> stringResource(R.string.diff_empty_branch)
 }
 
+private fun scopeStats(diff: GitDiff, scope: DiffScope): Triple<Int, Int, Int> = when (scope) {
+    DiffScope.Uncommitted -> Triple(diff.unstagedFiles.size, diff.unstagedTotalAdditions, diff.unstagedTotalDeletions)
+    DiffScope.Local -> Triple(diff.localFiles.size, diff.localTotalAdditions, diff.localTotalDeletions)
+    DiffScope.Committed -> Triple(diff.committedFiles.size, diff.committedTotalAdditions, diff.committedTotalDeletions)
+    DiffScope.Branch -> Triple(diff.files.size, diff.totalAdditions, diff.totalDeletions)
+}
+
 @Composable
 private fun unavailableText(state: ChangesState): String = state.unavailableMessage ?: when (state.unavailableReason) {
     "missing_session_cwd" -> stringResource(R.string.diff_unavailable_missing_cwd)
@@ -173,8 +200,9 @@ private fun unavailableText(state: ChangesState): String = state.unavailableMess
 }
 
 /**
- * The Changes tab: desktop's diff viewer for a phone. A source selector, the files with their
- * highlighted hunks, a direct commit for uncommitted work, and the git action split button.
+ * The Changes tab (artboard R / Tablet D): branch row with the accented git action split button,
+ * scope and summary bar with overflow and file filter, optional direct commit box, and file diff
+ * accordions.
  */
 @Composable
 fun ChangesPane(
@@ -190,19 +218,82 @@ fun ChangesPane(
 ) {
     val colors = FactoryTheme.colors
     var picked by pickedScope
-    // Above the lazy list, so the draft outlives the commit row while another scope is shown.
+    // Above the lazy list, so the draft outlives the commit row while another scope is shown or the panel closes.
     val commitMessage = rememberTextFieldState()
+    var showCommitBox by rememberSaveable { mutableStateOf(false) }
+    var commitRevealTick by remember { mutableIntStateOf(0) }
+    var filterOpen by rememberSaveable { mutableStateOf(false) }
+    val filterField = rememberTextFieldState()
     val scope = picked ?: if ((state.diff?.unstagedFiles?.size ?: 0) > 0 || state.diff == null) DiffScope.Uncommitted else DiffScope.Branch
-    Column(modifier.fillMaxSize()) {
-        ScopeBar(state, scope, onSelect = { picked = it }, onRefresh = onRefresh)
-        if (state.diff != null && state.error != null) {
-            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    val diff = state.diff
+    val scopeFiles = state.scopes[scope]?.diffs.orEmpty()
+    var collapsed by remember(scope, scopeFiles) { mutableStateOf(emptySet<String>()) }
+    val allCollapsed = scopeFiles.isNotEmpty() && collapsed.size == scopeFiles.size
+    val commitVisible = scope == DiffScope.Uncommitted &&
+        (diff?.unstagedFiles?.size ?: 0) > 0 &&
+        (showCommitBox || commitMessage.text.isNotEmpty() || state.committing || state.commitError != null)
+
+    Column(modifier.fillMaxSize().background(colors.page)) {
+        if (diff != null) {
+            BranchActionBar(
+                branch = shortBranch(diff.branch),
+                availability = availabilityOf(diff),
+                working = working,
+                onAction = onAction,
+                onOpenMenu = onOpenMenu,
+            )
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
+            ScopeSummaryBar(
+                state = state,
+                diff = diff,
+                scope = scope,
+                onSelect = { picked = it },
+                onRefresh = onRefresh,
+                hasFiles = scopeFiles.isNotEmpty(),
+                allCollapsed = allCollapsed,
+                onToggleCollapseAll = {
+                    collapsed = if (allCollapsed) emptySet() else scopeFiles.map { it.path }.toSet()
+                },
+                canToggleCommit = scope == DiffScope.Uncommitted && diff.unstagedFiles.isNotEmpty(),
+                commitShown = commitVisible,
+                onToggleCommit = {
+                    val next = !commitVisible
+                    showCommitBox = next
+                    if (next) commitRevealTick++
+                },
+                filterActive = filterOpen || filterField.text.isNotEmpty(),
+                onToggleFilter = {
+                    if (filterOpen) {
+                        filterField.clearText()
+                        filterOpen = false
+                    } else {
+                        filterOpen = true
+                    }
+                },
+            )
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
+            if (filterOpen) {
+                FileFilterBar(
+                    field = filterField,
+                    onClose = {
+                        filterField.clearText()
+                        filterOpen = false
+                    },
+                )
+                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
+            }
+        }
+        if (diff != null && state.error != null) {
+            Row(
+                Modifier.fillMaxWidth().background(colors.surface).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 BasicText(state.error, Modifier.weight(1f), style = FactoryTheme.type.caption.copy(color = colors.errorText))
                 FactoryButton(stringResource(R.string.retry), onRefresh, style = ButtonStyle.Text)
             }
+            Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            val diff = state.diff
             when {
                 state.unavailable -> Notice(stringResource(R.string.diff_unavailable), unavailableText(state))
                 diff == null && state.error != null -> Notice(stringResource(R.string.diff_unavailable), state.error, onRetry = onRefresh)
@@ -210,59 +301,413 @@ fun ChangesPane(
                     Spinner()
                     BasicText(stringResource(R.string.diff_loading), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
                 }
-                else -> ScopeBody(state, scope, working, commitMessage, onCommit)
+                else -> ScopeBody(
+                    state = state,
+                    diff = diff,
+                    scope = scope,
+                    working = working,
+                    commitVisible = commitVisible,
+                    commitRevealTick = commitRevealTick,
+                    commitMessage = commitMessage,
+                    filterQuery = if (filterOpen) filterField.text.toString() else "",
+                    collapsed = collapsed,
+                    onToggleFile = { path -> collapsed = if (path in collapsed) collapsed - path else collapsed + path },
+                    onCommit = onCommit,
+                )
             }
         }
-        if (state.diff != null) ActionBar(availabilityOf(state.diff), working, onAction, onOpenMenu)
+    }
+}
+
+/** Top row of R and Tablet D: branch name at the start, accented git split button at the end. */
+@Composable
+private fun BranchActionBar(
+    branch: String,
+    availability: GitAvailability,
+    working: Boolean,
+    onAction: (GitAction) -> Unit,
+    onOpenMenu: () -> Unit,
+) {
+    val colors = FactoryTheme.colors
+    val primary = availability.primary
+    val reason = disabledReason(primary, availability, working)
+    val select = stringResource(R.string.git_actions_select)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        BranchActionLayout(
+            branch = {
+                Row(
+                    Modifier.heightIn(min = 38.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painterResource(R.drawable.ic_git_branch),
+                        null,
+                        Modifier.size(14.dp),
+                        colorFilter = ColorFilter.tint(colors.textSecondary),
+                    )
+                    BasicText(
+                        branch.ifEmpty { "HEAD" },
+                        Modifier.weight(1f, fill = false),
+                        style = FactoryTheme.type.mono.copy(color = colors.textPrimary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
+            action = {
+                Row(
+                    Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(SplitButtonShape)
+                        .background(colors.accentFill),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .heightIn(min = 38.dp)
+                            .alpha(if (reason == null) 1f else 0.4f)
+                            .clickable(enabled = reason == null, role = Role.Button) { onAction(primary) }
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(
+                            painterResource(gitActionIcon(primary)),
+                            null,
+                            Modifier.size(14.dp),
+                            colorFilter = ColorFilter.tint(colors.onAccent),
+                        )
+                        BasicText(
+                            gitActionLabel(primary, availability.abbreviation),
+                            style = FactoryTheme.type.ui.copy(fontWeight = FontWeight.Medium, color = colors.onAccent),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Box(Modifier.width(1.dp).height(20.dp).background(colors.onAccent.copy(alpha = 0.22f)))
+                    Box(
+                        Modifier
+                            .size(width = 36.dp, height = 38.dp)
+                            .semantics { contentDescription = select }
+                            .clickable(role = Role.Button, onClick = onOpenMenu),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painterResource(R.drawable.ic_chevron_down),
+                            null,
+                            Modifier.size(14.dp),
+                            colorFilter = ColorFilter.tint(colors.onAccent),
+                        )
+                    }
+                }
+            },
+        )
+        reason?.let {
+            BasicText(
+                it,
+                Modifier.padding(top = 4.dp),
+                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Gives the split button up to 62% of the row width and the branch name the remainder, so long branch
+ * names and 2x font scale never starve or clip either side.
+ */
+@Composable
+private fun BranchActionLayout(
+    branch: @Composable () -> Unit,
+    action: @Composable () -> Unit,
+) {
+    Layout(
+        content = {
+            Box { branch() }
+            Box { action() }
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val gapPx = 10.dp.roundToPx()
+        val maxActionWidth = ((constraints.maxWidth - gapPx) * 0.62f).roundToInt().coerceAtLeast(0)
+        val actionPlaceable = measurables[1].measure(
+            constraints.copy(minWidth = 0, maxWidth = maxActionWidth),
+        )
+        val maxBranchWidth = (constraints.maxWidth - actionPlaceable.width - gapPx).coerceAtLeast(0)
+        val branchPlaceable = measurables[0].measure(
+            constraints.copy(minWidth = 0, maxWidth = maxBranchWidth),
+        )
+        val height = maxOf(branchPlaceable.height, actionPlaceable.height)
+        val width = constraints.maxWidth
+        layout(width, height) {
+            val branchY = (height - branchPlaceable.height) / 2
+            val actionY = (height - actionPlaceable.height) / 2
+            branchPlaceable.placeRelative(0, branchY)
+            actionPlaceable.placeRelative(width - actionPlaceable.width, actionY)
+        }
     }
 }
 
 @Composable
-private fun ScopeBar(state: ChangesState, selected: DiffScope, onSelect: (DiffScope) -> Unit, onRefresh: () -> Unit) {
+private fun ScopeSummaryBar(
+    state: ChangesState,
+    diff: GitDiff,
+    scope: DiffScope,
+    onSelect: (DiffScope) -> Unit,
+    onRefresh: () -> Unit,
+    hasFiles: Boolean,
+    allCollapsed: Boolean,
+    onToggleCollapseAll: () -> Unit,
+    canToggleCommit: Boolean,
+    commitShown: Boolean,
+    onToggleCommit: () -> Unit,
+    filterActive: Boolean,
+    onToggleFilter: () -> Unit,
+) {
     val colors = FactoryTheme.colors
-    val diff = state.diff
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(
-            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            DiffScope.entries.forEach { scope ->
-                val count = when (scope) {
-                    DiffScope.Uncommitted -> diff?.unstagedFiles?.size
-                    DiffScope.Local -> diff?.localFiles?.size
-                    DiffScope.Committed -> diff?.committedFiles?.size
-                    DiffScope.Branch -> diff?.files?.size
-                } ?: 0
-                val active = scope == selected
-                Box(
-                    Modifier.heightIn(min = 44.dp).clickable(role = Role.Tab) { onSelect(scope) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(
+    val stats = scopeStats(diff, scope)
+    var scopeMenuOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
+    val selectScopeLabel = stringResource(R.string.diff_scope_select)
+    val moreLabel = stringResource(R.string.diff_more_actions)
+    val filterLabel = stringResource(R.string.diff_filter_files)
+
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f)) {
+            Row(
+                Modifier
+                    .heightIn(min = 44.dp)
+                    .clickable(role = Role.DropdownList, onClickLabel = selectScopeLabel) { scopeMenuOpen = true }
+                    .padding(end = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicText(
+                    scopeCount(scope, stats.first),
+                    Modifier.weight(1f, fill = false),
+                    style = FactoryTheme.type.ui.copy(fontWeight = FontWeight.Medium, color = colors.textPrimary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Image(
+                    painterResource(R.drawable.ic_chevron_down),
+                    null,
+                    Modifier.size(12.dp),
+                    colorFilter = ColorFilter.tint(colors.textTertiary),
+                )
+                if (stats.first > 0) {
+                    BasicText(
+                        diffStat(stats.second, stats.third),
+                        style = FactoryTheme.type.mono,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            if (scopeMenuOpen) {
+                val shape = FactoryTheme.shapes.surface
+                Popup(alignment = Alignment.TopStart, onDismissRequest = { scopeMenuOpen = false }, properties = PopupProperties(focusable = true)) {
+                    Column(
                         Modifier
-                            .background(if (active) colors.selected else colors.page, FactoryTheme.shapes.control)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .widthIn(min = 188.dp)
+                            .background(colors.surfaceRaised, shape)
+                            .border(1.dp, colors.borderInner, shape)
+                            .padding(vertical = 4.dp),
                     ) {
-                        BasicText(scopeLabel(scope), style = FactoryTheme.type.ui.copy(color = if (active) colors.textPrimary else colors.textSecondary))
-                        if (count > 0) BasicText(count.toString(), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
+                        DiffScope.entries.forEach { entry ->
+                            val count = scopeStats(diff, entry).first
+                            val active = entry == scope
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .background(if (active) colors.selected else colors.surfaceRaised)
+                                    .clickable(role = Role.Button) {
+                                        scopeMenuOpen = false
+                                        onSelect(entry)
+                                    }
+                                    .padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(Modifier.size(14.dp), contentAlignment = Alignment.Center) {
+                                    if (active) {
+                                        Image(
+                                            painterResource(R.drawable.ic_check),
+                                            null,
+                                            Modifier.size(14.dp),
+                                            colorFilter = ColorFilter.tint(colors.accentFill),
+                                        )
+                                    }
+                                }
+                                BasicText(
+                                    scopeLabel(entry),
+                                    Modifier.weight(1f),
+                                    style = FactoryTheme.type.ui.copy(color = if (active) colors.textPrimary else colors.textSecondary),
+                                )
+                                BasicText(
+                                    count.toString(),
+                                    style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
-        val refresh = stringResource(R.string.diff_refresh)
-        Box(
-            Modifier.size(48.dp).semantics { contentDescription = refresh }.clickable(role = Role.Button, onClick = onRefresh),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (state.loading) {
-                Spinner()
-            } else {
-                Image(painterResource(R.drawable.ic_refresh_cw), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+
+        Box {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clickable(role = Role.Button, onClickLabel = moreLabel) { moreMenuOpen = true }
+                    .semantics { contentDescription = moreLabel },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (state.loading) {
+                    Spinner()
+                } else {
+                    Image(
+                        painterResource(R.drawable.ic_ellipsis),
+                        null,
+                        Modifier.size(16.dp),
+                        colorFilter = ColorFilter.tint(colors.textSecondary),
+                    )
+                }
+            }
+            if (moreMenuOpen) {
+                val shape = FactoryTheme.shapes.surface
+                Popup(alignment = Alignment.TopEnd, onDismissRequest = { moreMenuOpen = false }, properties = PopupProperties(focusable = true)) {
+                    Column(
+                        Modifier
+                            .widthIn(min = 196.dp)
+                            .background(colors.surfaceRaised, shape)
+                            .border(1.dp, colors.borderInner, shape)
+                            .padding(vertical = 4.dp),
+                    ) {
+                        if (canToggleCommit) {
+                            OverflowMenuItem(
+                                icon = R.drawable.ic_git_commit_horizontal,
+                                label = stringResource(if (commitShown) R.string.diff_hide_commit else R.string.diff_show_commit),
+                            ) {
+                                moreMenuOpen = false
+                                onToggleCommit()
+                            }
+                        }
+                        OverflowMenuItem(
+                            icon = R.drawable.ic_refresh_cw,
+                            label = stringResource(R.string.diff_refresh),
+                        ) {
+                            moreMenuOpen = false
+                            onRefresh()
+                        }
+                        if (hasFiles) {
+                            OverflowMenuItem(
+                                icon = if (allCollapsed) R.drawable.ic_chevron_down else R.drawable.ic_chevron_up,
+                                label = stringResource(if (allCollapsed) R.string.diff_expand_all else R.string.diff_collapse_all),
+                            ) {
+                                moreMenuOpen = false
+                                onToggleCollapseAll()
+                            }
+                        }
+                    }
+                }
             }
         }
+
+        Box(
+            Modifier
+                .size(44.dp)
+                .clickable(role = Role.Button, onClickLabel = filterLabel, onClick = onToggleFilter)
+                .semantics { contentDescription = filterLabel },
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painterResource(R.drawable.ic_search),
+                null,
+                Modifier.size(16.dp),
+                colorFilter = ColorFilter.tint(if (filterActive) colors.accentText else colors.textSecondary),
+            )
+        }
+    }
+}
+
+@Composable
+private fun OverflowMenuItem(@DrawableRes icon: Int, label: String, onClick: () -> Unit) {
+    val colors = FactoryTheme.colors
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(painterResource(icon), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+        BasicText(label, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+    }
+}
+
+@Composable
+private fun FileFilterBar(field: TextFieldState, onClose: () -> Unit) {
+    val colors = FactoryTheme.colors
+    val placeholder = stringResource(R.string.diff_filter_files)
+    val clearLabel = stringResource(R.string.diff_clear_filter)
+    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        BasicTextField(
+            state = field,
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            cursorBrush = SolidColor(colors.accentFill),
+            decorator = { inner ->
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 38.dp)
+                        .background(colors.surface, FilterShape)
+                        .border(1.dp, colors.borderInner, FilterShape)
+                        .padding(start = 10.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Image(
+                        painterResource(R.drawable.ic_search),
+                        null,
+                        Modifier.size(14.dp),
+                        colorFilter = ColorFilter.tint(colors.textTertiary),
+                    )
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (field.text.isEmpty()) {
+                            BasicText(placeholder, style = FactoryTheme.type.ui.copy(color = colors.textTertiary))
+                        }
+                        inner()
+                    }
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clickable(role = Role.Button, onClickLabel = clearLabel, onClick = onClose)
+                            .semantics { contentDescription = clearLabel },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painterResource(R.drawable.ic_x),
+                            null,
+                            Modifier.size(14.dp),
+                            colorFilter = ColorFilter.tint(colors.textTertiary),
+                        )
+                    }
+                }
+            },
+        )
     }
 }
 
@@ -296,56 +741,48 @@ private fun rememberHighlights(files: List<FileDiff>): Map<String, List<Annotate
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, commitMessage: TextFieldState, onCommit: (String, () -> Unit) -> Unit) {
+private fun ScopeBody(
+    state: ChangesState,
+    diff: GitDiff,
+    scope: DiffScope,
+    working: Boolean,
+    commitVisible: Boolean,
+    commitRevealTick: Int,
+    commitMessage: TextFieldState,
+    filterQuery: String,
+    collapsed: Set<String>,
+    onToggleFile: (String) -> Unit,
+    onCommit: (String, () -> Unit) -> Unit,
+) {
     val colors = FactoryTheme.colors
-    val diff = state.diff ?: return
     val changes = state.scopes[scope]
-    val stats = when (scope) {
-        DiffScope.Uncommitted -> Triple(diff.unstagedFiles.size, diff.unstagedTotalAdditions, diff.unstagedTotalDeletions)
-        DiffScope.Local -> Triple(diff.localFiles.size, diff.localTotalAdditions, diff.localTotalDeletions)
-        DiffScope.Committed -> Triple(diff.committedFiles.size, diff.committedTotalAdditions, diff.committedTotalDeletions)
-        DiffScope.Branch -> Triple(diff.files.size, diff.totalAdditions, diff.totalDeletions)
+    val stats = scopeStats(diff, scope)
+    val allFiles = changes?.diffs.orEmpty()
+    val query = filterQuery.trim()
+    val files = remember(allFiles, query) {
+        if (query.isEmpty()) allFiles else allFiles.filter { it.path.contains(query, ignoreCase = true) }
     }
-    val files = changes?.diffs.orEmpty()
-    val highlights = rememberHighlights(files)
-    var collapsed by remember(scope, files) { mutableStateOf(emptySet<String>()) }
-    val allCollapsed = files.isNotEmpty() && collapsed.size == files.size
+    val highlights = rememberHighlights(allFiles)
+    var expandedTail by remember(scope, allFiles) { mutableStateOf(emptySet<String>()) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(commitRevealTick) {
+        if (commitRevealTick > 0) listState.scrollToItem(0)
+    }
 
-    LazyColumn(Modifier.fillMaxSize()) {
-        item(key = "summary") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                if (scope == DiffScope.Branch || scope == DiffScope.Committed) {
-                    val (branch, base) = comparedBranches(diff)
-                    BasicText(
-                        if (branch == base) stringResource(R.string.diff_no_base, branch) else stringResource(R.string.diff_comparing, branch, base),
-                        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BasicText(
-                        buildAnnotatedString {
-                            append(scopeCount(scope, stats.first))
-                            if (stats.first > 0) {
-                                append("  ")
-                                append(diffStat(stats.second, stats.third))
-                            }
-                        },
-                        Modifier.weight(1f),
-                        style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
-                    )
-                    if (files.isNotEmpty()) {
-                        FactoryButton(
-                            stringResource(if (allCollapsed) R.string.diff_expand_all else R.string.diff_collapse_all),
-                            onClick = { collapsed = if (allCollapsed) emptySet() else files.map { it.path }.toSet() },
-                            style = ButtonStyle.Text,
-                        )
-                    }
-                }
+    LazyColumn(Modifier.fillMaxSize(), state = listState) {
+        if (scope == DiffScope.Branch || scope == DiffScope.Committed) {
+            item(key = "branch-compare") {
+                val (branch, base) = comparedBranches(diff)
+                BasicText(
+                    if (branch == base) stringResource(R.string.diff_no_base, branch) else stringResource(R.string.diff_comparing, branch, base),
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
-        if (scope == DiffScope.Uncommitted && stats.first > 0) {
+        if (commitVisible) {
             item(key = "commit") { CommitBox(state, working, commitMessage, onCommit) }
         }
         if (stats.first == 0) {
@@ -356,11 +793,19 @@ private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, c
                     style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                 )
             }
+        } else if (files.isEmpty() && query.isNotEmpty()) {
+            item(key = "no-filter-match") {
+                BasicText(
+                    stringResource(R.string.diff_no_matching_files),
+                    Modifier.fillMaxWidth().padding(24.dp),
+                    style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                )
+            }
         }
         files.forEach { file ->
             val open = file.path !in collapsed
             stickyHeader(key = "file/${file.path}") {
-                FileHeader(file, open) { collapsed = if (open) collapsed + file.path else collapsed - file.path }
+                FileHeader(file, open) { onToggleFile(file.path) }
             }
             if (!open) return@forEach
             if (file.binary || file.lines.isEmpty()) {
@@ -380,11 +825,34 @@ private fun ScopeBody(state: ChangesState, scope: DiffScope, working: Boolean, c
             } else {
                 val width = numberWidth(file.lines)
                 val code = highlights[file.path]
-                items(file.lines.size, key = { "line/${file.path}/$it" }) { index ->
+                val truncated = file.lines.size > FILE_PREVIEW_LINES && file.path !in expandedTail
+                val visibleCount = if (truncated) FILE_PREVIEW_LINES else file.lines.size
+                items(visibleCount, key = { "line/${file.path}/$it" }) { index ->
                     DiffRow(file.lines[index], code?.getOrNull(index), width)
                 }
+                if (truncated) {
+                    val hiddenCount = file.lines.size - visibleCount
+                    item(key = "more/${file.path}") {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 36.dp)
+                                .background(colors.surface)
+                                .clickable(role = Role.Button) { expandedTail = expandedTail + file.path }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            BasicText(
+                                pluralStringResource(R.plurals.diff_show_more_lines, hiddenCount, hiddenCount),
+                                style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                            )
+                        }
+                    }
+                }
             }
-            item(key = "gap/${file.path}") { Spacer(Modifier.height(8.dp)) }
+            item(key = "gap/${file.path}") {
+                Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
+            }
         }
     }
 }
@@ -395,35 +863,36 @@ private fun FileHeader(file: FileDiff, open: Boolean, onToggle: () -> Unit) {
     val chevron by animateFloatAsState(if (open) 0f else -90f, tween(200), label = "file chevron")
     val dir = file.path.substringBeforeLast('/', "")
     val name = file.path.substringAfterLast('/')
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .background(colors.surface)
-            .border(1.dp, colors.borderInner)
-            .clickable(role = Role.Button, onClick = onToggle)
-            .padding(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Image(
-            painterResource(R.drawable.ic_chevron_down),
-            null,
-            Modifier.size(12.dp).rotate(chevron),
-            colorFilter = ColorFilter.tint(colors.textTertiary),
-        )
-        BasicText(
-            buildAnnotatedString {
-                if (dir.isNotEmpty()) withStyle(SpanStyle(color = colors.textTertiary)) { append("$dir/") }
-                withStyle(SpanStyle(color = if (file.status == "deleted") colors.errorText else colors.textPrimary)) { append(name) }
-                file.oldPath?.let { withStyle(SpanStyle(color = colors.textTertiary)) { append("  ← ${it.substringAfterLast('/')}") } }
-            },
-            Modifier.weight(1f),
-            style = FactoryTheme.type.ui,
-            maxLines = 1,
-            overflow = TextOverflow.StartEllipsis,
-        )
-        BasicText(diffStat(file.additions, file.deletions), style = FactoryTheme.type.mono)
+    Column(Modifier.fillMaxWidth().background(colors.surface)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 40.dp)
+                .clickable(role = Role.Button, onClick = onToggle)
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(
+                painterResource(R.drawable.ic_chevron_down),
+                null,
+                Modifier.size(12.dp).rotate(chevron),
+                colorFilter = ColorFilter.tint(colors.textTertiary),
+            )
+            BasicText(
+                buildAnnotatedString {
+                    if (dir.isNotEmpty()) withStyle(SpanStyle(color = colors.textTertiary)) { append("$dir/") }
+                    withStyle(SpanStyle(color = if (file.status == "deleted") colors.errorText else colors.textPrimary, fontWeight = FontWeight.Medium)) { append(name) }
+                    file.oldPath?.let { withStyle(SpanStyle(color = colors.textTertiary)) { append("  ← ${it.substringAfterLast('/')}") } }
+                },
+                Modifier.weight(1f),
+                style = FactoryTheme.type.ui,
+                maxLines = 1,
+                overflow = TextOverflow.StartEllipsis,
+            )
+            BasicText(diffStat(file.additions, file.deletions), style = FactoryTheme.type.mono, maxLines = 1, softWrap = false)
+        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
     }
 }
 
@@ -431,7 +900,7 @@ private fun FileHeader(file: FileDiff, open: Boolean, onToggle: () -> Unit) {
 private fun CommitBox(state: ChangesState, working: Boolean, message: TextFieldState, onCommit: (String, () -> Unit) -> Unit) {
     val colors = FactoryTheme.colors
     val canCommit = message.text.isNotBlank() && !state.committing && !working
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+    Column(Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 12.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FactoryTextField(
                 message,
@@ -449,48 +918,7 @@ private fun CommitBox(state: ChangesState, working: Boolean, message: TextFieldS
         BasicText(stringResource(R.string.diff_commit_hint), Modifier.padding(top = 4.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
         state.commitError?.let { BasicText(it, style = FactoryTheme.type.caption.copy(color = colors.errorText)) }
     }
-}
-
-/** Desktop's split button: the leading action, then a chevron for the rest. */
-@Composable
-private fun ActionBar(availability: GitAvailability, working: Boolean, onAction: (GitAction) -> Unit, onOpenMenu: () -> Unit) {
-    val colors = FactoryTheme.colors
-    val primary = availability.primary
-    val reason = disabledReason(primary, availability, working)
-    val shape = FactoryTheme.shapes.control
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .alpha(if (reason == null) 1f else 0.4f)
-                    .background(colors.accentFill, shape)
-                    .clickable(enabled = reason == null, role = Role.Button) { onAction(primary) }
-                    .padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(painterResource(gitActionIcon(primary)), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.onAccent))
-                BasicText(gitActionLabel(primary, availability.abbreviation), style = FactoryTheme.type.ui.copy(color = colors.onAccent))
-            }
-            Spacer(Modifier.width(1.dp))
-            val select = stringResource(R.string.git_actions_select)
-            Box(
-                Modifier
-                    .size(width = 44.dp, height = 40.dp)
-                    .background(colors.accentFill, shape)
-                    .semantics { contentDescription = select }
-                    .clickable(role = Role.Button, onClick = onOpenMenu),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(painterResource(R.drawable.ic_chevron_down), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.onAccent))
-            }
-        }
-        reason?.let {
-            BasicText(it, Modifier.padding(top = 4.dp), style = FactoryTheme.type.caption.copy(color = colors.textTertiary))
-        }
-    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
 }
 
 /** Every git action with desktop's reason beside the ones that cannot run. Drawn over the whole screen. */

@@ -12,6 +12,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -19,6 +22,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.markdown.highlight
 import dev.parthd.android.ui.theme.FactoryColors
@@ -65,40 +69,62 @@ fun highlightedLines(lines: List<DiffLine>, path: String): List<AnnotatedString>
 /** The width of the widest line number in [lines], in mono digits. */
 fun numberWidth(lines: List<DiffLine>): Dp {
     val widest = lines.maxOfOrNull { maxOf(it.oldLine ?: 0, it.newLine ?: 0) } ?: 0
-    return (widest.toString().length * 7 + 8).dp
+    return (maxOf(widest.toString().length, 2) * 8 + 12).dp
 }
+
+private val SignWidth = 18.dp
 
 @Composable
 fun DiffRow(line: DiffLine, code: AnnotatedString?, numbers: Dp?) {
     val colors = FactoryTheme.colors
     val mono = FactoryTheme.type.mono
-    val tertiary = mono.copy(color = colors.textTertiary)
+    val accentBar = when (line.kind) {
+        LineKind.Added -> colors.successFill
+        LineKind.Removed -> colors.errorFill
+        else -> Color.Transparent
+    }
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 20.dp)
+            .heightIn(min = 22.dp)
             .background(diffTint(line.kind, colors))
-            .padding(end = 8.dp),
+            .drawBehind {
+                if (accentBar != Color.Transparent) {
+                    val barPx = 2.dp.toPx()
+                    val x = if (layoutDirection == LayoutDirection.Rtl) size.width - barPx else 0f
+                    drawRect(color = accentBar, topLeft = Offset(x, 0f), size = Size(barPx, size.height))
+                }
+            }
+            .padding(end = 10.dp),
     ) {
         if (line.kind == LineKind.Hunk || line.kind == LineKind.Note) {
-            BasicText(line.text, Modifier.padding(horizontal = 8.dp, vertical = 2.dp), style = tertiary)
+            val startPad = if (numbers != null) numbers + SignWidth else 10.dp
+            BasicText(
+                line.text,
+                Modifier.padding(start = startPad, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                style = mono.copy(color = colors.textTertiary),
+            )
             return@Row
         }
+        val gutterColor = when (line.kind) {
+            LineKind.Added -> colors.successText
+            LineKind.Removed -> colors.errorText
+            else -> colors.textTertiary
+        }
         if (numbers != null) {
-            BasicText(line.oldLine?.toString().orEmpty(), Modifier.width(numbers).padding(end = 6.dp), style = tertiary.copy(textAlign = TextAlign.End))
-            BasicText(line.newLine?.toString().orEmpty(), Modifier.width(numbers).padding(end = 6.dp), style = tertiary.copy(textAlign = TextAlign.End))
+            val number = (line.newLine ?: line.oldLine)?.toString().orEmpty()
+            BasicText(
+                number,
+                Modifier.width(numbers).padding(start = 4.dp, end = 6.dp),
+                style = mono.copy(color = gutterColor, textAlign = TextAlign.End),
+            )
         }
         val sign = when (line.kind) {
             LineKind.Added -> "+"
             LineKind.Removed -> "-"
             else -> " "
         }
-        val signColor = when (line.kind) {
-            LineKind.Added -> colors.successText
-            LineKind.Removed -> colors.errorText
-            else -> colors.textTertiary
-        }
-        BasicText(sign, Modifier.width(16.dp).padding(start = 4.dp), style = mono.copy(color = signColor))
+        BasicText(sign, Modifier.width(SignWidth), style = mono.copy(color = gutterColor, textAlign = TextAlign.Center))
         BasicText(code ?: AnnotatedString(line.text), Modifier.weight(1f), style = mono.copy(color = colors.textPrimary))
     }
 }

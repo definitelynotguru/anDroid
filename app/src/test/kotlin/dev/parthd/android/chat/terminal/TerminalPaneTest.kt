@@ -2,6 +2,7 @@ package dev.parthd.android.chat.terminal
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
@@ -78,16 +79,20 @@ class TerminalPaneTest {
         compose.onNodeWithText("Terminal 1").assertExists()
 
         compose.onNodeWithContentDescription("Esc").performClick()
+        compose.onNodeWithContentDescription("Tab").performClick()
         compose.onNodeWithContentDescription("Ctrl").performClick()
-        compose.onNodeWithContentDescription("/").performClick()
+        compose.runOnUiThread {
+            findTerminalView()!!.onKeyDown(KeyEvent.KEYCODE_C, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C))
+        }
         compose.onNodeWithContentDescription("↑").performClick()
         val deadline = System.nanoTime() + 5_000_000_000
-        while (writes(daemon) != "\u001b\u001f\u001b[A") {
+        while (writes(daemon) != "\u001b\t\u0003\u001b[A") {
             compose.waitForIdle()
             check(System.nanoTime() < deadline) { "writes were <${writes(daemon)}>" }
             Thread.sleep(10)
         }
 
+        compose.onNodeWithContentDescription("Terminal options").performClick()
         compose.onNodeWithContentDescription("Close Terminal 1").performClick()
         await(daemon, "daemon.close_terminal")
         compose.onNodeWithText("Create new terminal").assertExists()
@@ -231,6 +236,7 @@ class TerminalPaneTest {
         assertEquals("width+height resize must keep the exact top line", topLineBefore, firstVisibleLine(viewAfterResize))
         assertFalse("bottom prompt stays off screen while reading history", visibleAfterResize.contains("prompt$"))
 
+        compose.onNodeWithContentDescription("Terminal options").performClick()
         compose.onNodeWithContentDescription("Create new terminal").performClick()
         awaitUntil("second tab") { terminals.state.value.tabs.size == 2 }
         compose.onNodeWithText("Terminal 1").performClick()
@@ -357,6 +363,7 @@ class TerminalPaneTest {
         val topPrefix = topLineBefore.take(9)
         assertTrue("top line is in history ($topLineBefore)", topPrefix.startsWith("line-"))
 
+        compose.onNodeWithContentDescription("Terminal options").performClick()
         compose.onNodeWithContentDescription("Create new terminal").performClick()
         awaitUntil("second tab active") { terminals.state.value.tabs.size == 2 && terminals.state.value.selected != firstTab.id }
 
