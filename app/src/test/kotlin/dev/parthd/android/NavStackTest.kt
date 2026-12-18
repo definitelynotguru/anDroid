@@ -449,7 +449,7 @@ class NavStackTest {
 
     @Test
     fun theStackSurvivesSavingAsStrings() {
-        val stack = NavStack(listOf(Screen.Inbox, Screen.AllSessions, Screen.Settings, Screen.SettingsGeneral, Screen.SettingsAppearance, Screen.Missions, mission, s1))
+        val stack = NavStack(listOf(Screen.Inbox, Screen.AllSessions, Screen.Automations, Screen.Settings, Screen.SettingsGeneral, Screen.SettingsAppearance, Screen.Missions, mission, s1))
         val saved = with(NavRouter.Saver) { SaverScope { true }.save(NavRouter(stack)) }!!
         assertEquals(stack, NavRouter.Saver.restore(saved)?.stack)
     }

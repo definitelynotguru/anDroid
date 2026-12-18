@@ -61,6 +61,7 @@ internal sealed interface Screen {
     data object SettingsAppearance : Screen
     data object Inbox : Screen
     data object AllSessions : Screen
+    data object Automations : Screen
     data object Missions : Screen
     data class Mission(val open: OpenSession) : Screen
     data class Session(val open: OpenSession) : Screen
@@ -83,6 +84,7 @@ private fun Screen.routeKey(): String = when (this) {
     Screen.SettingsAppearance -> "settings-appearance"
     Screen.Inbox -> "inbox"
     Screen.AllSessions -> "all-sessions"
+    Screen.Automations -> "automations"
     Screen.Missions -> "missions"
     is Screen.Mission -> "mission:${open.machineId}:${open.sessionId}"
     is Screen.Session -> "session:${open.machineId}:${open.sessionId}"
@@ -340,6 +342,7 @@ internal class NavRouter(
             Screen.SettingsAppearance -> listOf(SETTINGS_APPEARANCE)
             Screen.Inbox -> listOf(INBOX)
             Screen.AllSessions -> listOf(ALL_SESSIONS)
+            Screen.Automations -> listOf(AUTOMATIONS)
             Screen.Missions -> listOf(MISSIONS)
             is Screen.Mission -> listOf(MISSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
             is Screen.Session -> listOf(SESSION, screen.open.machineId, screen.open.sessionId, screen.open.title)
@@ -366,6 +369,7 @@ internal class NavRouter(
             SETTINGS_APPEARANCE -> Screen.SettingsAppearance to (at + 1)
             INBOX -> Screen.Inbox to (at + 1)
             ALL_SESSIONS -> Screen.AllSessions to (at + 1)
+            AUTOMATIONS -> Screen.Automations to (at + 1)
             else -> Screen.Missions to (at + 1)
         }
 
@@ -408,6 +412,7 @@ internal class NavRouter(
         private const val SETTINGS_APPEARANCE = "settings appearance"
         private const val INBOX = "inbox"
         private const val ALL_SESSIONS = "all sessions"
+        private const val AUTOMATIONS = "automations"
         private const val MISSIONS = "missions"
         private const val MISSION = "mission"
         private const val SESSION = "session"

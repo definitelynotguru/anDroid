@@ -78,7 +78,7 @@ Status legend.
 | ID | Artboard | Node | Status | Notes and code |
 |---|---|---|---|---|
 | A | New session (home) | T3-0 | Built | `chat/NewSessionScreen.kt` is the start screen: mark, "What should we work on?", composer, machine and folder chips. Send starts the session with the message as its first turn. The composer footer and the wallpaper art are still open. |
-| B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Search, More (Mission Control, Inbox). Workstreams (Beta) above Projects, then Projects grouped by project, then the account footer. Automations is not built yet. |
+| B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Automations, Search, More (Mission Control, Inbox). Workstreams (Beta) above Projects, then Projects grouped by project, then the account footer. |
 | C | Active session | YA-0 | Restyle | `chat/ChatScreen.kt`. Partly built: the tab row is gone, and the changes chip under the transcript ("{n} files changed +a -d", Review) opens R. The header, transcript, and composer restyle is still open. |
 | D | Approval (permission) | 1L1-0 | Restyle | `chat/Approvals.kt`. |
 | E | Question (AskUser) | 1N7-0 | Restyle | `chat/Approvals.kt`. |
@@ -87,7 +87,7 @@ Status legend.
 | H | Composer plus menu | 1YP-0 | Restyle | Attachments and Spec mode exist. Connectors and Skills submenus are New (no MCP methods in `DaemonMethod.kt` yet). |
 | I | Machine and project sheet | 21A-0 | Restyle | `machines/MachineSheet.kt`. |
 | J | Search | 25X-0 | Restyle | `sessions/SessionSearch.kt`, `home/AllSessionsScreen.kt`. Desktop tabs are All, Sessions, Pages, Settings, Actions. |
-| K | Automations | 28F-0 | New UI | `daemon.list_automations`, `run_automation`, `pause_automation` and the rest exist on desktop. |
+| K | Automations | 28F-0 | Built | `automations/AutomationsScreen.kt` and `automations/AutomationsUi.kt` over `AutomationsRepository` (`GET /api/v0/automations`, `/ci/scan`, `/ci/jobs`). Read-only Private/Shared tabs, search, trigger/status filter sheet, and detail bottom sheet with web/GitHub links. Create, edit, run, and pause controls are omitted until write endpoints exist. |
 | L | Mission Control | 2A4-0 | Restyle | `missions/MissionsScreen.kt`. |
 | M | Mission detail | 2D2-0 | Restyle | `missions/MissionScreen.kt`. |
 | N | Account menu sheet | 2GP-0 | Built | `home/AccountSheet.kt`: Settings, the machines with their actions, log export, diagnostics, and Log out with a confirm. Analytics, Wiki, Academy and Support are not built yet. |
