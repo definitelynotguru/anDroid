@@ -318,7 +318,12 @@ fun ChangesPane(
                     filterQuery = filterQuery,
                     collapsed = collapsed,
                     onToggleFile = { path -> collapsed = if (path in collapsed) collapsed - path else collapsed + path },
-                    onCommit = onCommit,
+                    onCommit = { message, done ->
+                        onCommit(message) {
+                            done()
+                            showCommitBox = false
+                        }
+                    },
                 )
             }
         }
@@ -342,7 +347,7 @@ private fun BranchActionBar(
         BranchActionLayout(
             branch = {
                 Row(
-                    Modifier.heightIn(min = 38.dp),
+                    Modifier.heightIn(min = 44.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -364,7 +369,7 @@ private fun BranchActionBar(
             action = {
                 Row(
                     Modifier
-                        .heightIn(min = 38.dp)
+                        .heightIn(min = 44.dp)
                         .clip(SplitButtonShape)
                         .background(colors.accentFill),
                     verticalAlignment = Alignment.CenterVertically,
@@ -372,7 +377,7 @@ private fun BranchActionBar(
                     Row(
                         Modifier
                             .weight(1f, fill = false)
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 44.dp)
                             .alpha(if (reason == null) 1f else 0.4f)
                             .clickable(enabled = reason == null, role = Role.Button) { onAction(primary) }
                             .padding(horizontal = 12.dp),
@@ -395,7 +400,7 @@ private fun BranchActionBar(
                     Box(Modifier.width(1.dp).height(20.dp).background(colors.onAccent.copy(alpha = 0.22f)))
                     Box(
                         Modifier
-                            .size(width = 36.dp, height = 38.dp)
+                            .size(44.dp)
                             .semantics { contentDescription = select }
                             .clickable(role = Role.Button, onClick = onOpenMenu),
                         contentAlignment = Alignment.Center,
@@ -798,7 +803,7 @@ private fun ScopeBody(
                     style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                 )
             }
-        } else if (files.isEmpty() && query.isNotEmpty()) {
+        } else if (changes != null && files.isEmpty() && query.isNotEmpty()) {
             item(key = "no-filter-match") {
                 BasicText(
                     stringResource(R.string.diff_no_matching_files),

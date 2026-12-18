@@ -2,6 +2,9 @@ package dev.parthd.android.chat.changes
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -143,6 +146,69 @@ class ChangesPaneTest {
         compose.onNodeWithContentDescription("Clear filter").performClick()
         compose.onNodeWithText("val line1 = 1").assertIsDisplayed()
         compose.onAllNodesWithText("Remember to verify the diff filter.").assertCountEquals(0)
+    }
+
+    @Test
+    fun commitErrorAndCommittingPinTheBoxOpenAndSuccessfulCommitHidesIt() {
+        var committing by mutableStateOf(false)
+        var commitError by mutableStateOf<String?>("Failed to commit changes")
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.height(800.dp)) {
+                    ChangesPane(
+                        ChangesState(diff = onMaster, scopes = scopesOf(onMaster), committing = committing, commitError = commitError),
+                        working = false,
+                        onRefresh = {},
+                        onCommit = { _, done -> done() },
+                        onAction = {},
+                        onOpenMenu = {},
+                    )
+                }
+            }
+        }
+        val hint = "Commit uses this message. The button above asks Droid, which writes its own."
+        compose.onNodeWithText("Failed to commit changes").assertIsDisplayed()
+        compose.onNodeWithText(hint).assertIsDisplayed()
+
+        commitError = null
+        committing = true
+        compose.waitForIdle()
+        compose.onNodeWithText(hint).assertIsDisplayed()
+
+        committing = false
+        compose.waitForIdle()
+        compose.onAllNodesWithText(hint).assertCountEquals(0)
+
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Commit changes…").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("ship changes")
+        compose.onNodeWithText("Commit").performClick()
+        compose.waitForIdle()
+        compose.onAllNodesWithText("ship changes").assertCountEquals(0)
+        compose.onAllNodesWithText(hint).assertCountEquals(0)
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Commit changes…").assertIsDisplayed()
+    }
+
+    @Test
+    fun fileFilterDoesNotClaimNoMatchesWhileScopeDiffsAreUnloaded() {
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.height(800.dp)) {
+                    ChangesPane(
+                        ChangesState(diff = multiAndLong, scopes = emptyMap()),
+                        working = false,
+                        onRefresh = {},
+                        onCommit = { _, _ -> },
+                        onAction = {},
+                        onOpenMenu = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Filter changed files").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("nomatch")
+        compose.onAllNodesWithText("No matching files.").assertCountEquals(0)
     }
 
     private fun show(diff: GitDiff, error: String? = null, onRefresh: () -> Unit = {}) = compose.setContent {

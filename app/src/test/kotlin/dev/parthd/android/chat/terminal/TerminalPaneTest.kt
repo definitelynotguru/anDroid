@@ -461,6 +461,33 @@ class TerminalPaneTest {
         compose.onNodeWithText("~/workspace/app", substring = true).assertIsDisplayed()
     }
 
+    @Test
+    @Config(qualifiers = "w800dp-h900dp")
+    fun extraKeysFillTheBarEvenlyWhenWide() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(720.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+
+        val labels = listOf("Esc", "Tab", "Ctrl", "Alt", "←", "↑", "↓", "→")
+        val bounds = labels.map { compose.onNodeWithContentDescription(it).fetchSemanticsNode().boundsInRoot }
+        val density = compose.activity.resources.displayMetrics.density
+        val barWidthPx = 720f * density
+        val expectedKeyPx = barWidthPx / labels.size
+        val tolerancePx = 1f * density
+        bounds.forEachIndexed { index, rect ->
+            val diff = kotlin.math.abs(rect.width - expectedKeyPx)
+            assertTrue("key ${labels[index]} width ${rect.width}px should be within ${tolerancePx}px of ${expectedKeyPx}px", diff <= tolerancePx)
+        }
+        assertTrue("last key right (${bounds.last().right}) should reach bar right ($barWidthPx)", kotlin.math.abs(bounds.last().right - barWidthPx) <= 1f)
+    }
+
     private fun firstVisibleLine(view: TerminalView): String =
         visibleText(view).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 

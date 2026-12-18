@@ -206,13 +206,17 @@ private fun TerminalHeader(
                         tab.exited -> colors.textTertiary
                         else -> colors.successFill
                     }
-                    Box(Modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
+                    Row(
+                        Modifier
+                            .heightIn(min = 44.dp)
+                            .background(if (active) colors.selected else Color.Transparent, FactoryTheme.shapes.surface),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Row(
                             Modifier
-                                .heightIn(min = 30.dp)
-                                .background(if (active) colors.selected else Color.Transparent, FactoryTheme.shapes.surface)
+                                .heightIn(min = 44.dp)
                                 .clickable(role = Role.Tab) { onSelect(tab.id) }
-                                .padding(start = 8.dp, end = 2.dp),
+                                .padding(start = 10.dp, end = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -222,21 +226,21 @@ private fun TerminalHeader(
                                 style = FactoryTheme.type.mono.copy(color = if (active) colors.textPrimary else colors.textSecondary),
                                 maxLines = 1,
                             )
-                            val closeLabel = stringResource(R.string.terminal_close, tab.number)
-                            Box(
-                                Modifier
-                                    .size(28.dp)
-                                    .clickable(role = Role.Button, onClickLabel = closeLabel) { onClose(tab.id) }
-                                    .semantics { contentDescription = closeLabel },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Image(
-                                    painterResource(R.drawable.ic_x),
-                                    null,
-                                    Modifier.size(11.dp),
-                                    colorFilter = ColorFilter.tint(colors.textTertiary),
-                                )
-                            }
+                        }
+                        val closeLabel = stringResource(R.string.terminal_close, tab.number)
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .clickable(role = Role.Button, onClickLabel = closeLabel) { onClose(tab.id) }
+                                .semantics { contentDescription = closeLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                painterResource(R.drawable.ic_x),
+                                null,
+                                Modifier.size(12.dp),
+                                colorFilter = ColorFilter.tint(colors.textTertiary),
+                            )
                         }
                     }
                 }
