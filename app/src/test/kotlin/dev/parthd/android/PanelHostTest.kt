@@ -415,6 +415,19 @@ class PanelHostTest {
     @OptIn(ExperimentalTestApi::class)
     @Test
     @Config(qualifiers = "w412dp-h915dp")
+    fun aPermissionArrivingUnderAChatSheetTakesNoFocusAndAnswersNoEnter() {
+        show()
+        compose.onNode(hasContentDescription("Session menu")).performClick()
+        compose.waitForIdle()
+        askPermission()
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter answered a permission that arrived under a ChatScreen sheet", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
     fun aPermissionArrivingUnderAnOpenDrawerTakesNoFocusAndAnswersNoEnter() {
         show()
         compose.onNode(hasContentDescription("Toggle sidebar")).performClick()

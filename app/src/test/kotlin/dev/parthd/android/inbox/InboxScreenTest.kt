@@ -245,6 +245,10 @@ class InboxScreenTest {
         compose.waitForIdle()
         options.performKeyInput { pressKey(Key.Enter) }
         compose.waitForIdle()
+        val row = compose.onNode(androidx.compose.ui.test.hasText("Yes, allow"))
+        row.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        row.performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
         assertEquals(emptyList<Pair<PendingRequest, PermissionAnswer>>(), permissionAnswers)
 
         covering = false

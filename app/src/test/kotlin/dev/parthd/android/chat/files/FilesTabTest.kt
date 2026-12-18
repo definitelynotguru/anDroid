@@ -1407,6 +1407,43 @@ class FilesTabTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
+    fun aRestoredPendingMoveCancelsWhenNoUnsavedEditRemains() {
+        val daemon = scripted()
+        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
+        this.chats = chats
+        cleanups += { chats.close("box", SESSION) }
+        val controller = chats.open("box", SESSION)
+        chat = controller
+        runBlocking { controller.status.await { it == ChatStatus.Ready } }
+        val savedRouter = with(NavRouter.Saver) {
+            androidx.compose.runtime.saveable.SaverScope { true }.save(
+                NavRouter(
+                    initial = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Title")))),
+                    pending = dev.parthd.android.PendingMove.FromHome(Screen.Settings),
+                ),
+            )
+        }!!
+        router = NavRouter.Saver.restore(savedRouter)!!
+        compose.setContent {
+            FactoryTheme {
+                AdaptiveNav(
+                    router = router,
+                    sidebarState = sidebar,
+                    sidebar = { BasicText("Sidebar") },
+                    home = { BasicText(HOME) },
+                    screen = { screen -> RoutedScreen(screen) },
+                )
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(null, router.pending)
+        assertEquals(SESSION, routed?.sessionId)
+        assertTrue(compose.onAllNodesWithText(LEAVE_TITLE).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
     fun aRestoredPendingMoveAfterProcessDeathReopensTheLeavePromptAndCompletes() {
         val daemon = scripted()
         connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })

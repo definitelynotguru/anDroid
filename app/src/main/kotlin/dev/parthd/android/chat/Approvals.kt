@@ -435,7 +435,10 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
             .fillMaxWidth()
             .focusRequester(focus)
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || !enabled || surfaceFocus.covered) return@onPreviewKeyEvent false
+                if (event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
+                if (surfaceFocus.covered) {
+                    return@onPreviewKeyEvent event.key == Key.Enter || event.key == Key.NumPadEnter || event.key == Key.Spacebar
+                }
                 when (event.key) {
                     Key.DirectionUp -> highlight = (highlight - 1).coerceAtLeast(0)
                     Key.DirectionDown -> highlight = (highlight + 1).coerceAtMost(options.lastIndex)
@@ -449,7 +452,7 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         options.forEachIndexed { index, option ->
-            OptionRow(index + 1, index == highlight, enabled, Role.Button, onClick = { onSelect(option) }) {
+            OptionRow(index + 1, index == highlight, enabled, Role.Button, onClick = { if (!surfaceFocus.covered) onSelect(option) }) {
                 BasicText(
                     option.label,
                     Modifier.weight(1f),
