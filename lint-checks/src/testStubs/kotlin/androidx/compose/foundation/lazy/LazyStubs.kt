@@ -1,6 +1,7 @@
 package androidx.compose.foundation.lazy
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 
 class LazyListState
 interface LazyListScope {
@@ -14,7 +15,11 @@ fun rememberLazyListState(
 ): LazyListState = LazyListState()
 
 @Composable
-fun LazyColumn(content: LazyListScope.() -> Unit) {}
+fun LazyColumn(
+    modifier: Modifier = Modifier,
+    state: LazyListState = LazyListState(),
+    content: LazyListScope.() -> Unit,
+) {}
 
 fun <T> LazyListScope.items(
     items: List<T>,
