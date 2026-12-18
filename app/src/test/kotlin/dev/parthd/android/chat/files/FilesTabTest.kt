@@ -188,12 +188,19 @@ class FilesTabTest {
 
         val daemon = scripted()
         val connection = runBlocking { daemons.connect(daemon).connection }
-        val controller = FilesController(SESSION, { connection }, MutableStateFlow(true), scope)
+        val folder = MutableStateFlow<String?>(null)
+        val controller = FilesController(SESSION, { connection }, MutableStateFlow(true), scope, folder = folder)
         controller.show(true)
         runBlocking { controller.state.await { it.tree != null } }
         compose.setContent { FactoryTheme { FilesPane(controller, GitMarks.None) } }
         awaitText("Files")
         compose.onNodeWithText("Files").assertIsDisplayed()
+
+        // A folder arriving after FilesController starts still updates state.cwd and the header live.
+        folder.value = "/work/repo"
+        runBlocking { controller.state.await { it.cwd == "/work/repo" } }
+        awaitText("repo")
+        compose.onNodeWithText("repo").assertIsDisplayed()
     }
 
     @Test

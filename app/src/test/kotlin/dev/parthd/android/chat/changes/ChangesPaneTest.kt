@@ -211,6 +211,20 @@ class ChangesPaneTest {
         compose.onAllNodesWithText("No matching files.").assertCountEquals(0)
     }
 
+    @Test
+    fun failedCommitWithoutOnDoneKeepsDraftAndBoxOpen() {
+        show(onMaster)
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Commit changes…").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("keep me")
+        compose.onNodeWithText("Commit").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("keep me").assertIsDisplayed()
+        compose.onNodeWithText("Commit uses this message. The button above asks Droid, which writes its own.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onAllNodesWithText("Hide commit box").assertCountEquals(0)
+    }
+
     private fun show(diff: GitDiff, error: String? = null, onRefresh: () -> Unit = {}) = compose.setContent {
         FactoryTheme {
             Box(Modifier.height(800.dp)) {
