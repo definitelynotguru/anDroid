@@ -385,6 +385,569 @@ class ComposeLayoutDetectorTest {
         ).expectClean()
     }
 
+    @Test
+    fun rejectsIntrinsicSizeAppliedDirectlyToBoxWithConstraintsAndSubcomposeLayout() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.layout.size
+                import androidx.compose.foundation.layout.width
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.layout.SubcomposeLayout
+                import androidx.compose.ui.unit.dp
+
+                @Composable
+                fun DirectIntrinsic() {
+                    BoxWithConstraints(Modifier.height(IntrinsicSize.Min)) { }
+                    SubcomposeLayout(Modifier.width(IntrinsicSize.Max)) { _ -> }
+                    BoxWithConstraints(Modifier.size(80.dp).height(IntrinsicSize.Min)) { }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:15: Error: IntrinsicSize.Min wraps BoxWithConstraints, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                BoxWithConstraints(Modifier.height(IntrinsicSize.Min)) { }
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:16: Error: IntrinsicSize.Max wraps SubcomposeLayout, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Max and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                SubcomposeLayout(Modifier.width(IntrinsicSize.Max)) { _ -> }
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:17: Error: IntrinsicSize.Min wraps BoxWithConstraints, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                BoxWithConstraints(Modifier.size(80.dp).height(IntrinsicSize.Min)) { }
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            3 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun acceptsFixedSizeChildOnQueriedAxisAndRejectsHeightInOrWrongAxis() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.layout.heightIn
+                import androidx.compose.foundation.layout.size
+                import androidx.compose.foundation.layout.width
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.unit.dp
+
+                @Composable
+                fun FixedSizeIntrinsics() {
+                    Column(Modifier.height(IntrinsicSize.Min)) {
+                        BoxWithConstraints(Modifier.size(80.dp)) { }
+                        BoxWithConstraints(Modifier.height(80.dp)) { }
+                    }
+                    Row(Modifier.width(IntrinsicSize.Max)) {
+                        BoxWithConstraints(Modifier.width(80.dp)) { }
+                    }
+                    BoxWithConstraints(Modifier.height(IntrinsicSize.Min).size(80.dp)) { }
+                    Column(Modifier.height(IntrinsicSize.Min)) {
+                        BoxWithConstraints(Modifier.heightIn(max = 80.dp)) { }
+                        BoxWithConstraints(Modifier.width(80.dp)) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:26: Error: IntrinsicSize.Min wraps BoxWithConstraints, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                    BoxWithConstraints(Modifier.heightIn(max = 80.dp)) { }
+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsLateHeightCapAfterVerticalScrollAndAcceptsEarlierCap() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.heightIn
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.unit.dp
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun ModifierOrderInSheet(visible: Boolean, onDismiss: () -> Unit) {
+                    val scrollFirst = Modifier.verticalScroll(rememberScrollState()).heightIn(max = 300.dp)
+                    val capFirst = Modifier.heightIn(max = 300.dp).then(Modifier.verticalScroll(rememberScrollState()))
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        Column(Modifier.verticalScroll(rememberScrollState()).heightIn(max = 300.dp)) { }
+                        Column(scrollFirst) { }
+                        Column(capFirst) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/missions/test.kt:17: Error: Unbounded verticalScroll inside a scrollable BottomSheet throws IllegalStateException at measurement time because BottomSheet already scrolls with infinite height constraints. Remove the inner verticalScroll, cap it with Modifier.heightIn(max = ...), or pass scrollable = false (or scroll = null) to BottomSheet. [NestedVerticalScroll]
+                    Column(Modifier.verticalScroll(rememberScrollState()).heightIn(max = 300.dp)) { }
+                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/missions/test.kt:18: Error: Unbounded verticalScroll inside a scrollable BottomSheet throws IllegalStateException at measurement time because BottomSheet already scrolls with infinite height constraints. Remove the inner verticalScroll, cap it with Modifier.heightIn(max = ...), or pass scrollable = false (or scroll = null) to BottomSheet. [NestedVerticalScroll]
+                    Column(scrollFirst) { }
+                    ~~~~~~~~~~~~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsSavedVerticalScrollModifierDeclaredOutsideBottomSheet() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun SavedScrollModifier(visible: Boolean, onDismiss: () -> Unit) {
+                    val inner = Modifier.verticalScroll(rememberScrollState())
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        Column(inner) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/missions/test.kt:14: Error: Unbounded verticalScroll inside a scrollable BottomSheet throws IllegalStateException at measurement time because BottomSheet already scrolls with infinite height constraints. Remove the inner verticalScroll, cap it with Modifier.heightIn(max = ...), or pass scrollable = false (or scroll = null) to BottomSheet. [NestedVerticalScroll]
+                    Column(inner) { }
+                    ~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsUnboundedLazyVerticalGridInsideVerticalScrollAndAcceptsBounded() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.home
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.heightIn
+                import androidx.compose.foundation.lazy.grid.GridCells
+                import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.unit.dp
+
+                @Composable
+                fun GridInsideScroll() {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        LazyVerticalGrid(columns = GridCells.Fixed(2)) { }
+                        LazyVerticalGrid(columns = GridCells.Fixed(2), modifier = Modifier.heightIn(max = 280.dp)) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/home/test.kt:16: Error: Unbounded LazyVerticalGrid inside an outer verticalScroll throws IllegalStateException at measurement time because the outer scroll passes infinite height constraints. Remove the nested scroll, cap the inner scrollable with Modifier.heightIn(max = ...), or combine them into one LazyColumn. [NestedVerticalScroll]
+                    LazyVerticalGrid(columns = GridCells.Fixed(2)) { }
+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsLazyColumnNestedInsideLazyColumn() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.home
+
+                import androidx.compose.foundation.lazy.LazyColumn
+                import androidx.compose.runtime.Composable
+
+                @Composable
+                fun NestedLazyLists() {
+                    LazyColumn {
+                        item {
+                            LazyColumn { }
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/home/test.kt:10: Error: Unbounded LazyColumn inside an outer LazyColumn throws IllegalStateException at measurement time because the outer scroll passes infinite height constraints. Remove the nested scroll, cap the inner scrollable with Modifier.heightIn(max = ...), or combine them into one LazyColumn. [NestedVerticalScroll]
+                        LazyColumn { }
+                        ~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsScrollLambdaBottomSheetContainingVerticalScroll() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun ScrollLambdaSheet(visible: Boolean, onDismiss: () -> Unit) {
+                    BottomSheet(visible, onDismiss = onDismiss, scroll = { rememberScrollState() }) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/missions/test.kt:13: Error: Unbounded verticalScroll inside a scrollable BottomSheet throws IllegalStateException at measurement time because BottomSheet already scrolls with infinite height constraints. Remove the inner verticalScroll, cap it with Modifier.heightIn(max = ...), or pass scrollable = false (or scroll = null) to BottomSheet. [NestedVerticalScroll]
+                    Column(Modifier.verticalScroll(rememberScrollState())) { }
+                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun isolatesDialogOverlayFromOuterConstraintsWhileCheckingViolationsInsideDialog() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.lazy.LazyColumn
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.window.Dialog
+                import androidx.compose.ui.window.Popup
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun OverlayBoundary(visible: Boolean, onDismiss: () -> Unit) {
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        Dialog {
+                            Column(Modifier.verticalScroll(rememberScrollState())) { }
+                        }
+                    }
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        Popup {
+                            BoxWithConstraints { }
+                        }
+                    }
+                    Dialog {
+                        Column(Modifier.verticalScroll(rememberScrollState())) {
+                            LazyColumn { }
+                        }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/missions/test.kt:31: Error: Unbounded LazyColumn inside an outer verticalScroll throws IllegalStateException at measurement time because the outer scroll passes infinite height constraints. Remove the nested scroll, cap the inner scrollable with Modifier.heightIn(max = ...), or combine them into one LazyColumn. [NestedVerticalScroll]
+                        LazyColumn { }
+                        ~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun acceptsSuppressedNestedScrollAndIntrinsicSites() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.lazy.LazyColumn
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Suppress("NestedVerticalScroll")
+                @Composable
+                fun SuppressedHost(visible: Boolean, onDismiss: () -> Unit) {
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        Column(Modifier.verticalScroll(rememberScrollState())) { }
+                    }
+                }
+
+                @Composable
+                fun SuppressedInner(visible: Boolean, onDismiss: () -> Unit) {
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        @Suppress("NestedVerticalScroll")
+                        LazyColumn { }
+                    }
+                }
+
+                @Suppress("IntrinsicSubcomposeLayout")
+                @Composable
+                fun SuppressedIntrinsic() {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        BoxWithConstraints { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
+    fun rejectsScrollBoundedByExplicitAndAliasedDpUnspecifiedMax() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.heightIn
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.unit.Dp
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun UnspecifiedMax(visible: Boolean, onDismiss: () -> Unit) {
+                    val limit = Dp.Unspecified
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        Column(Modifier.heightIn(max = Dp.Unspecified).verticalScroll(rememberScrollState())) { }
+                        Column(Modifier.heightIn(max = limit).verticalScroll(rememberScrollState())) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/missions/test.kt:16: Error: Unbounded verticalScroll inside a scrollable BottomSheet throws IllegalStateException at measurement time because BottomSheet already scrolls with infinite height constraints. Remove the inner verticalScroll, cap it with Modifier.heightIn(max = ...), or pass scrollable = false (or scroll = null) to BottomSheet. [NestedVerticalScroll]
+                    Column(Modifier.heightIn(max = Dp.Unspecified).verticalScroll(rememberScrollState())) { }
+                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/missions/test.kt:17: Error: Unbounded verticalScroll inside a scrollable BottomSheet throws IllegalStateException at measurement time because BottomSheet already scrolls with infinite height constraints. Remove the inner verticalScroll, cap it with Modifier.heightIn(max = ...), or pass scrollable = false (or scroll = null) to BottomSheet. [NestedVerticalScroll]
+                    Column(Modifier.heightIn(max = limit).verticalScroll(rememberScrollState())) { }
+                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsCrossFileTransitiveIntrinsicChain() {
+        check(
+            kotlin(
+                "src/dev/parthd/android/chat/Screen.kt",
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+
+                @Composable
+                fun Screen() {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        SharedBody()
+                    }
+                }
+                """,
+            ).indented(),
+            kotlin(
+                "src/dev/parthd/android/chat/SharedBody.kt",
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.runtime.Composable
+
+                @Composable
+                fun SharedBody() {
+                    BoxWithConstraints { }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/Screen.kt:11: Error: IntrinsicSize.Min wraps SharedBody, which reaches BoxWithConstraints (via SharedBody) and throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                Row(Modifier.height(IntrinsicSize.Min)) {
+                ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test(timeout = 10_000)
+    fun rejectsIntrinsicChainWithComposableCycle() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+
+                @Composable
+                fun Screen() {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        NodeA()
+                    }
+                }
+
+                @Composable
+                private fun NodeA() {
+                    NodeB()
+                }
+
+                @Composable
+                private fun NodeB() {
+                    NodeA()
+                    Leaf()
+                }
+
+                @Composable
+                private fun Leaf() {
+                    BoxWithConstraints { }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:12: Error: IntrinsicSize.Min wraps NodeA, which reaches BoxWithConstraints (via NodeA -> NodeB -> Leaf) and throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                Row(Modifier.height(IntrinsicSize.Min)) {
+                ^
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun isolatesBottomSheetOverlayFromEnclosingComposableSummary() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.lazy.LazyColumn
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun Outer(visible: Boolean, onDismiss: () -> Unit) {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        SheetHost(visible, onDismiss)
+                    }
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        SheetHost(visible, onDismiss)
+                    }
+                }
+
+                @Composable
+                private fun SheetHost(visible: Boolean, onDismiss: () -> Unit) {
+                    BottomSheet(visible, onDismiss = onDismiss, scrollable = false) {
+                        BoxWithConstraints { }
+                        LazyColumn { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
+    fun rejectsIntrinsicSizeWrappingForwardedContentLambda() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.RowScope
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+
+                @Composable
+                fun ForwardedLambda() {
+                    val body: @Composable RowScope.() -> Unit = { BoxWithConstraints { } }
+                    Row(Modifier.height(IntrinsicSize.Min), content = body)
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:13: Error: IntrinsicSize.Min wraps BoxWithConstraints, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                val body: @Composable RowScope.() -> Unit = { BoxWithConstraints { } }
+                                                              ~~~~~~~~~~~~~~~~~~~~~~
+            1 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
     companion object {
         private val precompiledStubsJar: TestFile by lazy {
             val jarPath = requireNotNull(System.getProperty("lint.test.stubs.jar")) {

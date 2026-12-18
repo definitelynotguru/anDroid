@@ -54,6 +54,7 @@ data class LayoutProfile(
 data class MeasuredControl(
     val label: String,
     val bounds: DpRect,
+    internal val node: SemanticsNodeInteraction,
 )
 
 class LayoutGauntletScope(
@@ -89,7 +90,7 @@ class LayoutGauntletScope(
             "$desc overflows vertically (top=${box.top}, bottom=${box.bottom}, viewport=${view.top}..${view.bottom})",
             box.top >= view.top - TOLERANCE && box.bottom <= view.bottom + TOLERANCE,
         )
-        return MeasuredControl(label, box)
+        return MeasuredControl(label, box, node)
     }
 
     fun assertHorizontallyInViewport(
@@ -108,22 +109,25 @@ class LayoutGauntletScope(
             "$desc overflows horizontally (left=${box.left}, right=${box.right}, viewport=${view.left}..${view.right})",
             box.left >= view.left - TOLERANCE && box.right <= view.right + TOLERANCE,
         )
-        return MeasuredControl(label, box)
+        return MeasuredControl(label, box, node)
     }
 
     fun assertNoRowOverlap(vararg controls: MeasuredControl) = assertNoRowOverlap(controls.toList())
 
     fun assertNoRowOverlap(controls: List<MeasuredControl>) {
-        val summary = controls.joinToString { "${it.label}=${formatRect(it.bounds)}" }
-        for (i in controls.indices) {
-            for (j in i + 1 until controls.size) {
-                val a = controls[i]
-                val b = controls[j]
-                val sameRow = a.bounds.top < b.bounds.bottom - 1.dp && b.bounds.top < a.bounds.bottom - 1.dp
+        compose.waitForIdle()
+        // Re-measure every control together in one scroll frame so earlier scrollTo() calls cannot mix y offsets.
+        val snapshot = controls.map { it.label to unclippedBounds(it.node) }
+        val summary = snapshot.joinToString { (label, bounds) -> "$label=${formatRect(bounds)}" }
+        for (i in snapshot.indices) {
+            for (j in i + 1 until snapshot.size) {
+                val (labelA, boundsA) = snapshot[i]
+                val (labelB, boundsB) = snapshot[j]
+                val sameRow = boundsA.top < boundsB.bottom - 1.dp && boundsB.top < boundsA.bottom - 1.dp
                 if (sameRow) {
-                    val separated = a.bounds.right <= b.bounds.left + TOLERANCE || b.bounds.right <= a.bounds.left + TOLERANCE
+                    val separated = boundsA.right <= boundsB.left + TOLERANCE || boundsB.right <= boundsA.left + TOLERANCE
                     assertTrue(
-                        "${a.label} and ${b.label} overlap in ${profile.name}: $summary",
+                        "$labelA and $labelB overlap in ${profile.name}: $summary",
                         separated,
                     )
                 }

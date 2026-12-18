@@ -7,7 +7,12 @@ import android.content.pm.ResolveInfo
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.BasicText
+import org.junit.Assert.assertTrue
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
@@ -684,6 +689,29 @@ class LayoutGauntletTest {
             control("Default model", compose.onNodeWithText("Default model"), minWidth = 40.dp, minHeight = 14.dp, scrollTo = true)
             control("Default reasoning", compose.onNodeWithText("Default reasoning level"), minWidth = 40.dp, minHeight = 14.dp, scrollTo = true)
             control("Default autonomy", compose.onNodeWithText("Default autonomy level"), minWidth = 40.dp, minHeight = 14.dp, scrollTo = true)
+        }
+    }
+
+    @Test
+    fun layoutGauntletRejectsOverlappingAndOverflowingControls() {
+        compose.runLayoutGauntlet(
+            profiles = listOf(LayoutProfile.NarrowPhone),
+            content = {
+                Box(Modifier.fillMaxSize()) {
+                    BasicText("Alpha", Modifier.width(120.dp))
+                    BasicText("Beta", Modifier.width(120.dp))
+                    BasicText("TooWide", Modifier.requiredWidth(400.dp))
+                }
+            },
+        ) {
+            val alpha = control("Alpha", compose.onNodeWithText("Alpha"), minWidth = 10.dp, minHeight = 10.dp)
+            val beta = control("Beta", compose.onNodeWithText("Beta"), minWidth = 10.dp, minHeight = 10.dp)
+            val overlapFailure = runCatching { assertNoRowOverlap(alpha, beta) }.exceptionOrNull()
+            assertTrue("Expected overlap AssertionError, got $overlapFailure", overlapFailure is AssertionError)
+            val overflowFailure = runCatching {
+                control("TooWide", compose.onNodeWithText("TooWide"), minWidth = 10.dp, minHeight = 10.dp)
+            }.exceptionOrNull()
+            assertTrue("Expected overflow AssertionError, got $overflowFailure", overflowFailure is AssertionError)
         }
     }
 
