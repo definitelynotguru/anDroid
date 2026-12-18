@@ -248,7 +248,7 @@ class NavStackTest {
         assertEquals(PendingMove.FromHome(s2), router.pending)
 
         assertTrue(router.requestFromHome(Screen.Session(OpenSession("box", "s1", ""))))
-        assertEquals(listOf(Screen.Session(OpenSession("box", "s1", ""))), router.screens)
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
         assertEquals(PendingMove.FromHome(s2), router.pending)
 
         assertTrue(router.requestFromHome(s1))
@@ -257,6 +257,43 @@ class NavStackTest {
         assertTrue(router.proceedHeld())
         assertEquals(listOf(s2), router.screens)
         assertEquals(listOf("chat box s1"), ended)
+    }
+
+    @Test
+    fun aNonLeavingTapWhileBackIsHeldKeepsTheReturnStack() {
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Inbox, s1), ended)
+        router.registerLeaveGuard(s1) { false }
+
+        assertFalse(router.requestBack())
+        assertEquals(PendingMove.Back, router.pending)
+
+        assertTrue(router.requestFromHome(s1))
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
+        assertEquals(PendingMove.Back, router.pending)
+
+        assertTrue(router.proceedHeld())
+        assertEquals(listOf(Screen.Inbox), router.screens)
+        assertEquals(listOf("chat box s1"), ended)
+    }
+
+    @Test
+    fun chatSheetSaverPreservesEverySheetKind() {
+        val sheets = listOf(
+            null,
+            dev.parthd.android.chat.ChatSheet.Settings,
+            dev.parthd.android.chat.ChatSheet.Picker(dev.parthd.android.chat.ComposerPicker.Model),
+            dev.parthd.android.chat.ChatSheet.Context,
+            dev.parthd.android.chat.ChatSheet.Session(dev.parthd.android.chat.SessionSheet.Rename),
+            dev.parthd.android.chat.ChatSheet.Rewind("msg-1"),
+            dev.parthd.android.chat.ChatSheet.GitActions,
+            dev.parthd.android.chat.ChatSheet.OpenPanel,
+            dev.parthd.android.chat.ChatSheet.ExitQuestion("req-1"),
+        )
+        for (sheet in sheets) {
+            val saved = with(dev.parthd.android.chat.ChatSheet.Saver) { SaverScope { true }.save(sheet) }!!
+            assertEquals(sheet, dev.parthd.android.chat.ChatSheet.Saver.restore(saved))
+        }
     }
 
     @Test

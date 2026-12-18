@@ -13,6 +13,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
@@ -209,6 +210,48 @@ class InboxScreenTest {
         show(listOf(permission), online = emptySet())
         compose.onNodeWithText("Yes, allow").performClick()
         assertEquals(emptyList<Pair<PendingRequest, PermissionAnswer>>(), permissionAnswers)
+    }
+
+    @Test
+    @Config(qualifiers = TALL)
+    fun aFocusedPermissionInInboxIgnoresEnterOnceAnOverlayCoversIt() {
+        var covering by mutableStateOf(false)
+        compose.setContent {
+            FactoryTheme {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    dev.parthd.android.ui.components.LocalSurfaceFocus provides
+                        dev.parthd.android.ui.components.SurfaceFocus(covered = covering, autoFocusApprovals = false),
+                ) {
+                    InboxScreen(
+                        pending = listOf(permission),
+                        titleOf = { titles[it.sessionId] },
+                        machineNameOf = { names[it] },
+                        online = { true },
+                        onBack = {},
+                        onOpen = {},
+                        onAnswerPermission = { request, answer -> permissionAnswers += request to answer },
+                        onAnswerQuestion = { request, answer -> questionAnswers += request to answer },
+                    )
+                }
+            }
+        }
+        val options = compose.onNode(
+            androidx.compose.ui.test.isFocusable() and androidx.compose.ui.test.hasAnyDescendant(androidx.compose.ui.test.hasText("Yes, allow")),
+        )
+        options.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        options.assertIsFocused()
+
+        covering = true
+        compose.waitForIdle()
+        options.performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertEquals(emptyList<Pair<PendingRequest, PermissionAnswer>>(), permissionAnswers)
+
+        covering = false
+        compose.waitForIdle()
+        options.performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertEquals(listOf(permission to PermissionAnswer("proceed_once")), permissionAnswers)
     }
 
     @Test

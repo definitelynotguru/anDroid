@@ -1391,6 +1391,76 @@ class FilesTabTest {
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp")
+    fun reselectingTheCurrentSessionWhileBackIsHeldStillReturnsToInbox() {
+        val daemon = editInSessionRoute(width = 1280, under = listOf(Screen.Inbox))
+        compose.closePanel()
+        pressBack()
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText(TAP_ROUTED).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Discard").performClick()
+        awaitText("Opened Inbox")
+        assertEquals(listOf<Screen>(Screen.Inbox), router.screens)
+        assertEquals(1, closes)
+        assertEquals(0, calls(daemon, "daemon.write_workspace_file_content").size)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
+    fun aRestoredPendingMoveAfterProcessDeathReopensTheLeavePromptAndCompletes() {
+        val daemon = scripted()
+        connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+        val chats = ChatSessions(scope, connections, syntheticCredentials, broker)
+        this.chats = chats
+        cleanups += { chats.close("box", SESSION) }
+        val controller = chats.open("box", SESSION)
+        chat = controller
+        runBlocking { controller.status.await { it == ChatStatus.Ready } }
+        controller.files.restore(
+            SavedOpenFile(
+                path = "src/hello.kt",
+                editing = true,
+                originalContent = "fun main() {}\n",
+                fingerprint = "fp-1",
+                draft = "mine\n",
+            ),
+        )
+        val savedRouter = with(NavRouter.Saver) {
+            androidx.compose.runtime.saveable.SaverScope { true }.save(
+                NavRouter(
+                    initial = NavStack(listOf(Screen.Session(OpenSession("box", SESSION, "Title")))),
+                    pending = dev.parthd.android.PendingMove.FromHome(Screen.Settings),
+                ),
+            )
+        }!!
+        router = NavRouter.Saver.restore(savedRouter)!!
+        router.bind(
+            closeChat = { machineId, sessionId ->
+                events += "closed $sessionId"
+                if (sessionId == SESSION) closes++
+                chats.close(machineId, sessionId)
+            },
+        )
+        compose.setContent {
+            FactoryTheme {
+                AdaptiveNav(
+                    router = router,
+                    sidebarState = sidebar,
+                    sidebar = { BasicText("Sidebar") },
+                    home = { BasicText(HOME) },
+                    screen = { screen -> RoutedScreen(screen) },
+                )
+            }
+        }
+        awaitText(LEAVE_TITLE)
+        compose.onNodeWithText("Discard").performClick()
+        awaitText("Opened Settings")
+        assertEquals(listOf<Screen>(Screen.Settings), router.screens)
+        assertEquals(1, closes)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h800dp")
     fun tappingTheCurrentSessionBesideAnOpenLeavePromptStillOpensTheHeldDestination() {
         val daemon = editInSessionRoute(width = 1280, under = listOf(Screen.Inbox))
         compose.closePanel()

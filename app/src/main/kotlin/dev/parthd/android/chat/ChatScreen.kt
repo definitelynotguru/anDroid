@@ -255,6 +255,11 @@ private fun ChatScreenBody(
             val unregister = leaveHost.register { files.requestLeave(SessionExit.Leave) }
             onDispose(unregister)
         }
+        LaunchedEffect(leaveHost, files, leaveHost.hasPending) {
+            if (leaveHost.hasPending && files.state.value.leave == null && files.requestLeave(SessionExit.Leave)) {
+                leaveHost.cancel()
+            }
+        }
     }
     var activeSheet by rememberSaveable(stateSaver = ChatSheet.Saver) { mutableStateOf<ChatSheet?>(null) }
     val asking by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }

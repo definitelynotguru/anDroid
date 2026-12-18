@@ -275,6 +275,7 @@ internal class NavRouter(
         }
         val leaving = stack.closedBy(next)
         val blocking = stack.top?.takeIf { current -> leaving.any { it.sameAs(current) } }
+        if (pending != null && blocking == null && move !is PendingMove.LogOut) return true
         val guard = blocking?.let { current -> guards.lastOrNull { it.first.sameAs(current) }?.second }
         if (guard != null && !guard.requestLeave()) {
             pending = move
@@ -421,6 +422,7 @@ internal class ScreenLeaveHost(
     private val router: NavRouter,
     private val screen: Screen,
 ) {
+    val hasPending: Boolean get() = router.pending != null
     fun register(guard: LeaveGuard): () -> Unit = router.registerLeaveGuard(screen, guard)
     fun proceed() { router.proceedHeld() }
     fun cancel() { router.cancelHeld() }

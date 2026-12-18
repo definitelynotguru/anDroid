@@ -91,6 +91,20 @@ class WorkstreamScreenTest {
         .fetchSemanticsNodes().map { node -> node.config[SemanticsProperties.Text].joinToString("") }
 
     @Test
+    fun openingTheWorkstreamSheetMarksTheEmbeddedChatCovered() {
+        show(
+            reach = { Reach.Ready("box", "Harbor") },
+            chat = {
+                val covered = dev.parthd.android.ui.components.LocalSurfaceFocus.current.covered
+                BasicText("covered=$covered")
+            },
+        )
+        compose.onNodeWithText("covered=false").assertExists()
+        compose.onNodeWithContentDescription("This workstream").performClick()
+        compose.onNodeWithText("covered=true").assertExists()
+    }
+
+    @Test
     fun theTabsAreTheOrchestratorThenEachAgentInListOrder() {
         show()
         assertEquals(listOf("Orchestrator", "Lantern agent", "Beacon agent"), tabs())

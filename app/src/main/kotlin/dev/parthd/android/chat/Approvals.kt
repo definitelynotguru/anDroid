@@ -424,9 +424,9 @@ private fun EditUnsupportedNote() {
 @Composable
 private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
     val colors = FactoryTheme.colors
-    val canAutoFocus = LocalSurfaceFocus.current.canAutoFocusApprovals
+    val surfaceFocus = LocalSurfaceFocus.current
     // Latched once per request key, so uncovering later never hands keyboard focus to an older prompt.
-    val autoFocus = remember { canAutoFocus }
+    val autoFocus = remember { surfaceFocus.canAutoFocusApprovals }
     var highlight by remember(options) { mutableIntStateOf(0) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { if (autoFocus) focus.requestFocus() }
@@ -435,7 +435,7 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
             .fillMaxWidth()
             .focusRequester(focus)
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
+                if (event.type != KeyEventType.KeyDown || !enabled || surfaceFocus.covered) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionUp -> highlight = (highlight - 1).coerceAtLeast(0)
                     Key.DirectionDown -> highlight = (highlight + 1).coerceAtMost(options.lastIndex)

@@ -175,6 +175,44 @@ class MissionControlsScreenTest {
     }
 
     @Test
+    fun openingTheMissionSettingsSheetMarksTheChatCovered() {
+        val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
+        daemon.echoOnRead()
+        val controls = MissionControls("box", SESSION, MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })), scope)
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionContent(
+                        orchestratorId = SESSION,
+                        title = "Checkout",
+                        mission = mission,
+                        listed = null,
+                        status = ChatStatus.Ready,
+                        nowMs = 0,
+                        tab = MissionTab.Chat,
+                        onTab = {},
+                        waitOf = { null },
+                        onBack = {},
+                        onRetry = {},
+                        onPause = {},
+                        onResume = { true },
+                        onOpenWorker = {},
+                        chat = {
+                            val covered = dev.parthd.android.ui.components.LocalSurfaceFocus.current.covered
+                            androidx.compose.foundation.text.BasicText("covered=$covered")
+                        },
+                        controls = controls,
+                        models = models,
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("covered=false").assertExists()
+        compose.onNodeWithContentDescription("Mission settings").performClick()
+        compose.onNodeWithText("covered=true").assertExists()
+    }
+
+    @Test
     fun settingsSheetSurvivesStateRestoration() {
         val daemon = ScriptedDaemon("[]", defaultSettings = """{"modelId":"m1","missionSettings":$DEFAULTS}""")
         daemon.echoOnRead()
