@@ -17,6 +17,8 @@ import com.intellij.psi.PsiMethod
 import java.util.ArrayDeque
 import java.util.EnumMap
 import java.util.EnumSet
+import org.jetbrains.kotlin.psi.KtAnnotatedExpression
+import org.jetbrains.kotlin.psi.KtCallExpression
 import org.jetbrains.kotlin.psi.KtProperty
 import org.jetbrains.uast.UCallExpression
 import org.jetbrains.uast.UElement
@@ -43,6 +45,7 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
     private val composablesById = LinkedHashMap<String, ComposableSummary>()
     private val intrinsicSites = ArrayList<IntrinsicSite>()
     private val scrollHostSites = ArrayList<ScrollHostSite>()
+    private val directLazyScrollSites = ArrayList<DirectLazyScrollSite>()
 
     override fun beforeCheckEachProject(context: Context) {
         clearState()
@@ -68,6 +71,7 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         composablesById.clear()
         intrinsicSites.clear()
         scrollHostSites.clear()
+        directLazyScrollSites.clear()
     }
 
     private enum class IntrinsicAxis {
@@ -131,6 +135,12 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         val calledComposables: List<CalleeRef>,
     )
 
+    private data class DirectLazyScrollSite(
+        val lazyName: String,
+        val location: Location,
+        val suppressed: Boolean,
+    )
+
     private data class PendingReport(
         val issue: Issue,
         val filePath: String,
@@ -157,18 +167,71 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
             heightBounded: Boolean,
             fixedAxes: EnumSet<IntrinsicAxis>,
             recordSummary: Boolean,
+            visitedLambdas: MutableSet<ULambdaExpression>,
         ) {
+            fun scanLambdaOnce(
+                lambda: ULambdaExpression,
+                lambdaHeightBounded: Boolean,
+                lambdaFixedAxes: EnumSet<IntrinsicAxis>,
+                lambdaRecordSummary: Boolean,
+            ) {
+                if (!visitedLambdas.add(lambda)) return
+                try {
+                    scanBody(
+                        lambda.body,
+                        heightBounded = lambdaHeightBounded,
+                        fixedAxes = lambdaFixedAxes,
+                        recordSummary = lambdaRecordSummary,
+                        visitedLambdas = visitedLambdas,
+                    )
+                } finally {
+                    visitedLambdas.remove(lambda)
+                }
+            }
+
+            fun scanArgument(
+                arg: UExpression,
+                argHeightBounded: Boolean,
+                argFixedAxes: EnumSet<IntrinsicAxis>,
+                argRecordSummary: Boolean,
+            ) {
+                val unwrapped = unwrapArg(arg)
+                val lambda = resolveLambdaArg(unwrapped)
+                if (lambda != null) {
+                    scanLambdaOnce(lambda, argHeightBounded, argFixedAxes, argRecordSummary)
+                    return
+                }
+                scanBody(
+                    unwrapped,
+                    heightBounded = argHeightBounded,
+                    fixedAxes = argFixedAxes,
+                    recordSummary = argRecordSummary,
+                    visitedLambdas = visitedLambdas,
+                )
+            }
+
             element.accept(object : AbstractUastVisitor() {
+                override fun visitLocalVariable(node: ULocalVariable): Boolean = isDeferredLocalLambda(node)
+
                 override fun visitCallExpression(node: UCallExpression): Boolean {
+                    val invokedLambda = resolveInvokedLocalLambda(node)
+                    if (invokedLambda != null) {
+                        scanLambdaOnce(invokedLambda, heightBounded, fixedAxes, recordSummary)
+                        for (arg in node.valueArguments) {
+                            scanArgument(arg, heightBounded, fixedAxes, recordSummary)
+                        }
+                        return true
+                    }
+
                     // Dialog and Popup measure in their own window, so outer constraints do not reach them,
                     // but layouts inside the overlay still need independent intrinsic and nested-scroll checks.
                     if (isWindowOverlay(context, node)) {
                         for (arg in node.valueArguments) {
-                            scanBody(
-                                unwrapArg(arg),
-                                heightBounded = false,
-                                fixedAxes = EnumSet.noneOf(IntrinsicAxis::class.java),
-                                recordSummary = false,
+                            scanArgument(
+                                arg,
+                                argHeightBounded = false,
+                                argFixedAxes = EnumSet.noneOf(IntrinsicAxis::class.java),
+                                argRecordSummary = false,
                             )
                         }
                         return true
@@ -180,19 +243,19 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
                             recordScrollHostSite(context, node, ScrollHostKind.BOTTOM_SHEET)
                         }
                         for (arg in node.valueArguments) {
-                            scanBody(
-                                unwrapArg(arg),
-                                heightBounded = true,
-                                fixedAxes = fixedAxes,
-                                recordSummary = recordSummary,
+                            scanArgument(
+                                arg,
+                                argHeightBounded = true,
+                                argFixedAxes = fixedAxes,
+                                argRecordSummary = recordSummary,
                             )
                         }
                         return true
                     }
 
-                    val steps = modifierStepsInArgs(context, node)
-                    val nodeFixesWidth = steps.fixesAxis(IntrinsicAxis.WIDTH)
-                    val nodeFixesHeight = steps.fixesAxis(IntrinsicAxis.HEIGHT)
+                    val paths = modifierPathsInArgs(context, node)
+                    val nodeFixesWidth = paths.fixesAxis(IntrinsicAxis.WIDTH)
+                    val nodeFixesHeight = paths.fixesAxis(IntrinsicAxis.HEIGHT)
                     val selfFixedAxes = EnumSet.copyOf(fixedAxes).apply {
                         if (nodeFixesWidth) add(IntrinsicAxis.WIDTH)
                         if (nodeFixesHeight) add(IntrinsicAxis.HEIGHT)
@@ -207,23 +270,36 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
                         }
                     }
 
-                    for (query in unresolvedIntrinsicQueries(steps)) {
+                    for (query in unresolvedIntrinsicQueries(paths)) {
                         recordIntrinsicSite(context, node, query)
                     }
 
-                    val hostKind = classifyScrollHost(context, node, steps)
+                    if (isLazyVerticalListCall(context, node)) {
+                        val directScroll = firstVerticalScroll(paths)
+                        if (directScroll != null) {
+                            val suppressed = context.driver.isSuppressed(context, NESTED_VERTICAL_SCROLL_ISSUE, node) ||
+                                context.driver.isSuppressed(context, NESTED_VERTICAL_SCROLL_ISSUE, directScroll)
+                            directLazyScrollSites += DirectLazyScrollSite(
+                                lazyName = node.methodName ?: "LazyColumn",
+                                location = context.getLocation(node),
+                                suppressed = suppressed,
+                            )
+                        }
+                    }
+
+                    val hostKind = classifyScrollHost(context, node, paths)
                     if (hostKind != null) {
                         recordScrollHostSite(context, node, hostKind)
                     }
 
                     if (recordSummary && !heightBounded) {
-                        val hit = unboundedScrollHit(context, node, steps)
+                        val hit = unboundedScrollHit(context, node, paths)
                         if (hit != null && directUnboundedScroll == null) {
                             directUnboundedScroll = hit.name
                         }
                     }
 
-                    val childHeightBounded = childHeightBoundedAfter(context, node, steps, heightBounded)
+                    val childHeightBounded = childHeightBoundedAfter(context, node, paths, heightBounded)
                     val resolved = node.resolve()
                     if (recordSummary && resolved != null && isProjectComposable(context, resolved)) {
                         val calleeId = methodId(context, resolved)
@@ -243,26 +319,37 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
                     if (childHeightBounded != heightBounded || selfFixedAxes != fixedAxes) {
                         for (arg in node.valueArguments) {
                             val unwrapped = unwrapArg(arg)
-                            if (unwrapped is ULambdaExpression) {
-                                scanBody(
-                                    unwrapped.body,
-                                    heightBounded = childHeightBounded,
-                                    fixedAxes = selfFixedAxes,
-                                    recordSummary = recordSummary,
-                                )
+                            val lambdaArg = resolveLambdaArg(unwrapped)
+                            if (lambdaArg != null) {
+                                scanLambdaOnce(lambdaArg, childHeightBounded, selfFixedAxes, recordSummary)
                             } else {
                                 scanBody(
                                     unwrapped,
                                     heightBounded = heightBounded,
                                     fixedAxes = fixedAxes,
                                     recordSummary = recordSummary,
+                                    visitedLambdas = visitedLambdas,
                                 )
                             }
                         }
                         node.receiver?.let {
-                            scanBody(it, heightBounded = heightBounded, fixedAxes = fixedAxes, recordSummary = recordSummary)
+                            scanBody(
+                                it,
+                                heightBounded = heightBounded,
+                                fixedAxes = fixedAxes,
+                                recordSummary = recordSummary,
+                                visitedLambdas = visitedLambdas,
+                            )
                         }
                         return true
+                    }
+
+                    for (arg in node.valueArguments) {
+                        val unwrapped = unwrapArg(arg)
+                        if (unwrapLambdaExpression(unwrapped) != null) continue
+                        resolveLambdaArg(unwrapped)?.let { localLambda ->
+                            scanLambdaOnce(localLambda, heightBounded, fixedAxes, recordSummary)
+                        }
                     }
 
                     return false
@@ -277,6 +364,7 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
             heightBounded = false,
             fixedAxes = EnumSet.noneOf(IntrinsicAxis::class.java),
             recordSummary = id != null,
+            visitedLambdas = HashSet(),
         )
 
         if (id != null) {
@@ -310,7 +398,8 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
             }
             for (arg in call.valueArguments) {
                 val lambda = resolveLambdaArg(arg) ?: continue
-                collectIntrinsicTargets(context, lambda.body, query.axis, direct, callees)
+                val visited = HashSet<ULambdaExpression>().apply { add(lambda) }
+                collectIntrinsicTargets(context, lambda.body, query.axis, direct, callees, visited)
             }
         }
 
@@ -332,14 +421,40 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         axis: IntrinsicAxis,
         direct: MutableList<DirectHit>,
         callees: MutableList<CalleeRef>,
+        visitedLambdas: MutableSet<ULambdaExpression>,
     ) {
+        fun visitLambdaOnce(lambda: ULambdaExpression) {
+            if (!visitedLambdas.add(lambda)) return
+            try {
+                collectIntrinsicTargets(context, lambda.body, axis, direct, callees, visitedLambdas)
+            } finally {
+                visitedLambdas.remove(lambda)
+            }
+        }
+
         root.accept(object : AbstractUastVisitor() {
+            override fun visitLocalVariable(node: ULocalVariable): Boolean = isDeferredLocalLambda(node)
+
             override fun visitCallExpression(node: UCallExpression): Boolean {
+                val invokedLambda = resolveInvokedLocalLambda(node)
+                if (invokedLambda != null) {
+                    visitLambdaOnce(invokedLambda)
+                    for (arg in node.valueArguments) {
+                        val unwrapped = unwrapArg(arg)
+                        val lambdaArg = resolveLambdaArg(unwrapped)
+                        if (lambdaArg != null) {
+                            visitLambdaOnce(lambdaArg)
+                        } else {
+                            collectIntrinsicTargets(context, unwrapped, axis, direct, callees, visitedLambdas)
+                        }
+                    }
+                    return true
+                }
                 if (isWindowOverlay(context, node)) {
                     return true
                 }
-                val steps = modifierStepsInArgs(context, node)
-                if (steps.fixesAxis(axis)) {
+                val paths = modifierPathsInArgs(context, node)
+                if (paths.fixesAxis(axis)) {
                     // A fixed dimension on the queried axis answers the parent's intrinsic query without consulting children.
                     return true
                 }
@@ -356,6 +471,11 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
                 if (resolved != null && isProjectComposable(context, resolved)) {
                     methodId(context, resolved)?.let { callees += CalleeRef(it, node.methodName ?: resolved.name) }
                 }
+                for (arg in node.valueArguments) {
+                    val unwrapped = unwrapArg(arg)
+                    if (unwrapLambdaExpression(unwrapped) != null) continue
+                    resolveLambdaArg(unwrapped)?.let(::visitLambdaOnce)
+                }
                 return false
             }
 
@@ -370,7 +490,8 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         val direct = ArrayList<DirectHit>()
         val callees = ArrayList<CalleeRef>()
         for (lambda in contentLambdas) {
-            collectScrollTargets(context, lambda.body, direct, callees)
+            val visited = HashSet<ULambdaExpression>().apply { add(lambda) }
+            collectScrollTargets(context, lambda.body, direct, callees, visited)
         }
         if (direct.isEmpty() && callees.isEmpty()) return
 
@@ -394,29 +515,60 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         root: UElement,
         direct: MutableList<DirectHit>,
         callees: MutableList<CalleeRef>,
+        visitedLambdas: MutableSet<ULambdaExpression>,
     ) {
+        fun visitLambdaOnce(lambda: ULambdaExpression) {
+            if (!visitedLambdas.add(lambda)) return
+            try {
+                collectScrollTargets(context, lambda.body, direct, callees, visitedLambdas)
+            } finally {
+                visitedLambdas.remove(lambda)
+            }
+        }
+
         root.accept(object : AbstractUastVisitor() {
+            override fun visitLocalVariable(node: ULocalVariable): Boolean = isDeferredLocalLambda(node)
+
             override fun visitCallExpression(node: UCallExpression): Boolean {
+                val invokedLambda = resolveInvokedLocalLambda(node)
+                if (invokedLambda != null) {
+                    visitLambdaOnce(invokedLambda)
+                    for (arg in node.valueArguments) {
+                        val unwrapped = unwrapArg(arg)
+                        val lambdaArg = resolveLambdaArg(unwrapped)
+                        if (lambdaArg != null) {
+                            visitLambdaOnce(lambdaArg)
+                        } else {
+                            collectScrollTargets(context, unwrapped, direct, callees, visitedLambdas)
+                        }
+                    }
+                    return true
+                }
                 if (isWindowOverlay(context, node) || isBottomSheetCall(context, node)) {
                     return true
                 }
-                val steps = modifierStepsInArgs(context, node)
-                val hit = unboundedScrollHit(context, node, steps)
+                val paths = modifierPathsInArgs(context, node)
+                val hit = unboundedScrollHit(context, node, paths)
                 if (hit != null) {
                     direct += hit
                     // Do not duplicate inner scrollables that belong to this nested scroll host.
                     return true
                 }
-                if (isLazyVerticalListCall(context, node) || steps.any { it is ModifierStep.VerticalScroll }) {
+                if (isLazyVerticalListCall(context, node) || allPathsHaveVerticalScroll(paths)) {
                     // This node is bounded relative to the outer host and owns checking its own content as a scroll host.
                     return true
                 }
-                if (childHeightBoundedAfter(context, node, steps, parentHeightBounded = false)) {
+                if (childHeightBoundedAfter(context, node, paths, parentHeightBounded = false)) {
                     return true
                 }
                 val resolved = node.resolve()
                 if (resolved != null && isProjectComposable(context, resolved)) {
                     methodId(context, resolved)?.let { callees += CalleeRef(it, node.methodName ?: resolved.name) }
+                }
+                for (arg in node.valueArguments) {
+                    val unwrapped = unwrapArg(arg)
+                    if (unwrapLambdaExpression(unwrapped) != null) continue
+                    resolveLambdaArg(unwrapped)?.let(::visitLambdaOnce)
                 }
                 return false
             }
@@ -467,6 +619,17 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
                         "Remove ${site.intrinsicLabel} and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead.",
                 )
             }
+        }
+
+        for (site in directLazyScrollSites) {
+            if (site.suppressed) continue
+            addReport(
+                NESTED_VERTICAL_SCROLL_ISSUE,
+                site.location,
+                "Applying Modifier.verticalScroll directly to ${site.lazyName} throws IllegalStateException at measurement time " +
+                    "because verticalScroll passes infinite height constraints to ${site.lazyName}, which already scrolls vertically. " +
+                    "Remove Modifier.verticalScroll from ${site.lazyName}.",
+            )
         }
 
         for (site in scrollHostSites) {
@@ -589,12 +752,14 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
     private fun classifyScrollHost(
         context: JavaContext,
         call: UCallExpression,
-        steps: List<ModifierStep>,
+        paths: List<List<ModifierStep>>,
     ): ScrollHostKind? {
         if (isStaticallyScrollableBottomSheet(context, call)) return ScrollHostKind.BOTTOM_SHEET
         if (isLazyVerticalListCall(context, call)) return ScrollHostKind.LAZY_LIST
-        if (steps.any { it is ModifierStep.VerticalScroll } &&
-            !childHeightBoundedAfter(context, call, steps, parentHeightBounded = false)
+        if (paths.any { path ->
+                path.any { it is ModifierStep.VerticalScroll } &&
+                    !pathBoundsChildHeight(path, parentHeightBounded = false)
+            }
         ) {
             return ScrollHostKind.VERTICAL_SCROLL
         }
@@ -633,12 +798,14 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
 
     private fun subcomposeLayoutName(context: JavaContext, call: UCallExpression): String? {
         val name = call.methodName ?: return null
-        if (name != "BoxWithConstraints" && name != "SubcomposeLayout") return null
+        if (name !in SUBCOMPOSE_LAYOUT_NAMES) return null
         val resolved = call.resolve() ?: return null
         val pkg = context.evaluator.getPackage(resolved)?.qualifiedName ?: return null
         return when {
             name == "BoxWithConstraints" && pkg == COMPOSE_LAYOUT_PKG -> "BoxWithConstraints"
             name == "SubcomposeLayout" && pkg == COMPOSE_UI_LAYOUT_PKG -> "SubcomposeLayout"
+            (name == "LazyColumn" || name == "LazyRow") && pkg == COMPOSE_LAZY_PKG -> name
+            (name == "LazyVerticalGrid" || name == "LazyHorizontalGrid") && pkg == COMPOSE_LAZY_GRID_PKG -> name
             else -> null
         }
     }
@@ -661,17 +828,18 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
     private fun unboundedScrollHit(
         context: JavaContext,
         node: UCallExpression,
-        steps: List<ModifierStep>,
+        paths: List<List<ModifierStep>>,
     ): DirectHit? {
         if (isLazyVerticalListCall(context, node)) {
-            if (steps.any { it is ModifierStep.BoundedHeight }) return null
+            if (firstVerticalScroll(paths) != null) return null
+            if (allPathsBoundHeight(paths)) return null
             return DirectHit(
                 name = node.methodName ?: "LazyColumn",
                 location = context.getLocation(node),
                 suppressed = context.driver.isSuppressed(context, NESTED_VERTICAL_SCROLL_ISSUE, node),
             )
         }
-        val scrollCall = firstUnboundedVerticalScroll(steps) ?: return null
+        val scrollCall = firstUnboundedVerticalScroll(paths) ?: return null
         val inline = isDescendantOf(scrollCall, node)
         val reportElement: UElement = if (inline) scrollCall else node
         val suppressed = context.driver.isSuppressed(context, NESTED_VERTICAL_SCROLL_ISSUE, node) ||
@@ -683,7 +851,10 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         )
     }
 
-    private fun firstUnboundedVerticalScroll(steps: List<ModifierStep>): UCallExpression? {
+    private fun firstUnboundedVerticalScroll(paths: List<List<ModifierStep>>): UCallExpression? =
+        paths.firstNotNullOfOrNull(::firstUnboundedVerticalScrollInPath)
+
+    private fun firstUnboundedVerticalScrollInPath(steps: List<ModifierStep>): UCallExpression? {
         var heightBounded = false
         for (step in steps) {
             when (step) {
@@ -695,13 +866,28 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         return null
     }
 
+    private fun firstVerticalScroll(paths: List<List<ModifierStep>>): UCallExpression? =
+        paths.firstNotNullOfOrNull { path ->
+            path.firstNotNullOfOrNull { (it as? ModifierStep.VerticalScroll)?.call }
+        }
+
+    private fun allPathsHaveVerticalScroll(paths: List<List<ModifierStep>>): Boolean =
+        paths.isNotEmpty() && paths.all { path -> path.any { it is ModifierStep.VerticalScroll } }
+
+    private fun allPathsBoundHeight(paths: List<List<ModifierStep>>): Boolean =
+        paths.isNotEmpty() && paths.all { path -> path.any { it is ModifierStep.BoundedHeight } }
+
     private fun childHeightBoundedAfter(
         context: JavaContext,
         node: UCallExpression,
-        steps: List<ModifierStep>,
+        paths: List<List<ModifierStep>>,
         parentHeightBounded: Boolean,
     ): Boolean {
         if (isLazyVerticalListCall(context, node)) return false
+        return paths.isNotEmpty() && paths.all { pathBoundsChildHeight(it, parentHeightBounded) }
+    }
+
+    private fun pathBoundsChildHeight(steps: List<ModifierStep>, parentHeightBounded: Boolean): Boolean {
         var bounded = parentHeightBounded
         for (step in steps) {
             when (step) {
@@ -713,147 +899,155 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         return bounded
     }
 
-    private fun unresolvedIntrinsicQueries(steps: List<ModifierStep>): List<IntrinsicQuery> {
+    private fun unresolvedIntrinsicQueries(paths: List<List<ModifierStep>>): List<IntrinsicQuery> {
         val result = ArrayList<IntrinsicQuery>()
         val seenAxes = EnumSet.noneOf(IntrinsicAxis::class.java)
-        for (i in steps.indices) {
-            val step = steps[i] as? ModifierStep.Intrinsic ?: continue
-            if (step.query.axis in seenAxes) continue
-            val answeredLater = steps.subList(i + 1, steps.size).fixesAxis(step.query.axis)
-            if (!answeredLater) {
-                seenAxes.add(step.query.axis)
-                result += step.query
+        for (steps in paths) {
+            for (i in steps.indices) {
+                val step = steps[i] as? ModifierStep.Intrinsic ?: continue
+                if (step.query.axis in seenAxes) continue
+                val answeredLater = steps.subList(i + 1, steps.size).pathFixesAxis(step.query.axis)
+                if (!answeredLater) {
+                    seenAxes.add(step.query.axis)
+                    result += step.query
+                }
             }
         }
         return result
     }
 
-    private fun List<ModifierStep>.fixesAxis(axis: IntrinsicAxis): Boolean = when (axis) {
+    private fun List<List<ModifierStep>>.fixesAxis(axis: IntrinsicAxis): Boolean =
+        isNotEmpty() && all { it.pathFixesAxis(axis) }
+
+    private fun List<ModifierStep>.pathFixesAxis(axis: IntrinsicAxis): Boolean = when (axis) {
         IntrinsicAxis.WIDTH -> any { it is ModifierStep.FixedWidth }
         IntrinsicAxis.HEIGHT -> any { it is ModifierStep.BoundedHeight && it.fixed }
     }
 
-    private fun modifierStepsInArgs(context: JavaContext, call: UCallExpression): List<ModifierStep> {
+    private fun modifierPathsInArgs(context: JavaContext, call: UCallExpression): List<List<ModifierStep>> {
         if (isModifierExtension(context, call) && !isComposableCall(context, call)) {
-            return emptyList()
+            return EMPTY_PATHS
         }
-        val out = ArrayList<ModifierStep>()
+        var paths = EMPTY_PATHS
         for (arg in call.valueArguments) {
             val expr = unwrapArg(arg)
-            if (expr is ULambdaExpression) continue
+            if (unwrapLambdaExpression(expr) != null) continue
             if (!isModifierExpression(expr)) continue
-            flattenModifier(context, expr, out, HashSet(), includeIntrinsicInBranches = true)
+            paths = concatPaths(paths, modifierPaths(context, expr, HashSet()))
         }
-        return out
+        return paths
     }
 
-    private fun flattenModifier(
+    private fun modifierPaths(
         context: JavaContext,
         expr: UExpression,
-        out: MutableList<ModifierStep>,
         visitedVars: MutableSet<UElement>,
-        includeIntrinsicInBranches: Boolean,
-    ) {
-        when (val e = unwrapArg(expr)) {
-            is UQualifiedReferenceExpression -> {
-                flattenModifier(context, e.receiver, out, visitedVars, includeIntrinsicInBranches)
-                flattenSelector(context, e.selector, out, visitedVars, includeIntrinsicInBranches)
-            }
+    ): List<List<ModifierStep>> {
+        return when (val e = unwrapArg(expr)) {
+            is UQualifiedReferenceExpression -> concatPaths(
+                modifierPaths(context, e.receiver, visitedVars),
+                selectorPaths(context, e.selector, visitedVars),
+            )
             is UCallExpression -> {
-                e.receiver?.let { flattenModifier(context, it, out, visitedVars, includeIntrinsicInBranches) }
-                flattenCallStep(context, e, out, visitedVars, includeIntrinsicInBranches)
+                val receiverPaths = e.receiver?.let { modifierPaths(context, it, visitedVars) } ?: EMPTY_PATHS
+                concatPaths(receiverPaths, callStepPaths(context, e, visitedVars))
             }
             is USimpleNameReferenceExpression -> {
                 resolveReadOnlyLocalInitializer(e, visitedVars)?.let { (local, init) ->
-                    flattenModifier(context, init, out, visitedVars, includeIntrinsicInBranches)
+                    val resolved = modifierPaths(context, init, visitedVars)
                     visitedVars.remove(local)
-                }
+                    resolved
+                } ?: EMPTY_PATHS
             }
             is UIfExpression -> {
-                if (includeIntrinsicInBranches) {
-                    e.thenExpression?.let { collectIntrinsicOnly(context, it, out, visitedVars) }
-                    e.elseExpression?.let { collectIntrinsicOnly(context, it, out, visitedVars) }
-                }
+                val branches = ArrayList<List<List<ModifierStep>>>()
+                e.thenExpression?.let { branches += modifierPaths(context, it, visitedVars) }
+                val elseExpr = e.elseExpression
+                branches += if (elseExpr != null) modifierPaths(context, elseExpr, visitedVars) else EMPTY_PATHS
+                unionPaths(branches)
             }
-            is UYieldExpression -> {
-                e.expression?.let {
-                    flattenModifier(context, it, out, visitedVars, includeIntrinsicInBranches)
-                }
-            }
-            is UBlockExpression -> {
-                e.expressions.lastOrNull()?.let {
-                    flattenModifier(context, it, out, visitedVars, includeIntrinsicInBranches)
-                }
-            }
-            is UExpressionList -> {
-                e.expressions.lastOrNull()?.let {
-                    flattenModifier(context, it, out, visitedVars, includeIntrinsicInBranches)
-                }
-            }
+            is UYieldExpression -> e.expression?.let { modifierPaths(context, it, visitedVars) } ?: EMPTY_PATHS
+            is UBlockExpression -> e.expressions.lastOrNull()?.let { modifierPaths(context, it, visitedVars) } ?: EMPTY_PATHS
+            is UExpressionList -> e.expressions.lastOrNull()?.let { modifierPaths(context, it, visitedVars) } ?: EMPTY_PATHS
             is USwitchExpression -> {
-                if (includeIntrinsicInBranches) {
-                    for (clause in e.body.expressions) {
-                        val bodyExpr = (clause as? USwitchClauseExpressionWithBody)?.body ?: clause
-                        collectIntrinsicOnly(context, bodyExpr, out, visitedVars)
-                    }
+                val clauses = e.body.expressions
+                if (clauses.isEmpty()) {
+                    EMPTY_PATHS
+                } else {
+                    unionPaths(
+                        clauses.map { clause ->
+                            val bodyExpr = (clause as? USwitchClauseExpressionWithBody)?.body ?: clause
+                            modifierPaths(context, bodyExpr, visitedVars)
+                        },
+                    )
                 }
             }
+            else -> EMPTY_PATHS
         }
     }
 
-    private fun flattenSelector(
+    private fun selectorPaths(
         context: JavaContext,
         selector: UExpression,
-        out: MutableList<ModifierStep>,
         visitedVars: MutableSet<UElement>,
-        includeIntrinsicInBranches: Boolean,
-    ) {
-        when (val s = unwrapArg(selector)) {
-            is UCallExpression -> flattenCallStep(context, s, out, visitedVars, includeIntrinsicInBranches)
+    ): List<List<ModifierStep>> {
+        return when (val s = unwrapArg(selector)) {
+            is UCallExpression -> callStepPaths(context, s, visitedVars)
             is USimpleNameReferenceExpression -> {
                 resolveReadOnlyLocalInitializer(s, visitedVars)?.let { (local, init) ->
-                    flattenModifier(context, init, out, visitedVars, includeIntrinsicInBranches)
+                    val resolved = modifierPaths(context, init, visitedVars)
                     visitedVars.remove(local)
-                }
+                    resolved
+                } ?: EMPTY_PATHS
             }
+            else -> EMPTY_PATHS
         }
     }
 
-    private fun flattenCallStep(
+    private fun callStepPaths(
         context: JavaContext,
         call: UCallExpression,
-        out: MutableList<ModifierStep>,
         visitedVars: MutableSet<UElement>,
-        includeIntrinsicInBranches: Boolean,
-    ) {
+    ): List<List<ModifierStep>> {
         if (call.methodName == "then" && isModifierExtension(context, call)) {
-            call.valueArguments.firstOrNull()?.let {
-                flattenModifier(context, it, out, visitedVars, includeIntrinsicInBranches)
-            }
-            return
+            return call.valueArguments.firstOrNull()?.let { modifierPaths(context, it, visitedVars) } ?: EMPTY_PATHS
         }
         if (isVerticalScrollModifierCall(context, call)) {
-            out += ModifierStep.VerticalScroll(call)
-            return
+            return listOf(listOf(ModifierStep.VerticalScroll(call)))
         }
         isIntrinsicModifierCall(call)?.let { query ->
-            out += ModifierStep.Intrinsic(query)
-            return
+            return listOf(listOf(ModifierStep.Intrinsic(query)))
         }
-        classifySizeModifier(context, call, out)
+        val steps = ArrayList<ModifierStep>()
+        classifySizeModifier(context, call, steps)
+        return if (steps.isEmpty()) EMPTY_PATHS else listOf(steps)
     }
 
-    private fun collectIntrinsicOnly(
-        context: JavaContext,
-        expr: UExpression,
-        out: MutableList<ModifierStep>,
-        visitedVars: MutableSet<UElement>,
-    ) {
-        val branchSteps = ArrayList<ModifierStep>()
-        flattenModifier(context, expr, branchSteps, visitedVars, includeIntrinsicInBranches = true)
-        for (query in unresolvedIntrinsicQueries(branchSteps)) {
-            out += ModifierStep.Intrinsic(query)
+    private fun concatPaths(
+        left: List<List<ModifierStep>>,
+        right: List<List<ModifierStep>>,
+    ): List<List<ModifierStep>> {
+        if (right == EMPTY_PATHS) return left
+        if (left == EMPTY_PATHS) return right
+        val merged = LinkedHashSet<List<ModifierStep>>()
+        for (l in left) {
+            for (r in right) {
+                merged += if (l.isEmpty()) r else if (r.isEmpty()) l else l + r
+                if (merged.size >= MAX_MODIFIER_PATHS) return merged.toList()
+            }
         }
+        return if (merged.isEmpty()) EMPTY_PATHS else merged.toList()
+    }
+
+    private fun unionPaths(branches: List<List<List<ModifierStep>>>): List<List<ModifierStep>> {
+        val merged = LinkedHashSet<List<ModifierStep>>()
+        for (branch in branches) {
+            for (path in branch) {
+                merged += path
+                if (merged.size >= MAX_MODIFIER_PATHS) return merged.toList()
+            }
+        }
+        return if (merged.isEmpty()) EMPTY_PATHS else merged.toList()
     }
 
     private fun resolveReadOnlyLocalInitializer(
@@ -955,15 +1149,59 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         return arg != null && !isDpUnspecified(arg)
     }
 
-    private fun resolveLambdaArg(expr: UExpression, visitedVars: MutableSet<UElement> = HashSet()): ULambdaExpression? {
-        return when (val e = unwrapArg(expr)) {
-            is ULambdaExpression -> e
-            is USimpleNameReferenceExpression -> resolveReadOnlyLocalInitializer(e, visitedVars)?.let { (local, init) ->
-                val result = resolveLambdaArg(init, visitedVars)
-                visitedVars.remove(local)
-                result
+    private fun isDeferredLocalLambda(node: ULocalVariable): Boolean =
+        isReadOnlyLocal(node) && node.uastInitializer?.let { resolveLambdaArg(it) } != null
+
+    private fun resolveInvokedLocalLambda(call: UCallExpression): ULambdaExpression? {
+        if (call.methodName == "invoke") {
+            (call.receiver?.let(::unwrapArg) as? USimpleNameReferenceExpression)?.let { receiver ->
+                resolveLambdaArg(receiver)?.let { return it }
             }
-            else -> null
+            val parentQual = call.uastParent as? UQualifiedReferenceExpression
+            if (parentQual != null && unwrapArg(parentQual.selector) === call) {
+                (unwrapArg(parentQual.receiver) as? USimpleNameReferenceExpression)?.let { receiver ->
+                    resolveLambdaArg(receiver)?.let { return it }
+                }
+            }
+        }
+        val ktCall = call.sourcePsi as? KtCallExpression
+        val calleeRef = ktCall?.calleeExpression?.toUElement() as? USimpleNameReferenceExpression
+        if (calleeRef != null) {
+            resolveLambdaArg(calleeRef)?.let { return it }
+        }
+        return null
+    }
+
+    private fun unwrapLambdaExpression(expr: UExpression?): ULambdaExpression? {
+        var cur = expr?.let(::unwrapArg) ?: return null
+        while (true) {
+            when (cur) {
+                is ULambdaExpression -> return cur
+                is UYieldExpression -> cur = cur.expression?.let(::unwrapArg) ?: return null
+                is UExpressionList -> {
+                    val only = cur.expressions.singleOrNull() ?: return null
+                    cur = unwrapArg(only)
+                }
+                else -> {
+                    val ktAnnotated = cur.sourcePsi as? KtAnnotatedExpression
+                    val base = ktAnnotated?.baseExpression?.toUElement() as? UExpression
+                    if (base != null && base !== cur) {
+                        cur = unwrapArg(base)
+                    } else {
+                        return null
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveLambdaArg(expr: UExpression, visitedVars: MutableSet<UElement> = HashSet()): ULambdaExpression? {
+        unwrapLambdaExpression(expr)?.let { return it }
+        val ref = unwrapArg(expr) as? USimpleNameReferenceExpression ?: return null
+        return resolveReadOnlyLocalInitializer(ref, visitedVars)?.let { (local, init) ->
+            val result = resolveLambdaArg(init, visitedVars)
+            visitedVars.remove(local)
+            result
         }
     }
 
@@ -1067,17 +1305,28 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
         private const val SHEET_PKG = "dev.parthd.android.ui.components"
 
         private val EXTERNAL_PKG_PREFIXES = listOf("androidx", "kotlin", "kotlinx", "java", "android")
+        private val SUBCOMPOSE_LAYOUT_NAMES = setOf(
+            "BoxWithConstraints",
+            "SubcomposeLayout",
+            "LazyColumn",
+            "LazyRow",
+            "LazyVerticalGrid",
+            "LazyHorizontalGrid",
+        )
         private val FIXED_HEIGHT_MODIFIERS = setOf("height", "requiredHeight")
         private val FIXED_WIDTH_MODIFIERS = setOf("width", "requiredWidth")
         private val FIXED_SIZE_MODIFIERS = setOf("size", "requiredSize")
         private val BOUNDED_HEIGHT_IN_MODIFIERS = setOf("heightIn", "requiredHeightIn")
         private val WHITESPACE = Regex("\\s+")
+        private val EMPTY_PATHS: List<List<ModifierStep>> = listOf(emptyList())
+        private const val MAX_MODIFIER_PATHS = 32
 
         val INTRINSIC_SUBCOMPOSE_ISSUE: Issue = Issue.create(
             id = "IntrinsicSubcomposeLayout",
-            briefDescription = "IntrinsicSize wraps BoxWithConstraints or SubcomposeLayout",
-            explanation = "Measuring a BoxWithConstraints or SubcomposeLayout inside Modifier.width(IntrinsicSize.Min/Max) " +
-                "or Modifier.height(IntrinsicSize.Min/Max) throws IllegalStateException at layout time because SubcomposeLayout " +
+            briefDescription = "IntrinsicSize wraps SubcomposeLayout or lazy layout",
+            explanation = "Measuring a BoxWithConstraints, SubcomposeLayout, or Compose lazy layout (LazyColumn, LazyRow, " +
+                "LazyVerticalGrid, LazyHorizontalGrid) inside Modifier.width(IntrinsicSize.Min/Max) or " +
+                "Modifier.height(IntrinsicSize.Min/Max) throws IllegalStateException at layout time because SubcomposeLayout " +
                 "does not support intrinsic measurements. Remove IntrinsicSize and draw fill-height accents with Modifier.drawBehind " +
                 "or measure children with a custom Layout instead.",
             category = Category.CORRECTNESS,

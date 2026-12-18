@@ -1032,6 +1032,297 @@ class ComposeLayoutDetectorTest {
         )
     }
 
+    @Test
+    fun acceptsLocalComposableLambdaInvokedOnlyInsidePopupUnderIntrinsicSize() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.window.Popup
+
+                @Composable
+                fun PopupLambdaInIntrinsic() {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        val content = @Composable { BoxWithConstraints { } }
+                        Popup { content() }
+                    }
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        val forwarded: @Composable () -> Unit = { BoxWithConstraints { } }
+                        Popup(content = forwarded)
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
+    fun rejectsLocalComposableLambdaInvokedDirectlyUnderIntrinsicSize() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.BoxWithConstraints
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+
+                @Composable
+                fun DirectLambdaInIntrinsic() {
+                    val outer = @Composable { BoxWithConstraints { } }
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        outer()
+                    }
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        val inner = @Composable { BoxWithConstraints { } }
+                        inner()
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:12: Error: IntrinsicSize.Min wraps BoxWithConstraints, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                val outer = @Composable { BoxWithConstraints { } }
+                                          ~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:17: Error: IntrinsicSize.Min wraps BoxWithConstraints, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                    val inner = @Composable { BoxWithConstraints { } }
+                                              ~~~~~~~~~~~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsUnboundedConditionalVerticalScrollBranchInsideScrollingContainer() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.heightIn
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.unit.dp
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun ConditionalScrollBranches(visible: Boolean, enabled: Boolean, mode: Int, onDismiss: () -> Unit) {
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        Column(Modifier.then(if (enabled) Modifier.verticalScroll(rememberScrollState()) else Modifier)) { }
+                        Column(
+                            when (mode) {
+                                0 -> Modifier.verticalScroll(rememberScrollState())
+                                1 -> Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())
+                                else -> Modifier
+                            },
+                        ) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/missions/test.kt:15: Error: Unbounded verticalScroll inside a scrollable BottomSheet throws IllegalStateException at measurement time because BottomSheet already scrolls with infinite height constraints. Remove the inner verticalScroll, cap it with Modifier.heightIn(max = ...), or pass scrollable = false (or scroll = null) to BottomSheet. [NestedVerticalScroll]
+                    Column(Modifier.then(if (enabled) Modifier.verticalScroll(rememberScrollState()) else Modifier)) { }
+                                                      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/missions/test.kt:18: Error: Unbounded verticalScroll inside a scrollable BottomSheet throws IllegalStateException at measurement time because BottomSheet already scrolls with infinite height constraints. Remove the inner verticalScroll, cap it with Modifier.heightIn(max = ...), or pass scrollable = false (or scroll = null) to BottomSheet. [NestedVerticalScroll]
+                            0 -> Modifier.verticalScroll(rememberScrollState())
+                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            2 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun acceptsBoundedConditionalVerticalScrollBranchInsideScrollingContainer() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.missions
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.layout.heightIn
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.unit.dp
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun BoundedConditionalScrollBranches(visible: Boolean, enabled: Boolean, mode: Int, onDismiss: () -> Unit) {
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        Column(Modifier.then(if (enabled) Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState()) else Modifier)) { }
+                        Column(Modifier.height(200.dp).then(if (enabled) Modifier.verticalScroll(rememberScrollState()) else Modifier)) { }
+                        Column(
+                            when (mode) {
+                                0 -> Modifier.heightIn(max = 200.dp).verticalScroll(rememberScrollState())
+                                else -> Modifier
+                            },
+                        ) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
+    @Test
+    fun rejectsDirectVerticalScrollModifierOnLazyListsEvenWithHeightBound() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.home
+
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.lazy.LazyColumn
+                import androidx.compose.foundation.lazy.grid.GridCells
+                import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+                import androidx.compose.foundation.rememberScrollState
+                import androidx.compose.foundation.verticalScroll
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.unit.dp
+                import dev.parthd.android.ui.components.BottomSheet
+
+                @Composable
+                fun LazyWithDirectVerticalScroll(visible: Boolean, onDismiss: () -> Unit) {
+                    LazyColumn(Modifier.height(200.dp).verticalScroll(rememberScrollState())) { }
+                    LazyVerticalGrid(GridCells.Fixed(2), Modifier.height(200.dp).verticalScroll(rememberScrollState())) { }
+                    BottomSheet(visible, onDismiss = onDismiss) {
+                        LazyColumn(Modifier.height(200.dp).verticalScroll(rememberScrollState())) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/home/test.kt:16: Error: Applying Modifier.verticalScroll directly to LazyColumn throws IllegalStateException at measurement time because verticalScroll passes infinite height constraints to LazyColumn, which already scrolls vertically. Remove Modifier.verticalScroll from LazyColumn. [NestedVerticalScroll]
+                LazyColumn(Modifier.height(200.dp).verticalScroll(rememberScrollState())) { }
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/home/test.kt:17: Error: Applying Modifier.verticalScroll directly to LazyVerticalGrid throws IllegalStateException at measurement time because verticalScroll passes infinite height constraints to LazyVerticalGrid, which already scrolls vertically. Remove Modifier.verticalScroll from LazyVerticalGrid. [NestedVerticalScroll]
+                LazyVerticalGrid(GridCells.Fixed(2), Modifier.height(200.dp).verticalScroll(rememberScrollState())) { }
+                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/home/test.kt:19: Error: Applying Modifier.verticalScroll directly to LazyColumn throws IllegalStateException at measurement time because verticalScroll passes infinite height constraints to LazyColumn, which already scrolls vertically. Remove Modifier.verticalScroll from LazyColumn. [NestedVerticalScroll]
+                    LazyColumn(Modifier.height(200.dp).verticalScroll(rememberScrollState())) { }
+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            3 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun rejectsIntrinsicSizeWrappingLazyLayouts() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.layout.width
+                import androidx.compose.foundation.lazy.LazyColumn
+                import androidx.compose.foundation.lazy.LazyRow
+                import androidx.compose.foundation.lazy.grid.GridCells
+                import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+                import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+
+                @Composable
+                fun IntrinsicWrappingLazyLayouts() {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        LazyColumn { }
+                    }
+                    Column(Modifier.width(IntrinsicSize.Max)) {
+                        LazyRow { }
+                    }
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        LazyVerticalGrid(GridCells.Fixed(2)) { }
+                    }
+                    Column(Modifier.width(IntrinsicSize.Max)) {
+                        LazyHorizontalGrid(GridCells.Fixed(2)) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expect(
+            """
+            src/dev/parthd/android/chat/test.kt:19: Error: IntrinsicSize.Min wraps LazyColumn, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                    LazyColumn { }
+                    ~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:22: Error: IntrinsicSize.Max wraps LazyRow, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Max and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                    LazyRow { }
+                    ~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:25: Error: IntrinsicSize.Min wraps LazyVerticalGrid, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Min and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                    LazyVerticalGrid(GridCells.Fixed(2)) { }
+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            src/dev/parthd/android/chat/test.kt:28: Error: IntrinsicSize.Max wraps LazyHorizontalGrid, which throws IllegalStateException at measurement time because SubcomposeLayout does not support intrinsic measurements. Remove IntrinsicSize.Max and draw decorative bars with Modifier.drawBehind or measure in a custom Layout instead. [IntrinsicSubcomposeLayout]
+                    LazyHorizontalGrid(GridCells.Fixed(2)) { }
+                    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+            4 errors, 0 warnings
+            """.trimIndent(),
+        )
+    }
+
+    @Test
+    fun acceptsIntrinsicSizeWrappingLazyLayoutsWithFixedQueriedAxis() {
+        check(
+            kotlin(
+                """
+                package dev.parthd.android.chat
+
+                import androidx.compose.foundation.layout.Column
+                import androidx.compose.foundation.layout.IntrinsicSize
+                import androidx.compose.foundation.layout.Row
+                import androidx.compose.foundation.layout.height
+                import androidx.compose.foundation.layout.width
+                import androidx.compose.foundation.lazy.LazyColumn
+                import androidx.compose.foundation.lazy.LazyRow
+                import androidx.compose.foundation.lazy.grid.GridCells
+                import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
+                import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+                import androidx.compose.runtime.Composable
+                import androidx.compose.ui.Modifier
+                import androidx.compose.ui.unit.dp
+
+                @Composable
+                fun FixedAxisLazyUnderIntrinsic() {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        LazyColumn(Modifier.height(200.dp)) { }
+                    }
+                    Column(Modifier.width(IntrinsicSize.Max)) {
+                        LazyRow(Modifier.width(200.dp)) { }
+                    }
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        LazyVerticalGrid(GridCells.Fixed(2), Modifier.height(200.dp)) { }
+                    }
+                    Column(Modifier.width(IntrinsicSize.Max)) {
+                        LazyHorizontalGrid(GridCells.Fixed(2), Modifier.width(200.dp)) { }
+                    }
+                }
+                """,
+            ).indented(),
+        ).expectClean()
+    }
+
     companion object {
         private val precompiledStubsJar: TestFile by lazy {
             val jarPath = requireNotNull(System.getProperty("lint.test.stubs.jar")) {

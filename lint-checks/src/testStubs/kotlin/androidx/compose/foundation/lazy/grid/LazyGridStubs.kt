@@ -17,3 +17,10 @@ fun LazyVerticalGrid(
     modifier: Modifier = Modifier,
     content: LazyGridScope.() -> Unit,
 ) {}
+
+@Composable
+fun LazyHorizontalGrid(
+    rows: GridCells,
+    modifier: Modifier = Modifier,
+    content: LazyGridScope.() -> Unit,
+) {}

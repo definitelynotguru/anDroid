@@ -9,8 +9,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.text.BasicText
 import org.junit.Assert.assertTrue
 import androidx.compose.foundation.rememberScrollState
@@ -19,8 +21,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.unit.LayoutDirection
 import kotlin.math.abs
@@ -528,11 +534,14 @@ class LayoutGauntletTest {
     @Test
     fun filesPaneViewerAndEditorPassGauntlet() {
         val deepPath = "src/main/kotlin/dev/example/responsive/DeeplyIndentedResponsiveLayoutCalculator.kt"
+        val tabLine = "\t\t\t\tval veryLongConfigurationIdentifier = computeResponsiveLayoutBounds(viewportWidthDp, fontScaleFactor, layoutDirectionMode)"
+        val deepSpaceLine = " ".repeat(48) + "val spaceIndentedIdentifier = verifyHangingIndentClampsBeforePushingTextOffScreen(viewportWidthDp, fontScaleFactor)"
+        val wrappedLines = listOf(tabLine, deepSpaceLine)
         val deepCode = buildString {
             appendLine("package dev.example.responsive")
             appendLine("fun compute() {")
-            appendLine("\t\t\t\tval veryLongConfigurationIdentifier = computeResponsiveLayoutBounds(viewportWidthDp, fontScaleFactor, layoutDirectionMode)")
-            appendLine("                val spaceIndentedIdentifier = verifyHangingIndentClampsBeforePushingTextOffScreen(viewportWidthDp, fontScaleFactor)")
+            appendLine(tabLine)
+            appendLine(deepSpaceLine)
             appendLine("}")
         }
         val daemon = ScriptedDaemon(
@@ -572,6 +581,30 @@ class LayoutGauntletTest {
             )
             assertNoRowOverlap(viewerBar)
 
+            for (line in wrappedLines) {
+                val viewerNode = compose.onNodeWithText(line, useUnmergedTree = true)
+                assertHorizontallyInViewport("Viewer wrapped code line", viewerNode, minWidth = 100.dp, minHeight = 14.dp)
+                val shown = textLayoutOf(viewerNode)
+                val viewerWidth = viewerNode.fetchSemanticsNode().size.width
+                assertTrue("viewer line did not wrap in ${profile.name}", shown.lineCount > 1)
+                assertTrue("viewer line overflowed width in ${profile.name}", !shown.didOverflowWidth)
+                for (row in 0 until shown.lineCount) {
+                    val rowLeft = shown.getLineLeft(row)
+                    val rowRight = shown.getLineRight(row)
+                    assertTrue(
+                        "viewer row $row [$rowLeft..$rowRight] clipped outside 0..$viewerWidth in ${profile.name}",
+                        rowLeft >= -0.5f && rowRight <= viewerWidth + 0.5f,
+                    )
+                }
+                for (row in 1 until shown.lineCount) {
+                    val startX = shown.getHorizontalPosition(shown.getLineStart(row), true)
+                    assertTrue(
+                        "viewer continuation row $row starts at $startX outside 0..$viewerWidth in ${profile.name}",
+                        startX >= -0.5f && startX < viewerWidth,
+                    )
+                }
+            }
+
             compose.onNodeWithText("Edit").performClick()
             compose.waitForIdle()
 
@@ -581,7 +614,35 @@ class LayoutGauntletTest {
                 control("Save edit", compose.onNodeWithText("Save"), minWidth = 36.dp, minHeight = 36.dp),
             )
             assertNoRowOverlap(editorBar)
-            control("File editor field", compose.onNodeWithTag(FILE_EDITOR_TAG), minWidth = 100.dp, minHeight = 100.dp)
+            val editorField = compose.onNodeWithTag(FILE_EDITOR_TAG)
+            control("File editor field", editorField, minWidth = 100.dp, minHeight = 100.dp)
+
+            val edited = textLayoutOf(editorField)
+            val editorWidth = editorField.fetchSemanticsNode().size.width
+            val layoutWidth = edited.size.width
+            assertTrue("editor text overflowed width in ${profile.name}", !edited.didOverflowWidth)
+            assertTrue("editor layout width $layoutWidth exceeds field width $editorWidth in ${profile.name}", layoutWidth <= editorWidth)
+            for (line in wrappedLines) {
+                val start = deepCode.indexOf(line)
+                val first = edited.getLineForOffset(start)
+                val last = edited.getLineForOffset(start + line.length - 1)
+                assertTrue("editor line did not wrap in ${profile.name}", last > first)
+                for (row in first..last) {
+                    val rowLeft = edited.getLineLeft(row)
+                    val rowRight = edited.getLineRight(row)
+                    assertTrue(
+                        "editor row $row [$rowLeft..$rowRight] clipped outside 0..$layoutWidth in ${profile.name}",
+                        rowLeft >= -0.5f && rowRight <= layoutWidth + 0.5f,
+                    )
+                }
+                for (row in first + 1..last) {
+                    val startX = edited.getHorizontalPosition(edited.getLineStart(row), true)
+                    assertTrue(
+                        "editor continuation row $row starts at $startX outside 0..$layoutWidth in ${profile.name}",
+                        startX >= -0.5f && startX < layoutWidth,
+                    )
+                }
+            }
 
             controller.closeEditor()
             compose.waitForIdle()
@@ -693,7 +754,7 @@ class LayoutGauntletTest {
     }
 
     @Test
-    fun layoutGauntletRejectsOverlappingAndOverflowingControls() {
+    fun layoutGauntletRejectsOverlappingOverflowingAndClippedControls() {
         compose.runLayoutGauntlet(
             profiles = listOf(LayoutProfile.NarrowPhone),
             content = {
@@ -701,6 +762,9 @@ class LayoutGauntletTest {
                     BasicText("Alpha", Modifier.width(120.dp))
                     BasicText("Beta", Modifier.width(120.dp))
                     BasicText("TooWide", Modifier.requiredWidth(400.dp))
+                    Box(Modifier.padding(start = 60.dp).width(40.dp).clipToBounds()) {
+                        BasicText("Clipped", Modifier.requiredWidth(120.dp))
+                    }
                 }
             },
         ) {
@@ -712,7 +776,17 @@ class LayoutGauntletTest {
                 control("TooWide", compose.onNodeWithText("TooWide"), minWidth = 10.dp, minHeight = 10.dp)
             }.exceptionOrNull()
             assertTrue("Expected overflow AssertionError, got $overflowFailure", overflowFailure is AssertionError)
+            val clippedFailure = runCatching {
+                control("Clipped", compose.onNodeWithText("Clipped"), minWidth = 10.dp, minHeight = 10.dp)
+            }.exceptionOrNull()
+            assertTrue("Expected intermediate-clip AssertionError, got $clippedFailure", clippedFailure is AssertionError)
         }
+    }
+
+    private fun textLayoutOf(node: SemanticsNodeInteraction): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        return results.single()
     }
 
     private fun colorClose(a: Color, b: Color): Boolean =

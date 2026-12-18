@@ -64,7 +64,7 @@ class LayoutGauntletScope(
     val viewport: DpRect
         get() = unclippedBounds(compose.onNodeWithTag(GAUNTLET_VIEWPORT_TAG, useUnmergedTree = true))
 
-    /** Uses unclipped node geometry so `clipToBounds()` cannot hide off-screen overflow. */
+    /** Checks both unclipped bounds (so `clipToBounds()` cannot hide viewport overflow) and clipped bounds (so intermediate clipping ancestors cannot crop a control). */
     fun control(
         label: String,
         node: SemanticsNodeInteraction,
@@ -78,8 +78,9 @@ class LayoutGauntletScope(
             compose.waitForIdle()
         }
         val box = unclippedBounds(node)
+        val clipped = clippedBounds(node)
         val view = viewport
-        val desc = "$label (${formatRect(box)}) in ${profile.name} viewport ${formatRect(view)}"
+        val desc = "$label (${formatRect(box)}, clipped=${formatRect(clipped)}) in ${profile.name} viewport ${formatRect(view)}"
         assertTrue("$desc width ${box.width} < min $minWidth", box.width >= minWidth - TOLERANCE)
         assertTrue("$desc height ${box.height} < min $minHeight", box.height >= minHeight - TOLERANCE)
         assertTrue(
@@ -89,6 +90,22 @@ class LayoutGauntletScope(
         assertTrue(
             "$desc overflows vertically (top=${box.top}, bottom=${box.bottom}, viewport=${view.top}..${view.bottom})",
             box.top >= view.top - TOLERANCE && box.bottom <= view.bottom + TOLERANCE,
+        )
+        assertTrue(
+            "$desc clipped width ${clipped.width} < min $minWidth",
+            clipped.width >= minWidth - TOLERANCE,
+        )
+        assertTrue(
+            "$desc clipped height ${clipped.height} < min $minHeight",
+            clipped.height >= minHeight - TOLERANCE,
+        )
+        assertTrue(
+            "$desc clipped horizontally by an ancestor (unclipped=${box.left}..${box.right}, clipped=${clipped.left}..${clipped.right})",
+            clipped.left <= box.left + TOLERANCE && clipped.right >= box.right - TOLERANCE,
+        )
+        assertTrue(
+            "$desc clipped vertically by an ancestor (unclipped=${box.top}..${box.bottom}, clipped=${clipped.top}..${clipped.bottom})",
+            clipped.top <= box.top + TOLERANCE && clipped.bottom >= box.bottom - TOLERANCE,
         )
         return MeasuredControl(label, box, node)
     }
@@ -145,6 +162,18 @@ class LayoutGauntletScope(
                 top = pos.y.toDp(),
                 right = (pos.x + size.width).toDp(),
                 bottom = (pos.y + size.height).toDp(),
+            )
+        }
+    }
+
+    private fun clippedBounds(node: SemanticsNodeInteraction): DpRect {
+        val rect = node.fetchSemanticsNode().boundsInRoot
+        return with(compose.density) {
+            DpRect(
+                left = rect.left.toDp(),
+                top = rect.top.toDp(),
+                right = rect.right.toDp(),
+                bottom = rect.bottom.toDp(),
             )
         }
     }

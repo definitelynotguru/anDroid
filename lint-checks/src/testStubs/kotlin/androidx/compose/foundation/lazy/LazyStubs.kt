@@ -21,6 +21,13 @@ fun LazyColumn(
     content: LazyListScope.() -> Unit,
 ) {}
 
+@Composable
+fun LazyRow(
+    modifier: Modifier = Modifier,
+    state: LazyListState = LazyListState(),
+    content: LazyListScope.() -> Unit,
+) {}
+
 fun <T> LazyListScope.items(
     items: List<T>,
     key: ((item: T) -> Any)? = null,
