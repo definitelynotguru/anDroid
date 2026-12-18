@@ -129,6 +129,11 @@ internal fun AutomationsScreen(
     val sharedItems = loaded?.itemsFor(AutomationsTab.Shared).orEmpty()
     val allItems = privateItems + sharedItems
     val selectedItem = selectedKey?.let { key -> allItems.firstOrNull { it.key == key } }
+    LaunchedEffect(loaded, selectedKey, selectedItem) {
+        if (loaded != null && selectedKey != null && selectedItem == null) {
+            selectedKey = null
+        }
+    }
     val tabItems = if (activeTab == AutomationsTab.Private) privateItems else sharedItems
     val query = searchState.text.toString()
     val hasActiveFilter = triggerFilter != TriggerFilter.All || statusFilter != StatusFilter.All

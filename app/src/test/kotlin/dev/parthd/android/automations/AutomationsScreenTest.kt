@@ -21,7 +21,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipeDown
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.parthd.android.auth.Credential
 import dev.parthd.android.auth.CredentialSource
@@ -53,7 +55,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w412dp-h915dp")
@@ -313,6 +317,63 @@ class AutomationsScreenTest {
         search.requestFocus()
         compose.waitForIdle()
         search.assertIsFocused()
+
+        // Detail sheet also clears and blocks search focus until dismissed.
+        compose.onNodeWithTag(automationRowTag("automation:a1")).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(AUTOMATIONS_DETAIL_SHEET_TAG, useUnmergedTree = true).assertIsDisplayed()
+        search.assertIsNotFocused()
+        search.requestFocus()
+        compose.waitForIdle()
+        search.assertIsNotFocused()
+
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        search.requestFocus()
+        compose.waitForIdle()
+        search.assertIsFocused()
+    }
+
+    @Test
+    fun removedDetailItemClearsSelectionAndDoesNotReopenWhenItemReturns() {
+        var state by mutableStateOf<CloudState<AutomationLists>>(CloudState.Loaded(sampleLists))
+        compose.setContent {
+            FactoryTheme {
+                AutomationsScreen(state = state)
+            }
+        }
+
+        compose.onNodeWithTag(automationRowTag("automation:a1")).performClick()
+        compose.onNodeWithTag(AUTOMATIONS_DETAIL_SHEET_TAG, useUnmergedTree = true).assertIsDisplayed()
+
+        // Refresh removes a1; detail sheet closes and clears selectedKey.
+        state = CloudState.Loaded(sampleLists.copy(automations = sampleLists.automations.filterNot { it.id == "a1" }))
+        compose.waitForIdle()
+        compose.onNodeWithTag(AUTOMATIONS_DETAIL_SHEET_TAG, useUnmergedTree = true).assertDoesNotExist()
+
+        // Later poll returning a1 must not spontaneously reopen the detail sheet.
+        state = CloudState.Loaded(sampleLists)
+        compose.waitForIdle()
+        compose.onNodeWithTag(AUTOMATIONS_DETAIL_SHEET_TAG, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun pullingTheListDownRefreshes() {
+        var refreshes = 0
+        compose.setContent {
+            FactoryTheme {
+                AutomationsScreen(
+                    state = CloudState.Loaded(sampleLists),
+                    onRefresh = { refreshes++ },
+                )
+            }
+        }
+
+        compose.onNodeWithTag(automationRowTag("automation:a1")).performTouchInput {
+            swipeDown(startY = top, endY = top + 400f)
+        }
+        compose.waitForIdle()
+        assertEquals(1, refreshes)
     }
 
     @Test
@@ -356,7 +417,51 @@ class AutomationsScreenTest {
     }
 
     @Test
-    fun repositoryLifecycleShowsHidesAndRefreshesThroughCollectShown() {
+    fun refreshButtonRefetchesAllThreeEndpointsWithoutWaitingForPoll() = withLiveAutomationsRepo(30.seconds) { server, repo ->
+        compose.setContent {
+            FactoryTheme {
+                val state = repo.collectShown()
+                val refreshing by repo.refreshing.collectAsStateWithLifecycle(repo.isRefreshing)
+                AutomationsScreen(state = state, refreshing = refreshing, onRefresh = repo::refresh)
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextSafe("Live scheduled check") }
+        compose.onNodeWithText("Live scheduled check").assertIsDisplayed()
+        val beforeRefresh = server.requestCount
+        assertTrue(beforeRefresh >= 3)
+
+        // With a 30s poll interval, only a working refresh click can trigger three more requests within 5s.
+        compose.onNodeWithTag(AUTOMATIONS_REFRESH_TAG).performClick()
+        compose.waitUntil(5_000) { server.requestCount >= beforeRefresh + 3 }
+    }
+
+    @Test
+    fun leavingScreenHidesFeedAndStopsPeriodicPolling() = withLiveAutomationsRepo(200.milliseconds) { server, repo ->
+        var shown by mutableStateOf(true)
+        compose.setContent {
+            FactoryTheme {
+                if (shown) {
+                    val state = repo.collectShown()
+                    val refreshing by repo.refreshing.collectAsStateWithLifecycle(repo.isRefreshing)
+                    AutomationsScreen(state = state, refreshing = refreshing, onRefresh = repo::refresh)
+                }
+            }
+        }
+        compose.waitUntil(5_000) { compose.onAllNodesWithTextSafe("Live scheduled check") }
+        assertTrue(server.requestCount >= 3)
+
+        shown = false
+        compose.waitForIdle()
+        Thread.sleep(100)
+        val afterHide = server.requestCount
+        Thread.sleep(600)
+        assertEquals(afterHide, server.requestCount)
+    }
+
+    private fun withLiveAutomationsRepo(
+        interval: Duration,
+        block: (MockWebServer, AutomationsRepository) -> Unit,
+    ) {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.target) {
@@ -375,37 +480,10 @@ class AutomationsScreenTest {
             credentials = CredentialSource { Credential.ApiKey("k") },
             client = OkHttpClient(),
             baseUrl = server.url("/").toString().removeSuffix("/"),
-            interval = 200.milliseconds,
+            interval = interval,
         )
-        var shown by mutableStateOf(true)
         try {
-            compose.setContent {
-                FactoryTheme {
-                    if (shown) {
-                        val state = repo.collectShown()
-                        val refreshing by repo.refreshing.collectAsStateWithLifecycle(repo.isRefreshing)
-                        AutomationsScreen(state = state, refreshing = refreshing, onRefresh = repo::refresh)
-                    }
-                }
-            }
-            compose.waitUntil(5_000) {
-                compose.onAllNodesWithTextSafe("Live scheduled check")
-            }
-            compose.onNodeWithText("Live scheduled check").assertIsDisplayed()
-            val beforeRefresh = server.requestCount
-            assertTrue(beforeRefresh >= 3)
-
-            // Refresh button fetches all three endpoints.
-            compose.onNodeWithTag(AUTOMATIONS_REFRESH_TAG).performClick()
-            compose.waitUntil(5_000) { server.requestCount >= beforeRefresh + 3 }
-
-            // Removing the screen calls hide() and stops periodic polling.
-            shown = false
-            compose.waitForIdle()
-            Thread.sleep(100)
-            val afterHide = server.requestCount
-            Thread.sleep(600)
-            assertEquals(afterHide, server.requestCount)
+            block(server, repo)
         } finally {
             repo.close()
             scope.cancel()
