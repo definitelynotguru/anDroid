@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -610,6 +611,38 @@ class TwoPaneTest {
 
         back()
         compose.onNodeWithText(HOME).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h900dp")
+    fun anUnloadedMachineSheetDoesNotReappearAfterBackLeavesItsScreen() {
+        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        var machines by mutableStateOf(emptyList<MachineUi>())
+        seed(Screen.Inbox)
+        compose.setContent {
+            SideEffect {
+                router.bind(onNavigate = { sheets.clearUnloaded { id -> machines.any { it.machine.id == id } } })
+            }
+            FactoryTheme {
+                Nav(
+                    chat = null,
+                    home = { FakeHome() },
+                    overlay = { Sheets(sheets, machines) },
+                    realSidebar = true,
+                    overlayShown = sheets.isShown { id -> machines.any { it.machine.id == id } },
+                )
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Inbox screen").assertIsDisplayed()
+
+        back()
+        compose.onNodeWithText(HOME).assertIsDisplayed()
+
+        machines = listOf(MACHINE)
+        compose.waitForIdle()
+        compose.onNodeWithText("CONNECTION").assertDoesNotExist()
+        assertEquals(null, sheets.open)
     }
 
     @Test

@@ -236,6 +236,56 @@ class NavStackTest {
     }
 
     @Test
+    fun requestPushFromAGuardedScreenConsultsItsLeaveGuardAndHoldsMove() {
+        val ended = mutableListOf<String>()
+        val router = routerWith(listOf(Screen.Inbox, s1), ended)
+        var asks = 0
+        router.registerLeaveGuard(s1) { asks++; false }
+
+        assertFalse(router.requestPush(s2))
+        assertEquals(1, asks)
+        assertEquals(PendingMove.Push(s2), router.pending)
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
+        assertTrue(ended.isEmpty())
+
+        // Pushing the screen already on top while a move is held keeps pending intact without duplicating top.
+        assertTrue(router.requestPush(s1))
+        assertEquals(PendingMove.Push(s2), router.pending)
+        assertEquals(listOf(Screen.Inbox, s1), router.screens)
+
+        assertTrue(router.proceedHeld())
+        assertNull(router.pending)
+        assertEquals(listOf(Screen.Inbox, s1, s2), router.screens)
+        assertTrue(ended.isEmpty())
+    }
+
+    @Test
+    fun clearingAnUnloadedMachineSheetRunsOnCommittedNavigationOnly() {
+        val sheets = HomeSheets(HomeSheet.Machine("box"))
+        var loadedMachines = emptySet<String>()
+        val router = NavRouter(
+            initial = NavStack(listOf(Screen.Inbox, s1)),
+            onNavigate = { sheets.clearUnloaded { it in loadedMachines } },
+        )
+        router.registerLeaveGuard(s1) { false }
+
+        assertFalse(router.requestBack())
+        assertEquals(HomeSheet.Machine("box"), sheets.open)
+
+        assertTrue(router.proceedHeld())
+        assertNull(sheets.open)
+
+        sheets.show(HomeSheet.Machine("box"))
+        loadedMachines = setOf("box")
+        assertTrue(router.requestBack())
+        assertEquals(HomeSheet.Machine("box"), sheets.open)
+
+        sheets.show(HomeSheet.Account)
+        assertTrue(router.requestFromHome(Screen.Settings))
+        assertEquals(HomeSheet.Account, sheets.open)
+    }
+
+    @Test
     fun aNonLeavingRequestKeepsAHeldMoveIntact() {
         val ended = mutableListOf<String>()
         val router = routerWith(listOf(Screen.Inbox, s1), ended)
@@ -314,6 +364,7 @@ class NavStackTest {
         val moves = listOf(
             null,
             PendingMove.Back,
+            PendingMove.Push(s2),
             PendingMove.Close(s1, refreshSessions = true),
             PendingMove.FromHome(null),
             PendingMove.FromHome(Screen.Settings),

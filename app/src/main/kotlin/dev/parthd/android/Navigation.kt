@@ -156,7 +156,7 @@ private val Screen.chat: OpenSession? get() = when (this) {
 }
 
 /**
- * Gate consulted by [NavRouter] before committing any transition that closes the guarded screen.
+ * Gate consulted by [NavRouter] before committing any transition that leaves the guarded screen.
  * Return true to proceed now, or false after presenting a confirmation prompt that will later call
  * [ScreenLeaveHost.proceed] or [ScreenLeaveHost.cancel].
  */
@@ -167,6 +167,7 @@ internal fun interface LeaveGuard {
 /** A navigation transition held while the leaving screen's [LeaveGuard] confirms with the user. */
 internal sealed interface PendingMove {
     data object Back : PendingMove
+    data class Push(val screen: Screen) : PendingMove
     data class Close(val screen: Screen, val refreshSessions: Boolean = false) : PendingMove
     data class FromHome(val screen: Screen?) : PendingMove
     data class ShowSession(val open: OpenSession) : PendingMove
@@ -175,7 +176,7 @@ internal sealed interface PendingMove {
 }
 
 /**
- * Single choke point for all screen-stack transitions. Every transition that drops the active
+ * Single choke point for all screen-stack transitions. Every transition that leaves the active
  * screen consults its registered [LeaveGuard] before mutating [stack] or running cleanup hooks.
  */
 @Stable
@@ -186,6 +187,7 @@ internal class NavRouter(
     private var clearSearch: () -> Unit = {},
     private var onLogOut: () -> Unit = {},
     private var onRefreshSessions: () -> Unit = {},
+    private var onNavigate: () -> Unit = {},
 ) {
     var stack by mutableStateOf(initial)
         private set
@@ -204,11 +206,13 @@ internal class NavRouter(
         clearSearch: () -> Unit = this.clearSearch,
         onLogOut: () -> Unit = this.onLogOut,
         onRefreshSessions: () -> Unit = this.onRefreshSessions,
+        onNavigate: () -> Unit = this.onNavigate,
     ) {
         this.closeChat = closeChat
         this.clearSearch = clearSearch
         this.onLogOut = onLogOut
         this.onRefreshSessions = onRefreshSessions
+        this.onNavigate = onNavigate
     }
 
     fun registerLeaveGuard(screen: Screen, guard: LeaveGuard): () -> Unit {
@@ -222,11 +226,7 @@ internal class NavRouter(
         return request(PendingMove.FromHome(screen))
     }
 
-    fun requestPush(screen: Screen): Boolean {
-        pending = null
-        commit(stack.push(screen))
-        return true
-    }
+    fun requestPush(screen: Screen): Boolean = request(PendingMove.Push(screen))
 
     fun requestBack(): Boolean = request(PendingMove.Back)
 
@@ -273,8 +273,7 @@ internal class NavRouter(
             if (move is PendingMove.Close && move.refreshSessions) onRefreshSessions()
             return true
         }
-        val leaving = stack.closedBy(next)
-        val blocking = stack.top?.takeIf { current -> leaving.any { it.sameAs(current) } }
+        val blocking = stack.top?.takeIf { current -> next.top?.sameAs(current) != true }
         if (pending != null && blocking == null && move !is PendingMove.LogOut) return true
         val guard = blocking?.let { current -> guards.lastOrNull { it.first.sameAs(current) }?.second }
         if (guard != null && !guard.requestLeave()) {
@@ -291,7 +290,7 @@ internal class NavRouter(
         when (move) {
             PendingMove.LogOut -> {
                 onLogOut()
-                commit(next)
+                commit(next, forceNotify = true)
             }
             is PendingMove.Close -> {
                 commit(next)
@@ -303,6 +302,7 @@ internal class NavRouter(
 
     private fun targetFor(move: PendingMove): NavStack = when (move) {
         PendingMove.Back -> stack.pop()
+        is PendingMove.Push -> stack.push(move.screen)
         is PendingMove.Close -> stack.close(move.screen)
         is PendingMove.FromHome -> stack.fromHome(move.screen)
         is PendingMove.ShowSession -> stack.showSession(move.open)
@@ -310,8 +310,10 @@ internal class NavRouter(
         PendingMove.LogOut -> NavStack()
     }
 
-    private fun commit(next: NavStack) {
+    private fun commit(next: NavStack, forceNotify: Boolean = false) {
+        val changed = next != stack
         stack = stack.moveTo(next, closeChat, clearSearch)
+        if (changed || forceNotify) onNavigate()
     }
 
     companion object {
@@ -370,6 +372,7 @@ internal class NavRouter(
         private fun savedMove(move: PendingMove?): List<String> = when (move) {
             null -> emptyList()
             PendingMove.Back -> listOf(MOVE_BACK)
+            is PendingMove.Push -> listOf(MOVE_PUSH) + savedScreen(move.screen)
             PendingMove.LogOut -> listOf(MOVE_LOG_OUT)
             is PendingMove.Close -> listOf(MOVE_CLOSE, if (move.refreshSessions) "1" else "0") + savedScreen(move.screen)
             is PendingMove.FromHome -> if (move.screen == null) listOf(MOVE_HOME_EMPTY) else listOf(MOVE_HOME) + savedScreen(move.screen)
@@ -386,6 +389,7 @@ internal class NavRouter(
         private fun restoredMove(saved: List<String>): PendingMove? = when (saved.firstOrNull()) {
             null -> null
             MOVE_BACK -> PendingMove.Back
+            MOVE_PUSH -> PendingMove.Push(readScreen(saved, 1).first)
             MOVE_LOG_OUT -> PendingMove.LogOut
             MOVE_CLOSE -> PendingMove.Close(readScreen(saved, 2).first, refreshSessions = saved[1] == "1")
             MOVE_HOME_EMPTY -> PendingMove.FromHome(null)
@@ -409,6 +413,7 @@ internal class NavRouter(
         private const val SESSION = "session"
         private const val WORKSTREAM = "workstream"
         private const val MOVE_BACK = "move:back"
+        private const val MOVE_PUSH = "move:push"
         private const val MOVE_LOG_OUT = "move:logout"
         private const val MOVE_CLOSE = "move:close"
         private const val MOVE_HOME = "move:home"
@@ -464,6 +469,12 @@ internal class HomeSheets(open: HomeSheet? = null) {
     /** Closes [sheet] only while it is the one open, so a sheet another replaced cannot close its replacement. */
     fun close(sheet: HomeSheet) {
         if (open == sheet) open = null
+    }
+
+    /** Clears a restored machine sheet whose machine is not loaded, so it cannot reappear after navigation moves away. */
+    fun clearUnloaded(hasMachine: (String) -> Boolean) {
+        val sheet = open as? HomeSheet.Machine ?: return
+        if (!hasMachine(sheet.id)) open = null
     }
 
     companion object {

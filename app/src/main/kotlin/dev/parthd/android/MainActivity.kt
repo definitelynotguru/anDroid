@@ -166,6 +166,7 @@ class MainActivity : ComponentActivity() {
                             clearSearch = session.search::clear,
                             onLogOut = app::signOut,
                             onRefreshSessions = session.sessions::refresh,
+                            onNavigate = { sheets.clearUnloaded { id -> machines.any { it.machine.id == id } } },
                         )
                     }
                     val fromHome = { screen: Screen? -> router.requestFromHome(screen, sidebar) }

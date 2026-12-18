@@ -1,33 +1,42 @@
 package dev.parthd.android.inbox
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.PendingRequest
 import dev.parthd.android.chat.execute
+import dev.parthd.android.ui.components.LocalSurfaceFocus
+import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserQuestion
 import dev.parthd.protocol.AskUserRequest
+import dev.parthd.protocol.ConfirmationDetails
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.PermissionOption
 import dev.parthd.protocol.PermissionRequest
 import dev.parthd.protocol.SessionEvent
+import dev.parthd.protocol.ToolConfirmation
+import dev.parthd.protocol.ToolUse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -256,6 +265,88 @@ class InboxScreenTest {
         options.performKeyInput { pressKey(Key.Enter) }
         compose.waitForIdle()
         assertEquals(listOf(permission to PermissionAnswer("proceed_once")), permissionAnswers)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = TALL)
+    fun aCoveredSpecApprovalIgnoresFocusEnterAndClicks() {
+        val spec = PendingRequest.Permission(
+            "box",
+            PermissionRequest(
+                "s3",
+                "r-spec",
+                toolUses = listOf(
+                    ToolConfirmation(
+                        ToolUse("t-spec", "ExitSpecMode"),
+                        "exit_spec_mode",
+                        ConfirmationDetails("exit_spec_mode", plan = "## Plan"),
+                    ),
+                ),
+                options = listOf(
+                    PermissionOption("", "proceed_once"),
+                    PermissionOption("", "proceed_auto_run_medium"),
+                    PermissionOption("", "cancel"),
+                ),
+            ),
+        )
+        var covering by mutableStateOf(false)
+        compose.setContent {
+            FactoryTheme {
+                CompositionLocalProvider(
+                    LocalSurfaceFocus provides SurfaceFocus(covered = covering, autoFocusApprovals = false),
+                ) {
+                    InboxScreen(
+                        pending = listOf(question, spec),
+                        titleOf = { titles[it.sessionId] },
+                        machineNameOf = { names[it] },
+                        online = { true },
+                        onBack = {},
+                        onOpen = {},
+                        onAnswerPermission = { request, answer -> permissionAnswers += request to answer },
+                        onAnswerQuestion = { request, answer -> questionAnswers += request to answer },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Exit AskUser?").assertIsDisplayed()
+
+        val keepIterating = compose.onNodeWithText("Keep iterating")
+        keepIterating.performSemanticsAction(SemanticsActions.RequestFocus)
+        keepIterating.assertIsNotFocused()
+        keepIterating.performKeyInput { pressKey(Key.Enter) }
+        keepIterating.performSemanticsAction(SemanticsActions.OnClick)
+        val approve = compose.onNodeWithText("Approve Spec")
+        approve.performSemanticsAction(SemanticsActions.RequestFocus)
+        approve.assertIsNotFocused()
+        approve.performKeyInput { pressKey(Key.Enter) }
+        approve.performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithText("Exit AskUser?").assertIsDisplayed()
+        assertEquals(emptyList<Pair<PendingRequest, PermissionAnswer>>(), permissionAnswers)
+        assertEquals(0, compose.onAllNodesWithText("Proceed with Spec").fetchSemanticsNodes().size)
+
+        compose.onNodeWithText("Cancel (Stay)").performClick()
+        compose.waitForIdle()
+        approve.performClick()
+        compose.onNodeWithText("Proceed with Spec").assertIsDisplayed()
+        val confirm = compose.onNodeWithText("Confirm")
+        confirm.performSemanticsAction(SemanticsActions.RequestFocus)
+        confirm.assertIsFocused()
+
+        covering = true
+        compose.waitForIdle()
+        confirm.performKeyInput { pressKey(Key.Enter) }
+        confirm.performKeyInput { pressKey(Key.Spacebar) }
+        confirm.performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<Pair<PendingRequest, PermissionAnswer>>(), permissionAnswers)
+
+        covering = false
+        compose.waitForIdle()
+        confirm.performClick()
+        assertEquals(listOf(spec to PermissionAnswer("proceed_auto_run_medium")), permissionAnswers)
     }
 
     @Test

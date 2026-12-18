@@ -8,16 +8,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.pressKey
 import dev.parthd.android.ui.components.LocalSurfaceFocus
@@ -117,6 +121,17 @@ class ApprovalPromptsTest {
             pressKey(Key.Enter)
         }
         assertEquals(listOf(PermissionAnswer("proceed_always")), permissionAnswers)
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun enterOnAFocusedOptionRowSelectsThatOptionInsteadOfTheFirst() {
+        showPermission()
+        val cancel = compose.onNodeWithText("No, cancel")
+        cancel.performSemanticsAction(SemanticsActions.RequestFocus)
+        cancel.assertIsFocused()
+        cancel.performKeyInput { pressKey(Key.Enter) }
+        assertEquals(listOf(PermissionAnswer("cancel")), permissionAnswers)
     }
 
     @OptIn(ExperimentalTestApi::class)
@@ -289,6 +304,45 @@ class ApprovalPromptsTest {
             listOf(AskUserAnswer(listOf(AskUserAnswer.Answer(2, "Pick a color", "Blue"), AskUserAnswer.Answer(3, "What should it be called?", "anDroid")))),
             askAnswers,
         )
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun aCoveredAskUserPromptIgnoresFocusEnterAndClicks() {
+        var covering by mutableStateOf(false)
+        compose.setContent {
+            FactoryTheme {
+                CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = covering, autoFocusApprovals = false)) {
+                    AskUserPrompt(AskUserRequest("s1", "q1", "tool-1", listOf(stack)), online = true, onCancel = { cancels++ }) { askAnswers += it }
+                }
+            }
+        }
+        tap("Kotlin")
+        val submit = compose.onNodeWithText("Submit")
+        submit.performSemanticsAction(SemanticsActions.RequestFocus)
+        submit.assertIsFocused()
+
+        covering = true
+        compose.waitForIdle()
+        submit.performKeyInput { pressKey(Key.Enter) }
+        submit.performKeyInput { pressKey(Key.Spacebar) }
+        submit.performClick()
+        val cancel = compose.onNodeWithText("Cancel")
+        cancel.performSemanticsAction(SemanticsActions.RequestFocus)
+        cancel.assertIsNotFocused()
+        cancel.performClick()
+        val rust = compose.onNodeWithText("Rust")
+        rust.performSemanticsAction(SemanticsActions.RequestFocus)
+        rust.assertIsNotFocused()
+        rust.performClick()
+        compose.waitForIdle()
+        assertEquals(0, cancels)
+        assertEquals(emptyList<AskUserAnswer>(), askAnswers)
+
+        covering = false
+        compose.waitForIdle()
+        submit.performClick()
+        assertEquals(listOf(AskUserAnswer(listOf(AskUserAnswer.Answer(1, "Which languages?", "Kotlin")))), askAnswers)
     }
 
     @Test
