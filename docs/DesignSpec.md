@@ -112,13 +112,8 @@ Status legend.
 |---|---|---|---|---|
 | Tablet A | New session | 10N-0 | Built | Docked sidebar, collapsible from its toggle, hero centered in the content. |
 | Tablet B | Sidebar open | 12F-0 | Built | Docked at 300, Workstreams (Beta) above Projects. |
-<<<<<<< HEAD
 | Tablet C | Active session | 15X-0 | Built | Sidebar plus restyled chat (inline header title and mono `project · branch` subtitle, centered 720dp reading column, rounded composer card). |
-| Tablet D | Session plus Changes panel | 3MJ-0 | Built | Large class. Sidebar 300, chat 519, panel 460 with a 1dp border, narrower when the chat would drop under 480. Not resizable yet. The Changes pane's look is tracked under R. |
-=======
-| Tablet C | Active session | 15X-0 | Built | Sidebar plus chat, the open session marked. The chat restyle is tracked under C. |
 | Tablet D | Session plus Changes panel | 3MJ-0 | Built | Large class. Sidebar 300, chat 519, panel 460 with a 1dp border, narrower when the chat would drop under 480. Not resizable yet. Uses the restyled Changes pane from R. |
->>>>>>> origin/main
 
 ### Foldable
 
