@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,8 +26,12 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -58,6 +63,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
@@ -72,7 +79,6 @@ import dev.parthd.android.chat.diff.languageForPath
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
-import dev.parthd.android.ui.components.FactoryTextField
 import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -82,13 +88,22 @@ import kotlinx.coroutines.withContext
 internal const val FILE_EDITOR_TAG = "file-editor"
 internal const val FILE_SEARCH_TAG = "file-search"
 
-/** The Files tab: the tree and search, or the open file. */
+private val SearchBoxShape = RoundedCornerShape(6.dp)
+
+internal fun projectFolderName(cwd: String?, fallback: String): String {
+    val trimmed = cwd?.trim()?.trimEnd('/', '\\').orEmpty()
+    if (trimmed.isEmpty()) return fallback
+    val last = trimmed.substringAfterLast('/').substringAfterLast('\\')
+    return last.ifEmpty { fallback }
+}
+
+/** The Files tab (artboard S): project header, rounded search, tree with git marks, or open file viewer/editor. */
 @Composable
 fun FilesPane(controller: FilesController, marks: GitMarks, modifier: Modifier = Modifier) {
     val state by controller.state.collectAsStateWithLifecycle()
     val open = state.open
     BackHandler(enabled = !LocalSurfaceFocus.current.covered && open != null && !open.editing, onBack = controller::close)
-    Column(modifier.fillMaxSize()) {
+    Column(modifier.fillMaxSize().background(FactoryTheme.colors.page)) {
         if (open != null) {
             FileViewer(controller, open, state.offline)
         } else {
@@ -101,9 +116,28 @@ fun FilesPane(controller: FilesController, marks: GitMarks, modifier: Modifier =
 private fun ColumnScope.Browser(controller: FilesController, state: FilesState, marks: GitMarks) {
     val colors = FactoryTheme.colors
     LaunchedEffect(controller) { snapshotFlow { controller.searchField.text.toString() }.collect(controller::search) }
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FactoryTextField(controller.searchField, stringResource(R.string.files_search), Modifier.weight(1f).testTag(FILE_SEARCH_TAG))
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp, end = 4.dp, top = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Image(
+            painterResource(R.drawable.ic_folder),
+            null,
+            Modifier.size(15.dp),
+            colorFilter = ColorFilter.tint(colors.textSecondary),
+        )
+        BasicText(
+            projectFolderName(state.cwd, stringResource(R.string.panel_files)),
+            Modifier.weight(1f),
+            style = FactoryTheme.type.ui.copy(fontWeight = FontWeight.Medium, color = colors.textPrimary),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         VisibilityMenu(state.showHidden, controller::showHidden)
+    }
+    Box(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+        FileSearchField(controller)
     }
     val tree = state.tree
     Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -130,7 +164,7 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState, 
                             } ?: pluralStringResource(R.plurals.files_truncated_unknown_total, state.shownFiles, state.shownFiles)
                             BasicText(
                                 note,
-                                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                                 style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
                             )
                         }
@@ -144,6 +178,62 @@ private fun ColumnScope.Browser(controller: FilesController, state: FilesState, 
     }
 }
 
+@Composable
+private fun FileSearchField(controller: FilesController) {
+    val colors = FactoryTheme.colors
+    val placeholder = stringResource(R.string.files_search)
+    val clearLabel = stringResource(R.string.files_clear_search)
+    BasicTextField(
+        state = controller.searchField,
+        modifier = Modifier.fillMaxWidth().testTag(FILE_SEARCH_TAG),
+        textStyle = FactoryTheme.type.ui.copy(color = colors.textPrimary),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+        lineLimits = TextFieldLineLimits.SingleLine,
+        cursorBrush = SolidColor(colors.accentFill),
+        decorator = { inner ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .background(colors.surface, SearchBoxShape)
+                    .border(1.dp, colors.borderInner, SearchBoxShape)
+                    .padding(start = 10.dp, end = if (controller.searchField.text.isNotEmpty()) 0.dp else 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(
+                    painterResource(R.drawable.ic_search),
+                    null,
+                    Modifier.size(14.dp),
+                    colorFilter = ColorFilter.tint(colors.textTertiary),
+                )
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (controller.searchField.text.isEmpty()) {
+                        BasicText(placeholder, style = FactoryTheme.type.ui.copy(color = colors.textTertiary))
+                    }
+                    inner()
+                }
+                if (controller.searchField.text.isNotEmpty()) {
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clickable(role = Role.Button, onClickLabel = clearLabel) { controller.searchField.clearText() }
+                            .semantics { contentDescription = clearLabel },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painterResource(R.drawable.ic_x),
+                            null,
+                            Modifier.size(14.dp),
+                            colorFilter = ColorFilter.tint(colors.textTertiary),
+                        )
+                    }
+                }
+            }
+        },
+    )
+}
+
 /** Desktop's "File visibility options" menu, which holds "Show hidden files". */
 @Composable
 private fun VisibilityMenu(showHidden: Boolean, onChange: (Boolean) -> Unit) {
@@ -152,10 +242,15 @@ private fun VisibilityMenu(showHidden: Boolean, onChange: (Boolean) -> Unit) {
     val label = stringResource(R.string.files_visibility)
     Box {
         Box(
-            Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = label) { open = true }.semantics { contentDescription = label },
+            Modifier.size(44.dp).clickable(role = Role.Button, onClickLabel = label) { open = true }.semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
-            Image(painterResource(R.drawable.ic_ellipsis_vertical), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+            Image(
+                painterResource(R.drawable.ic_settings),
+                null,
+                Modifier.size(16.dp),
+                colorFilter = ColorFilter.tint(if (showHidden) colors.accentText else colors.textSecondary),
+            )
         }
         if (open) {
             val shape = FactoryTheme.shapes.surface
@@ -231,24 +326,30 @@ private fun TreeRowView(row: TreeRow, marks: GitMarks, onClick: () -> Unit) {
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(start = 12.dp + 16.dp * row.depth, end = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(start = 14.dp + 18.dp * row.depth, end = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (row.folder) {
-            Image(painterResource(R.drawable.ic_chevron_down), null, Modifier.size(12.dp).rotate(chevron), colorFilter = ColorFilter.tint(colors.textTertiary))
-        } else {
-            Spacer(Modifier.width(12.dp))
+        Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+            if (row.folder) {
+                Image(
+                    painterResource(R.drawable.ic_chevron_down),
+                    null,
+                    Modifier.size(12.dp).rotate(chevron),
+                    colorFilter = ColorFilter.tint(colors.textTertiary),
+                )
+            } else {
+                Image(
+                    painterResource(R.drawable.ic_file),
+                    null,
+                    Modifier.size(13.dp),
+                    colorFilter = ColorFilter.tint(colors.textTertiary),
+                )
+            }
         }
-        Image(
-            painterResource(if (row.folder) R.drawable.ic_folder else R.drawable.ic_file),
-            null,
-            Modifier.size(14.dp),
-            colorFilter = ColorFilter.tint(colors.textSecondary),
-        )
         BasicText(
             row.name,
-            Modifier.weight(1f, fill = false),
+            Modifier.weight(1f),
             style = FactoryTheme.type.ui.copy(color = if (mark != null) markColor else colors.textPrimary),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -296,7 +397,7 @@ private fun SearchResults(state: FilesState, onPick: (String) -> Unit, onRetry: 
                         .fillMaxWidth()
                         .heightIn(min = 40.dp)
                         .clickable(role = Role.Button) { onPick(path) }
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -304,7 +405,7 @@ private fun SearchResults(state: FilesState, onPick: (String) -> Unit, onRetry: 
                         painterResource(if (path.endsWith('/')) R.drawable.ic_folder else R.drawable.ic_file),
                         null,
                         Modifier.size(14.dp),
-                        colorFilter = ColorFilter.tint(colors.textSecondary),
+                        colorFilter = ColorFilter.tint(colors.textTertiary),
                     )
                     BasicText(path, style = FactoryTheme.type.ui.copy(color = colors.textPrimary), maxLines = 1, overflow = TextOverflow.StartEllipsis)
                 }
@@ -333,13 +434,14 @@ private fun ColumnScope.FileViewer(controller: FilesController, open: OpenFile, 
         BasicText(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), style = FactoryTheme.type.caption.copy(color = colors.errorText))
     }
     if (open.conflict) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Column(Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 12.dp, vertical = 8.dp)) {
             BasicText(stringResource(R.string.files_conflict), style = FactoryTheme.type.ui.copy(color = colors.warningText))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FactoryButton(stringResource(R.string.files_reload), controller::reload, style = ButtonStyle.Secondary, enabled = !locked)
                 FactoryButton(stringResource(R.string.files_overwrite), controller::overwrite, style = ButtonStyle.Secondary, enabled = !locked)
             }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
     }
     if (open.editing && offline) {
         BasicText(
@@ -368,44 +470,47 @@ private fun unshownText(view: FileView): String? = when (view) {
 @Composable
 private fun ViewerBar(controller: FilesController, open: OpenFile, locked: Boolean, onEdit: () -> Unit) {
     val colors = FactoryTheme.colors
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (open.editing) {
-            FactoryButton(
-                stringResource(R.string.cancel),
-                controller::closeEditor,
-                Modifier.padding(start = 8.dp),
-                style = ButtonStyle.Text,
-                enabled = !open.saving && !open.reloading,
-            )
-        } else {
-            Box(
-                Modifier.size(48.dp).clickable(role = Role.Button, onClick = controller::close),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painterResource(R.drawable.ic_chevron_left),
-                    stringResource(R.string.files_back),
-                    Modifier.size(20.dp),
-                    colorFilter = ColorFilter.tint(colors.textSecondary),
+    Column(Modifier.fillMaxWidth().background(colors.surface)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(end = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (open.editing) {
+                FactoryButton(
+                    stringResource(R.string.cancel),
+                    controller::closeEditor,
+                    Modifier.padding(start = 8.dp),
+                    style = ButtonStyle.Text,
+                    enabled = !open.saving && !open.reloading,
                 )
+            } else {
+                Box(
+                    Modifier.size(48.dp).clickable(role = Role.Button, onClick = controller::close),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Image(
+                        painterResource(R.drawable.ic_chevron_left),
+                        stringResource(R.string.files_back),
+                        Modifier.size(18.dp),
+                        colorFilter = ColorFilter.tint(colors.textSecondary),
+                    )
+                }
+            }
+            BasicText(
+                open.path,
+                Modifier.weight(1f),
+                style = FactoryTheme.type.mono.copy(color = colors.textPrimary),
+                maxLines = 1,
+                overflow = TextOverflow.StartEllipsis,
+            )
+            if (open.editing) {
+                FactoryButton(stringResource(if (open.saving) R.string.files_saving else R.string.save), controller::save, enabled = !locked && controller.hasUnsavedEdit())
+            } else if (open.view is FileView.Text) {
+                FactoryButton(stringResource(R.string.files_edit), onEdit, style = ButtonStyle.Secondary)
             }
         }
-        BasicText(
-            open.path,
-            Modifier.weight(1f),
-            style = FactoryTheme.type.ui.copy(color = colors.textPrimary),
-            maxLines = 1,
-            overflow = TextOverflow.StartEllipsis,
-        )
-        if (open.editing) {
-            FactoryButton(stringResource(if (open.saving) R.string.files_saving else R.string.save), controller::save, enabled = !locked && controller.hasUnsavedEdit())
-        } else if (open.view is FileView.Text) {
-            FactoryButton(stringResource(R.string.files_edit), onEdit, style = ButtonStyle.Secondary)
-        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
     }
 }
 

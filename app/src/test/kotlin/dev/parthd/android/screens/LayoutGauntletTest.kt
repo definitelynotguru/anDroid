@@ -21,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -41,6 +42,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.chat.ApprovalsBroker
@@ -62,11 +64,17 @@ import dev.parthd.android.chat.SessionDefaults
 import dev.parthd.android.chat.SettingsChips
 import dev.parthd.android.chat.StatusMode
 import dev.parthd.android.chat.await
+import dev.parthd.android.chat.changes.ChangesPane
+import dev.parthd.android.chat.changes.ChangesState
+import dev.parthd.android.chat.changes.scopesOf
 import dev.parthd.android.chat.files.FILE_EDITOR_TAG
+import dev.parthd.android.chat.files.FILE_SEARCH_TAG
 import dev.parthd.android.chat.files.FileView
 import dev.parthd.android.chat.files.FilesController
 import dev.parthd.android.chat.files.FilesPane
 import dev.parthd.android.chat.files.GitMarks
+import dev.parthd.android.chat.terminal.TerminalController
+import dev.parthd.android.chat.terminal.TerminalPane
 import dev.parthd.android.chat.markdown.Markdown
 import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.cloud.CloudState
@@ -99,7 +107,10 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.DefaultSettings
 import dev.parthd.protocol.DefaultsManagement
 import dev.parthd.protocol.Managed
+import dev.parthd.protocol.GitDiff
+import dev.parthd.protocol.GitDiffFile
 import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.PullRequestStatus
 import dev.parthd.protocol.SessionRef
 import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.Workstream
@@ -109,6 +120,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
@@ -646,6 +658,174 @@ class LayoutGauntletTest {
 
             controller.closeEditor()
             compose.waitForIdle()
+        }
+    }
+
+    @Test
+    fun changesPanePassesGauntlet() {
+        val longPatch = buildString {
+            appendLine("diff --git a/app/src/main/kotlin/ResponsiveDiffLayout.kt b/app/src/main/kotlin/ResponsiveDiffLayout.kt")
+            appendLine("--- a/app/src/main/kotlin/ResponsiveDiffLayout.kt")
+            appendLine("+++ b/app/src/main/kotlin/ResponsiveDiffLayout.kt")
+            appendLine("@@ -10,4 +10,26 @@ class ResponsiveDiffLayout {")
+            appendLine("     fun measure(width: Int): Int {")
+            appendLine("-        return width")
+            for (i in 1..22) appendLine("+        val step$i = clampWidth(width, $i)")
+            appendLine("         return step22")
+            appendLine("     }")
+        }
+        val diff = GitDiff(
+            diff = longPatch,
+            branch = "feature/multi-region-diff-viewer-restyle-verification",
+            baseBranch = "main",
+            defaultBranch = "main",
+            remoteUrl = "git@github.com:factory/app.git",
+            files = listOf(GitDiffFile("app/src/main/kotlin/ResponsiveDiffLayout.kt", 22, 1, "modified")),
+            totalAdditions = 22,
+            totalDeletions = 1,
+            unstagedDiff = longPatch,
+            unstagedFiles = listOf(GitDiffFile("app/src/main/kotlin/ResponsiveDiffLayout.kt", 22, 1, "modified")),
+            unstagedTotalAdditions = 22,
+            unstagedTotalDeletions = 1,
+            pullRequestStatus = PullRequestStatus("none"),
+        )
+        val changesState = ChangesState(diff = diff, scopes = scopesOf(diff))
+        compose.runLayoutGauntlet(
+            content = {
+                ChangesPane(
+                    state = changesState,
+                    working = false,
+                    onRefresh = {},
+                    onCommit = { _, _ -> },
+                    onAction = {},
+                    onOpenMenu = {},
+                )
+            },
+        ) {
+            val branchBar = listOf(
+                control("Branch name", compose.onNodeWithText(diff.branch), minWidth = 24.dp, minHeight = 14.dp),
+                control("Primary git action", compose.onNodeWithText("Create PR"), minWidth = 40.dp, minHeight = 36.dp),
+                control("Git action menu", compose.onNodeWithContentDescription("Select Git action"), minWidth = 32.dp, minHeight = 36.dp),
+            )
+            assertNoRowOverlap(branchBar)
+
+            val summaryBar = listOf(
+                control("Scope selector", compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.DropdownList)), minWidth = 40.dp, minHeight = 36.dp),
+                control("Changes overflow", compose.onNodeWithContentDescription("More changes actions"), minWidth = 36.dp, minHeight = 36.dp),
+                control("Filter files", compose.onNodeWithContentDescription("Filter changed files"), minWidth = 36.dp, minHeight = 36.dp),
+            )
+            assertNoRowOverlap(summaryBar)
+
+            assertHorizontallyInViewport("Changed file row", compose.onNodeWithText("ResponsiveDiffLayout.kt", substring = true), minWidth = 40.dp, minHeight = 14.dp)
+
+            compose.onNodeWithContentDescription("Filter changed files").performClick()
+            compose.waitForIdle()
+            control("Clear filter", compose.onNodeWithContentDescription("Clear filter"), minWidth = 44.dp, minHeight = 44.dp)
+            compose.onNodeWithContentDescription("Clear filter").performClick()
+            compose.waitForIdle()
+
+            compose.onNodeWithContentDescription("More changes actions").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("Commit changes…").performClick()
+            compose.waitForIdle()
+            control("Commit submit", compose.onNodeWithText("Commit"), minWidth = 40.dp, minHeight = 32.dp, scrollTo = true)
+        }
+    }
+
+    @Test
+    fun filesPaneTreePassesGauntlet() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answerFor = { method, _ ->
+                when (method) {
+                    "daemon.list_files" ->
+                        """{"files":["README.md","app/build.gradle.kts","src/main/kotlin/dev/example/DeeplyNestedResponsiveTreeEntry.kt",".env.local"],"totalFiles":4,"truncated":false}"""
+                    "daemon.search_files" ->
+                        """{"files":["README.md"]}"""
+                    else -> null
+                }
+            },
+        )
+        val connection = runBlocking { daemons.connect(daemon).connection }
+        val controller = FilesController(
+            SESSION,
+            { connection },
+            MutableStateFlow(true),
+            scope,
+            folder = flowOf("/home/dev/workspace/service-alpha-responsive"),
+        )
+        cleanups += { controller.close() }
+        controller.show(true)
+        runBlocking { controller.state.await { it.tree != null } }
+
+        val marks = GitMarks(
+            listOf(
+                GitDiffFile("README.md", 4, 1, "modified"),
+                GitDiffFile("src/main/kotlin/dev/example/DeeplyNestedResponsiveTreeEntry.kt", 12, 0, "added"),
+            ),
+        )
+        compose.runLayoutGauntlet(
+            content = { FilesPane(controller, marks) },
+        ) {
+            val header = listOf(
+                control("Project folder", compose.onNodeWithText("service-alpha-responsive"), minWidth = 40.dp, minHeight = 14.dp),
+                control("File visibility", compose.onNodeWithContentDescription("File visibility options"), minWidth = 36.dp, minHeight = 36.dp),
+            )
+            assertNoRowOverlap(header)
+
+            control("Files search", compose.onNodeWithTag(FILE_SEARCH_TAG), minWidth = 100.dp, minHeight = 44.dp)
+            assertHorizontallyInViewport("README row", compose.onNodeWithText("README.md"), minWidth = 36.dp, minHeight = 14.dp)
+            assertHorizontallyInViewport("src folder row", compose.onNodeWithText("src"), minWidth = 20.dp, minHeight = 14.dp)
+
+            compose.onNodeWithTag(FILE_SEARCH_TAG).performTextInput("READ")
+            compose.waitForIdle()
+            control("Clear search", compose.onNodeWithContentDescription("Clear search"), minWidth = 44.dp, minHeight = 44.dp)
+            compose.onNodeWithContentDescription("Clear search").performClick()
+            compose.waitForIdle()
+        }
+    }
+
+    @Test
+    fun terminalPanePassesGauntlet() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val controller = TerminalController(
+            SESSION,
+            MutableStateFlow(connection),
+            MutableStateFlow(connection),
+            scope,
+            folder = flowOf("/home/dev/workspace/service-alpha"),
+        )
+
+        compose.runLayoutGauntlet(
+            content = { TerminalPane(controller, Modifier.fillMaxSize()) },
+        ) {
+            if (controller.state.value.tabs.isEmpty()) {
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Create new terminal").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Create new terminal").performClick()
+                compose.waitUntil(5_000) { controller.state.value.tabs.isNotEmpty() }
+                compose.waitForIdle()
+            }
+
+            val header = listOf(
+                control("Active terminal title", compose.onNodeWithText("Terminal 1"), minWidth = 40.dp, minHeight = 14.dp),
+                control("Terminal options", compose.onNodeWithContentDescription("Terminal options"), minWidth = 36.dp, minHeight = 36.dp),
+            )
+            assertNoRowOverlap(header)
+
+            val visibleKeys = listOf(
+                control("Esc key", compose.onNodeWithContentDescription("Esc"), minWidth = 32.dp, minHeight = 32.dp),
+                control("Tab key", compose.onNodeWithContentDescription("Tab"), minWidth = 32.dp, minHeight = 32.dp),
+                control("Ctrl key", compose.onNodeWithContentDescription("Ctrl"), minWidth = 32.dp, minHeight = 32.dp),
+                control("Alt key", compose.onNodeWithContentDescription("Alt"), minWidth = 32.dp, minHeight = 32.dp),
+            )
+            assertNoRowOverlap(visibleKeys)
+            val scrollRows = compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange))
+            assertTrue("expected horizontal scroll container for extra keys in ${profile.name}", scrollRows.fetchSemanticsNodes().isNotEmpty())
+            assertHorizontallyInViewport("Extra keys scroll strip", scrollRows[0], minWidth = 100.dp, minHeight = 36.dp)
         }
     }
 

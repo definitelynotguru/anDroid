@@ -94,9 +94,9 @@ Status legend.
 | O | Session filters sheet | 2KJ-0 | Restyle | Filters exist in `home/AllSessionsScreen.kt`. Group by and Sort by are New. |
 | P | Session panel sheet | 2RP-0 | Built | `chat/SessionMenu.kt` (`SessionDetails`). Title with rename pencil, mono `project · cwd` subtitle, Environment section (machine, Changes `+a -d >` opening R, branch, View context usage opening `ContextSheet`), and session facts. Subagents and Artifacts rows omitted (no session data source yet). |
 | Q | Session menu sheet | 3CX-0 | Built | `chat/SessionMenu.kt` (`SessionMenu`). Grouped rows with divider: Rename, Fork, Archive, Open Machine Terminal | Copy Working Directory, Copy Session ID, Copy as Markdown, Session details. Share and Pin remain deferred (see Answered questions). |
-| R | Changes panel | 2VB-0 | Restyle | `chat/changes/ChangesPane.kt` in `chat/SessionPanel.kt`. The panel is built: pills, plus, back arrow or close, and its place at each class. The pane inside keeps its old look (source tabs and commit box over the diff), not the artboard's branch row and Create PR. |
-| S | Files panel | 303-0 | Restyle | `chat/files/FilesPane.kt` in `chat/SessionPanel.kt`. The panel is built and keeps the tree's scroll across tab switches, the panel closing, and class changes. The tree and viewer keep their old look. |
-| T | Terminal panel | 34Q-0 | Restyle | `chat/terminal/TerminalPane.kt` in `chat/SessionPanel.kt`, opened from the session menu's "Open Machine Terminal". The panel is built and its terminals survive a class change. The pane keeps its own terminal tabs and extra key row. |
+| R | Changes panel | 2VB-0 | Built | `chat/changes/ChangesPane.kt` and `chat/diff/DiffView.kt` in `chat/SessionPanel.kt`. Branch row with accented git action split button, scope dropdown with `+a -d` stat, overflow menu (commit box toggle, refresh, collapse/expand all), file filter, and diff accordions with 2dp left accent bar, single line-number gutter, and 20-line "Show N more lines" expansion. |
+| S | Files panel | 303-0 | Built | `chat/files/FilesPane.kt` in `chat/SessionPanel.kt`. Compact project folder header with settings visibility menu, rounded search box, 40dp tree rows with disclosure chevrons, file icons, and git marks, plus surface-filled mono viewer/editor bar keeping S12 wrapped-line and scroll-persistence guarantees. |
+| T | Terminal panel | 34Q-0 | Built | `chat/terminal/TerminalPane.kt` and `chat/terminal/TerminalPalette.kt` in `chat/SessionPanel.kt`. Status dot header with active terminal and shortened cwd (scrollable tab pills for multiple terminals) plus overflow menu for create/close, accent cursor color, and scrollable `esc`/`tab`/`ctrl`/`alt`/arrow extra-key bar with one-shot Ctrl/Alt. |
 | U | New panel menu sheet | 3F3-0 | Built | The panel's plus opens "Open panel" in `chat/SessionPanel.kt`: Changes, Files and Terminal with their descriptions, each marked "Open" once it has a tab. Browser, Side chat, Subagents and Artifacts are New. |
 | V | Settings index | 3W6-0 | Built | `settings/SettingsScreen.kt` `SettingsScreen`: the account card opens General, then This device (Connection, Notifications in system settings, Appearance, Dynamic loading statuses, Export logs) and Org (Manage on the web). Desktop's settings search and its other account pages are not built, since the app has no data for them. |
 | W | Settings General | 3Z6-0 | Built | `GeneralScreen` over `settings/SessionDefaults.kt`: the account, then each computer's default model, reasoning level and autonomy level through `daemon.get_default_settings` and `daemon.update_session_defaults`. A default the organization sets is read-only. Organization and code providers are on the web. |
@@ -112,8 +112,13 @@ Status legend.
 |---|---|---|---|---|
 | Tablet A | New session | 10N-0 | Built | Docked sidebar, collapsible from its toggle, hero centered in the content. |
 | Tablet B | Sidebar open | 12F-0 | Built | Docked at 300, Workstreams (Beta) above Projects. |
+<<<<<<< HEAD
 | Tablet C | Active session | 15X-0 | Built | Sidebar plus restyled chat (inline header title and mono `project · branch` subtitle, centered 720dp reading column, rounded composer card). |
 | Tablet D | Session plus Changes panel | 3MJ-0 | Built | Large class. Sidebar 300, chat 519, panel 460 with a 1dp border, narrower when the chat would drop under 480. Not resizable yet. The Changes pane's look is tracked under R. |
+=======
+| Tablet C | Active session | 15X-0 | Built | Sidebar plus chat, the open session marked. The chat restyle is tracked under C. |
+| Tablet D | Session plus Changes panel | 3MJ-0 | Built | Large class. Sidebar 300, chat 519, panel 460 with a 1dp border, narrower when the chat would drop under 480. Not resizable yet. Uses the restyled Changes pane from R. |
+>>>>>>> origin/main
 
 ### Foldable
 

@@ -33,8 +33,10 @@ import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -280,7 +282,7 @@ class PanelHostTest {
 
         pill("Changes").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Uncommitted").assertIsDisplayed()
+        compose.onNode(hasText("Uncommitted", substring = true) and inPanel).assertIsDisplayed()
         pill("Changes").assert(isSelected())
     }
 
@@ -582,6 +584,8 @@ class PanelHostTest {
     fun theReviewChipKeepsTheCommitDraftOpenOrAfterThePanelCloses() {
         show()
         openChanges()
+        compose.onNode(hasContentDescription("More changes actions") and inPanel).performClick()
+        compose.onNodeWithText("Commit changes…").performClick()
         compose.onNode(hasSetTextAction() and inPanel).performTextInput(DRAFT)
         review()
         compose.onNodeWithText(DRAFT).assertIsDisplayed()
@@ -657,7 +661,7 @@ class PanelHostTest {
         compose.onNodeWithText("Open panel").assertIsDisplayed()
         compose.onNodeWithText("Review the session's code changes").performClick()
         compose.waitForIdle()
-        awaitText("Uncommitted")
+        awaitText("Branch", substring = true)
         panel()
         assertEquals("never had to open Terminal", 0, creates())
 
@@ -666,7 +670,7 @@ class PanelHostTest {
         assertPanelClosed("Close")
         compose.onNode(hasContentDescription(SHOW_PANEL)).performClick()
         compose.waitForIdle()
-        awaitText("Uncommitted")
+        awaitText("Branch", substring = true)
         panel()
     }
 
@@ -2067,12 +2071,16 @@ class PanelHostTest {
         assertEquals("the tree keeps its scroll", scrolledTo, topFile())
     }
 
-    private fun topFile(): String = compose.onAllNodes(hasText(".txt", substring = true) and inPanel, useUnmergedTree = true)
-        .fetchSemanticsNodes()
-        .minBy { it.boundsInRoot.top }
-        .config[SemanticsProperties.Text]
-        .single()
-        .text
+    private fun topFile(): String {
+        val list = compose.onNode(hasScrollToIndexAction() and inPanel).fetchSemanticsNode().boundsInRoot
+        return compose.onAllNodes(hasText(".txt", substring = true) and inPanel, useUnmergedTree = true)
+            .fetchSemanticsNodes()
+            .filter { it.layoutInfo.isPlaced && !it.boundsInRoot.isEmpty && it.boundsInRoot.bottom > list.top && it.boundsInRoot.top < list.bottom }
+            .minBy { it.boundsInRoot.top }
+            .config[SemanticsProperties.Text]
+            .single()
+            .text
+    }
 
     private fun openFiles() {
         compose.onNode(hasContentDescription(ADD)).performClick()
@@ -2098,14 +2106,15 @@ class PanelHostTest {
     }
 
     private fun pickCommitted() {
-        compose.onNode(hasText("Committed") and inPanel).performClick()
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.DropdownList) and inPanel).performClick()
+        compose.onNodeWithText("Committed").performClick()
         awaitText(NO_COMMITTED)
     }
 
     private fun review() {
         compose.onNode(hasText("Review") and !inPanel).performClick()
         compose.waitForIdle()
-        awaitText("Uncommitted")
+        awaitText("Uncommitted", substring = true)
     }
 
     private fun assertUncommitted(by: String) {
@@ -2129,13 +2138,13 @@ class PanelHostTest {
         awaitText("Review")
         compose.onNodeWithText("Review").performClick()
         compose.waitForIdle()
-        awaitText("Uncommitted")
+        awaitText("Uncommitted", substring = true)
         panel()
     }
 
     private fun assertPanelClosed(by: String) {
         assertTrue("$by must close the panel", compose.onAllNodesWithTag(PANEL).fetchSemanticsNodes().isEmpty())
-        assertTrue("$by must close Changes", compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isEmpty())
+        assertTrue("$by must close Changes", compose.onAllNodesWithText("Uncommitted", substring = true).fetchSemanticsNodes().isEmpty())
     }
 
     private fun show(transcript: String = "[]", listing: String = LISTING): @Composable () -> Unit {
@@ -2338,7 +2347,7 @@ class PanelHostTest {
         compose.waitForIdle()
     }
 
-    private fun awaitText(text: String) = awaitUntil("\"$text\" to show") { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    private fun awaitText(text: String, substring: Boolean = false) = awaitUntil("\"$text\" to show") { compose.onAllNodesWithText(text, substring = substring).fetchSemanticsNodes().isNotEmpty() }
 
     /** Idles Compose when a resumed root exists, otherwise drains the main looper directly to avoid ComposeRootRegistry's 2 s wait. */
     private fun awaitUntil(what: String, done: () -> Boolean) {

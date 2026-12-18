@@ -494,12 +494,12 @@ class TwoPaneTest {
         val content = show(chat = chat)
         compose.onNode(hasSetTextAction()).performTextInput("half a thought")
         compose.showPanel("Changes")
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Branch", substring = true).fetchSemanticsNodes().isNotEmpty() }
 
         cross("w1280dp-h800dp", content)
 
         compose.onNodeWithTag(SIDEBAR_TAG).assertIsDisplayed()
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("Uncommitted").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Branch", substring = true).fetchSemanticsNodes().isNotEmpty() }
         compose.closePanel()
         compose.onNodeWithText("half a thought").assertIsDisplayed()
     }

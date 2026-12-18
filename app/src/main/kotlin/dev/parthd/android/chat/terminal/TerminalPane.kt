@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -15,19 +16,24 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -36,9 +42,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
@@ -47,9 +56,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.core.content.res.ResourcesCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.termux.terminal.TerminalSession
@@ -63,18 +77,23 @@ import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** The Terminal tab: desktop's terminal tabs, the emulator, and an extra key row above the keyboard. */
+private val HOME_PREFIX = Regex("^/(?:home|Users)/[^/]+(?=/|$)")
+
+internal fun shortHomePath(path: String): String = HOME_PREFIX.replace(path.trim(), "~")
+
+/** The Terminal tab (artboard T): compact status header with overflow/tabs, emulator viewport, and extra keys. */
 @Composable
 fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) {
     val state by controller.state.collectAsStateWithLifecycle()
     val colors = FactoryTheme.colors
     LaunchedEffect(controller) { controller.show() }
-    // Ctrl is one-shot, as on Termux's extra keys: it applies to the next key, then lets go.
+    // Ctrl and Alt are one-shot, as on Termux's extra keys: each applies to the next key, then lets go.
     var ctrl by rememberSaveable { mutableStateOf(false) }
+    var alt by rememberSaveable { mutableStateOf(false) }
     // The view the extra keys type into. Not state: nothing redraws when it changes.
     val viewRef = remember { arrayOfNulls<TerminalView>(1) }
     Column(modifier.background(colors.page)) {
-        TerminalTabs(state, onSelect = controller::select, onClose = controller::close, onCreate = controller::create)
+        TerminalHeader(state, onSelect = controller::select, onClose = controller::close, onCreate = controller::create)
         val selected = state.tabs.firstOrNull { it.id == state.selected }
         if (selected == null) {
             Column(
@@ -97,9 +116,10 @@ fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) 
                 all = state.tabs.map { it.session },
                 client = controller.client,
                 ctrl = { ctrl.also { ctrl = false } },
+                alt = { alt.also { alt = false } },
                 ref = viewRef,
                 // The inset shows the page color, which is also the terminal's background.
-                modifier = Modifier.fillMaxWidth().weight(1f).padding(start = 8.dp, end = 8.dp, top = 6.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 4.dp),
             )
             if (state.offline) {
                 BasicText(
@@ -110,66 +130,197 @@ fun TerminalPane(controller: TerminalController, modifier: Modifier = Modifier) 
             }
             ExtraKeys(
                 ctrl = ctrl,
+                alt = alt,
                 enabled = !selected.exited && !state.offline,
                 onCtrl = { ctrl = !ctrl },
+                onAlt = { alt = !alt },
                 onKey = { code -> viewRef[0]?.onKeyDown(code, KeyEvent(KeyEvent.ACTION_DOWN, code)) },
-                onChar = { char -> viewRef[0]?.inputCodePoint(TerminalView.KEY_EVENT_SOURCE_SOFT_KEYBOARD, char.code, false, false) },
             )
         }
     }
 }
 
 @Composable
-private fun TerminalTabs(state: TerminalsState, onSelect: (String) -> Unit, onClose: (String) -> Unit, onCreate: () -> Unit) {
+private fun TerminalHeader(
+    state: TerminalsState,
+    onSelect: (String) -> Unit,
+    onClose: (String) -> Unit,
+    onCreate: () -> Unit,
+) {
     val colors = FactoryTheme.colors
+    val selected = state.tabs.firstOrNull { it.id == state.selected }
+    val shortCwd = state.cwd?.takeIf { it.isNotBlank() }?.let(::shortHomePath)
+    var menuOpen by remember { mutableStateOf(false) }
+    val menuLabel = stringResource(R.string.terminal_menu)
+
     Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp)) {
-            state.tabs.forEach { tab ->
-                val active = tab.id == state.selected
-                val label = stringResource(R.string.terminal_tab, tab.number) + if (tab.exited) " " + stringResource(R.string.terminal_exited) else ""
-                Row(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .background(if (active) colors.selected else colors.page)
-                        .clickable(role = Role.Tab) { onSelect(tab.id) }
-                        .padding(start = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicText(label, style = FactoryTheme.type.mono.copy(color = if (active) colors.textPrimary else colors.textSecondary))
-                    val close = stringResource(R.string.terminal_close, tab.number)
-                    Box(
-                        Modifier
-                            .size(36.dp, 48.dp)
-                            .clickable(role = Role.Button) { onClose(tab.id) }
-                            .semantics { contentDescription = close },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            painterResource(R.drawable.ic_x),
-                            null,
-                            Modifier.size(12.dp),
-                            colorFilter = ColorFilter.tint(colors.textTertiary),
+        if (state.tabs.size <= 1) {
+            val dotColor = when {
+                state.offline -> colors.warningFill
+                selected != null && !selected.exited -> colors.successFill
+                else -> colors.textTertiary
+            }
+            Box(Modifier.size(7.dp).background(dotColor, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                if (selected != null) {
+                    val label = terminalTabLabel(selected)
+                    BasicText(
+                        label,
+                        Modifier.weight(1f, fill = false),
+                        style = FactoryTheme.type.mono.copy(color = colors.textSecondary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (shortCwd != null) {
+                        BasicText(
+                            " · $shortCwd",
+                            Modifier.weight(1f, fill = false),
+                            style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                } else {
+                    BasicText(
+                        shortCwd ?: stringResource(R.string.terminal_header_fallback),
+                        Modifier.weight(1f),
+                        style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        } else {
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                state.tabs.forEach { tab ->
+                    val active = tab.id == state.selected
+                    val label = terminalTabLabel(tab)
+                    val dotColor = when {
+                        state.offline -> colors.warningFill
+                        tab.exited -> colors.textTertiary
+                        else -> colors.successFill
+                    }
+                    Row(
+                        Modifier
+                            .heightIn(min = 44.dp)
+                            .background(if (active) colors.selected else Color.Transparent, FactoryTheme.shapes.surface),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            Modifier
+                                .heightIn(min = 44.dp)
+                                .clickable(role = Role.Tab) { onSelect(tab.id) }
+                                .padding(start = 10.dp, end = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(6.dp).background(dotColor, CircleShape))
+                            BasicText(
+                                label,
+                                style = FactoryTheme.type.mono.copy(color = if (active) colors.textPrimary else colors.textSecondary),
+                                maxLines = 1,
+                            )
+                        }
+                        val closeLabel = stringResource(R.string.terminal_close, tab.number)
+                        Box(
+                            Modifier
+                                .size(44.dp)
+                                .clickable(role = Role.Button, onClickLabel = closeLabel) { onClose(tab.id) }
+                                .semantics { contentDescription = closeLabel },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                painterResource(R.drawable.ic_x),
+                                null,
+                                Modifier.size(12.dp),
+                                colorFilter = ColorFilter.tint(colors.textTertiary),
+                            )
+                        }
                     }
                 }
             }
         }
-        val create = stringResource(R.string.terminal_create)
-        Box(
-            Modifier
-                .size(48.dp)
-                .clickable(role = Role.Button, onClick = onCreate)
-                .semantics { contentDescription = create },
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(painterResource(R.drawable.ic_plus), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+
+        Box {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .clickable(role = Role.Button, onClickLabel = menuLabel) { menuOpen = true }
+                    .semantics { contentDescription = menuLabel },
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painterResource(R.drawable.ic_ellipsis),
+                    null,
+                    Modifier.size(16.dp),
+                    colorFilter = ColorFilter.tint(colors.textSecondary),
+                )
+            }
+            if (menuOpen) {
+                val shape = FactoryTheme.shapes.surface
+                Popup(alignment = Alignment.TopEnd, onDismissRequest = { menuOpen = false }, properties = PopupProperties(focusable = true)) {
+                    Column(
+                        Modifier
+                            .widthIn(min = 196.dp)
+                            .background(colors.surfaceRaised, shape)
+                            .border(1.dp, colors.borderInner, shape)
+                            .padding(vertical = 4.dp),
+                    ) {
+                        val createLabel = stringResource(R.string.terminal_create)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .clickable(role = Role.Button, onClickLabel = createLabel) {
+                                    menuOpen = false
+                                    onCreate()
+                                }
+                                .semantics { contentDescription = createLabel }
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Image(painterResource(R.drawable.ic_plus), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+                            BasicText(createLabel, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+                        }
+                        if (selected != null) {
+                            val closeLabel = stringResource(R.string.terminal_close, selected.number)
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .clickable(role = Role.Button, onClickLabel = closeLabel) {
+                                        menuOpen = false
+                                        onClose(selected.id)
+                                    }
+                                    .semantics { contentDescription = closeLabel }
+                                    .padding(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Image(painterResource(R.drawable.ic_x), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+                                BasicText(closeLabel, style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderInner))
+    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
 }
+
+@Composable
+private fun terminalTabLabel(tab: TerminalTab): String =
+    stringResource(R.string.terminal_tab, tab.number) + if (tab.exited) " " + stringResource(R.string.terminal_exited) else ""
 
 @Composable
 private fun TerminalSurface(
@@ -177,16 +328,19 @@ private fun TerminalSurface(
     all: List<TerminalSession>,
     client: TerminalClient,
     ctrl: () -> Boolean,
+    alt: () -> Boolean,
     ref: Array<TerminalView?>,
     modifier: Modifier,
 ) {
     val colors = FactoryTheme.colors
     val density = LocalDensity.current
     val readCtrl by rememberUpdatedState(ctrl)
+    val readAlt by rememberUpdatedState(alt)
     var fontSp by rememberSaveable { mutableStateOf(DEFAULT_FONT_SP) }
     val background = String.format("#%06x", colors.page.toArgb() and 0xffffff)
+    val cursor = String.format("#%06x", colors.accentFill.toArgb() and 0xffffff)
     // Before the view lays out, so a new emulator starts in the theme's colors.
-    TerminalPalette.apply(colors.isDark, background, all)
+    TerminalPalette.apply(colors.isDark, background, all, cursor = cursor)
     AndroidView(
         modifier = modifier,
         factory = { context ->
@@ -217,7 +371,7 @@ private fun TerminalSurface(
                     override fun onKeyUp(keyCode: Int, e: KeyEvent) = false
                     override fun onLongPress(event: MotionEvent) = false
                     override fun readControlKey() = readCtrl()
-                    override fun readAltKey() = false
+                    override fun readAltKey() = readAlt()
                     override fun readShiftKey() = false
                     override fun readFnKey() = false
                     override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession) = false
@@ -259,104 +413,227 @@ private fun TerminalSurface(
 
 private sealed interface ExtraKey {
     val label: String
+    val a11yLabel: String
 
-    data class Code(override val label: String, val code: Int, val repeats: Boolean = false) : ExtraKey
-
-    data class Char(override val label: String, val char: kotlin.Char) : ExtraKey
+    data class Code(
+        override val label: String,
+        override val a11yLabel: String,
+        val code: Int,
+        val repeats: Boolean = false,
+    ) : ExtraKey
 
     data object Ctrl : ExtraKey {
-        override val label = "Ctrl"
+        override val label = "ctrl"
+        override val a11yLabel = "Ctrl"
+    }
+
+    data object Alt : ExtraKey {
+        override val label = "alt"
+        override val a11yLabel = "Alt"
     }
 }
 
 private val EXTRA_KEYS = listOf(
-    ExtraKey.Code("Esc", KeyEvent.KEYCODE_ESCAPE),
-    ExtraKey.Code("Tab", KeyEvent.KEYCODE_TAB),
+    ExtraKey.Code("esc", "Esc", KeyEvent.KEYCODE_ESCAPE),
+    ExtraKey.Code("tab", "Tab", KeyEvent.KEYCODE_TAB),
     ExtraKey.Ctrl,
-    ExtraKey.Code("←", KeyEvent.KEYCODE_DPAD_LEFT, repeats = true),
-    ExtraKey.Code("↑", KeyEvent.KEYCODE_DPAD_UP, repeats = true),
-    ExtraKey.Code("↓", KeyEvent.KEYCODE_DPAD_DOWN, repeats = true),
-    ExtraKey.Code("→", KeyEvent.KEYCODE_DPAD_RIGHT, repeats = true),
-    ExtraKey.Char("|", '|'),
-    ExtraKey.Char("~", '~'),
-    ExtraKey.Char("/", '/'),
+    ExtraKey.Alt,
+    ExtraKey.Code("←", "←", KeyEvent.KEYCODE_DPAD_LEFT, repeats = true),
+    ExtraKey.Code("↑", "↑", KeyEvent.KEYCODE_DPAD_UP, repeats = true),
+    ExtraKey.Code("↓", "↓", KeyEvent.KEYCODE_DPAD_DOWN, repeats = true),
+    ExtraKey.Code("→", "→", KeyEvent.KEYCODE_DPAD_RIGHT, repeats = true),
 )
 
 @Composable
-private fun ExtraKeys(ctrl: Boolean, enabled: Boolean, onCtrl: () -> Unit, onKey: (Int) -> Unit, onChar: (kotlin.Char) -> Unit) {
+private fun ExtraKeys(
+    ctrl: Boolean,
+    alt: Boolean,
+    enabled: Boolean,
+    onCtrl: () -> Unit,
+    onAlt: () -> Unit,
+    onKey: (Int) -> Unit,
+) {
     val colors = FactoryTheme.colors
-    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderInner))
-    Row(Modifier.fillMaxWidth().background(colors.surface)) {
-        EXTRA_KEYS.forEach { key ->
-            val active = key == ExtraKey.Ctrl && ctrl
-            val press: () -> Unit = when (key) {
-                is ExtraKey.Code -> ({ onKey(key.code) })
-                is ExtraKey.Char -> ({ onChar(key.char) })
-                ExtraKey.Ctrl -> onCtrl
+    var barWidthPx by remember { mutableIntStateOf(0) }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(colors.surface)
+            .onSizeChanged { barWidthPx = it.width },
+    ) {
+        Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            ExtraKeyStripLayout(minTotalWidthPx = barWidthPx) {
+                EXTRA_KEYS.forEach { key ->
+                    val active = (key == ExtraKey.Ctrl && ctrl) || (key == ExtraKey.Alt && alt)
+                    val press: () -> Unit = when (key) {
+                        is ExtraKey.Code -> ({ onKey(key.code) })
+                        ExtraKey.Ctrl -> onCtrl
+                        ExtraKey.Alt -> onAlt
+                    }
+                    Key(
+                        label = key.label,
+                        a11yLabel = key.a11yLabel,
+                        active = active,
+                        enabled = enabled,
+                        repeats = key is ExtraKey.Code && key.repeats,
+                        toggleable = key == ExtraKey.Ctrl || key == ExtraKey.Alt,
+                        onPress = press,
+                    )
+                }
             }
-            Key(
-                label = key.label,
-                active = active,
-                enabled = enabled,
-                repeats = key is ExtraKey.Code && key.repeats,
-                onPress = press,
-                modifier = Modifier.weight(1f),
+        }
+    }
+}
+
+/**
+ * Distributes keys evenly across the bar when their natural widths fit, and falls back to natural
+ * widths inside the horizontal scroller on narrow or large-font viewports so no key clips.
+ */
+@Composable
+private fun ExtraKeyStripLayout(
+    minTotalWidthPx: Int,
+    content: @Composable () -> Unit,
+) {
+    Layout(content = content) { measurables, constraints ->
+        if (measurables.isEmpty()) return@Layout layout(0, 0) {}
+        val minKeyPx = 40.dp.roundToPx()
+        val heightHint = 48.dp.roundToPx()
+        val naturalWidths = measurables.map { maxOf(minKeyPx, it.maxIntrinsicWidth(heightHint)) }
+        val naturalTotal = naturalWidths.sum()
+        val targetWidths = if (minTotalWidthPx > 0 && naturalTotal <= minTotalWidthPx) {
+            val base = minTotalWidthPx / measurables.size
+            val extra = minTotalWidthPx % measurables.size
+            if (naturalWidths.all { it <= base }) {
+                List(measurables.size) { i -> base + if (i < extra) 1 else 0 }
+            } else {
+                val slack = minTotalWidthPx - naturalTotal
+                val add = slack / measurables.size
+                val rem = slack % measurables.size
+                List(measurables.size) { i -> naturalWidths[i] + add + if (i < rem) 1 else 0 }
+            }
+        } else {
+            naturalWidths
+        }
+        val placeables = measurables.mapIndexed { index, measurable ->
+            val w = targetWidths[index]
+            measurable.measure(
+                Constraints(
+                    minWidth = w,
+                    maxWidth = w,
+                    minHeight = constraints.minHeight,
+                    maxHeight = constraints.maxHeight,
+                ),
             )
+        }
+        val totalWidth = placeables.sumOf { it.width }
+        val height = placeables.maxOf { it.height }
+        layout(totalWidth, height) {
+            var x = 0
+            for (placeable in placeables) {
+                placeable.placeRelative(x, (height - placeable.height) / 2)
+                x += placeable.width
+            }
         }
     }
 }
 
 /** Arrows repeat while held, as Gboard's keys do. */
 @Composable
-private fun Key(label: String, active: Boolean, enabled: Boolean, repeats: Boolean, onPress: () -> Unit, modifier: Modifier) {
+private fun Key(
+    label: String,
+    a11yLabel: String,
+    active: Boolean,
+    enabled: Boolean,
+    repeats: Boolean,
+    toggleable: Boolean,
+    onPress: () -> Unit,
+) {
     val colors = FactoryTheme.colors
     // The gesture block is keyed on what cannot change mid-press, and reads the action through this.
     val press by rememberUpdatedState(onPress)
     val scope = rememberCoroutineScope()
+    val modifierState = if (toggleable) {
+        stringResource(if (active) R.string.terminal_modifier_armed else R.string.terminal_modifier_off)
+    } else {
+        null
+    }
     Box(
-        modifier
+        Modifier
             .heightIn(min = 48.dp)
-            .background(if (active) colors.accentDim else colors.surface)
             .semantics {
-                role = Role.Button
-                contentDescription = label
+                contentDescription = a11yLabel
+                if (modifierState != null) {
+                    stateDescription = modifierState
+                } else {
+                    role = Role.Button
+                }
             }
             .then(
-                if (!enabled) {
+                if (toggleable) {
+                    Modifier.toggleable(
+                        value = active,
+                        enabled = enabled,
+                        role = Role.Button,
+                        onValueChange = { press() },
+                    )
+                } else if (!enabled) {
                     Modifier
                 } else if (repeats) {
                     Modifier.pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown()
-                            press()
+                            var repeated = false
                             val held = scope.launch {
                                 delay(REPEAT_DELAY_MS)
+                                repeated = true
                                 while (true) {
                                     press()
                                     delay(REPEAT_INTERVAL_MS)
                                 }
                             }
-                            waitForUpOrCancellation()
-                            held.cancel()
+                            val up = try {
+                                waitForUpOrCancellation()
+                            } finally {
+                                held.cancel()
+                            }
+                            if (up != null && !repeated) press()
                         }
                     }
                 } else {
                     Modifier.clickable(onClick = { press() })
                 },
-            ),
+            )
+            .padding(horizontal = 3.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(
-            label,
-            style = FactoryTheme.type.mono.copy(
-                color = when {
-                    !enabled -> colors.textTertiary
-                    active -> colors.accentText
-                    else -> colors.textPrimary
-                },
-                fontSize = 13.sp,
-            ),
-        )
+        Box(
+            Modifier
+                .heightIn(min = 34.dp)
+                .then(
+                    if (active) {
+                        Modifier.background(colors.selected, FactoryTheme.shapes.surface)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                label,
+                style = FactoryTheme.type.mono.copy(
+                    color = when {
+                        !enabled -> colors.textTertiary
+                        active -> colors.accentText
+                        else -> colors.textSecondary
+                    },
+                    fontSize = 13.sp,
+                ),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 
