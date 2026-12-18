@@ -227,11 +227,15 @@ fun ChangesPane(
     val scope = picked ?: if ((state.diff?.unstagedFiles?.size ?: 0) > 0 || state.diff == null) DiffScope.Uncommitted else DiffScope.Branch
     val diff = state.diff
     val scopeFiles = state.scopes[scope]?.diffs.orEmpty()
+    val filterQuery = if (filterOpen) filterField.text.toString().trim() else ""
+    val visibleFiles = remember(scopeFiles, filterQuery) {
+        if (filterQuery.isEmpty()) scopeFiles else scopeFiles.filter { it.path.contains(filterQuery, ignoreCase = true) }
+    }
     var collapsed by remember(scope, scopeFiles) { mutableStateOf(emptySet<String>()) }
-    val allCollapsed = scopeFiles.isNotEmpty() && collapsed.size == scopeFiles.size
-    val commitVisible = scope == DiffScope.Uncommitted &&
-        (diff?.unstagedFiles?.size ?: 0) > 0 &&
-        (showCommitBox || commitMessage.text.isNotEmpty() || state.committing || state.commitError != null)
+    val allCollapsed = visibleFiles.isNotEmpty() && visibleFiles.all { it.path in collapsed }
+    val hasUnstaged = (diff?.unstagedFiles?.size ?: 0) > 0
+    val commitPinned = commitMessage.text.isNotEmpty() || state.committing || state.commitError != null
+    val commitVisible = scope == DiffScope.Uncommitted && hasUnstaged && (showCommitBox || commitPinned)
 
     Column(modifier.fillMaxSize().background(colors.page)) {
         if (diff != null) {
@@ -249,15 +253,16 @@ fun ChangesPane(
                 scope = scope,
                 onSelect = { picked = it },
                 onRefresh = onRefresh,
-                hasFiles = scopeFiles.isNotEmpty(),
+                hasFiles = visibleFiles.isNotEmpty(),
                 allCollapsed = allCollapsed,
                 onToggleCollapseAll = {
-                    collapsed = if (allCollapsed) emptySet() else scopeFiles.map { it.path }.toSet()
+                    val paths = visibleFiles.map { it.path }.toSet()
+                    collapsed = if (allCollapsed) collapsed - paths else collapsed + paths
                 },
-                canToggleCommit = scope == DiffScope.Uncommitted && diff.unstagedFiles.isNotEmpty(),
-                commitShown = commitVisible,
+                canToggleCommit = scope == DiffScope.Uncommitted && hasUnstaged && !commitPinned,
+                commitShown = showCommitBox,
                 onToggleCommit = {
-                    val next = !commitVisible
+                    val next = !showCommitBox
                     showCommitBox = next
                     if (next) commitRevealTick++
                 },
@@ -305,11 +310,12 @@ fun ChangesPane(
                     state = state,
                     diff = diff,
                     scope = scope,
+                    visibleFiles = visibleFiles,
                     working = working,
                     commitVisible = commitVisible,
                     commitRevealTick = commitRevealTick,
                     commitMessage = commitMessage,
-                    filterQuery = if (filterOpen) filterField.text.toString() else "",
+                    filterQuery = filterQuery,
                     collapsed = collapsed,
                     onToggleFile = { path -> collapsed = if (path in collapsed) collapsed - path else collapsed + path },
                     onCommit = onCommit,
@@ -745,6 +751,7 @@ private fun ScopeBody(
     state: ChangesState,
     diff: GitDiff,
     scope: DiffScope,
+    visibleFiles: List<FileDiff>,
     working: Boolean,
     commitVisible: Boolean,
     commitRevealTick: Int,
@@ -758,10 +765,8 @@ private fun ScopeBody(
     val changes = state.scopes[scope]
     val stats = scopeStats(diff, scope)
     val allFiles = changes?.diffs.orEmpty()
-    val query = filterQuery.trim()
-    val files = remember(allFiles, query) {
-        if (query.isEmpty()) allFiles else allFiles.filter { it.path.contains(query, ignoreCase = true) }
-    }
+    val query = filterQuery
+    val files = visibleFiles
     val highlights = rememberHighlights(allFiles)
     var expandedTail by remember(scope, allFiles) { mutableStateOf(emptySet<String>()) }
     val listState = rememberLazyListState()

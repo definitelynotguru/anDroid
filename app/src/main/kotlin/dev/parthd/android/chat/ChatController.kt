@@ -249,6 +249,8 @@ class ChatController internal constructor(
 
     private class TaskFiles(val controller: FilesController, val job: Job)
 
+    private val sessionFolder: Flow<String?> = session.map { it.cwd }.distinctUntilChanged()
+
     private val filesByTask = ConcurrentHashMap<Int, TaskFiles>()
 
     /** The Files tab scoped to [taskId], keeping two tasks viewing one session on separate editors and restore slots. */
@@ -258,7 +260,7 @@ class ChatController internal constructor(
             val childJob = SupervisorJob(scope.coroutineContext.job)
             val childScope = CoroutineScope(scope.coroutineContext + childJob)
             TaskFiles(
-                FilesController(sessionId, { stretch().connection }, ready = _status.map { it == ChatStatus.Ready }, scope = childScope, debug = debug, folder = { state.value.cwd }),
+                FilesController(sessionId, { stretch().connection }, ready = _status.map { it == ChatStatus.Ready }, scope = childScope, debug = debug, folder = sessionFolder),
                 childJob,
             )
         }.controller
@@ -281,7 +283,7 @@ class ChatController internal constructor(
         ready = loadedStretch,
         scope = scope,
         debug = debug,
-        folder = { state.value.cwd },
+        folder = sessionFolder,
     )
 
     private val _draft = MutableStateFlow(AttachmentDraft())

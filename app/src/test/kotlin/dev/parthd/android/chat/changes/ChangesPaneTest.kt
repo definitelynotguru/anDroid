@@ -81,6 +81,70 @@ class ChangesPaneTest {
         compose.onNodeWithText("Long.kt").assertIsDisplayed()
     }
 
+    @Test
+    fun commitBoxToggleHidesWhenEmptyAndStaysPinnedWithADraft() {
+        show(onMaster)
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Commit changes…").performClick()
+        compose.onNodeWithText("Commit").assertIsDisplayed()
+
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Hide commit box").performClick()
+        compose.onAllNodesWithText("Commit").assertCountEquals(0)
+
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Commit changes…").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("keep this draft")
+        compose.onNodeWithText("Commit").assertIsDisplayed()
+        compose.onNodeWithText("keep this draft").assertIsDisplayed()
+
+        // While a draft pins the commit box open, the menu does not offer a no-op hide action.
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onAllNodesWithText("Hide commit box").assertCountEquals(0)
+        compose.onNodeWithText("Refresh").assertIsDisplayed()
+    }
+
+    @Test
+    fun fileFilterWithZeroMatchesShowsEmptyFilterNotice() {
+        show(multiAndLong)
+        compose.onNodeWithContentDescription("Filter changed files").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("nomatch")
+        compose.onNodeWithText("No matching files.").assertIsDisplayed()
+        compose.onAllNodesWithText("Long.kt").assertCountEquals(0)
+        compose.onAllNodesWithText("notes.md").assertCountEquals(0)
+    }
+
+    @Test
+    fun collapseAllAndExpandAllOperateOnVisibleDiffs() {
+        show(multiAndLong)
+        compose.onNodeWithText("val line1 = 1").assertIsDisplayed()
+        compose.onNodeWithText("Remember to verify the diff filter.").assertIsDisplayed()
+
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Collapse all diffs").performClick()
+        compose.onAllNodesWithText("val line1 = 1").assertCountEquals(0)
+        compose.onAllNodesWithText("Remember to verify the diff filter.").assertCountEquals(0)
+
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Expand all diffs").performClick()
+        compose.onNodeWithText("val line1 = 1").assertIsDisplayed()
+        compose.onNodeWithText("Remember to verify the diff filter.").assertIsDisplayed()
+
+        // With a filter active, collapse-all tracks and toggles only the visible filtered files.
+        compose.onNodeWithContentDescription("Filter changed files").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("notes")
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Collapse all diffs").performClick()
+        compose.onAllNodesWithText("Remember to verify the diff filter.").assertCountEquals(0)
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Expand all diffs").assertIsDisplayed()
+        compose.onNodeWithText("Refresh").performClick()
+
+        compose.onNodeWithContentDescription("Clear filter").performClick()
+        compose.onNodeWithText("val line1 = 1").assertIsDisplayed()
+        compose.onAllNodesWithText("Remember to verify the diff filter.").assertCountEquals(0)
+    }
+
     private fun show(diff: GitDiff, error: String? = null, onRefresh: () -> Unit = {}) = compose.setContent {
         FactoryTheme {
             Box(Modifier.height(800.dp)) {

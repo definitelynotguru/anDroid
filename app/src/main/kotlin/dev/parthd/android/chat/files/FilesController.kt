@@ -32,6 +32,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,6 +118,7 @@ private data class UiSlice(
     val expanded: Set<String> = emptySet(),
     val offline: Boolean = true,
     val leave: PendingLeave? = null,
+    val cwd: String? = null,
 )
 
 data class FilesState(
@@ -149,7 +152,7 @@ class FilesController(
     ready: Flow<Boolean>,
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
-    private val folder: () -> String? = { null },
+    folder: Flow<String?> = emptyFlow(),
 ) {
     private val tree = LatestQuery(scope, TreeSlice()) { publish() }
     private val search = Fenced(SearchSlice()) { publish() }
@@ -179,6 +182,11 @@ class FilesController(
     private val spillRestoreListeners = mutableListOf<() -> Unit>()
 
     init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            folder.map { it?.takeIf(String::isNotBlank) }.distinctUntilChanged().collect { dir ->
+                updateUi { it.copy(cwd = dir) }
+            }
+        }
         val connected = ready.distinctUntilChanged()
         scope.launch {
             connected.collect { ready ->
@@ -224,7 +232,7 @@ class FilesController(
             offline = u.offline,
             showHidden = s.showHidden,
             leave = u.leave,
-            cwd = folder()?.takeIf { it.isNotBlank() },
+            cwd = u.cwd,
         )
     }
 

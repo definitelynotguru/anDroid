@@ -16,8 +16,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.unit.dp
 import com.termux.view.TerminalView
 import dev.parthd.android.chat.ApprovalsBroker
@@ -382,6 +384,81 @@ class TerminalPaneTest {
         val viewAfter = findTerminalView()!!
         val topAfter = firstVisibleLine(viewAfter)
         assertEquals("inactive tab must apply pending output shifts before resize reflow", topPrefix, topAfter.take(9))
+    }
+
+    @Test
+    fun altExtraKeyAppliesOneShotEscapePrefixToTheNextKey() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+
+        compose.onNodeWithContentDescription("Alt").performClick()
+        compose.runOnUiThread {
+            findTerminalView()!!.onKeyDown(KeyEvent.KEYCODE_B, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_B))
+            findTerminalView()!!.onKeyDown(KeyEvent.KEYCODE_C, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_C))
+        }
+        val deadline = System.nanoTime() + 5_000_000_000
+        while (writes(daemon) != "\u001bbc") {
+            compose.waitForIdle()
+            check(System.nanoTime() < deadline) { "writes were <${writes(daemon)}>" }
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun swipingHorizontallyFromAnArrowKeyScrollsWithoutSendingAnArrow() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope)
+        compose.setContent { FactoryTheme { Column(Modifier.size(240.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+
+        val beforeLeft = compose.onNodeWithContentDescription("←").fetchSemanticsNode().boundsInRoot.left
+        compose.onNodeWithContentDescription("←").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        Thread.sleep(150)
+        compose.waitForIdle()
+        val afterLeft = compose.onNodeWithContentDescription("←").fetchSemanticsNode().boundsInRoot.left
+        assertTrue("extra-key strip should scroll left on swipe (before=$beforeLeft after=$afterLeft)", afterLeft < beforeLeft)
+        assertEquals("swiping from an arrow key must not send arrow input", "", writes(daemon))
+    }
+
+    @Test
+    fun shortHomePathAndLiveFolderFlowUpdateTheTerminalHeader() {
+        assertEquals("~/x", shortHomePath("/home/dev/x"))
+        assertEquals("~/x", shortHomePath("/Users/dev/x"))
+        assertEquals("~", shortHomePath("/home/dev"))
+        assertEquals("/opt/work", shortHomePath("/opt/work"))
+
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf("daemon.list_terminals" to """{"terminals":[]}""", "daemon.create_terminal" to """{"success":true}"""),
+        )
+        val connection = runBlocking { daemons.connect(daemon) }
+        val folder = MutableStateFlow<String?>(null)
+        val terminals = TerminalController(SESSION, MutableStateFlow(connection), MutableStateFlow(connection), scope, folder = folder)
+        compose.setContent { FactoryTheme { Column(Modifier.size(360.dp, 640.dp)) { TerminalPane(terminals) } } }
+
+        clickCreate()
+        await(daemon, "daemon.create_terminal")
+        compose.onNodeWithText("Terminal 1").assertIsDisplayed()
+
+        // A folder arriving after the terminal opened still updates the header live.
+        folder.value = "/home/dev/workspace/app"
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("~/workspace/app", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("~/workspace/app", substring = true).assertIsDisplayed()
     }
 
     private fun firstVisibleLine(view: TerminalView): String =

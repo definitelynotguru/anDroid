@@ -18,17 +18,23 @@ class TerminalPaletteTest {
         assertEquals("#d9363e", dark.getProperty("color1"))
         assertEquals("#f2f0f0", dark.getProperty("foreground"))
         assertEquals("#161413", dark.getProperty("background"))
+        assertEquals("#f2f0f0", dark.getProperty("cursor"))
+        val accentCursor = TerminalPalette.properties(dark = true, background = "#161413", cursor = "#d96b27")
+        assertEquals("#d96b27", accentCursor.getProperty("cursor"))
         val light = TerminalPalette.properties(dark = false, background = "#f2f0f0")
         assertEquals("#c43037", light.getProperty("color1"))
         assertEquals("#000000", light.getProperty("foreground"))
+        assertEquals("#000000", light.getProperty("cursor"))
     }
 
     @Test
     fun onlyAThemeChangeResetsTheEmulators() {
         // A unique background, so no earlier test has applied this theme already.
-        assertTrue(TerminalPalette.apply(dark = true, background = "#010203", sessions = emptyList()))
-        assertFalse(TerminalPalette.apply(dark = true, background = "#010203", sessions = emptyList()))
-        assertTrue(TerminalPalette.apply(dark = false, background = "#010203", sessions = emptyList()))
+        assertTrue(TerminalPalette.apply(dark = true, background = "#010203", sessions = emptyList(), cursor = "#d96b27"))
+        assertFalse(TerminalPalette.apply(dark = true, background = "#010203", sessions = emptyList(), cursor = "#d96b27"))
+        assertTrue(TerminalPalette.apply(dark = true, background = "#010203", sessions = emptyList(), cursor = "#ef6f2e"))
+        assertFalse(TerminalPalette.apply(dark = true, background = "#010203", sessions = emptyList(), cursor = "#ef6f2e"))
+        assertTrue(TerminalPalette.apply(dark = false, background = "#010203", sessions = emptyList(), cursor = "#ef6f2e"))
     }
 
     @Test

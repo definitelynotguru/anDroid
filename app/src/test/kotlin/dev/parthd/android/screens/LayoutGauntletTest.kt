@@ -119,6 +119,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.booleanOrNull
@@ -746,7 +747,7 @@ class LayoutGauntletTest {
             { connection },
             MutableStateFlow(true),
             scope,
-            folder = { "/home/dev/workspace/service-alpha-responsive" },
+            folder = flowOf("/home/dev/workspace/service-alpha-responsive"),
         )
         cleanups += { controller.close() }
         controller.show(true)
@@ -785,7 +786,7 @@ class LayoutGauntletTest {
             MutableStateFlow(connection),
             MutableStateFlow(connection),
             scope,
-            folder = { "/home/dev/workspace/service-alpha" },
+            folder = flowOf("/home/dev/workspace/service-alpha"),
         )
 
         compose.runLayoutGauntlet(

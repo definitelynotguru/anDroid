@@ -89,7 +89,7 @@ class TerminalController(
     private val scope: CoroutineScope,
     private val debug: DebugLog = DebugLog.None,
     /** The session's folder once loaded. The daemon starts a PTY without one in its own folder. */
-    private val folder: () -> String? = { null },
+    folder: Flow<String?> = emptyFlow(),
 ) {
     private val _state = MutableStateFlow(TerminalsState())
     val state: StateFlow<TerminalsState> = _state.asStateFlow()
@@ -139,6 +139,11 @@ class TerminalController(
     private val reading = MutableStateFlow<DaemonConnection?>(null)
 
     init {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            folder.map { it?.takeIf(String::isNotBlank) }.distinctUntilChanged().collect { dir ->
+                _state.update { it.copy(cwd = dir) }
+            }
+        }
         scope.launch {
             connections.map { it?.connection }.distinctUntilChanged()
                 .flatMapLatest { connection ->
@@ -174,7 +179,7 @@ class TerminalController(
                         // Taken before the link lets a waiting PTY start. One created after may be missing from the list, so only these can be gone.
                         val before = synchronized(lock) { remotes.values.filter { it.isCreated } }
                         link.value = Link.Online(stretch)
-                        _state.update { it.copy(offline = false, cwd = folder()?.takeIf { dir -> dir.isNotBlank() } ?: it.cwd) }
+                        _state.update { it.copy(offline = false) }
                         // Undispatched, so each sync takes its place at the lock before the next link is read.
                         launch(start = CoroutineStart.UNDISPATCHED) { syncs.withLock { sync(stretch, reconnected, before) } }
                     }
@@ -190,9 +195,7 @@ class TerminalController(
 
     /** The Terminal tab is on screen. The first call lists the terminals already running. */
     fun show() {
-        val dir = folder()?.takeIf { it.isNotBlank() }
-        if (!opened.value) _state.update { it.copy(loading = true, cwd = dir ?: it.cwd) }
-        else if (dir != null && _state.value.cwd != dir) _state.update { it.copy(cwd = dir) }
+        if (!opened.value) _state.update { it.copy(loading = true) }
         opened.value = true
     }
 
@@ -430,7 +433,7 @@ class TerminalController(
                     sizes.compareAndSet(null, columns to rows)
                 } else {
                     val result = call("create_terminal") {
-                        stretch().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = folder()))
+                        stretch().call(DaemonMethods.CreateTerminal, CreateTerminalParams(sessionId, id, cols = columns, rows = rows, cwd = _state.value.cwd))
                     }
                     if (result?.success != true) {
                         val reason = result?.error ?: "The terminal did not start."

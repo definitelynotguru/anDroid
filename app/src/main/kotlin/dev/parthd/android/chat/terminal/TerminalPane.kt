@@ -559,16 +559,21 @@ private fun Key(
                     Modifier.pointerInput(Unit) {
                         awaitEachGesture {
                             awaitFirstDown()
-                            press()
+                            var repeated = false
                             val held = scope.launch {
                                 delay(REPEAT_DELAY_MS)
+                                repeated = true
                                 while (true) {
                                     press()
                                     delay(REPEAT_INTERVAL_MS)
                                 }
                             }
-                            waitForUpOrCancellation()
-                            held.cancel()
+                            val up = try {
+                                waitForUpOrCancellation()
+                            } finally {
+                                held.cancel()
+                            }
+                            if (up != null && !repeated) press()
                         }
                     }
                 } else {
