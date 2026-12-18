@@ -8,10 +8,25 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
+import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.AskUserPrompt
+import dev.parthd.android.chat.ChatController
+import dev.parthd.android.chat.ChatScreen
+import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ComposerMenuSheet
 import dev.parthd.android.chat.ComposerPicker
+import dev.parthd.android.chat.DaemonHarness
 import dev.parthd.android.chat.PermissionPrompt
+import dev.parthd.android.chat.SESSION
+import dev.parthd.android.chat.ScriptedDaemon
+import dev.parthd.android.chat.await
+import dev.parthd.android.chat.syntheticCredentials
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import dev.parthd.android.chat.PickerContent
 import dev.parthd.android.chat.SessionDetails
 import dev.parthd.android.chat.SessionFacts
@@ -156,6 +171,7 @@ class R4LayoutGauntletTest {
                         ready = true,
                         onOpenPicker = {},
                         onToggleSpec = {},
+                        onAddPhotos = {},
                         onAddFiles = {},
                         onTakePhoto = {},
                     )
@@ -164,7 +180,54 @@ class R4LayoutGauntletTest {
         }) {
             control("Connectors row", compose.onNodeWithText("Connectors"), minWidth = 40.dp, minHeight = 16.dp, scrollTo = true)
             control("Spec Mode row", compose.onNodeWithText("Spec Mode"), minWidth = 40.dp, minHeight = 16.dp, scrollTo = true)
-            control("Add files row", compose.onNodeWithText("Add files and images"), minWidth = 40.dp, minHeight = 16.dp, scrollTo = true)
+            control("Add photos row", compose.onNodeWithText("Add photos"), minWidth = 40.dp, minHeight = 16.dp, scrollTo = true)
+            control("Add files row", compose.onNodeWithText("Add files"), minWidth = 40.dp, minHeight = 16.dp, scrollTo = true)
+            control("Take photo row", compose.onNodeWithText("Take a photo"), minWidth = 40.dp, minHeight = 16.dp, scrollTo = true)
+        }
+    }
+
+    @Test
+    fun chatScreenWithApprovalAndQueuedMessagesPassesGauntlet() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val broker = ApprovalsBroker()
+        val daemons = DaemonHarness(broker)
+        var chat: ChatController? = null
+        try {
+            val daemon = ScriptedDaemon(
+                "[]",
+                loadExtra = ""","cwd":"/workspace/anDroid","queuedMessages":[{"id":"q-1","text":"Follow up once tests pass"}]""",
+            )
+            val connection = runBlocking { daemons.connect(daemon) }
+            val controller = ChatController("box", SESSION, MutableStateFlow(mapOf("box" to connection)), syntheticCredentials, broker, scope).also { chat = it }
+            runBlocking {
+                controller.status.await { it == ChatStatus.Ready }
+                controller.state.await { it.settings != null && it.queued.isNotEmpty() }
+                controller.models.await { it.isNotEmpty() }
+            }
+            daemon.request(
+                "perm-gauntlet-1",
+                "daemon.request_permission",
+                """{"sessionId":"$SESSION","toolUses":[
+                    {"toolUse":{"id":"t1","name":"Execute","input":{"summary":"Run unit tests","command":"./gradlew :app:testDebugUnitTest"}},"confirmationType":"exec","details":{"impactLevel":"medium"}}
+                ],"options":[
+                    {"label":"Yes, allow","value":"proceed_once"},
+                    {"label":"Yes, and always allow low impact commands","value":"proceed_auto_run_low"},
+                    {"label":"No, cancel","value":"cancel"}
+                ]}""",
+            )
+            runBlocking { controller.state.await { it.pendingPermissions.isNotEmpty() } }
+            compose.runLayoutGauntlet(content = {
+                ChatScreen(controller, "Fix queued discard", onBack = {}, machineName = "dev-workstation")
+            }) {
+                control("Approval header", compose.onNodeWithText("Waiting for your approval"), minWidth = 40.dp, minHeight = 16.dp)
+                control("Tool preview", compose.onNodeWithText("Run unit tests"), minWidth = 40.dp, minHeight = 16.dp, scrollTo = true)
+                control("Allow option", compose.onNodeWithText("Yes, allow"), minWidth = 40.dp, minHeight = 20.dp, scrollTo = true)
+                control("Cancel option", compose.onNodeWithText("No, cancel"), minWidth = 40.dp, minHeight = 20.dp, scrollTo = true)
+            }
+        } finally {
+            chat?.close()
+            daemons.close()
+            scope.cancel()
         }
     }
 

@@ -110,7 +110,7 @@ internal fun ColumnScope.SessionSettingsList(
     Spacer(Modifier.height(8.dp))
 }
 
-/** The composer's "+" sheet (artboard H): Connectors, Skills, Spec Mode toggle, Add files and images, Take a photo. */
+/** The composer's "+" sheet (artboard H): Connectors, Skills, Spec Mode toggle, Add photos, Add files, Take a photo. */
 @Composable
 internal fun ColumnScope.ComposerMenuSheet(
     settings: SessionSettings?,
@@ -119,6 +119,7 @@ internal fun ColumnScope.ComposerMenuSheet(
     ready: Boolean,
     onOpenPicker: (ComposerPicker) -> Unit,
     onToggleSpec: (Boolean) -> Unit,
+    onAddPhotos: () -> Unit,
     onAddFiles: () -> Unit,
     onTakePhoto: () -> Unit,
 ) {
@@ -170,6 +171,11 @@ internal fun ColumnScope.ComposerMenuSheet(
     } else if (hasTop) {
         MenuDivider()
     }
+    MenuActionRow(
+        icon = R.drawable.ic_paperclip,
+        label = stringResource(R.string.composer_menu_add_photos),
+        onClick = onAddPhotos,
+    )
     MenuActionRow(
         icon = R.drawable.ic_file_plus,
         label = stringResource(R.string.composer_menu_add_files),

@@ -322,13 +322,11 @@
     <string name="chat_ask_exit_abort">Abort Message</string>
     <string name="chat_submit">Submit</string>
 
-    <string name="new_session_machine">Machine</string>
     <string name="new_session_no_machine">Connect a machine to start a session.</string>
     <string name="new_session_machine_offline">Computer offline</string>
     <string name="new_session_machine_offline_chip">Computer offline. Pick another computer</string>
     <string name="new_session_folder">Folder</string>
     <string name="new_session_folder_hint">/home/you/project</string>
-    <string name="new_session_recent">Recent folders</string>
     <string name="new_session_creating">Initializing Session</string>
     <string name="new_session_failed">Could not start the session. %1$s</string>
     <plurals name="new_session_more_failed">
@@ -815,7 +813,8 @@
     <string name="model_section_all">All models</string>
     <string name="model_effort">Effort</string>
     <string name="composer_menu_connectors">Connectors</string>
-    <string name="composer_menu_add_files">Add files and images</string>
+    <string name="composer_menu_add_photos">Add photos</string>
+    <string name="composer_menu_add_files">Add files</string>
     <string name="composer_menu_take_photo">Take a photo</string>
     <string name="session_panel_environment">Environment</string>
     <string name="session_panel_changes">Changes</string>

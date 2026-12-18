@@ -50,8 +50,10 @@ import dev.parthd.android.ui.theme.FactoryTheme
 internal data class SurfaceFocus(
     val covered: Boolean = false,
     val autoFocusApprovals: Boolean = false,
+    val siblingFocused: Boolean = false,
 ) {
-    val canAutoFocusApprovals: Boolean get() = !covered && autoFocusApprovals
+    val canAutoFocusApprovals: Boolean get() = !covered && autoFocusApprovals && !siblingFocused
+    val canRestoreApprovalFocus: Boolean get() = !covered && !siblingFocused
 }
 
 internal val LocalSurfaceFocus = compositionLocalOf { SurfaceFocus() }

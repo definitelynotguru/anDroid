@@ -554,6 +554,29 @@ class PanelHostTest {
         assertNull("Enter meant for Files answered the permission after the panel docked", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w1280dp-h900dp")
+    fun aFocusedPermissionCoveredByFilesOverlayDoesNotStealFocusWhenResizeDocksThePanel() {
+        var width by mutableStateOf(673)
+        showResizable { width }
+        askPermission()
+        awaitUntil("permission to take focus") { compose.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }
+
+        openChanges()
+        openFiles()
+        search().requestFocus()
+        compose.waitForIdle()
+        search().assertIsFocused()
+
+        width = 900
+        compose.waitForIdle()
+        search().assertIsFocused()
+        compose.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter meant for Files search approved the uncovered permission after docking", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
     @Test
     @Config(qualifiers = "w900dp-h600dp")
     fun theReviewChipKeepsTheCommitDraftOpenOrAfterThePanelCloses() {

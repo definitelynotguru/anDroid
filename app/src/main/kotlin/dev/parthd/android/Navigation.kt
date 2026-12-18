@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
@@ -38,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.LocalDensity
@@ -604,16 +606,30 @@ internal fun AdaptiveNav(
     val sidebarSaved = rememberSaveableStateHolder()
     val sidebarContent = remember { movableContentOf { onToggle: () -> Unit -> sidebarSaved.SaveableStateProvider(SIDEBAR_TAG) { currentSidebar(onToggle) } } }
     val leaveHost = top?.let { active -> remember(router, active.routeKey()) { ScreenLeaveHost(router, active) } }
+    var sidebarFocused by remember { mutableStateOf(false) }
+    val sidebarHasFocus = docked && sidebarFocused
     Box(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxSize()) {
             if (docked) {
-                Box(Modifier.width(window.sidebarWidth).fillMaxHeight().consumeWindowInsets(endInsets).testTag(SIDEBAR_TAG)) { sidebarContent(toggle) }
+                DisposableEffect(Unit) { onDispose { sidebarFocused = false } }
+                Box(
+                    Modifier
+                        .width(window.sidebarWidth)
+                        .fillMaxHeight()
+                        .consumeWindowInsets(endInsets)
+                        .onFocusChanged { sidebarFocused = it.hasFocus }
+                        .testTag(SIDEBAR_TAG),
+                ) { sidebarContent(toggle) }
                 Box(Modifier.width(PaneBorder).fillMaxHeight().background(FactoryTheme.colors.borderOuter))
             }
             // The content is called from one place at every size, so its saved state (draft, tab, scroll) is found again after a resize.
             Box(Modifier.weight(1f).fillMaxHeight().then(if (docked) Modifier.consumeWindowInsets(startInsets) else Modifier).testTag(CONTENT_TAG)) {
                 CompositionLocalProvider(
-                    LocalSurfaceFocus provides SurfaceFocus(covered = overlayShown || drawer, autoFocusApprovals = false),
+                    LocalSurfaceFocus provides SurfaceFocus(
+                        covered = overlayShown || drawer,
+                        autoFocusApprovals = false,
+                        siblingFocused = sidebarHasFocus,
+                    ),
                     LocalLeaveHost provides leaveHost,
                     LocalSidebarToggle provides toggle.takeIf { !docked && !sidebarAside },
                     LocalPanelOpen provides reportPanel,

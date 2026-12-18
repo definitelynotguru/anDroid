@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,6 +57,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -378,20 +380,33 @@ internal fun PermissionPrompt(
                     }
                 }
                 SegmentDivider()
-                PendingToolsPanel(request, if (bounded) Modifier.weight(1f, fill = false) else Modifier)
-                SegmentDivider()
-                if (!online) OfflineNote()
                 val offer = specOffer(request, newChatAllowed)
                 if (offer != null) {
+                    PendingToolsPanel(request, if (bounded) Modifier.weight(1f, fill = false) else Modifier)
+                    SegmentDivider()
+                    if (!online) OfflineNote()
                     SpecApprovalBar(offer, enabled = online && !sent, onAnswer = send)
                 } else {
-                    PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
-                    if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+                    // One bounded scroll holds both tool previews and choices so short screens never squeeze out details or clip options.
+                    Column(
+                        (if (bounded) Modifier.weight(1f, fill = false) else Modifier)
+                            .fillMaxWidth()
+                            .heightIn(max = PERMISSION_BODY_MAX_HEIGHT)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        PendingToolsContent(request)
+                        SegmentDivider()
+                        if (!online) OfflineNote()
+                        PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
+                        if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
+                    }
                 }
             }
         }
     }
 }
+
+private val PERMISSION_BODY_MAX_HEIGHT = 520.dp
 
 /**
  * Desktop's spec review bar: Approve Spec and Keep iterating. Approve Spec opens "Proceed with
@@ -487,17 +502,27 @@ private fun EditUnsupportedNote() {
 private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
     val colors = FactoryTheme.colors
     val surfaceFocus = LocalSurfaceFocus.current
+    val focusManager = LocalFocusManager.current
+    val canRestore by rememberUpdatedState(surfaceFocus.canRestoreApprovalFocus)
     // Latched once per request key, so uncovering later never hands keyboard focus to an older prompt.
     val autoFocus = remember { surfaceFocus.canAutoFocusApprovals }
     var highlight by remember(options) { mutableIntStateOf(0) }
     var parentFocused by remember { mutableStateOf(false) }
-    var wasFocusedBeforeCover by remember { mutableStateOf(false) }
+    var subtreeFocused by remember { mutableStateOf(false) }
+    var prevCovered by remember { mutableStateOf(surfaceFocus.covered) }
+    var restoreOnUncover by remember { mutableStateOf(false) }
+    if (surfaceFocus.covered != prevCovered) {
+        if (surfaceFocus.covered) restoreOnUncover = subtreeFocused
+        prevCovered = surfaceFocus.covered
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(focus) { if (autoFocus) focus.requestFocus() }
     LaunchedEffect(surfaceFocus.covered) {
-        if (!surfaceFocus.covered && wasFocusedBeforeCover) {
-            wasFocusedBeforeCover = false
-            focus.requestFocus()
+        if (surfaceFocus.covered) {
+            if (subtreeFocused) focusManager.clearFocus()
+        } else if (restoreOnUncover) {
+            restoreOnUncover = false
+            if (canRestore) focus.requestFocus()
         }
     }
     Column(
@@ -506,13 +531,8 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
             .focusRequester(focus)
             .focusProperties { canFocus = !surfaceFocus.covered }
             .onFocusChanged {
-                if (it.isFocused) {
-                    parentFocused = true
-                    wasFocusedBeforeCover = true
-                } else {
-                    parentFocused = false
-                    if (!surfaceFocus.covered) wasFocusedBeforeCover = false
-                }
+                subtreeFocused = it.hasFocus
+                parentFocused = it.isFocused
             }
             .onPreviewKeyEvent { event ->
                 if (surfaceFocus.covered || !parentFocused || event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
@@ -557,9 +577,16 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
 /** Desktop's pending-commands panel. Spec plans and mission proposals render in full, since a phone has no other place to read them. */
 @Composable
 private fun PendingToolsPanel(request: PermissionRequest, modifier: Modifier = Modifier) {
+    Column(modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+        PendingToolsContent(request)
+    }
+}
+
+@Composable
+private fun PendingToolsContent(request: PermissionRequest) {
     val colors = FactoryTheme.colors
     Column(
-        modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         pendingTools(request).forEach { tool ->

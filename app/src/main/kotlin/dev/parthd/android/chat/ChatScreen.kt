@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -316,7 +317,9 @@ private fun ChatScreenBody(
     val panelCovered = openTab != null && !beside
     val covered = parentFocus.covered || panelCovered || chatSheetOpen
     var panelFocused by remember { mutableStateOf(false) }
-    val chatAutoFocus = !covered && !panelFocused
+    val panelHasFocus = openTab != null && panelFocused
+    val siblingFocused = parentFocus.siblingFocused || panelHasFocus
+    val chatAutoFocus = !covered && !siblingFocused
     val chatAutoFocusNow by rememberUpdatedState(chatAutoFocus)
     // Decided as soon as a permission becomes current, even while the transcript is frozen under a Compact page.
     val permissionFocus = remember(controller) { HashMap<String, Boolean>() }
@@ -723,7 +726,13 @@ private fun ChatScreenBody(
                         permission != null -> {
                             {
                                 val allowFocus = remember(permission.requestId) { permissionFocus.getOrPut(permission.requestId) { chatAutoFocus } }
-                                CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = allowFocus)) {
+                                CompositionLocalProvider(
+                                    LocalSurfaceFocus provides SurfaceFocus(
+                                        covered = covered,
+                                        autoFocusApprovals = allowFocus,
+                                        siblingFocused = siblingFocused,
+                                    ),
+                                ) {
                                     PermissionPrompt(
                                         permission,
                                         1,
@@ -738,7 +747,13 @@ private fun ChatScreenBody(
                         }
                         question != null -> {
                             {
-                                CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false)) {
+                                CompositionLocalProvider(
+                                    LocalSurfaceFocus provides SurfaceFocus(
+                                        covered = covered,
+                                        autoFocusApprovals = false,
+                                        siblingFocused = siblingFocused,
+                                    ),
+                                ) {
                                     AskUserPrompt(question, ready, onCancel = { activeSheet = ChatSheet.ExitQuestion(question.requestId) }) {
                                         controller.answer(question.requestId, it)
                                     }
@@ -763,6 +778,7 @@ private fun ChatScreenBody(
         }
         if (openTab != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
         if (openTab != null) {
+            DisposableEffect(Unit) { onDispose { panelFocused = false } }
             CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || chatSheetOpen, autoFocusApprovals = false)) {
                 Row(
                     Modifier
@@ -795,6 +811,9 @@ private fun ChatScreenBody(
                 }
             }
         }
+        val addPhotosLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS)) { uris ->
+            if (uris.isNotEmpty()) controller.attachLater({ uris.map { context.picked(it) } })
+        }
         val addFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) controller.attachLater({ uris.map { context.picked(it) } })
         }
@@ -825,10 +844,17 @@ private fun ChatScreenBody(
                     controller.setInteractionMode(if (spec) MODE_SPEC else MODE_NORMAL)
                     if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null
                 },
+                onAddPhotos = {
+                    if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null
+                    try {
+                        addPhotosLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                    }
+                },
                 onAddFiles = {
                     if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null
                     try {
-                        addFilesLauncher.launch(arrayOf("image/*", DocumentKind.Pdf.mediaType, DocumentKind.Text.mediaType))
+                        addFilesLauncher.launch(arrayOf(DocumentKind.Pdf.mediaType, DocumentKind.Text.mediaType))
                     } catch (_: android.content.ActivityNotFoundException) {
                     }
                 },

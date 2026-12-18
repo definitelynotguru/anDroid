@@ -2,7 +2,15 @@ package dev.parthd.android.chat
 
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityOptionsCompat
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
@@ -67,6 +75,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Before
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -81,6 +90,15 @@ import org.robolectric.annotation.GraphicsMode
 @Config(qualifiers = "w412dp-h915dp-xxhdpi")
 class R4SessionUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Before
+    @After
+    fun clearFileProviderCache() {
+        // FileProvider caches PathStrategy statically per authority, which goes stale across Robolectric temp dirs.
+        val cache = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache")
+        cache.isAccessible = true
+        (cache.get(null) as? MutableMap<*, *>)?.clear()
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val broker = ApprovalsBroker()
@@ -260,7 +278,8 @@ class R4SessionUiTest {
         compose.onNodeWithContentDescription("Attach file").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Spec Mode").assertIsDisplayed()
-        compose.onNodeWithText("Add files and images").assertIsDisplayed()
+        compose.onNodeWithText("Add photos").assertIsDisplayed()
+        compose.onNodeWithText("Add files").assertIsDisplayed()
         compose.onNodeWithText("Take a photo").assertIsDisplayed()
 
         compose.onNodeWithText("Spec Mode").performClick()
@@ -463,8 +482,10 @@ class R4SessionUiTest {
 
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w640dp-h400dp-xxhdpi")
-    fun shortLandscapeScreenWithChangesChipKeepsAllApprovalChoicesReachable() {
-        val (daemon, chat) = readyChat()
+    fun shortLandscapeScreenWithChangesChipAndQueuedMessagesKeepsPreviewAndChoicesReachable() {
+        val (daemon, chat) = readyChat(
+            loadExtra = ""","cwd":"/workspace/anDroid","queuedMessages":[{"id":"q-1","text":"Follow up after approval"}]""",
+        )
         daemon.request(
             "perm-short-1",
             "daemon.request_permission",
@@ -477,13 +498,15 @@ class R4SessionUiTest {
                 {"label":"No, cancel","value":"cancel"}
             ]}""",
         )
-        runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() } }
+        runBlocking { chat.state.await { it.pendingPermissions.isNotEmpty() && it.queued.isNotEmpty() } }
         compose.setContent {
             FactoryTheme { ChatScreen(chat, "Short screen approval", onBack = {}, machineName = "dev-workstation") }
         }
         compose.waitUntil(5_000) { chat.changes.state.value.diff != null }
         compose.waitForIdle()
-        compose.onNodeWithText("No, cancel").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Run unit tests").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Yes, allow").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("No, cancel").performScrollTo().assertIsDisplayed().performClick()
     }
 
     @Test
@@ -553,6 +576,7 @@ class R4SessionUiTest {
                         ready = false,
                         onOpenPicker = {},
                         onToggleSpec = { toggles += it },
+                        onAddPhotos = {},
                         onAddFiles = {},
                         onTakePhoto = {},
                     )
@@ -566,5 +590,142 @@ class R4SessionUiTest {
         settings = settings.copy(interactionMode = dev.parthd.android.missions.MODE_MISSION)
         compose.waitForIdle()
         assertEquals(0, compose.onAllNodes(hasText("Spec Mode")).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun coveringFocusedPermissionClearsFocusAndUncoveringRestoresOnlyWithoutCompetingFocus() {
+        fun makeRequest(id: String) = PermissionRequest(
+            SESSION,
+            id,
+            listOf(ToolConfirmation(ToolUse("t1", "Execute", JsonObject(mapOf("command" to JsonPrimitive("ls")))), "execute", ConfirmationDetails("execute", impactLevel = "low"))),
+            listOf(PermissionOption("Yes, allow", "proceed_once"), PermissionOption("No, cancel", "cancel")),
+        )
+        val answers = mutableListOf<PermissionAnswer>()
+        var request by mutableStateOf(makeRequest("p-restore"))
+        var covered by mutableStateOf(false)
+        var siblingFocused by mutableStateOf(false)
+        compose.setContent {
+            FactoryTheme {
+                CompositionLocalProvider(
+                    LocalSurfaceFocus provides SurfaceFocus(
+                        covered = covered,
+                        autoFocusApprovals = true,
+                        siblingFocused = siblingFocused,
+                    ),
+                ) {
+                    PermissionPrompt(request, 1, 1, online = true) { answers += it }
+                }
+            }
+        }
+        compose.waitForIdle()
+        assertTrue(
+            "PermissionOptions should start focused",
+            compose.onAllNodes(isFocusable()).fetchSemanticsNodes().any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } },
+        )
+
+        // Covering clears focus and blocks Enter.
+        covered = true
+        compose.waitForIdle()
+        compose.onAllNodes(isFocusable()).fetchSemanticsNodes().forEach { node ->
+            assertTrue("covered permission must clear focus", !node.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false })
+        }
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertEquals(emptyList<PermissionAnswer>(), answers)
+
+        // Uncovering with NO competing focus restores focus so Enter approves.
+        covered = false
+        compose.waitForIdle()
+        assertTrue(
+            "uncovering without competing focus should restore focus",
+            compose.onAllNodes(isFocusable()).fetchSemanticsNodes().any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } },
+        )
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertEquals(listOf(PermissionAnswer("proceed_once")), answers)
+
+        // Fresh prompt: cover, then uncover WITH a competing focused sibling -> must NOT steal focus.
+        answers.clear()
+        request = makeRequest("p-compete")
+        compose.waitForIdle()
+        assertTrue(
+            "fresh prompt should auto-focus",
+            compose.onAllNodes(isFocusable()).fetchSemanticsNodes().any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false } },
+        )
+        covered = true
+        compose.waitForIdle()
+        siblingFocused = true
+        covered = false
+        compose.waitForIdle()
+        compose.onAllNodes(isFocusable()).fetchSemanticsNodes().forEach { node ->
+            assertTrue("uncovering with competing focus must not steal focus", !node.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false })
+        }
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertEquals(emptyList<PermissionAnswer>(), answers)
+
+        // Dropping sibling focus later must not retroactively steal focus either.
+        siblingFocused = false
+        compose.waitForIdle()
+        compose.onAllNodes(isFocusable()).fetchSemanticsNodes().forEach { node ->
+            assertTrue("clearing sibling focus later must not retroactively restore", !node.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Focused) { false })
+        }
+    }
+
+    @Test
+    fun composerMenuSheetLaunchesPhotoPickerDocumentPickerAndCameraContracts() {
+        val (_, chat) = readyChat()
+        val launched = mutableListOf<Pair<ActivityResultContract<*, *>, Any?>>()
+        val registry = object : ActivityResultRegistry() {
+            override fun <I : Any?, O : Any?> onLaunch(
+                requestCode: Int,
+                contract: ActivityResultContract<I, O>,
+                input: I,
+                options: ActivityOptionsCompat?,
+            ) {
+                launched += contract to input
+                when (contract) {
+                    is ActivityResultContracts.PickMultipleVisualMedia -> dispatchResult(requestCode, emptyList<Uri>())
+                    is ActivityResultContracts.OpenMultipleDocuments -> dispatchResult(requestCode, emptyList<Uri>())
+                    is ActivityResultContracts.TakePicture -> dispatchResult(requestCode, false)
+                }
+            }
+        }
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry = registry
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                FactoryTheme { ChatScreen(chat, "Attach contracts", onBack = {}, machineName = "dev-workstation") }
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithContentDescription("Attach file").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Add photos").performClick()
+        compose.waitForIdle()
+        assertTrue("Expected PickMultipleVisualMedia launch", launched.last().first is ActivityResultContracts.PickMultipleVisualMedia)
+        assertEquals(
+            ActivityResultContracts.PickVisualMedia.ImageOnly,
+            (launched.last().second as PickVisualMediaRequest).mediaType,
+        )
+
+        compose.onNodeWithContentDescription("Attach file").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Add files").performClick()
+        compose.waitForIdle()
+        assertTrue("Expected OpenMultipleDocuments launch", launched.last().first is ActivityResultContracts.OpenMultipleDocuments)
+        assertEquals(
+            listOf(DocumentKind.Pdf.mediaType, DocumentKind.Text.mediaType),
+            (launched.last().second as Array<*>).toList(),
+        )
+
+        compose.onNodeWithContentDescription("Attach file").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Take a photo").performClick()
+        compose.waitForIdle()
+        assertTrue("Expected TakePicture launch", launched.last().first is ActivityResultContracts.TakePicture)
+        assertTrue("Expected FileProvider Uri", launched.last().second is Uri)
     }
 }

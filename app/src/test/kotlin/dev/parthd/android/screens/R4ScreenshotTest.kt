@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
@@ -28,10 +29,8 @@ import dev.parthd.android.chat.syntheticCredentials
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
 import dev.parthd.android.machines.Machine
-import dev.parthd.android.machines.MachineProjectPicker
 import dev.parthd.android.machines.MachineStatus
 import dev.parthd.android.machines.MachineUi
-import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserQuestion
@@ -311,19 +310,21 @@ class R4ScreenshotTest {
     fun captureIMachineAndProjectSheet() {
         val local = MachineUi(Machine("m1", "Local", Kind.BYOM, "", "", listOf("/workspace/anDroid", "/workspace/anDroid-ref", "/workspace/Nebula", "/workspace/Forge"), null, ConnectionMode.RELAY), MachineStatus.Online)
         val cloud = MachineUi(Machine("m2", "Cloud", Kind.MANAGED, "", "", listOf("/workspace/cloud-app"), null, ConnectionMode.RELAY), MachineStatus.Online)
-        capture("I-machine-project") {
-            Box(Modifier.fillMaxSize()) {
-                BottomSheet(visible = true, onDismiss = {}) {
-                    MachineProjectPicker(
-                        machines = listOf(local, cloud),
-                        selectedMachineId = local.machine.id,
-                        projects = local.machine.repoDirs,
-                        selectedProject = "/workspace/anDroid",
-                        onSelectMachine = {},
-                        onSelectProject = {},
-                    )
-                }
-            }
+        val defaults = dev.parthd.android.chat.SessionDefaults(
+            dev.parthd.protocol.SessionSettings("glm-5-3-flash", "high", interactionMode = "auto", autonomyLevel = "high", availableAutonomyLevels = listOf("off", "low", "medium", "high")),
+            listOf(dev.parthd.protocol.ModelInfo("glm-5-3-flash", "GLM-5.3-Flash", "GLM-5.3-Flash", "factory", supportedReasoningEfforts = listOf("low", "medium", "high"), defaultReasoningEffort = "high")),
+        )
+        capture("I-machine-project", prepare = {
+            compose.onNodeWithTag(dev.parthd.android.chat.NEW_SESSION_MACHINE_TAG).performClick()
+        }) {
+            dev.parthd.android.chat.NewSessionScreen(
+                machines = listOf(local, cloud),
+                folders = { it.machine.repoDirs },
+                defaults = { defaults },
+                onLoadDefaults = {},
+                turn = null,
+                onStart = { _, _, _, _, _ -> true },
+            )
         }
     }
 }

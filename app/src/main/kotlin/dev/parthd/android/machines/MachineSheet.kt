@@ -338,9 +338,6 @@ internal fun ColumnScope.MachineProjectPicker(
     onSelectProject: (String) -> Unit,
 ) {
     val colors = FactoryTheme.colors
-    val query = rememberTextFieldState()
-    var adding by rememberSaveable { mutableStateOf(false) }
-    val customPath = rememberTextFieldState()
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -352,65 +349,78 @@ internal fun ColumnScope.MachineProjectPicker(
                 onClick = { onSelectMachine(ui) },
             )
         }
-        if (machines.isNotEmpty()) {
-            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
-        }
-        SheetSearchField(query, stringResource(R.string.machine_search_projects), Modifier.padding(bottom = 6.dp))
-        val filter = query.text.toString().trim()
-        val shownProjects = if (filter.isEmpty()) {
-            projects
-        } else {
-            projects.filter { it.contains(filter, ignoreCase = true) || lastSegment(it).contains(filter, ignoreCase = true) }
-        }
-        shownProjects.forEach { path ->
-            val label = lastSegment(path).ifBlank { path }
-            ProjectPickRow(
-                label = label,
-                selected = path == selectedProject,
-                onClick = { onSelectProject(path) },
-            )
-        }
-        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
-        if (!adding) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .clip(CardShape)
-                    .clickable(role = Role.Button) { adding = true }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Image(painterResource(R.drawable.ic_plus), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
-                BasicText(stringResource(R.string.machine_add_project), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+        if (selectedMachineId != null) {
+            if (machines.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
             }
-        } else {
-            val trimmed = customPath.text.toString().trim()
-            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FactoryTextField(
-                    state = customPath,
-                    placeholder = stringResource(R.string.new_session_folder_hint),
-                    keyboardType = KeyboardType.Uri,
-                    onDone = {
-                        if (trimmed.isNotEmpty()) {
-                            onSelectProject(trimmed)
-                            customPath.setTextAndPlaceCursorAtEnd("")
-                            adding = false
-                        }
-                    },
-                )
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                    FactoryButton(stringResource(R.string.cancel), { adding = false }, style = ButtonStyle.Text)
-                    FactoryButton(
-                        stringResource(R.string.save),
-                        {
-                            onSelectProject(trimmed)
-                            customPath.setTextAndPlaceCursorAtEnd("")
-                            adding = false
-                        },
-                        enabled = trimmed.isNotEmpty(),
+            key(selectedMachineId) {
+                val query = rememberTextFieldState()
+                var adding by rememberSaveable { mutableStateOf(false) }
+                val customPath = rememberTextFieldState()
+                SheetSearchField(query, stringResource(R.string.machine_search_projects), Modifier.padding(bottom = 6.dp))
+                val allProjects = remember(projects, selectedProject) {
+                    val current = selectedProject?.trim().orEmpty()
+                    if (current.isNotEmpty() && current !in projects) listOf(current) + projects else projects
+                }
+                val segmentCounts = remember(allProjects) { allProjects.groupingBy { lastSegment(it).ifBlank { it } }.eachCount() }
+                val filter = query.text.toString().trim()
+                val shownProjects = if (filter.isEmpty()) {
+                    allProjects
+                } else {
+                    allProjects.filter { it.contains(filter, ignoreCase = true) || lastSegment(it).contains(filter, ignoreCase = true) }
+                }
+                shownProjects.forEach { path ->
+                    val seg = lastSegment(path).ifBlank { path }
+                    val label = if ((segmentCounts[seg] ?: 0) > 1) path else seg
+                    ProjectPickRow(
+                        label = label,
+                        selected = path == selectedProject,
+                        onClick = { onSelectProject(path) },
                     )
+                }
+                Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
+                if (!adding) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .clip(CardShape)
+                            .clickable(role = Role.Button) { adding = true }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Image(painterResource(R.drawable.ic_plus), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+                        BasicText(stringResource(R.string.machine_add_project), style = FactoryTheme.type.ui.copy(color = colors.textPrimary))
+                    }
+                } else {
+                    val trimmed = customPath.text.toString().trim()
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FactoryTextField(
+                            state = customPath,
+                            placeholder = stringResource(R.string.new_session_folder_hint),
+                            keyboardType = KeyboardType.Uri,
+                            onDone = {
+                                if (trimmed.isNotEmpty()) {
+                                    onSelectProject(trimmed)
+                                    customPath.setTextAndPlaceCursorAtEnd("")
+                                    adding = false
+                                }
+                            },
+                        )
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                            FactoryButton(stringResource(R.string.cancel), { adding = false }, style = ButtonStyle.Text)
+                            FactoryButton(
+                                stringResource(R.string.save),
+                                {
+                                    onSelectProject(trimmed)
+                                    customPath.setTextAndPlaceCursorAtEnd("")
+                                    adding = false
+                                },
+                                enabled = trimmed.isNotEmpty(),
+                            )
+                        }
+                    }
                 }
             }
         }
