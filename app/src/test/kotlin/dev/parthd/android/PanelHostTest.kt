@@ -399,6 +399,19 @@ class PanelHostTest {
         assertNull("Enter answered the permission under the overlay", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
     }
 
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    @Config(qualifiers = "w412dp-h915dp")
+    fun aPermissionArrivingUnderAHomeSheetTakesNoFocusAndAnswersNoEnter() {
+        show()
+        sheetOpen = true
+        compose.waitForIdle()
+        askPermission()
+        compose.onRoot().performKeyInput { pressKey(Key.Enter) }
+        compose.waitForIdle()
+        assertNull("Enter answered a permission that arrived under a Home sheet", daemon.responses.poll(QUIET_MS, TimeUnit.MILLISECONDS))
+    }
+
     @Test
     @Config(qualifiers = "w900dp-h600dp")
     fun besideTheChatAnArrivingPermissionLeavesTheFocusedFilesSearchAlone() {
