@@ -263,11 +263,7 @@ internal fun cameraPhotoToPickedFile(file: java.io.File): PickedFile = PickedFil
     mimeType = "image/jpeg",
     size = file.length().takeIf { it > 0L },
 ) {
-    try {
-        readPicked(file.inputStream())
-    } finally {
-        file.delete()
-    }
+    readPicked(file.inputStream())
 }
 
 @Composable

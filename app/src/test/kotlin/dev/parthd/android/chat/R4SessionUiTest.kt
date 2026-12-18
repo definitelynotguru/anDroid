@@ -446,7 +446,19 @@ class R4SessionUiTest {
         val picked = cameraPhotoToPickedFile(temp)
         assertEquals(4L, picked.size)
         assertEquals(4, picked.read().size)
-        assertTrue(!temp.exists())
+        temp.delete()
+
+        // Oversized (>5 MiB) camera captures rejected before read() are still deleted via release.
+        val oversized = java.io.File.createTempFile("r4-camera-big-", ".jpg").apply {
+            java.io.RandomAccessFile(this, "rw").use { it.setLength(MAX_ATTACHMENT_BYTES + 1024L) }
+        }
+        chat.attachLater({ listOf(cameraPhotoToPickedFile(oversized)) }, release = { oversized.delete() })
+        runBlocking {
+            kotlinx.coroutines.withTimeout(5_000) {
+                while (oversized.exists()) kotlinx.coroutines.delay(10)
+            }
+        }
+        assertTrue(!oversized.exists())
     }
 
     @Test

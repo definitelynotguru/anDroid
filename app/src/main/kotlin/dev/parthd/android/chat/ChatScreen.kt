@@ -805,7 +805,7 @@ private fun ChatScreenBody(
             if (path != null) {
                 val file = java.io.File(path)
                 if (captured && file.exists() && file.length() > 0L) {
-                    controller.attachLater({ listOf(cameraPhotoToPickedFile(file)) })
+                    controller.attachLater({ listOf(cameraPhotoToPickedFile(file)) }, release = { file.delete() })
                 } else {
                     file.delete()
                 }
