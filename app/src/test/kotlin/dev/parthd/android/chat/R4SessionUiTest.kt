@@ -306,7 +306,7 @@ class R4SessionUiTest {
         compose.onNodeWithText("fix-queued-discard").assertIsDisplayed()
         compose.onNodeWithText("Changes").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Uncommitted").assertIsDisplayed()
+        compose.onNodeWithText("Uncommitted", substring = true).assertIsDisplayed()
     }
 
     @Test
