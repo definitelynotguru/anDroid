@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,8 @@ import dev.parthd.android.chat.PermissionPrompt
 import dev.parthd.android.missions.MissionTopBar
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.components.LocalSurfaceFocus
+import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.PermissionAnswer
@@ -56,9 +59,14 @@ fun InboxScreen(
     onAnswerQuestion: (PendingRequest, AskUserAnswer) -> Unit,
 ) {
     val colors = FactoryTheme.colors
+    val parentFocus = LocalSurfaceFocus.current
     // The question whose Cancel opened "Exit AskUser?", by machine and request id.
     var exiting by rememberSaveable { mutableStateOf<List<String>?>(null) }
+    val question = exiting
+        ?.let { (machineId, requestId) -> pending.firstOrNull { it.machineId == machineId && it.requestId == requestId } }
+        ?.takeIf { online(it.machineId) }
     Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || question != null, autoFocusApprovals = false)) {
         Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
             MissionTopBar(stringResource(R.string.inbox_title), onBack)
             if (pending.isEmpty()) {
@@ -86,9 +94,7 @@ fun InboxScreen(
                 }
             }
         }
-        val question = exiting
-            ?.let { (machineId, requestId) -> pending.firstOrNull { it.machineId == machineId && it.requestId == requestId } }
-            ?.takeIf { online(it.machineId) }
+        }
         // A question answered elsewhere, or whose machine went offline, closes the sheet for good, as in
         // the chat, so a later request with the same ids cannot reopen it.
         LaunchedEffect(exiting, question) { if (exiting != null && question == null) exiting = null }
@@ -133,7 +139,7 @@ private fun InboxItem(
         }
         Column(Modifier.fillMaxWidth().border(1.dp, colors.borderInner, FactoryTheme.shapes.control)) {
             when (request) {
-                is PendingRequest.Permission -> PermissionPrompt(request.request, 1, 1, online, takeFocus = false, onAnswer = onAnswerPermission)
+                is PendingRequest.Permission -> PermissionPrompt(request.request, 1, 1, online, onAnswer = onAnswerPermission)
                 is PendingRequest.Question -> AskUserPrompt(request.request, online, onCancel = onCancelQuestion, onAnswer = onAnswerQuestion)
             }
         }

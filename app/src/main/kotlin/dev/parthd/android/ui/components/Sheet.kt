@@ -31,6 +31,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -40,11 +42,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
 
-/**
- * True under a Home sheet drawn over this content. Back goes to the sheet registered last, so a sheet that opens under a Home sheet
- * leaves Back to it until it closes. A covered sheet keeps its place among the handlers, disabled, so a prompt inside it still comes first.
- */
-internal val LocalCovered = compositionLocalOf { false }
+/** Foreground-input ownership for the current subtree; [autoFocusApprovals] defaults to false so multi-input surfaces never steal Enter. */
+@Immutable
+internal data class SurfaceFocus(
+    val covered: Boolean = false,
+    val autoFocusApprovals: Boolean = false,
+) {
+    val canAutoFocusApprovals: Boolean get() = !covered && autoFocusApprovals
+}
+
+internal val LocalSurfaceFocus = compositionLocalOf { SurfaceFocus() }
 
 /** Desktop's sheet and panel curve, 220ms. */
 private val sheetEasing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
@@ -61,10 +68,11 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scrollable: Boolean = t
 @Composable
 fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable () -> ScrollState)?, content: @Composable ColumnScope.() -> Unit) {
     val colors = FactoryTheme.colors
+    val focus = LocalSurfaceFocus.current
     val shown = remember { MutableTransitionState(false) }
     shown.targetState = visible
     // Registered as it shows, so Back reaches the sheet on top even when a handler under it was composed later.
-    if (visible) BackHandler(enabled = !LocalCovered.current, onBack = onDismiss)
+    if (visible) BackHandler(enabled = !focus.covered, onBack = onDismiss)
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(visibleState = shown, enter = fadeIn(tween(162)), exit = fadeOut(tween(126))) {
             Box(
@@ -81,20 +89,22 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable ()
             exit = slideOutVertically(tween(220, easing = sheetEasing)) { it },
         ) {
             val shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 640.dp)
-                    .fillMaxWidth()
-                    .heightIn(max = 560.dp)
-                    .shadow(12.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
-                    .background(colors.surfaceRaised, shape)
-                    .border(1.dp, colors.borderOuter, shape)
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                    .then(if (scroll != null) Modifier.verticalScroll(scroll()) else Modifier),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                content = content,
-            )
+            CompositionLocalProvider(LocalSurfaceFocus provides focus.copy(autoFocusApprovals = false)) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth()
+                        .heightIn(max = 560.dp)
+                        .shadow(12.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+                        .background(colors.surfaceRaised, shape)
+                        .border(1.dp, colors.borderOuter, shape)
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .then(if (scroll != null) Modifier.verticalScroll(scroll()) else Modifier),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    content = content,
+                )
+            }
         }
     }
 }

@@ -29,6 +29,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import dev.parthd.android.AdaptiveNav
+import dev.parthd.android.NavRouter
 import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
 import dev.parthd.android.SIDEBAR_TAG
@@ -41,8 +42,6 @@ import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.closePanel
 import dev.parthd.android.chat.files.FILE_EDITOR_TAG
 import dev.parthd.android.chat.showPanel
-import dev.parthd.android.logOut
-import dev.parthd.android.moveTo
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AddUserMessageParams
 import dev.parthd.protocol.DaemonMethods
@@ -74,7 +73,7 @@ class TwoPaneLiveTest {
 
     private var opened: LiveDaemon? = null
     private val cleanups = mutableListOf<() -> Unit>()
-    private var stack by mutableStateOf(NavStack())
+    private var router = NavRouter()
     private val sidebar = SidebarState()
 
     @After
@@ -88,7 +87,7 @@ class TwoPaneLiveTest {
         val live = LiveDaemon().also { opened = it }
         val id = recorded(live, FIRST)
         val chats = mapOf(id to live.chat(id))
-        stack = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live two panes"))))
+        router = NavRouter(NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live two panes")))))
         val content = show(chats, sidebarTaps = emptyMap())
         waitForText(FIRST)
         compose.onNodeWithTag(SIDEBAR_TAG).assertExists()
@@ -114,14 +113,14 @@ class TwoPaneLiveTest {
         val first = recorded(live, FIRST)
         val second = recorded(live, SECOND)
         val chats = mapOf(first to live.chat(first), second to live.chat(second))
-        stack = NavStack(listOf(Screen.Inbox, Screen.Session(OpenSession(LIVE_MACHINE, first, "First"))))
+        router = NavRouter(NavStack(listOf(Screen.Inbox, Screen.Session(OpenSession(LIVE_MACHINE, first, "First")))))
         show(chats, sidebarTaps = mapOf("Open second" to second))
         waitForText(FIRST)
         shot(live, "two-pane-sidebar-tap-before")
 
         compose.onNodeWithText("Open second").performClick()
         waitForText(SECOND)
-        assertTrue(stack.screens.size == 1)
+        assertTrue(router.screens.size == 1)
         shot(live, "two-pane-sidebar-tap-after")
 
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
@@ -139,32 +138,31 @@ class TwoPaneLiveTest {
         val chats = ChatSessions(scope, live.connections, live.credentials, live.broker)
         cleanups += { chats.close(LIVE_MACHINE, id) }
         val events = CopyOnWriteArrayList<String>()
-        val navigate = { next: NavStack ->
-            stack = stack.moveTo(next, closeChat = { machineId, sessionId ->
+        router = NavRouter(
+            initial = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live log out")))),
+            closeChat = { machineId, sessionId ->
                 events += "closed $sessionId"
                 chats.close(machineId, sessionId)
-            }, clearSearch = {})
-        }
-        val logOut = { chats.logOut(stack, sidebar, navigate) { events += SIGNED_OUT } }
-        stack = NavStack(listOf(Screen.Session(OpenSession(LIVE_MACHINE, id, "Live log out"))))
+            },
+            onLogOut = { events += SIGNED_OUT },
+        )
         // The library's init provider does not run under Robolectric.
         JLatexMathAndroid.init(ApplicationProvider.getApplicationContext())
         compose.setContent {
             FactoryTheme {
                 AdaptiveNav(
-                    stack = stack,
+                    router = router,
                     sidebarState = sidebar,
-                    onBack = { navigate(stack.pop()) },
                     sidebar = {
                         Column {
                             BasicText("Sidebar")
-                            BasicText(LOG_OUT, Modifier.clickable { logOut() })
+                            BasicText(LOG_OUT, Modifier.clickable { router.requestLogOut(sidebar) })
                         }
                     },
                     home = { BasicText(EMPTY) },
                     screen = { screen ->
                         if (screen is Screen.Session) key(screen.open.sessionId) {
-                            ChatScreen(chats.open(LIVE_MACHINE, screen.open.sessionId), screen.open.title, onBack = { navigate(stack.close(screen)) }, onLogOut = logOut)
+                            ChatScreen(chats.open(LIVE_MACHINE, screen.open.sessionId), screen.open.title, onBack = { router.requestClose(screen) })
                         }
                     },
                 )
@@ -203,14 +201,13 @@ class TwoPaneLiveTest {
         val content: @Composable () -> Unit = {
             FactoryTheme {
                 AdaptiveNav(
-                    stack = stack,
+                    router = router,
                     sidebarState = sidebar,
-                    onBack = { stack = stack.pop() },
                     sidebar = {
                         Column {
                             BasicText("Sidebar")
                             sidebarTaps.forEach { (label, id) ->
-                                BasicText(label, Modifier.clickable { stack = stack.fromHome(Screen.Session(OpenSession(LIVE_MACHINE, id, ""))) })
+                                BasicText(label, Modifier.clickable { router.requestFromHome(Screen.Session(OpenSession(LIVE_MACHINE, id, "")), sidebar) })
                             }
                         }
                     },

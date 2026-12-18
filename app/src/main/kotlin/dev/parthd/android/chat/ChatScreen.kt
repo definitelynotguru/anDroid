@@ -47,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.parthd.android.LocalLeaveHost
 import dev.parthd.android.LocalPanelOpen
 import dev.parthd.android.LocalSidebarToggle
 import dev.parthd.android.PaneBorder
@@ -93,7 +95,9 @@ import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.LocalAnimate
+import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import java.io.File
@@ -124,12 +128,6 @@ fun ChatScreen(
     onArchived: () -> Unit = onBack,
     /** Opens the session a spec approved in a new chat made. Without it, the spec bar offers no new chat. */
     onSpecHandoff: ((SpecHandoff) -> Unit)? = null,
-    /** Opens what took this session's place once the leave prompt let it go, such as a notification's session. */
-    onLeave: (SessionExit.Open) -> Unit = {},
-    /** Opens what a tap in Home asked for, once the leave prompt let this session go. */
-    onHome: () -> Unit = {},
-    /** Logs out, once the leave prompt let this session go. */
-    onLogOut: () -> Unit = {},
     /** Opens the session a rewind made. Without it, a user message offers no rewind. */
     onRewound: ((Rewound) -> Unit)? = null,
     /** What the session lists say of a rewind here. A rewind already running still lands through [onRewound] when this turns Off. */
@@ -146,12 +144,60 @@ fun ChatScreen(
             machineName = machineName,
             onArchived = onArchived,
             onSpecHandoff = onSpecHandoff,
-            onLeave = onLeave,
-            onHome = onHome,
-            onLogOut = onLogOut,
             onRewound = onRewound,
             rewindGate = rewindGate,
         )
+    }
+}
+
+internal sealed interface ChatSheet {
+    data object Settings : ChatSheet
+    data class Picker(val picker: ComposerPicker) : ChatSheet
+    data object Context : ChatSheet
+    data class Session(val sheet: SessionSheet) : ChatSheet
+    data class Rewind(val messageKey: String) : ChatSheet
+    data object GitActions : ChatSheet
+    data object OpenPanel : ChatSheet
+    data class ExitQuestion(val requestId: String) : ChatSheet
+
+    companion object {
+        val Saver = Saver<ChatSheet?, ArrayList<String>>(
+            save = { sheet ->
+                when (sheet) {
+                    null -> arrayListOf()
+                    Settings -> arrayListOf(SETTINGS)
+                    is Picker -> arrayListOf(PICKER, sheet.picker.name)
+                    Context -> arrayListOf(CONTEXT)
+                    is Session -> arrayListOf(SESSION, sheet.sheet.name)
+                    is Rewind -> arrayListOf(REWIND, sheet.messageKey)
+                    GitActions -> arrayListOf(GIT_ACTIONS)
+                    OpenPanel -> arrayListOf(OPEN_PANEL)
+                    is ExitQuestion -> arrayListOf(EXIT_QUESTION, sheet.requestId)
+                }
+            },
+            restore = { saved ->
+                when (saved.firstOrNull()) {
+                    SETTINGS -> Settings
+                    PICKER -> saved.getOrNull(1)?.let { runCatching { Picker(ComposerPicker.valueOf(it)) }.getOrNull() }
+                    CONTEXT -> Context
+                    SESSION -> saved.getOrNull(1)?.let { runCatching { Session(SessionSheet.valueOf(it)) }.getOrNull() }
+                    REWIND -> saved.getOrNull(1)?.let(::Rewind)
+                    GIT_ACTIONS -> GitActions
+                    OPEN_PANEL -> OpenPanel
+                    EXIT_QUESTION -> saved.getOrNull(1)?.let(::ExitQuestion)
+                    else -> null
+                }
+            },
+        )
+
+        private const val SETTINGS = "settings"
+        private const val PICKER = "picker"
+        private const val CONTEXT = "context"
+        private const val SESSION = "session"
+        private const val REWIND = "rewind"
+        private const val GIT_ACTIONS = "git actions"
+        private const val OPEN_PANEL = "open panel"
+        private const val EXIT_QUESTION = "exit question"
     }
 }
 
@@ -167,9 +213,6 @@ private fun ChatScreenBody(
     machineName: String?,
     onArchived: () -> Unit,
     onSpecHandoff: ((SpecHandoff) -> Unit)?,
-    onLeave: (SessionExit.Open) -> Unit,
-    onHome: () -> Unit,
-    onLogOut: () -> Unit,
     onRewound: ((Rewound) -> Unit)?,
     rewindGate: RewindGate,
 ) {
@@ -206,30 +249,28 @@ private fun ChatScreenBody(
             }
         }
     }
-    var openPanelSheet by rememberSaveable { mutableStateOf(false) }
+    val leaveHost = LocalLeaveHost.current
+    if (!embedded && leaveHost != null) {
+        DisposableEffect(leaveHost, files) {
+            val unregister = leaveHost.register { files.requestLeave(SessionExit.Leave) }
+            onDispose(unregister)
+        }
+        LaunchedEffect(leaveHost, files, leaveHost.hasPending) {
+            if (leaveHost.hasPending && files.state.value.leave == null && files.requestLeave(SessionExit.Leave)) {
+                leaveHost.cancel()
+            }
+        }
+    }
+    var activeSheet by rememberSaveable(stateSaver = ChatSheet.Saver) { mutableStateOf<ChatSheet?>(null) }
+    val asking by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(false)
+    val shownSheet = if (asking) null else activeSheet
     val window = currentWindowClass()
     val openTab = panel.shown
     val placement = window.panel
     val beside = openTab != null && placement == PanelPlacement.Beside
-    // A page or an overlay covers the chat. It stays mounted, so its rows keep their place, but takes no focus or keys,
-    // so a hidden approval cannot answer Enter meant for the panel.
-    val covered = openTab != null && !beside
     // Only the Compact full-screen page hides the chat completely; Overlay leaves it peeking out.
     val occluded = openTab != null && placement == PanelPlacement.Page
-    var panelFocused by remember { mutableStateOf(false) }
-    val coveredNow by rememberUpdatedState(covered)
-    // Decided as soon as a permission becomes current, even while the transcript is frozen under a Compact page.
-    val permissionFocus = remember(controller) { HashMap<String, Boolean>() }
-    LaunchedEffect(controller) {
-        controller.state.map { it.pendingPermissions.firstOrNull()?.requestId }.distinctUntilChanged().collect { id ->
-            if (id == null) {
-                permissionFocus.clear()
-            } else if (id !in permissionFocus) {
-                permissionFocus.clear()
-                permissionFocus[id] = !coveredNow && !panelFocused
-            }
-        }
-    }
     val occludedState = remember { mutableStateOf(occluded) }
     SideEffect { occludedState.value = occluded }
     val initial = remember(controller) { currentSnapshot(controller.state) }
@@ -249,16 +290,38 @@ private fun ChatScreenBody(
     val contextUsage by controller.context.collectAsStateWithLifecycle()
     val daemonVersion by controller.daemonVersion.collectAsStateWithLifecycle()
     val attached by controller.draft.collectAsStateWithLifecycle()
-    var contextOpen by rememberSaveable { mutableStateOf(false) }
-    var picker by rememberSaveable { mutableStateOf<ComposerPicker?>(null) }
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    var exitingQuestion by rememberSaveable { mutableStateOf<String?>(null) }
     // A settings pick is dropped while the session is not Ready, so the sheets that offer one close.
     LaunchedEffect(status) {
-        if (status != ChatStatus.Ready) {
-            exitingQuestion = null
-            picker = null
-            settingsOpen = false
+        if (status != ChatStatus.Ready && (activeSheet is ChatSheet.Picker || activeSheet == ChatSheet.Settings || activeSheet is ChatSheet.ExitQuestion)) {
+            activeSheet = null
+        }
+    }
+    val rewinding = (shownSheet as? ChatSheet.Rewind)?.messageKey?.let { key -> state.items.firstOrNull { it.key == key } as? TranscriptItem.UserMessage }
+    val exiting = (shownSheet as? ChatSheet.ExitQuestion)?.requestId?.let { id -> state.pendingQuestions.firstOrNull()?.takeIf { it.requestId == id } }
+    val chatSheetOpen = asking || when (shownSheet) {
+        null -> false
+        ChatSheet.Settings, is ChatSheet.Picker -> state.settings != null
+        ChatSheet.Context, is ChatSheet.Session, ChatSheet.OpenPanel -> true
+        is ChatSheet.Rewind -> rewinding != null
+        ChatSheet.GitActions -> openTab == PanelTab.Changes
+        is ChatSheet.ExitQuestion -> exiting != null
+    }
+    val parentFocus = LocalSurfaceFocus.current
+    val panelCovered = openTab != null && !beside
+    val covered = parentFocus.covered || panelCovered || chatSheetOpen
+    var panelFocused by remember { mutableStateOf(false) }
+    val chatAutoFocus = !covered && !panelFocused
+    val chatAutoFocusNow by rememberUpdatedState(chatAutoFocus)
+    // Decided as soon as a permission becomes current, even while the transcript is frozen under a Compact page.
+    val permissionFocus = remember(controller) { HashMap<String, Boolean>() }
+    LaunchedEffect(controller) {
+        controller.state.map { it.pendingPermissions.firstOrNull()?.requestId }.distinctUntilChanged().collect { id ->
+            if (id == null) {
+                permissionFocus.clear()
+            } else if (id !in permissionFocus) {
+                permissionFocus.clear()
+                permissionFocus[id] = chatAutoFocusNow
+            }
         }
     }
     val draft = rememberTextFieldState()
@@ -320,8 +383,6 @@ private fun ChatScreenBody(
         onDispose { reportPanel(false) }
     }
     val rewind by controller.rewind.collectAsStateWithLifecycle()
-    // The key of the message the rewind sheet is open for.
-    var rewindKey by rememberSaveable { mutableStateOf<String?>(null) }
     val rewindOffer = if (onRewound != null && rewindGate != RewindGate.Off && rewindable(state)) {
         RewindOffer(
             blocked = when {
@@ -329,7 +390,7 @@ private fun ChatScreenBody(
                 state.working || compaction == Compaction.Running -> stringResource(R.string.chat_rewind_idle_only)
                 else -> null
             },
-            start = { rewindKey = it.key },
+            start = { activeSheet = ChatSheet.Rewind(it.key) },
         )
     } else {
         null
@@ -337,15 +398,9 @@ private fun ChatScreenBody(
     val rewindReady = rewindOffer != null && rewindOffer.blocked == null
     val exitTo by rememberUpdatedState<(SessionExit) -> Unit> { exit ->
         when (exit) {
-            SessionExit.Back -> onBack()
+            SessionExit.Leave -> leaveHost?.proceed()
             is SessionExit.Fork -> controller.fork(exit.title)
             SessionExit.Archive -> controller.archive()
-            SessionExit.Archived -> onArchived()
-            is SessionExit.Forked -> onOpenSession?.invoke(Forked(exit.sessionId, exit.title))
-            is SessionExit.Handoff -> onSpecHandoff?.invoke(exit.handoff)
-            is SessionExit.Open -> onLeave(exit)
-            SessionExit.Home -> onHome()
-            SessionExit.LogOut -> onLogOut()
             // The leave prompt may have held it while the lists showed this session cannot rewind.
             is SessionExit.Rewind -> if (rewindReady) controller.rewind(exit.message)
             is SessionExit.RewoundTo -> onRewound?.invoke(exit.rewound)
@@ -357,16 +412,15 @@ private fun ChatScreenBody(
             if (go) files.takeLeave()?.let { exitTo(it) }
         }
     }
-    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { leaveFor(SessionExit.Forked(it.sessionId, it.title)) } }
-    LaunchedEffect(controller) { controller.archived.collect { leaveFor(SessionExit.Archived) } }
-    var sessionSheet by rememberSaveable { mutableStateOf<SessionSheet?>(null) }
+    if (onOpenSession != null) LaunchedEffect(controller) { controller.forks.collect { onOpenSession(it) } }
+    LaunchedEffect(controller) { controller.archived.collect { onArchived() } }
     val renameField = rememberTextFieldState()
     val forkField = rememberTextFieldState()
-    if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { leaveFor(SessionExit.Handoff(it)) } }
+    if (onSpecHandoff != null) LaunchedEffect(controller) { controller.handoffs.collect { onSpecHandoff(it) } }
     if (onRewound != null) {
         LaunchedEffect(controller) {
             controller.rewinds.collect {
-                rewindKey = null
+                if (activeSheet is ChatSheet.Rewind) activeSheet = null
                 leaveFor(SessionExit.RewoundTo(it))
             }
         }
@@ -383,7 +437,6 @@ private fun ChatScreenBody(
     }
 
     val changes by controller.changes.state.collectAsStateWithLifecycle()
-    var gitMenu by rememberSaveable { mutableStateOf(false) }
     val uriHandler = LocalUriHandler.current
     // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
     LifecycleStartEffect(panel.shown, files) {
@@ -398,12 +451,9 @@ private fun ChatScreenBody(
     }
     val editingFile by remember(files) { files.state.map { it.open?.editing == true }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(false)
-    val leave = { leaveFor(SessionExit.Back) }
-    // Back in the Files panel's editor goes back a level, as Back in its viewer does, so only Back from elsewhere leaves.
-    BackHandler(enabled = editingFile && (panel.shown == PanelTab.Files || !embedded)) {
-        if (panel.shown == PanelTab.Files) files.closeEditor() else leave()
-    }
-    BackHandler(enabled = panelOpen && !(editingFile && panel.shown == PanelTab.Files), onBack = panel::close)
+    val contentActive = !parentFocus.covered && !chatSheetOpen
+    BackHandler(enabled = contentActive && editingFile && panel.shown == PanelTab.Files, onBack = files::closeEditor)
+    BackHandler(enabled = contentActive && panelOpen && !(editingFile && panel.shown == PanelTab.Files), onBack = panel::close)
     val onGitAction: (GitAction) -> Unit = { action ->
         if (action == GitAction.ViewPullRequest) {
             requestUrl(changes.diff)?.let(uriHandler::openUri)
@@ -432,9 +482,9 @@ private fun ChatScreenBody(
                 TopBar(
                     title,
                     state.workingState,
-                    leave,
-                    onOpenPanel = if (panelOpen) null else ({ if (!panel.reopen()) openPanelSheet = true }),
-                    onMenu = { sessionSheet = SessionSheet.Menu },
+                    onBack,
+                    onOpenPanel = if (panelOpen) null else ({ if (!panel.reopen()) activeSheet = ChatSheet.OpenPanel }),
+                    onMenu = { activeSheet = ChatSheet.Session(SessionSheet.Menu) },
                 )
             }
             StatusBanner(status, onRetry = controller::retry)
@@ -631,7 +681,7 @@ private fun ChatScreenBody(
                                 restoredRetry = null
                                 firstTurnInComposer = null
                                 draft.clearText()
-                                contextOpen = true
+                                activeSheet = ChatSheet.Context
                             }
                             Submitted.NeedsTitle -> notice = SlashNotice.NeedsTitle to text
                             Submitted.SaveFailed -> saveFailed = true
@@ -648,12 +698,12 @@ private fun ChatScreenBody(
                             ModelChip(
                                 settings,
                                 models,
-                                onOpen = { picker = ComposerPicker.Model },
+                                onOpen = { activeSheet = ChatSheet.Picker(ComposerPicker.Model) },
                                 onCycleEffort = controller::cycleReasoningEffort,
                                 modifier = Modifier.weight(1f, fill = false),
                                 enabled = ready,
                             )
-                            SessionSettingsChip(settings, enabled = ready) { settingsOpen = true }
+                            SessionSettingsChip(settings, enabled = ready) { activeSheet = ChatSheet.Settings }
                         } else if (status !is ChatStatus.Failed) {
                             LoadingChips()
                         }
@@ -661,24 +711,23 @@ private fun ChatScreenBody(
                     answer = when {
                         permission != null -> {
                             {
-                                // Decided once, as the request arrives, so neither focus leaving the panel nor a resize uncovering
-                                // the chat hands focus to the approval later.
-                                val takeFocus = remember(permission.requestId) { permissionFocus.getOrPut(permission.requestId) { !covered && !panelFocused } }
-                                PermissionPrompt(
-                                    permission,
-                                    1,
-                                    state.pendingPermissions.size,
-                                    ready,
-                                    newChatAllowed = onSpecHandoff != null,
-                                    takeFocus = takeFocus,
-                                ) {
-                                    controller.answer(permission.requestId, it)
+                                val allowFocus = remember(permission.requestId) { permissionFocus.getOrPut(permission.requestId) { chatAutoFocus } }
+                                CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = allowFocus)) {
+                                    PermissionPrompt(
+                                        permission,
+                                        1,
+                                        state.pendingPermissions.size,
+                                        ready,
+                                        newChatAllowed = onSpecHandoff != null,
+                                    ) {
+                                        controller.answer(permission.requestId, it)
+                                    }
                                 }
                             }
                         }
                         question != null -> {
                             {
-                                AskUserPrompt(question, ready, onCancel = { exitingQuestion = question.requestId }) {
+                                AskUserPrompt(question, ready, onCancel = { activeSheet = ChatSheet.ExitQuestion(question.requestId) }) {
                                     controller.answer(question.requestId, it)
                                 }
                             }
@@ -701,107 +750,111 @@ private fun ChatScreenBody(
         }
         if (openTab != null && placement == PanelPlacement.Overlay) Scrim(onClick = panel::close)
         if (openTab != null) {
-            Row(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .fillMaxHeight()
-                    .widthOf { panelWidth(window, it) + if (beside) PaneBorder else 0.dp }
-                    .onFocusChanged { panelFocused = it.hasFocus }
-                    .focusGroup(),
-            ) {
-                if (beside) Box(Modifier.fillMaxHeight().width(PaneBorder).background(colors.borderOuter))
-                SessionPanel(panel, panes, placement, Modifier.weight(1f).fillMaxHeight()) { tab ->
-                    when (tab) {
-                        PanelTab.Changes -> ChangesPane(
-                            state = changes,
-                            working = liveWorking || status != ChatStatus.Ready,
-                            onRefresh = { controller.changes.refresh(manual = true) },
-                            onCommit = controller.changes::commit,
-                            onAction = onGitAction,
-                            onOpenMenu = { gitMenu = true },
-                            modifier = Modifier.fillMaxSize(),
-                            pickedScope = changesScope,
-                        )
-                        PanelTab.Files -> {
-                            val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
-                            FilesPane(files, marks, Modifier.fillMaxSize())
+            CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || chatSheetOpen, autoFocusApprovals = false)) {
+                Row(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .fillMaxHeight()
+                        .widthOf { panelWidth(window, it) + if (beside) PaneBorder else 0.dp }
+                        .onFocusChanged { panelFocused = it.hasFocus }
+                        .focusGroup(),
+                ) {
+                    if (beside) Box(Modifier.fillMaxHeight().width(PaneBorder).background(colors.borderOuter))
+                    SessionPanel(panel, panes, placement, onAddPanel = { activeSheet = ChatSheet.OpenPanel }, Modifier.weight(1f).fillMaxHeight()) { tab ->
+                        when (tab) {
+                            PanelTab.Changes -> ChangesPane(
+                                state = changes,
+                                working = liveWorking || status != ChatStatus.Ready,
+                                onRefresh = { controller.changes.refresh(manual = true) },
+                                onCommit = controller.changes::commit,
+                                onAction = onGitAction,
+                                onOpenMenu = { activeSheet = ChatSheet.GitActions },
+                                modifier = Modifier.fillMaxSize(),
+                                pickedScope = changesScope,
+                            )
+                            PanelTab.Files -> {
+                                val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
+                                FilesPane(files, marks, Modifier.fillMaxSize())
+                            }
+                            PanelTab.Terminal -> TerminalPane(controller.terminals, Modifier.fillMaxSize())
                         }
-                        PanelTab.Terminal -> TerminalPane(controller.terminals, Modifier.fillMaxSize())
                     }
                 }
             }
         }
-        val shown = picker
+        val shownPicker = (shownSheet as? ChatSheet.Picker)?.picker
+        val shownSettings = shownSheet == ChatSheet.Settings
         val sheetSettings = state.settings
+        val dismissPicker: () -> Unit = {
+            if (activeSheet is ChatSheet.Picker || activeSheet == ChatSheet.Settings) activeSheet = null
+        }
         BottomSheet(
-            (shown != null || settingsOpen) && sheetSettings != null,
-            onDismiss = {
-                picker = null
-                settingsOpen = false
-            },
-            scrollable = pickerScrolls(shown),
+            (shownPicker != null || shownSettings) && sheetSettings != null,
+            onDismiss = dismissPicker,
+            scrollable = pickerScrolls(shownPicker),
         ) {
-            if (shown == null && settingsOpen && sheetSettings != null) {
+            if (shownPicker == null && shownSettings && sheetSettings != null) {
                 SessionSettingsList(sheetSettings, state.mcpServers, skills) {
-                    settingsOpen = false
-                    picker = it
+                    activeSheet = ChatSheet.Picker(it)
                 }
             }
-            if (shown != null) {
+            if (shownPicker != null) {
                 PickerContent(
-                    picker = shown,
+                    picker = shownPicker,
                     settings = state.settings,
                     models = models,
                     skills = skills.orEmpty(),
                     mcpServers = state.mcpServers.orEmpty(),
                     onModel = {
                         controller.setModel(it)
-                        picker = null
+                        dismissPicker()
                     },
                     onAutonomy = {
                         controller.setAutonomy(it)
-                        picker = null
+                        dismissPicker()
                     },
                     onMode = {
                         controller.setInteractionMode(it)
-                        picker = null
+                        dismissPicker()
                     },
                     onStartMission = onStartMission?.let { start ->
                         {
-                            picker = null
+                            dismissPicker()
                             start()
                         }
                     },
                     legacyOverrides = legacyOverrides,
                     onKeepLegacy = {
                         controller.keepLegacy(it)
-                        picker = null
+                        dismissPicker()
                     },
                 )
             }
         }
-        BottomSheet(contextOpen, onDismiss = { contextOpen = false }) { ContextSheet(contextUsage) }
+        BottomSheet(shownSheet == ChatSheet.Context, onDismiss = { if (activeSheet == ChatSheet.Context) activeSheet = null }) { ContextSheet(contextUsage) }
         val clipboard = LocalClipboard.current
         val scope = rememberCoroutineScope()
         val copy: (String) -> Unit = { text -> scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(text, text))) } }
-        BottomSheet(sessionSheet != null, onDismiss = { sessionSheet = null }) {
-            when (sessionSheet) {
+        val shownSession = (shownSheet as? ChatSheet.Session)?.sheet
+        val dismissSession: () -> Unit = { if (activeSheet is ChatSheet.Session) activeSheet = null }
+        BottomSheet(shownSession != null, onDismiss = dismissSession) {
+            when (shownSession) {
                 SessionSheet.Menu -> SessionMenu(ready = status == ChatStatus.Ready, cwd = state.cwd) { action ->
-                    sessionSheet = null
+                    dismissSession()
                     when (action) {
                         SessionAction.Rename -> {
                             renameField.setTextAndSelectAll(state.title.orEmpty())
-                            sessionSheet = SessionSheet.Rename
+                            activeSheet = ChatSheet.Session(SessionSheet.Rename)
                         }
                         SessionAction.Fork -> {
                             forkField.setTextAndSelectAll(ChatController.forkTitle(state.title))
-                            sessionSheet = SessionSheet.Fork
+                            activeSheet = ChatSheet.Session(SessionSheet.Fork)
                         }
-                        SessionAction.Archive -> sessionSheet = SessionSheet.Archive
+                        SessionAction.Archive -> activeSheet = ChatSheet.Session(SessionSheet.Archive)
                         SessionAction.OpenTerminal -> panel.open(PanelTab.Terminal)
                         SessionAction.CopyId -> copy(controller.sessionId)
                         SessionAction.CopyDirectory -> state.cwd?.let(copy)
-                        SessionAction.Details -> sessionSheet = SessionSheet.Details
+                        SessionAction.Details -> activeSheet = ChatSheet.Session(SessionSheet.Details)
                     }
                 }
                 SessionSheet.Rename -> RenameSession(
@@ -809,24 +862,24 @@ private fun ChatScreenBody(
                     current = state.title,
                     onSave = { newTitle ->
                         controller.rename(newTitle)
-                        sessionSheet = null
+                        dismissSession()
                     },
-                    onCancel = { sessionSheet = null },
+                    onCancel = dismissSession,
                 )
                 SessionSheet.Fork -> ForkSession(
                     forkField,
                     onFork = { title ->
-                        sessionSheet = null
+                        dismissSession()
                         leaveFor(SessionExit.Fork(title))
                     },
-                    onCancel = { sessionSheet = null },
+                    onCancel = dismissSession,
                 )
                 SessionSheet.Archive -> ArchiveConfirm(
                     onArchive = {
-                        sessionSheet = null
+                        dismissSession()
                         leaveFor(SessionExit.Archive)
                     },
-                    onCancel = { sessionSheet = null },
+                    onCancel = dismissSession,
                 )
                 SessionSheet.Details -> SessionDetails(
                     SessionFacts(
@@ -837,28 +890,23 @@ private fun ChatScreenBody(
                         model = state.settings?.modelId?.let { id -> models.firstOrNull { it.id == id }?.displayName ?: id },
                     ),
                     onContextUsage = {
-                        sessionSheet = null
                         controller.loadContext()
-                        contextOpen = true
+                        activeSheet = ChatSheet.Context
                     },
                 )
                 null -> Unit
             }
         }
-        val rewinding = state.items.firstOrNull { it.key == rewindKey } as? TranscriptItem.UserMessage
         val closeRewind = {
             // Desktop's modal cannot be closed while the rewind runs.
             if (rewind != Rewind.Running) {
-                rewindKey = null
+                if (activeSheet is ChatSheet.Rewind) activeSheet = null
                 controller.dismissRewindFailure()
             }
         }
-        // A rewind held by the leave prompt hides behind it, so only one sheet asks at a time.
-        val asking by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }
-            .collectAsStateWithLifecycle(false)
         val offered = rewindOffer != null
-        LaunchedEffect(offered, rewind == Rewind.Running) { if (!offered) closeRewind() }
-        BottomSheet(rewinding != null && !asking, onDismiss = closeRewind) {
+        LaunchedEffect(offered, rewind == Rewind.Running) { if (!offered && activeSheet is ChatSheet.Rewind) closeRewind() }
+        BottomSheet(rewinding != null, onDismiss = closeRewind) {
             rewinding?.let { message ->
                 RewindConfirm(
                     message.text,
@@ -870,33 +918,33 @@ private fun ChatScreenBody(
             }
         }
         GitActionSheet(
-            visible = gitMenu && panel.shown == PanelTab.Changes,
+            visible = shownSheet == ChatSheet.GitActions && openTab == PanelTab.Changes,
             state = changes,
             working = liveWorking || status != ChatStatus.Ready,
             onAction = onGitAction,
-            onDismiss = { gitMenu = false },
+            onDismiss = { if (activeSheet == ChatSheet.GitActions) activeSheet = null },
         )
         NewPanelSheet(
-            visible = openPanelSheet,
+            visible = shownSheet == ChatSheet.OpenPanel,
             panel = panel,
             onPick = {
-                openPanelSheet = false
+                if (activeSheet == ChatSheet.OpenPanel) activeSheet = null
                 panel.open(it)
             },
-            onDismiss = { openPanelSheet = false },
+            onDismiss = { if (activeSheet == ChatSheet.OpenPanel) activeSheet = null },
         )
-        val exiting = state.pendingQuestions.firstOrNull()?.takeIf { it.requestId == exitingQuestion }
         AskUserExitSheet(
             visible = exiting != null,
-            onStay = { exitingQuestion = null },
+            onStay = { if (activeSheet is ChatSheet.ExitQuestion) activeSheet = null },
             onAbort = {
-                exitingQuestion = null
+                if (activeSheet is ChatSheet.ExitQuestion) activeSheet = null
                 exiting?.let { controller.answer(it.requestId, AskUserAnswer(emptyList(), cancelled = true)) }
             },
         )
         LeaveWithEditSheet(
             files,
             onStay = {
+                leaveHost?.cancel()
                 panel.open(PanelTab.Files)
                 closeRewind()
             },

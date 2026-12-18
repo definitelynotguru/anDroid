@@ -24,12 +24,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,8 +55,10 @@ import dev.parthd.android.chat.StatusBanner
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.SectionLabel
 import dev.parthd.android.ui.components.Spinner
+import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.components.StatusDot
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionFeature
@@ -224,14 +228,16 @@ private fun MissionContentBody(
         if (failedAt != key) resumeError = null
     }
     val resuming = key != null && key == resumedAt
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    var confirmStop by rememberSaveable { mutableStateOf<String?>(null) }
+    var sheet by rememberSaveable(stateSaver = MissionSheet.Saver) { mutableStateOf<MissionSheet?>(null) }
     val stopping = controls?.stopping?.collectAsState()?.value.orEmpty()
     val stopFailures = controls?.stopFailures?.collectAsState()?.value.orEmpty()
+    val parentFocus = LocalSurfaceFocus.current
+    val sheetOpen = controls != null && sheet != null
     Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || sheetOpen, autoFocusApprovals = false)) {
         Column(Modifier.fillMaxSize().background(colors.page).safeDrawingPadding()) {
             MissionTopBar(title ?: stringResource(R.string.mission_label), onBack) {
-                if (controls != null) SettingsButton { settingsOpen = true }
+                if (controls != null) SettingsButton { sheet = MissionSheet.Settings }
                 when {
                     gone -> {}
                     canPause(missionState) -> FactoryButton(stringResource(R.string.mission_pause), onPause, style = ButtonStyle.Secondary, enabled = ready)
@@ -291,25 +297,61 @@ private fun MissionContentBody(
                         onOpenWorker,
                         stopping = stopping,
                         stopFailures = stopFailures,
-                        onStop = if (controls != null) { worker -> confirmStop = worker.sessionId } else null,
+                        onStop = if (controls != null) { worker -> sheet = MissionSheet.StopWorker(worker.sessionId) } else null,
                     )
                     MissionTab.Chat -> {}
                 }
             }
         }
+        }
         if (controls != null) {
+            val settingsOpen = sheet == MissionSheet.Settings
+            val stoppingWorker = (sheet as? MissionSheet.StopWorker)?.sessionId
             LaunchedEffect(settingsOpen, controls) { if (settingsOpen) controls.followSettings() }
             val settings by controls.settings.collectAsState()
-            MissionSettingsSheet(settingsOpen, settings, models, onChange = { controls.change(it) }, onDismiss = { settingsOpen = false })
+            MissionSettingsSheet(
+                settingsOpen,
+                settings,
+                models,
+                onChange = { controls.change(it) },
+                onDismiss = { if (sheet == MissionSheet.Settings) sheet = null },
+            )
             StopWorkerSheet(
-                visible = confirmStop != null,
+                visible = stoppingWorker != null,
                 onConfirm = {
-                    confirmStop?.let(controls::stopWorker)
-                    confirmStop = null
+                    stoppingWorker?.let(controls::stopWorker)
+                    if (sheet is MissionSheet.StopWorker) sheet = null
                 },
-                onDismiss = { confirmStop = null },
+                onDismiss = { if (sheet is MissionSheet.StopWorker) sheet = null },
             )
         }
+    }
+}
+
+private sealed interface MissionSheet {
+    data object Settings : MissionSheet
+    data class StopWorker(val sessionId: String) : MissionSheet
+
+    companion object {
+        val Saver = Saver<MissionSheet?, ArrayList<String>>(
+            save = { sheet ->
+                when (sheet) {
+                    null -> arrayListOf()
+                    Settings -> arrayListOf(SETTINGS)
+                    is StopWorker -> arrayListOf(STOP_WORKER, sheet.sessionId)
+                }
+            },
+            restore = { saved ->
+                when (saved.firstOrNull()) {
+                    SETTINGS -> Settings
+                    STOP_WORKER -> saved.getOrNull(1)?.let(::StopWorker)
+                    else -> null
+                }
+            },
+        )
+
+        private const val SETTINGS = "settings"
+        private const val STOP_WORKER = "stop worker"
     }
 }
 

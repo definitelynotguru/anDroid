@@ -8,7 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.AdaptiveNav
-import dev.parthd.android.NavStack
+import dev.parthd.android.NavRouter
 import dev.parthd.android.SidebarState
 import dev.parthd.android.machines.ConnectionMode
 import dev.parthd.android.machines.Kind
@@ -59,9 +59,8 @@ class ShellScreenshotTest {
         compose.screenshot("$size-$state-${if (dark) "dark" else "light"}", dark = dark, dir = File("build/screenshots/shell"), width = width.dp) {
             Box(Modifier.size(width.dp, height.dp)) {
                 AdaptiveNav(
-                    stack = NavStack(),
+                    router = remember { NavRouter() },
                     sidebarState = remember { sidebar },
-                    onBack = {},
                     sidebar = { toggle -> ShotSidebar(sessions, toggle) },
                     home = { ShotNewSession(machine) },
                     screen = {},

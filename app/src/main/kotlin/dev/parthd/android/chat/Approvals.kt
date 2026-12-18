@@ -42,7 +42,9 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
@@ -67,6 +69,7 @@ import dev.parthd.android.chat.markdown.Markdown
 import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
+import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
 import dev.parthd.protocol.AskUserQuestion
@@ -259,6 +262,30 @@ private fun OfflineNote() {
     )
 }
 
+private fun Key.isActivationKey(): Boolean =
+    this == Key.Enter || this == Key.NumPadEnter || this == Key.Spacebar || this == Key.DirectionCenter
+
+private fun Modifier.blockCoveredActivation(covered: Boolean): Modifier = onPreviewKeyEvent { event ->
+    covered && event.key.isActivationKey()
+}
+
+@Composable
+private fun ApprovalButton(
+    text: String,
+    onClick: () -> Unit,
+    style: ButtonStyle = ButtonStyle.Primary,
+    enabled: Boolean = true,
+) {
+    val covered = LocalSurfaceFocus.current.covered
+    FactoryButton(
+        text = text,
+        onClick = { if (!covered) onClick() },
+        modifier = Modifier.focusProperties { canFocus = !covered },
+        style = style,
+        enabled = enabled,
+    )
+}
+
 /** The rows a tap can pick, numbered from 1. The highlighted row has the selected fill. */
 @Composable
 private fun OptionRow(
@@ -267,20 +294,24 @@ private fun OptionRow(
     enabled: Boolean,
     role: Role,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     selected: Boolean? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     val colors = FactoryTheme.colors
+    val covered = LocalSurfaceFocus.current.covered
+    val click = { if (!covered) onClick() }
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .heightIn(min = 40.dp)
             .background(if (highlighted) colors.selected else Color.Transparent, FactoryTheme.shapes.control)
+            .focusProperties { canFocus = !covered }
             .then(
                 if (selected != null) {
-                    Modifier.selectable(selected = selected, enabled = enabled, role = role, onClick = onClick)
+                    Modifier.selectable(selected = selected, enabled = enabled, role = role, onClick = click)
                 } else {
-                    Modifier.clickable(enabled = enabled, role = role, onClick = onClick)
+                    Modifier.clickable(enabled = enabled, role = role, onClick = click)
                 },
             )
             .padding(horizontal = 10.dp, vertical = 8.dp),
@@ -304,20 +335,19 @@ internal fun PermissionPrompt(
     online: Boolean,
     /** True where the screen opens the session a spec handoff makes, so "New chat" can be offered. */
     newChatAllowed: Boolean = false,
-    /** False where other inputs share the screen, so an arriving request cannot take their keyboard or their Enter. */
-    takeFocus: Boolean = true,
     onAnswer: (PermissionAnswer) -> Unit,
 ) {
+    val covered = LocalSurfaceFocus.current.covered
     key(request.requestId) {
         var sent by remember { mutableStateOf(false) }
         // Checked here, not only through `enabled`, since a second key press can land before the rows recompose.
         val send: (PermissionAnswer) -> Unit = { answer ->
-            if (!sent) {
+            if (!sent && !covered) {
                 sent = true
                 onAnswer(answer)
             }
         }
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
             PendingToolsPanel(request, position, total)
             SegmentDivider()
             if (!online) OfflineNote()
@@ -325,7 +355,7 @@ internal fun PermissionPrompt(
             if (offer != null) {
                 SpecApprovalBar(offer, enabled = online && !sent, onAnswer = send)
             } else {
-                PermissionOptions(answerableOptions(request), enabled = online && !sent, takeFocus) { send(PermissionAnswer(it.value)) }
+                PermissionOptions(answerableOptions(request), enabled = online && !sent) { send(PermissionAnswer(it.value)) }
                 if (request.options.any { it.value == PROCEED_EDIT }) EditUnsupportedNote()
             }
         }
@@ -351,8 +381,8 @@ private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (Permi
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         if (!approving) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                FactoryButton(stringResource(R.string.chat_spec_approve), { approving = true }, enabled = enabled)
-                FactoryButton(stringResource(R.string.chat_spec_keep_iterating), { onAnswer(PermissionAnswer(CANCEL)) }, style = ButtonStyle.Secondary, enabled = enabled)
+                ApprovalButton(stringResource(R.string.chat_spec_approve), { approving = true }, enabled = enabled)
+                ApprovalButton(stringResource(R.string.chat_spec_keep_iterating), { onAnswer(PermissionAnswer(CANCEL)) }, style = ButtonStyle.Secondary, enabled = enabled)
             }
         } else {
             BasicText(
@@ -398,8 +428,8 @@ private fun SpecApprovalBar(offer: SpecOffer, enabled: Boolean, onAnswer: (Permi
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                FactoryButton(stringResource(R.string.cancel), { approving = false }, style = ButtonStyle.Text, enabled = enabled)
-                FactoryButton(stringResource(R.string.chat_spec_confirm), { onAnswer(specAnswer(picked, target)) }, enabled = enabled)
+                ApprovalButton(stringResource(R.string.cancel), { approving = false }, style = ButtonStyle.Text, enabled = enabled)
+                ApprovalButton(stringResource(R.string.chat_spec_confirm), { onAnswer(specAnswer(picked, target)) }, enabled = enabled)
             }
         }
     }
@@ -423,17 +453,22 @@ private fun EditUnsupportedNote() {
 
 /** Touch picks a row; a hardware keyboard moves the highlight with Up and Down and picks with Enter. */
 @Composable
-private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, takeFocus: Boolean, onSelect: (PermissionOption) -> Unit) {
+private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean, onSelect: (PermissionOption) -> Unit) {
     val colors = FactoryTheme.colors
+    val surfaceFocus = LocalSurfaceFocus.current
+    // Latched once per request key, so uncovering later never hands keyboard focus to an older prompt.
+    val autoFocus = remember { surfaceFocus.canAutoFocusApprovals }
     var highlight by remember(options) { mutableIntStateOf(0) }
+    var parentFocused by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(focus, takeFocus) { if (takeFocus) focus.requestFocus() }
+    LaunchedEffect(focus) { if (autoFocus) focus.requestFocus() }
     Column(
         Modifier
             .fillMaxWidth()
             .focusRequester(focus)
+            .onFocusChanged { parentFocused = it.isFocused }
             .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
+                if (surfaceFocus.covered || !parentFocused || event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionUp -> highlight = (highlight - 1).coerceAtLeast(0)
                     Key.DirectionDown -> highlight = (highlight + 1).coerceAtMost(options.lastIndex)
@@ -447,7 +482,14 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         options.forEachIndexed { index, option ->
-            OptionRow(index + 1, index == highlight, enabled, Role.Button, onClick = { onSelect(option) }) {
+            OptionRow(
+                number = index + 1,
+                highlighted = index == highlight,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = { onSelect(option) },
+                modifier = Modifier.onFocusChanged { if (it.isFocused) highlight = index },
+            ) {
                 BasicText(
                     option.label,
                     Modifier.weight(1f),
@@ -492,6 +534,7 @@ private fun riskText(level: String) = when (level) {
 @Composable
 private fun PendingToolRow(tool: ToolConfirmation) {
     val colors = FactoryTheme.colors
+    val covered = LocalSurfaceFocus.current.covered
     val shield = isDroidShield(tool)
     val command = toolCommand(tool)
     val reason = riskReason(tool)
@@ -502,8 +545,9 @@ private fun PendingToolRow(tool: ToolConfirmation) {
     Column(
         Modifier
             .fillMaxWidth()
+            .focusProperties { canFocus = !covered }
             .clickable(enabled = expandable, onClickLabel = stringResource(if (expanded) R.string.chat_show_less else R.string.chat_show_more)) {
-                expanded = !expanded
+                if (!covered) expanded = !expanded
             },
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -555,7 +599,8 @@ private fun PendingToolRow(tool: ToolConfirmation) {
                 stringResource(if (shieldOpen) R.string.chat_droid_shield_hide else R.string.chat_droid_shield_show),
                 Modifier
                     .padding(start = 18.dp)
-                    .clickable(role = Role.Button) { shieldOpen = !shieldOpen }
+                    .focusProperties { canFocus = !covered }
+                    .clickable(role = Role.Button) { if (!covered) shieldOpen = !shieldOpen }
                     .padding(vertical = 6.dp),
                 style = FactoryTheme.type.caption.copy(color = colors.textSecondary, textDecoration = TextDecoration.Underline),
             )
@@ -579,6 +624,7 @@ internal fun AskUserPrompt(request: AskUserRequest, online: Boolean, onCancel: (
 @Composable
 private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel: () -> Unit, onAnswer: (AskUserAnswer) -> Unit) {
     val colors = FactoryTheme.colors
+    val covered = LocalSurfaceFocus.current.covered
     val questions = request.questions
     var current by rememberSaveable { mutableIntStateOf(0) }
     val picked = rememberSaveable(saver = PickedAnswersSaver) { mutableStateMapOf() }
@@ -589,17 +635,19 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
     val question = questions.getOrNull(current)
 
     fun submit() {
+        if (sent || covered) return
         sent = true
         onAnswer(AskUserAnswer(questions.map { AskUserAnswer.Answer(it.index, it.question, answers[it.index].orEmpty()) }))
     }
 
     fun commit(question: AskUserQuestion, answer: String) {
+        if (sent || covered) return
         answers[question.index] = answer
         val next = nextUnanswered(questions, answers.keys, current)
         if (next == null) submit() else current = next
     }
 
-    Column(Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
         if (!online) OfflineNote()
         if (questions.size > 1) {
             TopicTabs(questions, current, enabled) { current = it }
@@ -656,9 +704,9 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            FactoryButton(stringResource(R.string.cancel), onClick = onCancel, style = ButtonStyle.Secondary, enabled = enabled)
+            ApprovalButton(stringResource(R.string.cancel), onClick = onCancel, style = ButtonStyle.Secondary, enabled = enabled)
             val othersOpen = questions.withIndex().any { (position, it) -> position != current && it.index !in answers }
-            FactoryButton(
+            ApprovalButton(
                 stringResource(if (othersOpen) R.string.chat_ask_next else R.string.chat_submit),
                 onClick = commitCurrent,
                 enabled = enabled && (question == null || canCommit),
@@ -672,12 +720,13 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
 internal fun AskUserExitSheet(visible: Boolean, onStay: () -> Unit, onAbort: () -> Unit) {
     val colors = FactoryTheme.colors
     BottomSheet(visible, onStay) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val covered = LocalSurfaceFocus.current.covered
+        Column(Modifier.padding(16.dp).blockCoveredActivation(covered), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicText(stringResource(R.string.chat_ask_exit_title), style = FactoryTheme.type.title.copy(color = colors.textPrimary))
             BasicText(stringResource(R.string.chat_ask_exit_body), style = FactoryTheme.type.ui.copy(color = colors.textSecondary))
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
-                FactoryButton(stringResource(R.string.chat_ask_exit_stay), onStay, style = ButtonStyle.Secondary)
-                FactoryButton(stringResource(R.string.chat_ask_exit_abort), onAbort)
+                ApprovalButton(stringResource(R.string.chat_ask_exit_stay), onStay, style = ButtonStyle.Secondary)
+                ApprovalButton(stringResource(R.string.chat_ask_exit_abort), onAbort)
             }
         }
     }
@@ -686,6 +735,7 @@ internal fun AskUserExitSheet(visible: Boolean, onStay: () -> Unit, onAbort: () 
 @Composable
 private fun TopicTabs(questions: List<AskUserQuestion>, current: Int, enabled: Boolean, onSelect: (Int) -> Unit) {
     val colors = FactoryTheme.colors
+    val covered = LocalSurfaceFocus.current.covered
     val caption = FactoryTheme.type.caption
     FlowRow(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
@@ -698,7 +748,8 @@ private fun TopicTabs(questions: List<AskUserQuestion>, current: Int, enabled: B
                 question.topic.ifBlank { stringResource(R.string.chat_ask_topic_fallback, question.index) },
                 Modifier
                     .heightIn(min = 36.dp)
-                    .clickable(enabled = enabled, role = Role.Tab) { onSelect(position) }
+                    .focusProperties { canFocus = !covered }
+                    .clickable(enabled = enabled, role = Role.Tab) { if (!covered) onSelect(position) }
                     .padding(horizontal = 4.dp, vertical = 9.dp),
                 style = caption.copy(color = if (position == current) colors.accentFill else colors.textSecondary),
             )
@@ -725,16 +776,17 @@ private fun Checkbox(checked: Boolean) {
 @Composable
 private fun FreeTextRow(number: Int, state: TextFieldState, enabled: Boolean, onDone: () -> Unit) {
     val colors = FactoryTheme.colors
+    val covered = LocalSurfaceFocus.current.covered
     val style = FactoryTheme.type.ui.copy(color = colors.textPrimary)
     val focus = remember { FocusRequester() }
     OptionRow(number, highlighted = state.text.isNotBlank(), enabled = enabled, role = Role.Button, onClick = { focus.requestFocus() }) {
         BasicTextField(
             state = state,
-            modifier = Modifier.weight(1f).focusRequester(focus),
+            modifier = Modifier.weight(1f).focusProperties { canFocus = !covered }.focusRequester(focus),
             enabled = enabled,
             textStyle = style,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            onKeyboardAction = { onDone() },
+            onKeyboardAction = { if (!covered) onDone() },
             lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 4),
             cursorBrush = SolidColor(colors.accentFill),
             decorator = { inner ->

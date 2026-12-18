@@ -73,6 +73,7 @@ import dev.parthd.android.ui.components.BottomSheet
 import dev.parthd.android.ui.components.ButtonStyle
 import dev.parthd.android.ui.components.FactoryButton
 import dev.parthd.android.ui.components.FactoryTextField
+import dev.parthd.android.ui.components.LocalSurfaceFocus
 import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.theme.FactoryTheme
 import kotlinx.coroutines.Dispatchers
@@ -86,7 +87,7 @@ internal const val FILE_SEARCH_TAG = "file-search"
 fun FilesPane(controller: FilesController, marks: GitMarks, modifier: Modifier = Modifier) {
     val state by controller.state.collectAsStateWithLifecycle()
     val open = state.open
-    BackHandler(enabled = open != null && !open.editing, onBack = controller::close)
+    BackHandler(enabled = !LocalSurfaceFocus.current.covered && open != null && !open.editing, onBack = controller::close)
     Column(modifier.fillMaxSize()) {
         if (open != null) {
             FileViewer(controller, open, state.offline)

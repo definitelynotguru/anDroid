@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.width
 import dev.parthd.android.AdaptiveNav
 import dev.parthd.android.CONTENT_TAG
+import dev.parthd.android.NavRouter
 import dev.parthd.android.NavStack
 import dev.parthd.android.OpenSession
 import dev.parthd.android.Screen
@@ -103,9 +104,8 @@ class TwoPaneScreenshotTest {
         compose.screenshot("$name-${if (dark) "dark" else "light"}", dark = dark, appearance = Appearance(), dir = File("build/screenshots/two-pane"), width = 1280.dp) {
             Box(Modifier.size(1280.dp, 800.dp)) {
                 AdaptiveNav(
-                    stack = NavStack(listOfNotNull(top)),
+                    router = remember(top) { NavRouter(NavStack(listOfNotNull(top))) },
                     sidebarState = remember { SidebarState() },
-                    onBack = {},
                     sidebar = { toggle -> ShotSidebar(sessions, toggle, selected = (top as? Screen.Session)?.open?.sessionId) },
                     home = { ShotNewSession(machine) },
                     screen = { screen() },
