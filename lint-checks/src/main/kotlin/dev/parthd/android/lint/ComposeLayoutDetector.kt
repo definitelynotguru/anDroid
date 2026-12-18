@@ -30,8 +30,10 @@ import org.jetbrains.uast.UNamedExpression
 import org.jetbrains.uast.UQualifiedReferenceExpression
 import org.jetbrains.uast.USimpleNameReferenceExpression
 import org.jetbrains.uast.UBlockExpression
+import org.jetbrains.uast.UExpressionList
 import org.jetbrains.uast.USwitchClauseExpressionWithBody
 import org.jetbrains.uast.USwitchExpression
+import org.jetbrains.uast.UYieldExpression
 import org.jetbrains.uast.skipParenthesizedExprDown
 import org.jetbrains.uast.toUElement
 import org.jetbrains.uast.visitor.AbstractUastVisitor
@@ -160,16 +162,29 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
                 override fun visitCallExpression(node: UCallExpression): Boolean {
                     // Dialog and Popup measure in their own window, so outer constraints do not reach them,
                     // but layouts inside the overlay still need independent intrinsic and nested-scroll checks.
-                    if (isWindowOverlay(context, node) || isBottomSheetCall(context, node)) {
-                        if (isStaticallyScrollableBottomSheet(context, node)) {
-                            recordScrollHostSite(context, node, ScrollHostKind.BOTTOM_SHEET)
-                        }
+                    if (isWindowOverlay(context, node)) {
                         for (arg in node.valueArguments) {
                             scanBody(
                                 unwrapArg(arg),
                                 heightBounded = false,
                                 fixedAxes = EnumSet.noneOf(IntrinsicAxis::class.java),
                                 recordSummary = false,
+                            )
+                        }
+                        return true
+                    }
+                    // BottomSheet lays out in the same window under heightIn(max = 560.dp), so it bounds outer
+                    // scroll constraints but does not isolate intrinsic measurements.
+                    if (isBottomSheetCall(context, node)) {
+                        if (isStaticallyScrollableBottomSheet(context, node)) {
+                            recordScrollHostSite(context, node, ScrollHostKind.BOTTOM_SHEET)
+                        }
+                        for (arg in node.valueArguments) {
+                            scanBody(
+                                unwrapArg(arg),
+                                heightBounded = true,
+                                fixedAxes = fixedAxes,
+                                recordSummary = recordSummary,
                             )
                         }
                         return true
@@ -320,7 +335,7 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
     ) {
         root.accept(object : AbstractUastVisitor() {
             override fun visitCallExpression(node: UCallExpression): Boolean {
-                if (isWindowOverlay(context, node) || isBottomSheetCall(context, node)) {
+                if (isWindowOverlay(context, node)) {
                     return true
                 }
                 val steps = modifierStepsInArgs(context, node)
@@ -760,7 +775,17 @@ class ComposeLayoutDetector : Detector(), SourceCodeScanner {
                     e.elseExpression?.let { collectIntrinsicOnly(context, it, out, visitedVars) }
                 }
             }
+            is UYieldExpression -> {
+                e.expression?.let {
+                    flattenModifier(context, it, out, visitedVars, includeIntrinsicInBranches)
+                }
+            }
             is UBlockExpression -> {
+                e.expressions.lastOrNull()?.let {
+                    flattenModifier(context, it, out, visitedVars, includeIntrinsicInBranches)
+                }
+            }
+            is UExpressionList -> {
                 e.expressions.lastOrNull()?.let {
                     flattenModifier(context, it, out, visitedVars, includeIntrinsicInBranches)
                 }
