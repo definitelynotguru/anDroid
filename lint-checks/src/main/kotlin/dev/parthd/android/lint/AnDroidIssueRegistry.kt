@@ -6,7 +6,11 @@ import com.android.tools.lint.detector.api.CURRENT_API
 import com.android.tools.lint.detector.api.Issue
 
 class AnDroidIssueRegistry : IssueRegistry() {
-    override val issues: List<Issue> = listOf(EntityKeyDetector.ISSUE)
+    override val issues: List<Issue> = listOf(
+        EntityKeyDetector.ISSUE,
+        ComposeLayoutDetector.INTRINSIC_SUBCOMPOSE_ISSUE,
+        ComposeLayoutDetector.NESTED_VERTICAL_SCROLL_ISSUE,
+    )
 
     override val api: Int = CURRENT_API
 
