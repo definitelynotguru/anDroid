@@ -431,14 +431,14 @@ class ModelSheetLiveTest {
         }
         compose.waitForIdle()
         compose.onNode(hasContentDescription("Model: ", substring = true)).performClick()
-        compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText("MODEL") and inSheet, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(LOAD_MS) { compose.onAllNodes(hasText("Search Models") and inSheet, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
     /**
      * The sheet is the clickable container that holds the pinned "MODEL" header. The merged tree folds
      * the header into it and the unmerged tree keeps it below, so this matches it in either tree.
      */
-    private val sheetNode: SemanticsMatcher get() = hasClickAction() and (hasText("MODEL") or hasAnyDescendant(hasText("MODEL")))
+    private val sheetNode: SemanticsMatcher get() = hasClickAction() and (hasText("Search Models") or hasAnyDescendant(hasText("Search Models")))
 
     private val inSheet: SemanticsMatcher get() = hasAnyAncestor(sheetNode)
 

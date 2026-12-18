@@ -4,6 +4,8 @@ import android.content.ClipData
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -152,6 +154,7 @@ fun ChatScreen(
 
 internal sealed interface ChatSheet {
     data object Settings : ChatSheet
+    data object ComposerMenu : ChatSheet
     data class Picker(val picker: ComposerPicker) : ChatSheet
     data object Context : ChatSheet
     data class Session(val sheet: SessionSheet) : ChatSheet
@@ -166,6 +169,7 @@ internal sealed interface ChatSheet {
                 when (sheet) {
                     null -> arrayListOf()
                     Settings -> arrayListOf(SETTINGS)
+                    ComposerMenu -> arrayListOf(COMPOSER_MENU)
                     is Picker -> arrayListOf(PICKER, sheet.picker.name)
                     Context -> arrayListOf(CONTEXT)
                     is Session -> arrayListOf(SESSION, sheet.sheet.name)
@@ -178,6 +182,7 @@ internal sealed interface ChatSheet {
             restore = { saved ->
                 when (saved.firstOrNull()) {
                     SETTINGS -> Settings
+                    COMPOSER_MENU -> ComposerMenu
                     PICKER -> saved.getOrNull(1)?.let { runCatching { Picker(ComposerPicker.valueOf(it)) }.getOrNull() }
                     CONTEXT -> Context
                     SESSION -> saved.getOrNull(1)?.let { runCatching { Session(SessionSheet.valueOf(it)) }.getOrNull() }
@@ -191,6 +196,7 @@ internal sealed interface ChatSheet {
         )
 
         private const val SETTINGS = "settings"
+        private const val COMPOSER_MENU = "composer menu"
         private const val PICKER = "picker"
         private const val CONTEXT = "context"
         private const val SESSION = "session"
@@ -301,7 +307,7 @@ private fun ChatScreenBody(
     val chatSheetOpen = asking || when (shownSheet) {
         null -> false
         ChatSheet.Settings, is ChatSheet.Picker -> state.settings != null
-        ChatSheet.Context, is ChatSheet.Session, ChatSheet.OpenPanel -> true
+        ChatSheet.ComposerMenu, ChatSheet.Context, is ChatSheet.Session, ChatSheet.OpenPanel -> true
         is ChatSheet.Rewind -> rewinding != null
         ChatSheet.GitActions -> openTab == PanelTab.Changes
         is ChatSheet.ExitQuestion -> exiting != null
@@ -479,10 +485,15 @@ private fun ChatScreenBody(
             CompositionLocalProvider(LocalAnimate provides !occluded) {
             val title = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
             if (!embedded) {
+                val project = state.cwd?.let(::lastSegment)?.takeIf { it.isNotBlank() }
+                val subtitle = listOfNotNull(project, changes.diff?.branch?.takeIf { it.isNotBlank() }).joinToString(" · ").takeIf { it.isNotEmpty() }
                 TopBar(
-                    title,
-                    state.workingState,
-                    onBack,
+                    title = title,
+                    subtitle = subtitle,
+                    wide = placement == PanelPlacement.Beside,
+                    workingState = state.workingState,
+                    onBack = onBack,
+                    onTitleClick = { activeSheet = ChatSheet.Session(SessionSheet.Details) },
                     onOpenPanel = if (panelOpen) null else ({ if (!panel.reopen()) activeSheet = ChatSheet.OpenPanel }),
                     onMenu = { activeSheet = ChatSheet.Session(SessionSheet.Menu) },
                 )
@@ -692,7 +703,7 @@ private fun ChatScreenBody(
                     onUserEdit = onUserTextEdit,
                     ready = ready,
                     controls = {
-                        AttachButton(controller::attachLater)
+                        AttachButton(onOpenMenu = { activeSheet = ChatSheet.ComposerMenu }, onPicked = controller::attachLater)
                         val settings = state.settings
                         if (settings != null) {
                             ModelChip(
@@ -727,8 +738,10 @@ private fun ChatScreenBody(
                         }
                         question != null -> {
                             {
-                                AskUserPrompt(question, ready, onCancel = { activeSheet = ChatSheet.ExitQuestion(question.requestId) }) {
-                                    controller.answer(question.requestId, it)
+                                CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false)) {
+                                    AskUserPrompt(question, ready, onCancel = { activeSheet = ChatSheet.ExitQuestion(question.requestId) }) {
+                                        controller.answer(question.requestId, it)
+                                    }
                                 }
                             }
                         }
@@ -782,6 +795,36 @@ private fun ChatScreenBody(
                 }
             }
         }
+        val addFilesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) controller.attachLater({ uris.map { context.picked(it) } })
+        }
+        val takePhotoLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+            if (bitmap != null) controller.attachLater({ listOf(bitmapToPickedFile(bitmap)) })
+        }
+        BottomSheet(
+            shownSheet == ChatSheet.ComposerMenu,
+            onDismiss = { if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null },
+        ) {
+            ComposerMenuSheet(
+                settings = state.settings,
+                mcpServers = state.mcpServers,
+                skills = skills,
+                ready = status == ChatStatus.Ready,
+                onOpenPicker = { picker -> activeSheet = ChatSheet.Picker(picker) },
+                onToggleSpec = { spec ->
+                    controller.setInteractionMode(if (spec) MODE_SPEC else MODE_NORMAL)
+                    if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null
+                },
+                onAddFiles = {
+                    if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null
+                    addFilesLauncher.launch(arrayOf("image/*", DocumentKind.Pdf.mediaType, DocumentKind.Text.mediaType))
+                },
+                onTakePhoto = {
+                    if (activeSheet == ChatSheet.ComposerMenu) activeSheet = null
+                    takePhotoLauncher.launch(null)
+                },
+            )
+        }
         val shownPicker = (shownSheet as? ChatSheet.Picker)?.picker
         val shownSettings = shownSheet == ChatSheet.Settings
         val sheetSettings = state.settings
@@ -828,6 +871,7 @@ private fun ChatScreenBody(
                         controller.keepLegacy(it)
                         dismissPicker()
                     },
+                    onEffort = controller::setReasoningEffort,
                 )
             }
         }
@@ -837,6 +881,7 @@ private fun ChatScreenBody(
         val copy: (String) -> Unit = { text -> scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(text, text))) } }
         val shownSession = (shownSheet as? ChatSheet.Session)?.sheet
         val dismissSession: () -> Unit = { if (activeSheet is ChatSheet.Session) activeSheet = null }
+        val currentTitle = headerTitle(state.title, fallbackTitle, state.items, state.cwd)
         BottomSheet(shownSession != null, onDismiss = dismissSession) {
             when (shownSession) {
                 SessionSheet.Menu -> SessionMenu(ready = status == ChatStatus.Ready, cwd = state.cwd) { action ->
@@ -854,6 +899,7 @@ private fun ChatScreenBody(
                         SessionAction.OpenTerminal -> panel.open(PanelTab.Terminal)
                         SessionAction.CopyId -> copy(controller.sessionId)
                         SessionAction.CopyDirectory -> state.cwd?.let(copy)
+                        SessionAction.CopyMarkdown -> copy(transcriptAsMarkdown(currentTitle, state.items))
                         SessionAction.Details -> activeSheet = ChatSheet.Session(SessionSheet.Details)
                     }
                 }
@@ -892,6 +938,20 @@ private fun ChatScreenBody(
                     onContextUsage = {
                         controller.loadContext()
                         activeSheet = ChatSheet.Context
+                    },
+                    title = currentTitle,
+                    branch = changes.diff?.branch,
+                    additions = changes.diff?.unstagedFiles?.sumOf { it.additions },
+                    deletions = changes.diff?.unstagedFiles?.sumOf { it.deletions },
+                    canRename = status == ChatStatus.Ready,
+                    onRename = {
+                        renameField.setTextAndSelectAll(state.title.orEmpty())
+                        activeSheet = ChatSheet.Session(SessionSheet.Rename)
+                    },
+                    onOpenChanges = {
+                        changesScope.value = null
+                        dismissSession()
+                        panel.open(PanelTab.Changes)
                     },
                 )
                 null -> Unit
@@ -997,52 +1057,112 @@ internal fun headerTitle(sessionTitle: String?, listTitle: String?, items: List<
 }
 
 @Composable
-private fun TopBar(title: String?, workingState: String, onBack: () -> Unit, onOpenPanel: (() -> Unit)?, onMenu: () -> Unit) {
+private fun TopBar(
+    title: String?,
+    subtitle: String?,
+    wide: Boolean,
+    workingState: String,
+    onBack: () -> Unit,
+    onTitleClick: () -> Unit,
+    onOpenPanel: (() -> Unit)?,
+    onMenu: () -> Unit,
+) {
     val colors = FactoryTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LocalSidebarToggle.current?.let { SidebarToggle(it) }
-        Box(
-            modifier = Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = stringResource(R.string.back), onClick = onBack),
-            contentAlignment = Alignment.Center,
+    val titleText = title ?: stringResource(R.string.chat_title_pending)
+    val titleColor = if (title == null) colors.textTertiary else colors.textPrimary
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Image(
-                painter = painterResource(R.drawable.ic_chevron_left),
-                contentDescription = stringResource(R.string.back),
-                modifier = Modifier.size(20.dp),
-                colorFilter = ColorFilter.tint(colors.textSecondary),
-            )
-        }
-        BasicText(
-            text = title ?: stringResource(R.string.chat_title_pending),
-            modifier = Modifier.weight(1f),
-            style = FactoryTheme.type.title.copy(color = if (title == null) colors.textTertiary else colors.textPrimary),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        workingLabel(workingState)?.let { label ->
-            Row(Modifier.padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Spinner()
-                BasicText(label, style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
+            LocalSidebarToggle.current?.let { SidebarToggle(it) }
+            Box(
+                modifier = Modifier.size(44.dp).clickable(role = Role.Button, onClickLabel = stringResource(R.string.back), onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_chevron_left),
+                    contentDescription = stringResource(R.string.back),
+                    modifier = Modifier.size(20.dp),
+                    colorFilter = ColorFilter.tint(colors.textSecondary),
+                )
+            }
+            val detailsLabel = stringResource(R.string.session_details)
+            if (wide) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .clickable(role = Role.Button, onClickLabel = detailsLabel, onClick = onTitleClick)
+                        .padding(horizontal = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicText(
+                        text = titleText,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = FactoryTheme.type.ui.copy(color = titleColor),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle != null) {
+                        BasicText(
+                            text = subtitle,
+                            style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .clickable(role = Role.Button, onClickLabel = detailsLabel, onClick = onTitleClick)
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    BasicText(
+                        text = titleText,
+                        style = FactoryTheme.type.ui.copy(color = titleColor),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle != null) {
+                        BasicText(
+                            text = subtitle,
+                            style = FactoryTheme.type.label.copy(color = colors.textTertiary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            workingLabel(workingState)?.let { label ->
+                Row(Modifier.padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spinner()
+                    if (wide) BasicText(label, style = FactoryTheme.type.caption.copy(color = colors.textSecondary), maxLines = 1)
+                }
+            }
+            onOpenPanel?.let { openPanel ->
+                PanelButton(R.drawable.ic_panel_left, stringResource(R.string.panel_show), openPanel, mirrored = true)
+            }
+            val menu = stringResource(R.string.session_menu)
+            Box(
+                modifier = Modifier.size(44.dp).clickable(role = Role.Button, onClickLabel = menu, onClick = onMenu),
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = painterResource(R.drawable.ic_ellipsis),
+                    contentDescription = menu,
+                    modifier = Modifier.size(20.dp),
+                    colorFilter = ColorFilter.tint(colors.textSecondary),
+                )
             }
         }
-        onOpenPanel?.let { openPanel ->
-            PanelButton(R.drawable.ic_panel_left, stringResource(R.string.panel_show), openPanel, mirrored = true)
-        }
-        val menu = stringResource(R.string.session_menu)
-        Box(
-            modifier = Modifier.size(48.dp).clickable(role = Role.Button, onClickLabel = menu, onClick = onMenu),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                painter = painterResource(R.drawable.ic_ellipsis_vertical),
-                contentDescription = menu,
-                modifier = Modifier.size(20.dp),
-                colorFilter = ColorFilter.tint(colors.textSecondary),
-            )
-        }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))
     }
 }
 
@@ -1115,8 +1235,8 @@ internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, worki
         state = list,
         modifier = Modifier.widthIn(max = ColumnWidth).fillMaxSize().testTag(TRANSCRIPT_TAG),
         reverseLayout = true,
-        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Top),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Top),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
     ) {
         if (showWorking) {
             item(key = "working") {

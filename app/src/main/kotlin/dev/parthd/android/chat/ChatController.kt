@@ -913,6 +913,13 @@ class ChatController internal constructor(
         if (next != settings.reasoningEffort) updateSettings(UpdateSessionSettingsParams(sessionId, reasoningEffort = next))
     }
 
+    fun setReasoningEffort(effort: String) {
+        val settings = session.value.settings ?: return
+        val model = _models.value.firstOrNull { it.id == settings.modelId } ?: return
+        if (effort !in model.supportedReasoningEfforts || effort == settings.reasoningEffort) return
+        updateSettings(UpdateSessionSettingsParams(sessionId, reasoningEffort = effort))
+    }
+
     fun setAutonomy(level: String) = updateSettings(UpdateSessionSettingsParams(sessionId, autonomyLevel = level))
 
     /** [MODE_NORMAL] or [MODE_SPEC]. */

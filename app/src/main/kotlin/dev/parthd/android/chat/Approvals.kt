@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -286,6 +288,8 @@ private fun ApprovalButton(
     )
 }
 
+private val OptionRowShape = RoundedCornerShape(6.dp)
+
 /** The rows a tap can pick, numbered from 1. The highlighted row has the selected fill. */
 @Composable
 private fun OptionRow(
@@ -304,8 +308,8 @@ private fun OptionRow(
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .background(if (highlighted) colors.selected else Color.Transparent, FactoryTheme.shapes.control)
+            .heightIn(min = 44.dp)
+            .background(if (highlighted) colors.selected else Color.Transparent, OptionRowShape)
             .focusProperties { canFocus = !covered }
             .then(
                 if (selected != null) {
@@ -314,8 +318,8 @@ private fun OptionRow(
                     Modifier.clickable(enabled = enabled, role = role, onClick = click)
                 },
             )
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText("$number", Modifier.widthIn(min = 12.dp), style = FactoryTheme.type.mono.copy(color = colors.textTertiary))
@@ -337,6 +341,7 @@ internal fun PermissionPrompt(
     newChatAllowed: Boolean = false,
     onAnswer: (PermissionAnswer) -> Unit,
 ) {
+    val colors = FactoryTheme.colors
     val covered = LocalSurfaceFocus.current.covered
     key(request.requestId) {
         var sent by remember { mutableStateOf(false) }
@@ -348,7 +353,29 @@ internal fun PermissionPrompt(
             }
         }
         Column(Modifier.fillMaxWidth().blockCoveredActivation(covered)) {
-            PendingToolsPanel(request, position, total)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(7.dp).background(colors.accentFill, CircleShape))
+                BasicText(
+                    stringResource(R.string.chat_approval_waiting),
+                    Modifier.weight(1f),
+                    style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (total > 1) {
+                    BasicText(
+                        stringResource(R.string.chat_approval_position, position, total),
+                        style = FactoryTheme.type.caption.copy(color = colors.textTertiary),
+                        maxLines = 1,
+                    )
+                }
+            }
+            SegmentDivider()
+            PendingToolsPanel(request)
             SegmentDivider()
             if (!online) OfflineNote()
             val offer = specOffer(request, newChatAllowed)
@@ -466,6 +493,7 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
         Modifier
             .fillMaxWidth()
             .focusRequester(focus)
+            .focusProperties { canFocus = !surfaceFocus.covered }
             .onFocusChanged { parentFocused = it.isFocused }
             .onPreviewKeyEvent { event ->
                 if (surfaceFocus.covered || !parentFocused || event.type != KeyEventType.KeyDown || !enabled) return@onPreviewKeyEvent false
@@ -478,13 +506,14 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
                 true
             }
             .focusable()
-            .padding(4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         options.forEachIndexed { index, option ->
+            val highlighted = index == highlight
             OptionRow(
                 number = index + 1,
-                highlighted = index == highlight,
+                highlighted = highlighted,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = { onSelect(option) },
@@ -493,7 +522,13 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
                 BasicText(
                     option.label,
                     Modifier.weight(1f),
-                    style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary),
+                    style = FactoryTheme.type.ui.copy(
+                        color = when {
+                            !enabled -> colors.textTertiary
+                            highlighted -> colors.textPrimary
+                            else -> colors.textSecondary
+                        },
+                    ),
                 )
             }
         }
@@ -502,20 +537,12 @@ private fun PermissionOptions(options: List<PermissionOption>, enabled: Boolean,
 
 /** Desktop's pending-commands panel. Spec plans and mission proposals render in full, since a phone has no other place to read them. */
 @Composable
-private fun PendingToolsPanel(request: PermissionRequest, position: Int, total: Int) {
+private fun PendingToolsPanel(request: PermissionRequest) {
     val colors = FactoryTheme.colors
     Column(
-        Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (total > 1) {
-            BasicText(
-                stringResource(R.string.chat_approval_position, position, total),
-                Modifier.align(Alignment.End),
-                style = FactoryTheme.type.caption.copy(color = colors.textSecondary),
-                maxLines = 1,
-            )
-        }
         pendingTools(request).forEach { tool ->
             PendingToolRow(tool)
             reviewMarkdown(tool)?.let { Markdown(it, FactoryTheme.type.caption.copy(color = colors.textPrimary)) }
@@ -666,10 +693,10 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
         }
         if (question != null && typedState != null) {
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Column(Modifier.padding(horizontal = 4.dp, vertical = 2.dp).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.padding(horizontal = 6.dp, vertical = 2.dp).padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Markdown(question.question, FactoryTheme.type.body.copy(color = colors.textPrimary))
                     if (question.multiSelect) {
                         BasicText(stringResource(R.string.chat_ask_select_all), style = FactoryTheme.type.caption.copy(color = colors.textSecondary))
@@ -693,23 +720,30 @@ private fun AskUserQuestions(request: AskUserRequest, online: Boolean, onCancel:
                         },
                     ) {
                         if (question.multiSelect) Checkbox(checked)
-                        BasicText(option, Modifier.weight(1f), style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary))
+                        BasicText(
+                            option,
+                            Modifier.weight(1f),
+                            style = FactoryTheme.type.ui.copy(color = if (enabled) colors.textPrimary else colors.textTertiary),
+                        )
                     }
                 }
                 FreeTextRow(question.options.size + 1, typedState, enabled, onDone = commitCurrent)
             }
         }
+        SegmentDivider()
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp).padding(bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ApprovalButton(stringResource(R.string.cancel), onClick = onCancel, style = ButtonStyle.Secondary, enabled = enabled)
             val othersOpen = questions.withIndex().any { (position, it) -> position != current && it.index !in answers }
+            val readySubmit = enabled && (question == null || canCommit)
             ApprovalButton(
                 stringResource(if (othersOpen) R.string.chat_ask_next else R.string.chat_submit),
                 onClick = commitCurrent,
-                enabled = enabled && (question == null || canCommit),
+                style = if (readySubmit) ButtonStyle.Primary else ButtonStyle.Secondary,
+                enabled = readySubmit,
             )
         }
     }
@@ -738,8 +772,8 @@ private fun TopicTabs(questions: List<AskUserQuestion>, current: Int, enabled: B
     val covered = LocalSurfaceFocus.current.covered
     val caption = FactoryTheme.type.caption
     FlowRow(
-        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         questions.forEachIndexed { position, question ->
@@ -750,8 +784,8 @@ private fun TopicTabs(questions: List<AskUserQuestion>, current: Int, enabled: B
                     .heightIn(min = 36.dp)
                     .focusProperties { canFocus = !covered }
                     .clickable(enabled = enabled, role = Role.Tab) { if (!covered) onSelect(position) }
-                    .padding(horizontal = 4.dp, vertical = 9.dp),
-                style = caption.copy(color = if (position == current) colors.accentFill else colors.textSecondary),
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                style = caption.copy(color = if (position == current) colors.accentText else colors.textSecondary),
             )
         }
     }

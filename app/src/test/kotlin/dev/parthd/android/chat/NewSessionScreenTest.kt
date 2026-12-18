@@ -474,7 +474,7 @@ class NewSessionScreenTest {
     fun theModelChipShowsItsNameAndOpensTheModelSheet() {
         show()
         compose.onNodeWithText("Model One").assertIsDisplayed().performClick()
-        compose.onNodeWithText("MODEL").assertIsDisplayed()
+        compose.onNodeWithText("Search Models").assertIsDisplayed()
     }
 
     @Test

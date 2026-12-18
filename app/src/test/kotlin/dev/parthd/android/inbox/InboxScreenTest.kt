@@ -262,6 +262,8 @@ class InboxScreenTest {
 
         covering = false
         compose.waitForIdle()
+        options.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        options.assertIsFocused()
         options.performKeyInput { pressKey(Key.Enter) }
         compose.waitForIdle()
         assertEquals(listOf(permission to PermissionAnswer("proceed_once")), permissionAnswers)

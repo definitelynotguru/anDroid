@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -38,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.ui.theme.FactoryTheme
@@ -79,7 +82,13 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable ()
                 Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = if (colors.isDark) 0.6f else 0.32f))
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+                    .focusProperties { canFocus = !focus.covered }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        enabled = !focus.covered,
+                        onClick = { if (!focus.covered) onDismiss() },
+                    ),
             )
         }
         AnimatedVisibility(
@@ -88,7 +97,7 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable ()
             enter = slideInVertically(tween(220, easing = sheetEasing)) { it },
             exit = slideOutVertically(tween(220, easing = sheetEasing)) { it },
         ) {
-            val shape = RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)
+            val shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
             CompositionLocalProvider(LocalSurfaceFocus provides focus.copy(autoFocusApprovals = false)) {
                 Column(
                     modifier = Modifier
@@ -98,12 +107,31 @@ fun BottomSheet(visible: Boolean, onDismiss: () -> Unit, scroll: (@Composable ()
                         .shadow(12.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
                         .background(colors.surfaceRaised, shape)
                         .border(1.dp, colors.borderOuter, shape)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
-                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                        .then(if (scroll != null) Modifier.verticalScroll(scroll()) else Modifier),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    content = content,
-                )
+                        .focusProperties { canFocus = !focus.covered }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = !focus.covered,
+                        ) {}
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp, bottom = 0.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(Modifier.size(width = 36.dp, height = 4.dp).background(colors.borderStrong, RoundedCornerShape(2.dp)))
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .then(if (scroll != null) Modifier.verticalScroll(scroll()) else Modifier),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        content = content,
+                    )
+                }
             }
         }
     }

@@ -469,26 +469,26 @@ fun NewSessionScreen(
         },
     ) {
         when (shown) {
-            StartPicker.Machine -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel(stringResource(R.string.new_session_machine))
+            StartPicker.Machine -> Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SectionLabel(stringResource(R.string.new_session_machine), Modifier.padding(horizontal = 4.dp, vertical = 4.dp))
                 machines.forEach { ui ->
-                    PickRow(ui.machine.name, selected = ui == machine) {
+                    dev.parthd.android.machines.MachineCardRow(ui, selected = ui == machine, onClick = {
                         picked = ui.machine.id
                         intended = null
                         picker = null
-                    }
+                    })
                 }
             }
-            StartPicker.Folder -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionLabel(stringResource(R.string.new_session_folder))
+            StartPicker.Folder -> Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SectionLabel(stringResource(R.string.new_session_folder), Modifier.padding(horizontal = 4.dp))
                 FactoryTextField(folder, placeholder = stringResource(R.string.new_session_folder_hint), keyboardType = KeyboardType.Uri)
                 if (suggestions.isNotEmpty()) {
-                    SectionLabel(stringResource(R.string.new_session_recent), Modifier.padding(top = 8.dp))
+                    SectionLabel(stringResource(R.string.new_session_recent), Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp))
                     suggestions.forEach { path ->
-                        PickRow(path, selected = folder.text.toString() == path) {
+                        dev.parthd.android.machines.ProjectPickRow(path, selected = folder.text.toString() == path, onClick = {
                             folder.setTextAndPlaceCursorAtEnd(path)
                             picker = null
-                        }
+                        })
                     }
                 }
             }

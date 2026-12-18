@@ -1,6 +1,7 @@
 package dev.parthd.android.chat
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -201,9 +203,15 @@ private fun FileChip(name: String, modifier: Modifier = Modifier, onRemove: (() 
     }
 }
 
-/** "Attach file": the photo picker for up to [MAX_ATTACHMENTS] images, or the document picker for PDF and plain text. */
+/**
+ * "+" composer button (talkback: "Attach file"). When [onOpenMenu] is provided, tapping opens the
+ * composer menu sheet (artboard H); otherwise it opens the standalone Photos / Files popup.
+ */
 @Composable
-internal fun AttachButton(onPicked: (resolve: () -> List<PickedFile>) -> Unit) {
+internal fun AttachButton(
+    onOpenMenu: (() -> Unit)? = null,
+    onPicked: (resolve: () -> List<PickedFile>) -> Unit,
+) {
     val colors = FactoryTheme.colors
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -218,14 +226,16 @@ internal fun AttachButton(onPicked: (resolve: () -> List<PickedFile>) -> Unit) {
         Box(
             Modifier
                 .size(40.dp)
-                .clickable(role = Role.Button, onClickLabel = label) { menu = true }
+                .clickable(role = Role.Button, onClickLabel = label) {
+                    if (onOpenMenu != null) onOpenMenu() else menu = true
+                }
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
-            Image(painterResource(R.drawable.ic_paperclip), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
+            Image(painterResource(R.drawable.ic_plus), null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(colors.textSecondary))
         }
         if (menu) {
-            val shape = FactoryTheme.shapes.surface
+            val shape = RoundedCornerShape(8.dp)
             Popup(alignment = Alignment.BottomStart, offset = IntOffset(0, 0), onDismissRequest = { menu = false }, properties = PopupProperties(focusable = true)) {
                 Column(Modifier.background(colors.surfaceRaised, shape).border(1.dp, colors.borderInner, shape).padding(vertical = 4.dp)) {
                     AttachChoice(stringResource(R.string.attach_photos), R.drawable.ic_paperclip) {
@@ -239,6 +249,17 @@ internal fun AttachButton(onPicked: (resolve: () -> List<PickedFile>) -> Unit) {
                 }
             }
         }
+    }
+}
+
+internal fun bitmapToPickedFile(bitmap: Bitmap): PickedFile = PickedFile(
+    name = "photo.jpg",
+    mimeType = "image/jpeg",
+    size = null,
+) {
+    java.io.ByteArrayOutputStream().use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+        out.toByteArray()
     }
 }
 

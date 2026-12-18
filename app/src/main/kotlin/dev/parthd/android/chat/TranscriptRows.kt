@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -54,7 +55,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -151,42 +151,35 @@ fun TranscriptRow(item: TranscriptItem, rewind: RewindOffer? = null) {
     }
 }
 
+private val UserBubbleShape = RoundedCornerShape(8.dp)
+
 /**
- * Desktop's user message: a full-width box that bleeds 8dp past the text column on each side, on
- * the bubble color with a border 8% toward the text color. Long press offers "Copy message", and
- * [rewind] once the daemon has echoed the message.
+ * Right-aligned user bubble in [FactoryColors.userBubble] with an outline and 8dp radius.
+ * Long press offers "Copy message", and [rewind] once the daemon has echoed the message.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun UserMessage(item: TranscriptItem.UserMessage, rewind: RewindOffer?) {
     val colors = FactoryTheme.colors
-    val shape = FactoryTheme.shapes.surface
-    val bubble = colors.userBubble
     var menu by remember { mutableStateOf(false) }
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    val bleed = 8.dp
-    Box(
-        Modifier.layout { measurable, constraints ->
-            val extra = (bleed * 2).roundToPx()
-            val placeable = measurable.measure(constraints.copy(minWidth = constraints.maxWidth + extra, maxWidth = constraints.maxWidth + extra))
-            layout(constraints.maxWidth, placeable.height) { placeable.place(-bleed.roundToPx(), 0) }
-        },
-    ) {
+    Box(Modifier.fillMaxWidth().padding(start = 36.dp), contentAlignment = Alignment.CenterEnd) {
         Column(
             Modifier
-                .fillMaxWidth()
+                .widthIn(max = 560.dp)
                 .alpha(if (item.pending) 0.6f else 1f)
-                .background(bubble, shape)
-                .border(1.dp, colors.userBubbleBorder, shape)
+                .background(colors.userBubble, UserBubbleShape)
+                .border(1.dp, colors.userBubbleBorder, UserBubbleShape)
                 .combinedClickable(onClick = {}, onLongClick = { menu = true })
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (item.images.isNotEmpty() || item.files.isNotEmpty()) MessageAttachments(item.images, item.files)
             if (item.text.isNotEmpty()) Markdown(item.text, FactoryTheme.type.body.copy(color = colors.userBubbleText))
         }
         if (menu) {
+            val popupShape = RoundedCornerShape(8.dp)
             Popup(
                 alignment = Alignment.TopEnd,
                 offset = IntOffset(0, 0),
@@ -196,8 +189,8 @@ private fun UserMessage(item: TranscriptItem.UserMessage, rewind: RewindOffer?) 
                 Column(
                     Modifier
                         .widthIn(max = 280.dp)
-                        .background(colors.surfaceRaised, shape)
-                        .border(1.dp, colors.borderInner, shape)
+                        .background(colors.surfaceRaised, popupShape)
+                        .border(1.dp, colors.borderInner, popupShape)
                         .padding(vertical = 4.dp),
                 ) {
                     MenuItem(R.drawable.ic_copy, stringResource(R.string.chat_copy_message)) {
@@ -282,14 +275,15 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
         if (run.status == ToolStatus.Error) withStyle(SpanStyle(color = colors.errorText)) { append(failed) }
         if (run.status == ToolStatus.Declined) withStyle(SpanStyle(color = colors.textTertiary)) { append(declined) }
     }
-    Disclosure(label, toolIcon(run.name), running, status = run.status, nested = nested) {
+    val expandedShape = RoundedCornerShape(8.dp)
+    Disclosure(label, toolIcon(run.name), running, status = run.status, nested = nested, showDoneDot = run.name == "Execute") {
         if (run.diff.isNotEmpty() && run.status != ToolStatus.Error) {
             Column(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(max = 300.dp)
-                    .background(colors.surface, FactoryTheme.shapes.surface)
-                    .border(1.dp, colors.borderInner, FactoryTheme.shapes.surface)
+                    .background(colors.codeBackground, expandedShape)
+                    .border(1.dp, colors.borderOuter, expandedShape)
                     .verticalScroll(rememberScrollState()),
             ) {
                 run.diff.forEach { file ->
@@ -313,10 +307,10 @@ private fun ToolRow(run: TranscriptItem.ToolRun, nested: Boolean = false) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 300.dp)
-                    .background(colors.surface, FactoryTheme.shapes.surface)
-                    .border(1.dp, colors.borderInner, FactoryTheme.shapes.surface)
+                    .background(colors.codeBackground, expandedShape)
+                    .border(1.dp, colors.borderOuter, expandedShape)
                     .verticalScroll(rememberScrollState())
-                    .padding(8.dp),
+                    .padding(10.dp),
                 style = FactoryTheme.type.mono.copy(color = if (run.status == ToolStatus.Error) colors.errorText else colors.textSecondary),
             )
         }
@@ -339,8 +333,8 @@ private fun shimmer(base: Color, running: Boolean): Brush? {
 }
 
 /**
- * Desktop's V3 tool row: 34dp (28dp nested), the tool's lucide icon in accent, the label in
- * secondary text on one line, then the status. Tap expands the content with desktop's curve.
+ * Compact 28dp tool row in mono 12 with subtle icon, single-line summary, and status indicator.
+ * Tap expands the content with desktop's curve.
  */
 @Composable
 private fun Disclosure(
@@ -350,6 +344,7 @@ private fun Disclosure(
     status: ToolStatus? = null,
     nested: Boolean = false,
     showSpinner: Boolean = true,
+    showDoneDot: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val colors = FactoryTheme.colors
@@ -357,33 +352,39 @@ private fun Disclosure(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val chevron by animateFloatAsState(if (open) 0f else -90f, tween(200), label = "chevron")
-    val base = FactoryTheme.type.ui.copy(color = colors.textSecondary)
+    val base = FactoryTheme.type.mono.copy(color = colors.textSecondary)
     val brush = shimmer(colors.textSecondary, running)
     val style: TextStyle = if (brush != null) base.copy(brush = brush) else base
     Column(Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (nested) 28.dp else 34.dp)
+                .heightIn(min = 28.dp)
                 .background(if (pressed) colors.hover else Color.Transparent, FactoryTheme.shapes.surface)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button) { open = !open }
-                .padding(horizontal = 6.dp, vertical = 3.dp),
+                .padding(horizontal = if (nested) 4.dp else 2.dp, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
-                Image(painterResource(icon), null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(colors.accentFill))
+                Image(
+                    painterResource(icon),
+                    null,
+                    Modifier.size(13.dp),
+                    colorFilter = ColorFilter.tint(if (status == ToolStatus.Error) colors.errorText else colors.textTertiary),
+                )
             }
             BasicText(label, Modifier.weight(1f, fill = false), style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
             when {
                 running && showSpinner -> Spinner(Modifier.testTag(ROW_STATUS_TAG))
                 status == ToolStatus.Error -> Box(Modifier.size(6.dp).background(colors.errorText, CircleShape).testTag(ROW_STATUS_TAG))
+                status == ToolStatus.Done && showDoneDot -> Box(Modifier.size(6.dp).background(colors.successText, CircleShape))
                 else -> {}
             }
             Image(
                 painterResource(R.drawable.ic_chevron_down),
                 contentDescription = null,
-                modifier = Modifier.size(12.dp).rotate(chevron),
+                modifier = Modifier.size(11.dp).rotate(chevron),
                 colorFilter = ColorFilter.tint(colors.textTertiary),
             )
         }
@@ -392,7 +393,7 @@ private fun Disclosure(
             enter = expandVertically(tween(280, easing = disclosureEasing)) + fadeIn(tween(280, easing = disclosureEasing)),
             exit = shrinkVertically(tween(200, easing = disclosureEasing)) + fadeOut(tween(200, easing = disclosureEasing)),
         ) {
-            Box(Modifier.padding(start = 12.dp, top = 2.dp, bottom = 4.dp)) { content() }
+            Box(Modifier.padding(start = 12.dp, top = 4.dp, bottom = 4.dp)) { content() }
         }
     }
 }

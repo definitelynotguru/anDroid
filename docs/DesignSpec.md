@@ -79,21 +79,21 @@ Status legend.
 |---|---|---|---|---|
 | A | New session (home) | T3-0 | Built | `chat/NewSessionScreen.kt` is the start screen: mark, "What should we work on?", composer, machine and folder chips. Send starts the session with the message as its first turn. The composer footer and the wallpaper art are still open. |
 | B | Sidebar drawer | UV-0 | Built | `home/Sidebar.kt`, which replaced `home/HomeScreen.kt`. Nav rows New Session, Search, More (Mission Control, Inbox). Workstreams (Beta) above Projects, then Projects grouped by project, then the account footer. Automations is not built yet. |
-| C | Active session | YA-0 | Restyle | `chat/ChatScreen.kt`. Partly built: the tab row is gone, and the changes chip under the transcript ("{n} files changed +a -d", Review) opens R. The header, transcript, and composer restyle is still open. |
-| D | Approval (permission) | 1L1-0 | Restyle | `chat/Approvals.kt`. |
-| E | Question (AskUser) | 1N7-0 | Restyle | `chat/Approvals.kt`. |
-| F | Model picker sheet | 1QZ-0 | Restyle | `chat/ComposerSettings.kt`. Recent and All, multiplier, effort. |
-| G | Autonomy sheet | 1SM-0 | Restyle | `chat/ComposerSettings.kt`. |
-| H | Composer plus menu | 1YP-0 | Restyle | Attachments and Spec mode exist. Connectors and Skills submenus are New (no MCP methods in `DaemonMethod.kt` yet). |
-| I | Machine and project sheet | 21A-0 | Restyle | `machines/MachineSheet.kt`. |
+| C | Active session | YA-0 | Built | `chat/ChatScreen.kt`, `chat/TranscriptRows.kt`, `chat/Composer.kt`. Centered header with mono `project · branch` subtitle (tapping opens P) and horizontal overflow menu (Q); right-aligned rounded user bubble, compact 28dp mono tool rows with green done dot, bordered code blocks, bottom changes chip, and rounded composer card with effort text + 3-bar autonomy meter. |
+| D | Approval (permission) | 1L1-0 | Built | `chat/Approvals.kt`. Bottom-docked card in the composer frame with orange status dot, "Waiting for your approval", `Approval X of Y` counter, risk-labeled tool rows, and 6dp rounded numbered option rows. |
+| E | Question (AskUser) | 1N7-0 | Built | `chat/Approvals.kt`. Bottom-docked card with topic breadcrumb, question text, numbered answer rows including custom answer input, and divided Cancel / Submit action bar. |
+| F | Model picker sheet | 1QZ-0 | Built | `chat/Composer.kt`. Search field (`Search Models`), Recent and All Models section headers, rounded model rows with mono multiplier and checkmark, and bottom Effort slider/selector wired to `setReasoningEffort`. |
+| G | Autonomy sheet | 1SM-0 | Built | `chat/Composer.kt`. Rounded autonomy level rows with 3-bar orange meter, title, 1-line description, selected highlight and border, and orange checkmark. Learn more link omitted (no help URL wired). |
+| H | Composer plus menu | 1YP-0 | Built | `chat/ComposerSettings.kt` (`ComposerMenuSheet`). Connectors (when MCP servers exist), Skills (when loaded), Spec Mode toggle switch, Add files and images, and Take a photo. |
+| I | Machine and project sheet | 21A-0 | Built | `machines/MachineSheet.kt` (`MachineProjectPicker`, `MachineCardRow`, `ProjectPickRow`, `MachineSheet`). Machine cards with active orange dot, project search, selectable folder rows, and "+ Add new project" custom path entry. |
 | J | Search | 25X-0 | Restyle | `sessions/SessionSearch.kt`, `home/AllSessionsScreen.kt`. Desktop tabs are All, Sessions, Pages, Settings, Actions. |
 | K | Automations | 28F-0 | New UI | `daemon.list_automations`, `run_automation`, `pause_automation` and the rest exist on desktop. |
 | L | Mission Control | 2A4-0 | Restyle | `missions/MissionsScreen.kt`. |
 | M | Mission detail | 2D2-0 | Restyle | `missions/MissionScreen.kt`. |
 | N | Account menu sheet | 2GP-0 | Built | `home/AccountSheet.kt`: Settings, the machines with their actions, log export, diagnostics, and Log out with a confirm. Analytics, Wiki, Academy and Support are not built yet. |
 | O | Session filters sheet | 2KJ-0 | Restyle | Filters exist in `home/AllSessionsScreen.kt`. Group by and Sort by are New. |
-| P | Session panel sheet | 2RP-0 | Restyle | Environment (machine, Changes, branch, subagents) and Artifacts. Pulls from data the session already loads. |
-| Q | Session menu sheet | 3CX-0 | Restyle | `chat/SessionMenu.kt` has Rename, Fork, Archive, Copy ID, Copy dir. Share and Pin are New (no method found yet). |
+| P | Session panel sheet | 2RP-0 | Built | `chat/SessionMenu.kt` (`SessionDetails`). Title with rename pencil, mono `project · cwd` subtitle, Environment section (machine, Changes `+a -d >` opening R, branch, View context usage opening `ContextSheet`), and session facts. Subagents and Artifacts rows omitted (no session data source yet). |
+| Q | Session menu sheet | 3CX-0 | Built | `chat/SessionMenu.kt` (`SessionMenu`). Grouped rows with divider: Rename, Fork, Archive, Open Machine Terminal | Copy Working Directory, Copy Session ID, Copy as Markdown, Session details. Share and Pin remain deferred (see Answered questions). |
 | R | Changes panel | 2VB-0 | Restyle | `chat/changes/ChangesPane.kt` in `chat/SessionPanel.kt`. The panel is built: pills, plus, back arrow or close, and its place at each class. The pane inside keeps its old look (source tabs and commit box over the diff), not the artboard's branch row and Create PR. |
 | S | Files panel | 303-0 | Restyle | `chat/files/FilesPane.kt` in `chat/SessionPanel.kt`. The panel is built and keeps the tree's scroll across tab switches, the panel closing, and class changes. The tree and viewer keep their old look. |
 | T | Terminal panel | 34Q-0 | Restyle | `chat/terminal/TerminalPane.kt` in `chat/SessionPanel.kt`, opened from the session menu's "Open Machine Terminal". The panel is built and its terminals survive a class change. The pane keeps its own terminal tabs and extra key row. |
@@ -112,7 +112,7 @@ Status legend.
 |---|---|---|---|---|
 | Tablet A | New session | 10N-0 | Built | Docked sidebar, collapsible from its toggle, hero centered in the content. |
 | Tablet B | Sidebar open | 12F-0 | Built | Docked at 300, Workstreams (Beta) above Projects. |
-| Tablet C | Active session | 15X-0 | Built | Sidebar plus chat, the open session marked. The chat restyle is tracked under C. |
+| Tablet C | Active session | 15X-0 | Built | Sidebar plus restyled chat (inline header title and mono `project · branch` subtitle, centered 720dp reading column, rounded composer card). |
 | Tablet D | Session plus Changes panel | 3MJ-0 | Built | Large class. Sidebar 300, chat 519, panel 460 with a 1dp border, narrower when the chat would drop under 480. Not resizable yet. The Changes pane's look is tracked under R. |
 
 ### Foldable
