@@ -7,6 +7,7 @@ import dev.parthd.android.chat.changes.GitAction
 import dev.parthd.android.chat.changes.availabilityOf
 import dev.parthd.protocol.ConnectionState
 import dev.parthd.protocol.DaemonConnection
+import dev.parthd.protocol.FactoryRestException
 import dev.parthd.protocol.ReadyStretch
 import dev.parthd.protocol.PermissionAnswer
 import dev.parthd.protocol.SessionEvent
@@ -2644,5 +2645,30 @@ class ChatControllerTest {
         } finally {
             signedOutChat.close()
         }
+
+        // 4) Malformed JSON (SerializationException) -> unreachable = false.
+        val badJsonDaemon = ScriptedDaemon("[]", answers = mapOf("daemon.load_session" to """{"session":"not-an-object"}"""))
+        val badJsonChat = ChatController(
+            "box",
+            SESSION,
+            MutableStateFlow(mapOf("box" to connect(badJsonDaemon))),
+            credentials,
+            broker,
+            chatScope,
+        )
+        try {
+            val failed = badJsonChat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed
+            assertFalse("serialization error must not mark computer unreachable", failed.unreachable)
+            assertFalse("serialization error must not mark session gone", failed.gone)
+        } finally {
+            badJsonChat.close()
+        }
+
+        // 5) Direct classifier coverage for transport vs non-transport exceptions.
+        assertTrue(ChatController.isUnreachableLoadError(java.io.IOException("connection reset")))
+        assertFalse(ChatController.isUnreachableLoadError(java.io.IOException("You are signed out.")))
+        assertFalse(ChatController.isUnreachableLoadError(FactoryRestException(500, "rest fail")))
+        assertFalse(ChatController.isUnreachableLoadError(kotlinx.serialization.SerializationException("bad json")))
+        assertFalse(ChatController.isUnreachableLoadError(IllegalStateException("bug")))
     }
 }

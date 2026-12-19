@@ -4,6 +4,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
@@ -19,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -58,6 +60,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -690,7 +693,7 @@ class AllSessionsScreenTest {
     }
 
     @Test
-    fun tappingAPagesRowInvokesOnNavigateTarget() {
+    fun tappingPagesAndSettingsRowsInvokesOnNavigateTarget() {
         val navigated = mutableListOf<SearchTarget>()
         compose.setContent {
             FactoryTheme {
@@ -707,8 +710,33 @@ class AllSessionsScreenTest {
             }
         }
         compose.onNodeWithText("Pages").performClick()
+        compose.onNodeWithText("New Session").performClick()
+        compose.onNodeWithText("Automations").performClick()
         compose.onNodeWithText("Mission Control").performClick()
-        assertEquals(listOf(SearchTarget.Missions), navigated)
+        val verticalList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        compose.onNode(verticalList).performScrollToNode(hasText("Inbox"))
+        compose.onNodeWithText("Inbox").performClick()
+        compose.onNode(verticalList).performScrollToNode(hasText("Settings") and !SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab))
+        compose.onNode(hasText("Settings") and !SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab)).performClick()
+
+        compose.onNode(hasText("Settings") and SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab)).performClick()
+        compose.onNodeWithText("General").performClick()
+        compose.onNodeWithText("Appearance").performClick()
+        compose.onNodeWithText("Notifications").performClick()
+
+        assertEquals(
+            listOf(
+                SearchTarget.NewSession,
+                SearchTarget.Automations,
+                SearchTarget.Missions,
+                SearchTarget.Inbox,
+                SearchTarget.Settings,
+                SearchTarget.SettingsGeneral,
+                SearchTarget.SettingsAppearance,
+                SearchTarget.SettingsNotifications,
+            ),
+            navigated,
+        )
     }
 
     @Test
@@ -861,5 +889,114 @@ class AllSessionsScreenTest {
 
         compose.onNodeWithText("Alpha work").assertIsDisplayed()
         assertEquals(0, compose.onAllNodesWithText("Beta work").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun openingFiltersSheetHidesUnderlyingContentFromAccessibility() {
+        show()
+        compose.onNodeWithText("Fix CI").assertIsDisplayed()
+        compose.onNodeWithText("Look back").assertIsDisplayed()
+
+        openFilters()
+        compose.onNodeWithText("FILTERS").assertIsDisplayed()
+        compose.onNodeWithText("Last activity").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Fix CI").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Look back").fetchSemanticsNodes().size)
+
+        closeFilters()
+        compose.onNodeWithText("Fix CI").assertIsDisplayed()
+        compose.onNodeWithText("Look back").assertIsDisplayed()
+    }
+
+    @Test
+    fun lookBackChipsMeetMinimum44dpTouchTarget() {
+        show()
+        compose.onNodeWithText("7d").assertHeightIsAtLeast(44.dp)
+        compose.onNodeWithText("30d").assertHeightIsAtLeast(44.dp)
+        compose.onNodeWithText("90d").assertHeightIsAtLeast(44.dp)
+        compose.onAllNodesWithText("All")[compose.onAllNodesWithText("All").fetchSemanticsNodes().lastIndex].assertHeightIsAtLeast(44.dp)
+    }
+
+    @Test
+    fun groupByComputerKeysByMachineIdAndDisambiguatesDuplicateDisplayNames() {
+        val dupMachines = listOf(
+            MachineUi(Machine("m1", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
+            MachineUi(Machine("m2", "Workstation", Kind.BYOM, "", "", emptyList(), null, ConnectionMode.RELAY), MachineStatus.Online),
+        )
+        val dupSessions = listOf(
+            SessionSummary("s1", "m1", "First box task", SessionStatus.Idle, "/repo", 300),
+            SessionSummary("s2", "m2", "Second box task", SessionStatus.Idle, "/repo", 200),
+        )
+        val dupMatches = listOf(
+            SearchMatch("m1", "s1", "First box task", 300_000, snippetOf("hit <mark>token</mark>")),
+            SearchMatch("m2", "s2", "Second box task", 200_000, snippetOf("hit <mark>token</mark>")),
+        )
+        assertEquals(
+            mapOf("m1" to "Workstation (m1)", "m2" to "Workstation (m2)"),
+            computerGroupLabels(listOf("m1", "m2"), mapOf("m1" to "Workstation", "m2" to "Workstation")),
+        )
+
+        var searchState by mutableStateOf<SearchState>(SearchState.Idle)
+        compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = SessionsState.Loaded(groupProjects(dupSessions, emptyMap())),
+                    machines = dupMachines,
+                    search = searchState,
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { _, _, _ -> },
+                )
+            }
+        }
+        openFilters()
+        compose.onNodeWithText("Group by").performClick()
+        compose.onNode(androidx.compose.ui.test.isSelectable() and hasText("Computer")).performClick()
+        closeFilters()
+
+        compose.onNodeWithText("WORKSTATION (M1)").assertIsDisplayed()
+        compose.onNodeWithText("WORKSTATION (M2)").assertIsDisplayed()
+        compose.onNodeWithText("First box task").assertIsDisplayed()
+        compose.onNodeWithText("Second box task").assertIsDisplayed()
+
+        searchState = SearchState.Results("token", dupMatches, asked = setOf("m1", "m2"))
+        compose.waitForIdle()
+        compose.onNodeWithText("WORKSTATION (M1)").assertIsDisplayed()
+        compose.onNodeWithText("WORKSTATION (M2)").assertIsDisplayed()
+    }
+
+    @Test
+    fun searchSectionHeaderOmitsMatchTotalWhenAnyMatchCountIsUnknown() {
+        var results by mutableStateOf(
+            SearchState.Results(
+                query = "token",
+                matches = listOf(
+                    SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("first <mark>token</mark>"), matchCount = 3),
+                    SearchMatch("aevum", "s2", "Deploy", 200_000, snippetOf("second <mark>token</mark>"), matchCount = 2),
+                ),
+                asked = setOf("cachyos", "aevum"),
+            ),
+        )
+        compose.setContent {
+            FactoryTheme {
+                AllSessionsScreen(loaded, machines, results, { _, _ -> }, {}, {}, { _, _, _ -> })
+            }
+        }
+        compose.onNodeWithText("SESSIONS (5 MATCHES IN 2 SESSIONS)").assertIsDisplayed()
+        compose.onNodeWithText("3 matches").assertIsDisplayed()
+
+        results = results.copy(
+            matches = listOf(
+                SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("first <mark>token</mark>"), matchCount = null),
+                SearchMatch("aevum", "s2", "Deploy", 200_000, snippetOf("second <mark>token</mark>"), matchCount = 2),
+            ),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("SESSIONS (2)").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("MATCHES IN", substring = true).fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("3 matches").fetchSemanticsNodes().size)
+        compose.onNodeWithText("2 matches").assertIsDisplayed()
     }
 }

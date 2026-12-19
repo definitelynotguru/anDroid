@@ -6,7 +6,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollToNode
@@ -376,5 +382,23 @@ class MissionScreensTest {
         compose.onNodeWithText(missionTimestamp(realTimeSec)).assertIsDisplayed()
         compose.onNodeWithText("/work/app · Workstation").assertIsDisplayed()
         compose.onNodeWithText("–").assertIsDisplayed()
+    }
+
+    @Test
+    fun missionTabsExposeSelectableGroupRoleTabAnd44dpMinimumHeight() {
+        tab = MissionTab.Mission
+        showMission()
+        val roleTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        val tabGroup = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))
+        tabGroup.assertExists()
+        val labels = listOf("Chat", "Mission", "Changes", "Files", "Workers")
+        labels.forEach { label ->
+            val node = compose.onNode(roleTab and isSelectable() and hasText(label))
+            node.assertHeightIsAtLeast(44.dp)
+            if (label == "Mission") node.assertIsSelected() else node.assertIsNotSelected()
+        }
+        compose.onNode(roleTab and hasText("Files")).performClick()
+        compose.onNode(roleTab and hasText("Files")).assertIsSelected()
+        compose.onNode(roleTab and hasText("Mission")).assertIsNotSelected()
     }
 }

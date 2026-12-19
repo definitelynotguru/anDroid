@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,15 +56,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -116,7 +122,7 @@ internal enum class SessionGroupBy { None, Project, Computer }
 
 internal enum class SessionSortBy { Recent, Title }
 
-enum class SearchTarget { NewSession, Missions, Inbox, SettingsGeneral, SettingsAppearance, SettingsNotifications }
+enum class SearchTarget { NewSession, Automations, Missions, Inbox, Settings, SettingsGeneral, SettingsAppearance, SettingsNotifications }
 
 private enum class FilterSubView { LastActivity, Project, Computer, Status, GroupBy, SortBy }
 
@@ -359,17 +365,33 @@ fun AllSessionsScreen(
     }
 
     val sessionCount = if (searchResults != null) shownMatches.size else idleSessions.size
-    val totalMatchCount = if (searchResults != null) shownMatches.sumOf { it.matchCount.coerceAtLeast(1) } else idleSessions.size
+    val exactTotalMatchCount = if (searchResults != null && shownMatches.isNotEmpty() && shownMatches.all { it.matchCount != null }) {
+        shownMatches.sumOf { it.matchCount!! }
+    } else {
+        null
+    }
     val nonSessionMatchesForAll = if (queryText.isEmpty()) 0 else matchedPages.size + matchedSettings.size + matchedActions.size
     val allCount = sessionCount + nonSessionMatchesForAll
     val hasActiveFilterOrLayout = filtered || groupBy != SessionGroupBy.None || sortBy != SessionSortBy.Recent
 
     val parentFocus = LocalSurfaceFocus.current
+    val covered = parentFocus.covered || filtersOpen
+    var contentFocused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     Box(Modifier.fillMaxSize().background(colors.page)) {
+        LaunchedEffect(covered) { if (covered && contentFocused) focusManager.clearFocus() }
         CompositionLocalProvider(
-            LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || filtersOpen, autoFocusApprovals = false),
+            LocalSurfaceFocus provides SurfaceFocus(covered = covered, autoFocusApprovals = false),
         ) {
-            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (covered) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
+                    .onFocusChanged { contentFocused = it.hasFocus }
+                    .focusProperties { onEnter = { if (covered) cancelFocusChange() } }
+                    .focusGroup()
+                    .safeDrawingPadding(),
+            ) {
                 SearchTopBar(
                     state = query,
                     onClear = { query.clearText() },
@@ -396,10 +418,10 @@ fun AllSessionsScreen(
                     if (effectiveScope == SearchScope.All || effectiveScope == SearchScope.Sessions) {
                         item(key = "sessions-header") {
                             SearchSectionHeader(
-                                label = if (searchResults != null) {
-                                    stringResource(R.string.search_section_sessions, totalMatchCount, shownMatches.size)
+                                label = if (exactTotalMatchCount != null) {
+                                    stringResource(R.string.search_section_sessions, exactTotalMatchCount, shownMatches.size)
                                 } else {
-                                    stringResource(R.string.search_section_sessions_count, idleSessions.size)
+                                    stringResource(R.string.search_section_sessions_count, sessionCount)
                                 },
                                 showFilterAction = true,
                                 filterActive = hasActiveFilterOrLayout,
@@ -444,10 +466,11 @@ fun AllSessionsScreen(
                                                 }
                                             }
                                             SessionGroupBy.Computer -> {
-                                                val grouped = idleSessions.groupBy { names[it.machineId] ?: it.machineId }
-                                                grouped.forEach { (machineName, groupSessions) ->
-                                                    item(key = "group-computer-$machineName") {
-                                                        GroupSubheader(machineName)
+                                                val grouped = idleSessions.groupBy { it.machineId }
+                                                val labels = computerGroupLabels(grouped.keys, names)
+                                                grouped.forEach { (machineId, groupSessions) ->
+                                                    item(key = "group-computer-$machineId") {
+                                                        GroupSubheader(labels.getValue(machineId))
                                                     }
                                                     items(groupSessions, key = { "${it.machineId} ${it.id}" }) { session ->
                                                         SearchSessionRow(
@@ -556,10 +579,11 @@ fun AllSessionsScreen(
                                         }
                                     }
                                     SessionGroupBy.Computer -> {
-                                        val grouped = shownMatches.groupBy { names[it.machineId] ?: it.machineId }
-                                        grouped.forEach { (machineName, groupMatches) ->
-                                            item(key = "match-group-computer-$machineName") {
-                                                GroupSubheader(machineName)
+                                        val grouped = shownMatches.groupBy { it.machineId }
+                                        val labels = computerGroupLabels(grouped.keys, names)
+                                        grouped.forEach { (machineId, groupMatches) ->
+                                            item(key = "match-group-computer-$machineId") {
+                                                GroupSubheader(labels.getValue(machineId))
                                             }
                                             items(groupMatches, key = { "${it.machineId} ${it.sessionId}" }) { match ->
                                                 val title = match.title ?: stringResource(R.string.all_sessions_untitled)
@@ -1024,9 +1048,10 @@ private fun SearchMatchRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (match.matchCount > 1) {
+                val matchCount = match.matchCount
+                if (matchCount != null && matchCount > 1) {
                     BasicText(
-                        text = pluralStringResource(R.plurals.search_match_count, match.matchCount, match.matchCount),
+                        text = pluralStringResource(R.plurals.search_match_count, matchCount, matchCount),
                         modifier = Modifier.padding(start = 8.dp),
                         style = FactoryTheme.type.mono.copy(color = colors.textTertiary),
                         maxLines = 1,
@@ -1168,7 +1193,7 @@ private fun LookBackBar(selected: LookBackWindow, onSelect: (LookBackWindow) -> 
                 )
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 34.dp)
+                        .heightIn(min = 44.dp)
                         .background(if (active) colors.textPrimary else colors.page, shape)
                         .then(if (active) Modifier else Modifier.border(1.dp, colors.borderInner, shape))
                         .selectable(selected = active, role = Role.RadioButton) { onSelect(window) }
@@ -1224,7 +1249,10 @@ internal fun SessionFiltersSheet(
             LookBackWindow.All -> stringResource(R.string.all_sessions_all)
         }
     }
-    val computerSummary = machineFilter?.let { id -> machines.firstOrNull { it.machine.id == id }?.machine?.name ?: id }
+    val machineLabels = remember(machines) {
+        computerGroupLabels(machines.map { it.machine.id }, machines.associate { it.machine.id to it.machine.name })
+    }
+    val computerSummary = machineFilter?.let { id -> machineLabels[id] ?: id }
         ?: stringResource(R.string.all_sessions_all)
     val projectSummary = projectFilter ?: stringResource(R.string.all_sessions_all)
     val statusSummary = statusFilter?.let { statusLabel(it) } ?: stringResource(R.string.all_sessions_all)
@@ -1325,7 +1353,7 @@ internal fun SessionFiltersSheet(
                         subView = null
                     }
                     machines.forEach { ui ->
-                        FilterChoiceRow(ui.machine.name, selected = machineFilter == ui.machine.id) {
+                        FilterChoiceRow(machineLabels[ui.machine.id] ?: ui.machine.name, selected = machineFilter == ui.machine.id) {
                             onMachine(ui.machine.id)
                             subView = null
                         }
@@ -1487,6 +1515,15 @@ private fun localSearchItems(
             target = SearchTarget.NewSession,
         ),
         LocalSearchItem(
+            id = "page-automations",
+            scope = SearchScope.Pages,
+            icon = R.drawable.ic_arrow_right_left,
+            title = stringResource(R.string.sidebar_automations),
+            subtitle = stringResource(R.string.search_page_automations_body),
+            keywords = "automations scheduled workflows triggers",
+            target = SearchTarget.Automations,
+        ),
+        LocalSearchItem(
             id = "page-missions",
             scope = SearchScope.Pages,
             icon = R.drawable.ic_flag,
@@ -1503,6 +1540,15 @@ private fun localSearchItems(
             subtitle = stringResource(R.string.search_page_inbox_body),
             keywords = "inbox approvals permissions questions",
             target = SearchTarget.Inbox,
+        ),
+        LocalSearchItem(
+            id = "page-settings",
+            scope = SearchScope.Pages,
+            icon = R.drawable.ic_settings,
+            title = stringResource(R.string.settings_title),
+            subtitle = stringResource(R.string.search_page_settings_body),
+            keywords = "settings preferences diagnostics account",
+            target = SearchTarget.Settings,
         ),
         LocalSearchItem(
             id = "setting-general",
@@ -1619,6 +1665,16 @@ private fun Empty(text: String, onClearFilters: (() -> Unit)? = null) {
     ) {
         BasicText(text, style = FactoryTheme.type.ui.copy(color = FactoryTheme.colors.textSecondary, textAlign = TextAlign.Center))
         onClearFilters?.let { FactoryButton(stringResource(R.string.all_sessions_clear_filters), it, style = ButtonStyle.Text) }
+    }
+}
+
+/** Display labels for computer groups keyed by machineId, disambiguated when distinct machines share a name. */
+internal fun computerGroupLabels(machineIds: Iterable<String>, names: Map<String, String>): Map<String, String> {
+    val distinct = machineIds.distinct()
+    val raw = distinct.associateWith { names[it]?.takeIf(String::isNotBlank) ?: it }
+    val duplicateNames = raw.values.groupingBy { it.lowercase() }.eachCount().filterValues { it > 1 }.keys
+    return raw.mapValues { (id, name) ->
+        if (name.lowercase() in duplicateNames && name != id) "$name ($id)" else name
     }
 }
 

@@ -274,7 +274,7 @@ class R9LayoutGauntletTest {
             Column(Modifier.fillMaxSize()) {
                 StatusBanner(ChatStatus.Connecting, onRetry = {}, onReconnect = {})
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    Transcript(items, showWorking = false, workingState = "idle", offline = true)
+                    Transcript(items, showWorking = false, workingState = "idle")
                 }
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     QueuedStrip(listOf(QueuedMessage("q1", "Run the full test suite once back online.")), offline = true)
@@ -299,12 +299,13 @@ class R9LayoutGauntletTest {
             )
             assertNoRowOverlap(bannerControls)
             control("Waiting placeholder", compose.onNodeWithText("Waiting for session…"), minWidth = 60.dp, minHeight = 16.dp)
-            assertEquals(2, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
+            assertEquals(1, compose.onAllNodesWithText("Sending…").fetchSemanticsNodes().size)
+            assertEquals(1, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
         }
     }
 
     @Test
-    fun onlinePendingBubbleAndQueuedStripUseNeutralQueuedCaption() {
+    fun onlinePendingBubbleShowsSendingAndQueuedStripUsesNeutralQueuedCaption() {
         val items = listOf(
             TranscriptItem.UserMessage("u1", "Check lint status.", pending = true),
         )
@@ -312,13 +313,14 @@ class R9LayoutGauntletTest {
             FactoryTheme {
                 Column(Modifier.fillMaxSize()) {
                     Box(Modifier.fillMaxWidth().weight(1f)) {
-                        Transcript(items, showWorking = true, workingState = "streaming", offline = false)
+                        Transcript(items, showWorking = true, workingState = "streaming")
                     }
                     QueuedStrip(listOf(QueuedMessage("q1", "Then run tests.")), offline = false)
                 }
             }
         }
-        assertEquals(2, compose.onAllNodesWithText("Queued").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("Sending…").fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("Queued").fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
     }
 

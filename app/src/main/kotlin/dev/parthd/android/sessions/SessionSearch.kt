@@ -43,7 +43,8 @@ data class SearchMatch(
     /** Unix epoch milliseconds. */
     val updatedAt: Long?,
     val snippet: Snippet?,
-    val matchCount: Int = 1,
+    /** Exact spoken match count for this session when the backend did not truncate hits, else null. */
+    val matchCount: Int? = null,
 )
 
 /** A hit's text as one plain line, with the spans the daemon marked as matching the query. */
@@ -395,9 +396,9 @@ class SessionSearch(
         (matches.filter { it.machineId != machineId } + found).sortedWith(compareByDescending<SearchMatch> { it.updatedAt ?: 0L }.thenBy { it.sessionId })
 
     private suspend fun searchOne(machineId: String, stretch: ReadyStretch, text: String): List<SearchMatch>? = try {
-        val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = 1, contextChars = CONTEXT_CHARS)
+        val params = SearchSessionsParams(text, limitSessions = LIMIT_SESSIONS, limitHitsPerSession = LIMIT_HITS_PER_SESSION, contextChars = CONTEXT_CHARS)
         val started = System.nanoTime()
-        stretch.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { match(machineId, it) }.also { found ->
+        stretch.call(DaemonMethods.SearchSessions, params, timeout).sessions.map { match(machineId, it, hitLimit = LIMIT_HITS_PER_SESSION) }.also { found ->
             debug.record(Category.Sessions, "search_sessions ok", machine = machineId, data = buildJsonObject {
                 put("sessions", found.size)
                 put("ms", (System.nanoTime() - started) / 1_000_000)
@@ -420,7 +421,7 @@ class SessionSearch(
         return try {
             val sessions = withTimeout(timeout) { hosted.search(text, HOSTED_LIMIT).sessions }
             val found = coroutineScope {
-                sessions.map { session -> async { withTimeoutOrNull(lookupTimeout) { hostOf(searchTicket, hosted, session.sessionId) }?.let { match("", session) to it } } }.awaitAll()
+                sessions.map { session -> async { withTimeoutOrNull(lookupTimeout) { hostOf(searchTicket, hosted, session.sessionId) }?.let { match("", session, hitLimit = null) to it } } }.awaitAll()
             }.filterNotNull()
             if (sessions.isNotEmpty() && found.isEmpty()) throw IOException("Every host lookup failed.")
             Cloud.Answered(found, capped = sessions.size >= HOSTED_LIMIT).also { answer ->
@@ -453,11 +454,14 @@ class SessionSearch(
         null
     }
 
-    private fun match(machineId: String, session: SessionSearchResult): SearchMatch {
+    private fun match(machineId: String, session: SessionSearchResult, hitLimit: Int?): SearchMatch {
         val spoken = session.hits.filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }
-        val matchCount = spoken
-            .sumOf { hit -> hit.snippets.count { it.isNotBlank() } }
-            .coerceAtLeast(1)
+        val truncated = hitLimit == null || session.hits.size >= hitLimit
+        val matchCount = if (truncated) {
+            null
+        } else {
+            spoken.sumOf { hit -> hit.snippets.count { it.isNotBlank() } }.coerceAtLeast(1)
+        }
         return SearchMatch(
             machineId = machineId,
             sessionId = session.sessionId,
@@ -478,6 +482,7 @@ class SessionSearch(
         /** A cold search took 7.9 s on one machine, so this doubles the usual 30 s call timeout for room to spare. */
         val SEARCH_TIMEOUT = 60.seconds
         const val LIMIT_SESSIONS = 50
+        const val LIMIT_HITS_PER_SESSION = 10
         const val CONTEXT_CHARS = 80
 
         /** The most the hosted search answers. */

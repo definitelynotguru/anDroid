@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -70,6 +72,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ContextUsage
 import dev.parthd.android.chat.Forked
+import dev.parthd.android.chat.RememberSessionPanelSpill
 import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.StatusBanner
 import dev.parthd.android.chat.changes.ChangesPane
@@ -120,9 +123,11 @@ fun MissionScreen(
     onOpenWorker: (WorkerRow) -> Unit,
     controls: MissionControls,
     onOpenSession: ((Forked) -> Unit)? = null,
+    onReconnect: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     key(controller.machineId, controller.sessionId) {
-        MissionScreenBody(controller, listed, fallbackTitle, waitOf, onBack, onOpenWorker, controls, onOpenSession)
+        MissionScreenBody(controller, listed, fallbackTitle, waitOf, onBack, onOpenWorker, controls, onOpenSession, onReconnect, onOpenSettings)
     }
 }
 
@@ -136,6 +141,8 @@ private fun MissionScreenBody(
     onOpenWorker: (WorkerRow) -> Unit,
     controls: MissionControls,
     onOpenSession: ((Forked) -> Unit)?,
+    onReconnect: (() -> Unit)?,
+    onOpenSettings: (() -> Unit)?,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val models by controller.models.collectAsStateWithLifecycle()
@@ -147,6 +154,7 @@ private fun MissionScreenBody(
     val uriHandler = LocalUriHandler.current
     val taskId = (activity?.taskId ?: 0).coerceAtLeast(0)
     val files = remember(controller, taskId) { controller.filesFor(taskId) }
+    RememberSessionPanelSpill(controller, files, taskId)
     var tab by rememberSaveable { mutableStateOf(MissionTab.Chat) }
     var gitActionsOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(tab) {
@@ -168,8 +176,16 @@ private fun MissionScreenBody(
             value = System.currentTimeMillis()
         }
     }
+    var lastWorking by remember(controller) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(controller, status, state.working) {
-        if (status == ChatStatus.Ready && !state.working) controller.loadContext()
+        if (status == ChatStatus.Ready) {
+            val initial = lastWorking == null
+            val finishedTurn = lastWorking == true && !state.working
+            lastWorking = state.working
+            if (initial || finishedTurn) controller.loadContext()
+        } else {
+            lastWorking = null
+        }
     }
     val usagePercent = remember(contextUsage) {
         val loaded = (contextUsage as? ContextUsage.Loaded)?.breakdown
@@ -250,6 +266,8 @@ private fun MissionScreenBody(
                     embedded = true,
                     onOpenSession = onOpenSession,
                     onOpenChanges = { tab = MissionTab.Changes },
+                    onReconnect = onReconnect,
+                    onOpenSettings = onOpenSettings,
                 )
             },
             missingFolder = missingFolder,
@@ -272,6 +290,7 @@ private fun MissionScreenBody(
                 val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
                 FilesPane(files, marks, Modifier.fillMaxSize())
             },
+            onReconnect = onReconnect,
         )
         }
         GitActionSheet(
@@ -318,6 +337,7 @@ fun MissionContent(
     usagePercent: Int? = null,
     changes: (@Composable () -> Unit)? = null,
     files: (@Composable () -> Unit)? = null,
+    onReconnect: (() -> Unit)? = null,
 ) {
     key(orchestratorId) {
         MissionContentBody(
@@ -343,6 +363,7 @@ fun MissionContent(
             usagePercent = usagePercent,
             changes = changes,
             files = files,
+            onReconnect = onReconnect,
         )
     }
 }
@@ -371,6 +392,7 @@ private fun MissionContentBody(
     usagePercent: Int?,
     changes: (@Composable () -> Unit)?,
     files: (@Composable () -> Unit)?,
+    onReconnect: (() -> Unit)?,
 ) {
     val colors = FactoryTheme.colors
     val missionState = mission?.state?.takeIf { it != MissionState.Unknown } ?: listed?.state ?: MissionState.Unknown
@@ -470,7 +492,7 @@ private fun MissionContentBody(
                     Box(Modifier.fillMaxWidth().weight(1f)) { chat() }
                     return@Column
                 }
-                StatusBanner(status, onRetry)
+                StatusBanner(status, onRetry, onReconnect)
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     when (tab) {
                         MissionTab.Mission -> MissionOverviewPane(
@@ -675,6 +697,7 @@ private fun MissionTabs(
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
+            .selectableGroup()
             .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -683,8 +706,8 @@ private fun MissionTabs(
             val underlineColor = colors.accentFill
             Row(
                 Modifier
-                    .heightIn(min = 42.dp)
-                    .clickable(role = Role.Tab) { onSelect(tab) }
+                    .heightIn(min = 44.dp)
+                    .selectable(selected = active, role = Role.Tab) { onSelect(tab) }
                     .drawBehind {
                         if (active) {
                             val stroke = 2.dp.toPx()

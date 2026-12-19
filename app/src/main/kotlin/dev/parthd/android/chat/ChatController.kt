@@ -27,6 +27,7 @@ import dev.parthd.protocol.DaemonConnection
 import dev.parthd.protocol.DaemonError
 import dev.parthd.protocol.DaemonMethods
 import dev.parthd.protocol.ExecuteRewindParams
+import dev.parthd.protocol.FactoryRestException
 import dev.parthd.protocol.FileSource
 import dev.parthd.protocol.ForkSessionParams
 import dev.parthd.protocol.GetSessionMessagesParams
@@ -60,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -1260,15 +1262,14 @@ class ChatController internal constructor(
         turnTaken.await()
         val started = System.nanoTime()
         val (handoffBeforeLoad, marked) = try {
-            val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException("You are signed out.")
+            val credential = credentials.freshCredential(forceRefresh = false) ?: throw IOException(SIGNED_OUT_MESSAGE)
             specHandoffs.pending.value[machineId to sessionId] to
                 stretch.callMarked(DaemonMethods.LoadSession, LoadSessionParams(sessionId, credential.bearer, messageLimit = messageLimit), sessionId, loadTimeout)
-        } catch (e: CancellationException) {
-            throw e
         } catch (e: Exception) {
+            if (e is CancellationException && e !is TimeoutCancellationException) throw e
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
-            val unreachable = e !is DaemonError && e.message != "You are signed out."
+            val unreachable = isUnreachableLoadError(e)
             val handle = synchronized(settingsLock) {
                 stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
                     if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
@@ -1553,6 +1554,15 @@ class ChatController internal constructor(
         const val OLDER_PLAN_PAGE = 100
         const val OLDER_PLAN_PAGES = 10
 
+        private const val SIGNED_OUT_MESSAGE = "You are signed out."
+
+        internal fun isUnreachableLoadError(e: Exception): Boolean = when {
+            e is TimeoutCancellationException -> true
+            e is FactoryRestException -> false
+            e is IOException && e.message != SIGNED_OUT_MESSAGE -> true
+            else -> false
+        }
+
         /** A long session the daemon has not opened yet can take up to a minute to load. */
         val LOAD_TIMEOUT = 60.seconds
 
@@ -1587,7 +1597,7 @@ private suspend fun listModels(stretch: ReadyStretch, debug: DebugLog): List<Mod
     optionalCall("list_models", debug) { stretch.call(DaemonMethods.ListModels, ListModelsParams()).models.filterNot { it.disabled } }
 
 internal fun describe(e: Exception): String = when (e) {
-    is DaemonError -> e.message ?: "The daemon returned error ${e.code}."
+    is DaemonError -> e.message
     is ConnectionLostException -> "The connection was lost. Check your connection and try again."
     is NotConnectedException -> "The machine is not connected."
     is CallTimeoutException -> "The machine did not respond in time."

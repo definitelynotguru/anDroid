@@ -309,6 +309,75 @@ class ChatTranscriptTest {
         }
     }
 
+    @Test
+    fun chatScreenWiresOnReconnectAndOnOpenSettingsWhenProvided() {
+        val broker = ApprovalsBroker()
+        val never = CountDownLatch(1)
+        DaemonHarness(broker).use { daemons ->
+            val connections = MutableStateFlow<Map<String, ReadyStretch>>(emptyMap())
+            val controller = ChatController(
+                "box",
+                SESSION,
+                connections,
+                syntheticCredentials,
+                broker,
+                scope,
+                loadTimeout = 150.milliseconds,
+            )
+            var reconnected = 0
+            var openedSettings = 0
+            try {
+                compose.setContent {
+                    FactoryTheme {
+                        ChatScreen(
+                            controller,
+                            "Title",
+                            onBack = {},
+                            onReconnect = { reconnected++ },
+                            onOpenSettings = { openedSettings++ },
+                        )
+                    }
+                }
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Retry now").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Retry now").performClick()
+                assertEquals(1, reconnected)
+
+                val daemon = ScriptedDaemon("[]")
+                daemon.deferUntil = { method, _ -> if (method == "daemon.load_session") never else null }
+                connections.value = mapOf("box" to runBlocking { daemons.connect(daemon) })
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Can't reach your computer").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Connection settings").performScrollTo().performClick()
+                assertEquals(1, openedSettings)
+                assertEquals(0, compose.onAllNodesWithText("SESSION ID").fetchSemanticsNodes().size)
+            } finally {
+                never.countDown()
+                controller.close()
+            }
+        }
+    }
+
+    @Test
+    fun pendingUserMessageShowsSendingWhileQueuedStripShowsOfflineOrOnlineQueuedCaption() {
+        var offline by mutableStateOf(true)
+        compose.setContent {
+            FactoryTheme {
+                androidx.compose.foundation.layout.Column {
+                    TranscriptRow(TranscriptItem.UserMessage("u1", "In flight", pending = true))
+                    QueuedStrip(listOf(QueuedMessage("q1", "Waiting in daemon queue")), offline = offline)
+                }
+            }
+        }
+        compose.onNodeWithText("Sending…").assertIsDisplayed()
+        compose.onNodeWithText("Queued. Sends when you're back online").assertIsDisplayed()
+        assertEquals(1, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
+
+        offline = false
+        compose.waitForIdle()
+        compose.onNodeWithText("Sending…").assertIsDisplayed()
+        compose.onNodeWithText("Queued").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Queued. Sends when you're back online").fetchSemanticsNodes().size)
+    }
+
     private fun editableText(): String = compose.onNode(hasSetTextAction()).fetchSemanticsNode()
         .config[SemanticsProperties.EditableText].text
 

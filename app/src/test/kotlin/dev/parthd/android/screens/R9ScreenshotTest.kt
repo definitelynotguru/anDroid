@@ -241,7 +241,7 @@ class R9ScreenshotTest {
         Column(Modifier.fillMaxSize()) {
             StatusBanner(ChatStatus.Connecting, onRetry = {}, onReconnect = {})
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                Transcript(items, showWorking = false, workingState = "idle", offline = true)
+                Transcript(items, showWorking = false, workingState = "idle")
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
                 QueuedStrip(listOf(QueuedMessage("q1", "Run the full test suite once back online.")), offline = true)

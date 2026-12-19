@@ -1,7 +1,6 @@
 package dev.parthd.android.chat
 
 import android.content.ClipData
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -112,7 +111,6 @@ import dev.parthd.android.ui.components.Spinner
 import dev.parthd.android.ui.components.SurfaceFocus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.AskUserAnswer
-import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
@@ -146,6 +144,10 @@ fun ChatScreen(
     rewindGate: RewindGate = RewindGate.On,
     /** When embedded in a host that owns the Changes tab (such as MissionScreen), routes Session Details' Changes row there. */
     onOpenChanges: (() -> Unit)? = null,
+    /** Reconnects the machine's daemon connection when the offline banner offers "Retry now". */
+    onReconnect: (() -> Unit)? = null,
+    /** Opens Connection settings from the unreachable-computer card; falls back to Session Details when null. */
+    onOpenSettings: (() -> Unit)? = null,
 ) {
     key(controller.machineId, controller.sessionId) {
         ChatScreenBody(
@@ -161,6 +163,8 @@ fun ChatScreen(
             onRewound = onRewound,
             rewindGate = rewindGate,
             onOpenChanges = onOpenChanges,
+            onReconnect = onReconnect,
+            onOpenSettings = onOpenSettings,
         )
     }
 }
@@ -235,40 +239,16 @@ private fun ChatScreenBody(
     onRewound: ((Rewound) -> Unit)?,
     rewindGate: RewindGate,
     onOpenChanges: (() -> Unit)?,
+    onReconnect: (() -> Unit)?,
+    onOpenSettings: (() -> Unit)?,
 ) {
     val colors = FactoryTheme.colors
     val context = LocalContext.current
     val activity = LocalActivity.current
     val panel = rememberSaveable(saver = PanelState.Saver) { PanelState() }
-    val spillDir = remember(context) { File(context.noBackupFilesDir, PANEL_DRAFTS_DIR) }
-    val tracker = remember(activity, spillDir, embedded) {
-        if (!embedded) (activity as? ComponentActivity)?.let { ActivitySpillTracker.forActivity(it, spillDir) } else null
-    }
-    val panelSaveKey = "${controller.machineId}\u0000${controller.sessionId}"
     val taskId = (activity?.taskId ?: 0).coerceAtLeast(0)
     val files = remember(controller, taskId) { controller.filesFor(taskId) }
-    // ActivitySpillTracker runs save only during onSaveInstanceState; rememberSaveable probes save() on mount.
-    val savedPanel = remember(tracker, panelSaveKey, spillDir, taskId) {
-        val restored = tracker?.peek(panelSaveKey)
-        val saved = if (restored != null) {
-            SessionPanelSaved.restore(restored, spillDir, controller.machineId, controller.sessionId, taskId)
-        } else {
-            SessionPanelSaved(spillDir = spillDir, machineId = controller.machineId, sessionId = controller.sessionId, taskId = taskId)
-        }
-        tracker?.consume(panelSaveKey)
-        saved
-    }
-    SideEffect { savedPanel.attach(files, controller.terminals) }
-    if (tracker != null) {
-        LaunchedEffect(savedPanel, files) { savedPanel.persistEdits(files) }
-        DisposableEffect(tracker, panelSaveKey, savedPanel) {
-            tracker.register(panelSaveKey, savedPanel)
-            onDispose {
-                tracker.unregister(panelSaveKey)
-                savedPanel.dispose()
-            }
-        }
-    }
+    if (!embedded) RememberSessionPanelSpill(controller, files, taskId)
     val leaveHost = LocalLeaveHost.current
     if (!embedded && leaveHost != null) {
         DisposableEffect(leaveHost, files) {
@@ -523,7 +503,7 @@ private fun ChatScreenBody(
             val transcript = state.transcript
             val unreachableFailure = (status as? ChatStatus.Failed)?.takeIf { it.unreachable && transcript.isEmpty() }
             if (unreachableFailure == null) {
-                StatusBanner(status, onRetry = controller::retry)
+                StatusBanner(status, onRetry = controller::retry, onReconnect = onReconnect)
             }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
@@ -535,7 +515,7 @@ private fun ChatScreenBody(
                         machineName = machineName,
                         metadata = stringResource(R.string.chat_load_failed, failed.message),
                         onRetry = controller::retry,
-                        onConnectionSettings = { activeSheet = ChatSheet.Session(SessionSheet.Details) },
+                        onConnectionSettings = onOpenSettings ?: { activeSheet = ChatSheet.Session(SessionSheet.Details) },
                         onBrowseOffline = if (!embedded) onBack else null,
                     )
                 } else if (transcript.isEmpty() && status == ChatStatus.Ready && state.settings != null && !state.working && !popupOpen) {
@@ -545,7 +525,7 @@ private fun ChatScreenBody(
                         style = FactoryTheme.type.ui.copy(color = colors.textSecondary),
                     )
                 } else {
-                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState, rewindOffer, offline = status != ChatStatus.Ready)
+                    Transcript(transcript, state.working && transcript.lastOrNull().isQuiet(), state.workingState, rewindOffer)
                 }
             }
             Column(
@@ -1520,7 +1500,7 @@ internal fun UnreachableComputerCard(
 }
 
 @Composable
-internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String, rewind: RewindOffer? = null, offline: Boolean = false) {
+internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, workingState: String, rewind: RewindOffer? = null) {
     val list = rememberLazyListState()
     // Follows new output while the newest row is in view; scrolling up leaves the reader where they are.
     var follow by rememberSaveable { mutableStateOf(true) }
@@ -1558,7 +1538,7 @@ internal fun Transcript(items: List<TranscriptItem>, showWorking: Boolean, worki
                 }
             }
         }
-        items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind, offline) }
+        items(items.asReversed(), key = { it.key }) { TranscriptRow(it, rewind) }
     }
 }
 

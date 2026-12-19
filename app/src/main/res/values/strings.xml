@@ -239,6 +239,7 @@
     <string name="plan_step_pending">Pending</string>
     <string name="chat_connecting">Offline. Reconnecting…</string>
     <string name="chat_retry_now">Retry now</string>
+    <string name="chat_sending">Sending…</string>
     <string name="chat_queued_online">Queued</string>
     <string name="chat_queued_offline">Queued. Sends when you\'re back online</string>
     <string name="cant_reach_title">Can\'t reach your computer</string>
@@ -949,8 +950,10 @@
     <string name="search_action_clear_filters_body">Reset active session filters</string>
     <string name="search_action_all_history_body">Expand the look back window to All</string>
     <string name="search_page_new_session_body">Start a new chat session</string>
+    <string name="search_page_automations_body">Scheduled and triggered automations</string>
     <string name="search_page_missions_body">View and manage long-horizon missions</string>
     <string name="search_page_inbox_body">Pending approvals and questions</string>
+    <string name="search_page_settings_body">App preferences and diagnostics</string>
     <string name="search_setting_general_body">Account and session defaults</string>
     <string name="search_setting_appearance_body">Theme preset and colors</string>
     <string name="search_setting_notifications_body">Alerts and foreground connection</string>

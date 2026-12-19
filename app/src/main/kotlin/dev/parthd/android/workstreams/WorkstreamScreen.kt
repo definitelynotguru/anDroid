@@ -89,6 +89,7 @@ internal fun WorkstreamScreen(
     onOpen: (OpenSession) -> Unit,
     orchestratorChat: @Composable (machineId: String) -> Unit,
     clock: () -> Long = System::currentTimeMillis,
+    onRetry: (() -> Unit)? = null,
 ) {
     val colors = FactoryTheme.colors
     val now by produceState(clock()) {
@@ -136,6 +137,7 @@ internal fun WorkstreamScreen(
                             headline = stringResource(R.string.workstream_failed),
                             body = null,
                             browseOfflineLabel = stringResource(R.string.back),
+                            onRetry = onRetry,
                             onBrowseOffline = onBack,
                         )
                         else -> Box(Modifier.padding(horizontal = 6.dp)) { LoadingRow(stringResource(R.string.workstream_loading)) }
