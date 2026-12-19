@@ -389,6 +389,20 @@ class NavStackTest {
         }
     }
 
+    @Test
+    fun routerSaverDropsSavedSessionsAndMovesWithBlankMachineIds() {
+        val badSession = Screen.Session(OpenSession("", "s1", "Bad"))
+        val badMission = Screen.Mission(OpenSession("  ", "m1", "Bad"))
+        val router = NavRouter(
+            NavStack(listOf(Screen.Inbox, badSession, badMission, s1)),
+            PendingMove.ShowSession(OpenSession("", "s2", "Bad")),
+        )
+        val saved = with(NavRouter.Saver) { SaverScope { true }.save(router) }!!
+        val restored = NavRouter.Saver.restore(saved)!!
+        assertEquals(NavStack(listOf(Screen.Inbox, s1)), restored.stack)
+        assertNull(restored.pending)
+    }
+
     private fun routerWith(screens: List<Screen>, ended: MutableList<String>) = NavRouter(
         initial = NavStack(screens),
         closeChat = { machine, session -> ended += "chat $machine $session" },

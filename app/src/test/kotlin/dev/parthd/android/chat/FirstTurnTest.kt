@@ -573,6 +573,19 @@ class FirstTurnTest {
     }
 
     @Test
+    fun aStoredFirstTurnWithAnEmptyMachineIdIsSkippedOnLoad() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val valid = turn("a-valid", FirstTurnPhase.Refused("s1", "busy"), machineId = "box")
+        val invalid = turn("a-empty", FirstTurnPhase.Refused("s2", "busy"), machineId = "")
+        context.getSharedPreferences(FirstTurnStore.PREFS_NAME, android.content.Context.MODE_PRIVATE).edit()
+            .clear()
+            .putString(FirstTurnStore.TURNS, FirstTurnStore.json.encodeToString(FirstTurnStore.serializer, listOf(invalid, valid)))
+            .commit()
+
+        assertEquals(listOf(valid), FirstTurnStore(context).load())
+    }
+
+    @Test
     fun olderHistoryWithoutOurMessageIdDoesNotDeleteAnUnsentFirstTurn() = runBlocking {
         val daemon = ScriptedDaemon(
             transcript = """[{"id":"other-2","role":"user","content":[{"type":"text","text":"Desktop turn"}]}]""",

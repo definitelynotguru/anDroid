@@ -670,15 +670,8 @@ internal fun sessionFromIntent(intent: Intent?): OpenSession? {
     return OpenSession(machineId, sessionId, "")
 }
 
-/** The session on screen. Saved across rotation and process death as three strings. */
-internal data class OpenSession(val machineId: String, val sessionId: String, val title: String) {
-    companion object {
-        val Saver = Saver<OpenSession?, ArrayList<String>>(
-            save = { it?.let { open -> arrayListOf(open.machineId, open.sessionId, open.title) } },
-            restore = { list -> list.takeIf { it.size >= 3 && it[0].isNotBlank() }?.let { OpenSession(it[0], it[1], it[2]) } },
-        )
-    }
-}
+/** The session on screen. */
+internal data class OpenSession(val machineId: String, val sessionId: String, val title: String)
 
 internal fun OpenSession.onSameMachine(sessionId: String) = OpenSession(machineId, sessionId, "")
 
