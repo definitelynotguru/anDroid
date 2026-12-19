@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -22,10 +23,12 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -38,7 +41,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import dev.parthd.android.chat.ChatStatus
+import dev.parthd.android.chat.changes.ChangesPane
+import dev.parthd.android.chat.changes.ChangesState
+import dev.parthd.android.chat.changes.scopesOf
 import dev.parthd.android.ui.theme.FactoryTheme
+import dev.parthd.protocol.GitDiff
+import dev.parthd.protocol.GitDiffFile
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
 import dev.parthd.protocol.MissionSettings
@@ -454,6 +462,91 @@ class MissionScreensTest {
         compose.onNode(roleTab and hasText("Chat")).performClick()
 
         compose.onNodeWithTag("mission-chat-draft").assertTextEquals("keep this draft")
+    }
+
+    @Test
+    fun commitCompletingWhileAwayFromChangesTabDoesNotResurrectDraft() {
+        val patch = """
+            diff --git a/README.md b/README.md
+            --- a/README.md
+            +++ b/README.md
+            @@ -1,1 +1,2 @@
+             # Pocket ledger
+            +A tiny command-line budget tracker.
+        """.trimIndent() + "\n"
+        val diff = GitDiff(
+            diff = patch,
+            branch = "master",
+            baseBranch = "master",
+            defaultBranch = "master",
+            files = listOf(GitDiffFile("README.md", 1, 0, "modified")),
+            totalAdditions = 1,
+            unstagedDiff = patch,
+            unstagedFiles = listOf(GitDiffFile("README.md", 1, 0, "modified")),
+            unstagedTotalAdditions = 1,
+        )
+        var activeTab by mutableStateOf(MissionTab.Changes)
+        var committing by mutableStateOf(false)
+        var finishCommit: (() -> Unit)? = null
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionContent(
+                        orchestratorId = "o1",
+                        title = "Checkout",
+                        mission = mission,
+                        listed = null,
+                        status = ChatStatus.Ready,
+                        nowMs = 0,
+                        tab = activeTab,
+                        onTab = { activeTab = it },
+                        waitOf = { null },
+                        onBack = {},
+                        onRetry = {},
+                        onPause = {},
+                        onResume = { true },
+                        onOpenWorker = {},
+                        chat = {},
+                        changes = {
+                            ChangesPane(
+                                state = ChangesState(diff = diff, scopes = scopesOf(diff), committing = committing),
+                                working = false,
+                                onRefresh = {},
+                                onCommit = { _, onDone ->
+                                    committing = true
+                                    finishCommit = {
+                                        committing = false
+                                        onDone()
+                                    }
+                                },
+                                onAction = {},
+                                onOpenMenu = {},
+                            )
+                        },
+                    )
+                }
+            }
+        }
+        val roleTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Commit changes…").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("ship mission fix")
+        compose.onNodeWithText("Commit").performClick()
+        compose.waitForIdle()
+
+        compose.onNode(roleTab and hasText("Mission")).performClick()
+        compose.waitForIdle()
+
+        checkNotNull(finishCommit).invoke()
+        compose.waitForIdle()
+
+        compose.onNode(roleTab and hasText("Changes")).performClick()
+        compose.waitForIdle()
+
+        compose.onAllNodesWithText("ship mission fix").assertCountEquals(0)
+        compose.onNodeWithContentDescription("More changes actions").performClick()
+        compose.onNodeWithText("Commit changes…").performClick()
+        compose.onAllNodesWithText("ship mission fix").assertCountEquals(0)
     }
 
     @Test

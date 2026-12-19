@@ -425,7 +425,7 @@ private fun MissionContentBody(
     val shownMissionSettings = liveSettings ?: sessionSettings?.missionSettings
     val parentFocus = LocalSurfaceFocus.current
     val sheetOpen = controls != null && sheet != null
-    // Keeps each tab's saveable state (including the Chat composer draft) while switching tabs.
+    // Keeps the Chat tab's saveable state (including the composer draft) while switching tabs.
     val tabState = rememberSaveableStateHolder()
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalSurfaceFocus provides SurfaceFocus(covered = parentFocus.covered || sheetOpen, autoFocusApprovals = false)) {
@@ -499,30 +499,28 @@ private fun MissionContentBody(
                 }
                 StatusBanner(status, onRetry, onReconnect)
                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                    tabState.SaveableStateProvider(tab.name) {
-                        when (tab) {
-                            MissionTab.Mission -> MissionOverviewPane(
-                                mission = mission,
-                                orchestratorId = orchestratorId,
-                                completed = completed,
-                                total = total,
-                                sessionSettings = sessionSettings,
-                                missionSettings = shownMissionSettings,
-                                models = models,
-                                onEditModels = if (controls != null) { { sheet = MissionSheet.Settings } } else null,
-                            )
-                            MissionTab.Changes -> changes?.invoke() ?: EmptyPane(stringResource(R.string.mission_changes_unavailable))
-                            MissionTab.Files -> files?.invoke() ?: EmptyPane(stringResource(R.string.mission_files_unavailable))
-                            MissionTab.Workers -> WorkersPane(
-                                workers,
-                                waitOf,
-                                onOpenWorker,
-                                stopping = stopping,
-                                stopFailures = stopFailures,
-                                onStop = if (controls != null) { worker -> sheet = MissionSheet.StopWorker(worker.sessionId) } else null,
-                            )
-                            MissionTab.Chat -> {}
-                        }
+                    when (tab) {
+                        MissionTab.Mission -> MissionOverviewPane(
+                            mission = mission,
+                            orchestratorId = orchestratorId,
+                            completed = completed,
+                            total = total,
+                            sessionSettings = sessionSettings,
+                            missionSettings = shownMissionSettings,
+                            models = models,
+                            onEditModels = if (controls != null) { { sheet = MissionSheet.Settings } } else null,
+                        )
+                        MissionTab.Changes -> changes?.invoke() ?: EmptyPane(stringResource(R.string.mission_changes_unavailable))
+                        MissionTab.Files -> files?.invoke() ?: EmptyPane(stringResource(R.string.mission_files_unavailable))
+                        MissionTab.Workers -> WorkersPane(
+                            workers,
+                            waitOf,
+                            onOpenWorker,
+                            stopping = stopping,
+                            stopFailures = stopFailures,
+                            onStop = if (controls != null) { worker -> sheet = MissionSheet.StopWorker(worker.sessionId) } else null,
+                        )
+                        MissionTab.Chat -> {}
                     }
                 }
             }
