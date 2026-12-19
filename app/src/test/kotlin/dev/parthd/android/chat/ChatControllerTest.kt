@@ -21,6 +21,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -2583,6 +2584,65 @@ class ChatControllerTest {
         } finally {
             observer.cancel()
             chat.close()
+        }
+    }
+
+    @Test
+    fun loadSessionFailureClassifiesTransportTimeoutsAsUnreachableAndRefusalsOrSignOutAsReachable() = runBlocking {
+        // 1) Transport timeout on load_session -> unreachable = true, gone = false.
+        val never = CountDownLatch(1)
+        val timeoutDaemon = ScriptedDaemon("[]")
+        timeoutDaemon.deferUntil = { method, _ -> if (method == "daemon.load_session") never else null }
+        val timeoutChat = ChatController(
+            "box",
+            SESSION,
+            MutableStateFlow(mapOf("box" to connect(timeoutDaemon))),
+            credentials,
+            broker,
+            chatScope,
+            loadTimeout = 150.milliseconds,
+        )
+        try {
+            val failed = timeoutChat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed
+            assertTrue("transport timeout must be unreachable", failed.unreachable)
+            assertFalse("transport timeout must not be gone", failed.gone)
+        } finally {
+            never.countDown()
+            timeoutChat.close()
+        }
+
+        // 2) DaemonError refusal -> unreachable = false.
+        val refusalDaemon = ScriptedDaemon("[]", failLoads = 1)
+        val refusalChat = ChatController(
+            "box",
+            SESSION,
+            MutableStateFlow(mapOf("box" to connect(refusalDaemon))),
+            credentials,
+            broker,
+            chatScope,
+        )
+        try {
+            val failed = refusalChat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed
+            assertFalse("daemon refusal must not mark computer unreachable", failed.unreachable)
+        } finally {
+            refusalChat.close()
+        }
+
+        // 3) Signed-out credential source -> unreachable = false.
+        val signedOutDaemon = ScriptedDaemon("[]")
+        val signedOutChat = ChatController(
+            "box",
+            SESSION,
+            MutableStateFlow(mapOf("box" to connect(signedOutDaemon))),
+            CredentialSource { null },
+            broker,
+            chatScope,
+        )
+        try {
+            val failed = signedOutChat.status.await { it is ChatStatus.Failed } as ChatStatus.Failed
+            assertFalse("signed-out failure must not mark computer unreachable", failed.unreachable)
+        } finally {
+            signedOutChat.close()
         }
     }
 }

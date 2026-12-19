@@ -133,7 +133,9 @@ internal fun WorkstreamScreen(
                         state is CloudState.Loaded -> Message(stringResource(R.string.workstream_gone))
                         state is CloudState.Failed -> UnreachableComputerCard(
                             machineName = null,
-                            metadata = stringResource(R.string.workstream_failed),
+                            headline = stringResource(R.string.workstream_failed),
+                            body = null,
+                            browseOfflineLabel = stringResource(R.string.back),
                             onBrowseOffline = onBack,
                         )
                         else -> Box(Modifier.padding(horizontal = 6.dp)) { LoadingRow(stringResource(R.string.workstream_loading)) }

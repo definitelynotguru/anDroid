@@ -1,5 +1,6 @@
 package dev.parthd.android.missions
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -29,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,6 +38,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -59,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.parthd.android.LocalLeaveHost
 import dev.parthd.android.R
 import dev.parthd.android.chat.Bars
 import dev.parthd.android.chat.ChatController
@@ -66,6 +70,7 @@ import dev.parthd.android.chat.ChatScreen
 import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.chat.ContextUsage
 import dev.parthd.android.chat.Forked
+import dev.parthd.android.chat.SessionExit
 import dev.parthd.android.chat.StatusBanner
 import dev.parthd.android.chat.changes.ChangesPane
 import dev.parthd.android.chat.changes.GitAction
@@ -73,6 +78,7 @@ import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.files.FilesPane
 import dev.parthd.android.chat.files.GitMarks
+import dev.parthd.android.chat.files.LeaveWithEditSheet
 import dev.parthd.android.chat.modelLabel
 import dev.parthd.android.chat.reasoningMeter
 import dev.parthd.android.ui.components.BottomSheet
@@ -90,6 +96,8 @@ import dev.parthd.protocol.MissionState
 import dev.parthd.protocol.ModelInfo
 import dev.parthd.protocol.SessionSettings
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -175,10 +183,40 @@ private fun MissionScreenBody(
             controller.runGitAction(action)
         }
     }
+    val leaveHost = LocalLeaveHost.current
+    val currentOnBack by rememberUpdatedState(onBack)
+    if (leaveHost != null) {
+        DisposableEffect(leaveHost, files) {
+            val unregister = leaveHost.register { files.requestLeave(SessionExit.Leave) }
+            onDispose(unregister)
+        }
+        LaunchedEffect(leaveHost, files, leaveHost.hasPending) {
+            if (leaveHost.hasPending && files.state.value.leave == null && files.requestLeave(SessionExit.Leave)) {
+                leaveHost.cancel()
+            }
+        }
+    }
+    LaunchedEffect(files) {
+        files.state.map { it.leave?.go == true }.distinctUntilChanged().collect { go ->
+            if (go && files.takeLeave() == SessionExit.Leave) {
+                if (leaveHost?.hasPending == true) leaveHost.proceed() else currentOnBack()
+            }
+        }
+    }
+    val guardedBack: () -> Unit = {
+        if (files.requestLeave(SessionExit.Leave)) currentOnBack()
+    }
+    val asking by remember(files) { files.state.map { it.leave?.go == false }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(false)
+    val editingFile by remember(files) { files.state.map { it.open?.editing == true }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(false)
     val outerFocus = LocalSurfaceFocus.current
-    val gitSheetVisible = gitActionsOpen && tab == MissionTab.Changes
+    val gitSheetVisible = gitActionsOpen && tab == MissionTab.Changes && !asking
+    val contentActive = !outerFocus.covered && !gitSheetVisible && !asking
+    BackHandler(enabled = contentActive && editingFile && tab == MissionTab.Files, onBack = files::closeEditor)
+    BackHandler(enabled = contentActive && editingFile && tab != MissionTab.Files, onBack = guardedBack)
     Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalSurfaceFocus provides outerFocus.copy(covered = outerFocus.covered || gitSheetVisible)) {
+        CompositionLocalProvider(LocalSurfaceFocus provides outerFocus.copy(covered = outerFocus.covered || gitSheetVisible || asking)) {
         MissionContent(
             orchestratorId = controller.sessionId,
             // The listed row and the fallback are decoded already; decoding them again would turn "&amp;amp;" into "&".
@@ -191,12 +229,21 @@ private fun MissionScreenBody(
             tab = tab,
             onTab = { tab = it },
             waitOf = waitOf,
-            onBack = onBack,
+            onBack = guardedBack,
             onRetry = controller::retry,
             onPause = controller::stop,
             onResume = { onRefused -> controller.resume(MISSION_RESUME_TEXT, onRefused) },
             onOpenWorker = onOpenWorker,
-            chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true, onOpenSession = onOpenSession) },
+            chat = {
+                ChatScreen(
+                    controller,
+                    fallbackTitle,
+                    guardedBack,
+                    embedded = true,
+                    onOpenSession = onOpenSession,
+                    onOpenChanges = { tab = MissionTab.Changes },
+                )
+            },
             missingFolder = missingFolder,
             controls = controls,
             models = models,
@@ -225,6 +272,13 @@ private fun MissionScreenBody(
             working = state.working || status != ChatStatus.Ready,
             onAction = onGitAction,
             onDismiss = { gitActionsOpen = false },
+        )
+        LeaveWithEditSheet(
+            files,
+            onStay = {
+                leaveHost?.cancel()
+                tab = MissionTab.Files
+            },
         )
     }
 }
@@ -362,7 +416,7 @@ private fun MissionContentBody(
                 }
                 MissionMetricsStrip(
                     time = elapsedText,
-                    progress = "$completed/$total",
+                    progress = if (total > 0) "$completed/$total" else "–",
                     usage = usagePercent?.let { "$it%" },
                 )
                 Box(Modifier.fillMaxWidth().height(1.dp).background(colors.borderOuter))

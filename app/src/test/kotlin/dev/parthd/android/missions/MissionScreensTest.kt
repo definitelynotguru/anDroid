@@ -7,7 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -20,8 +22,11 @@ import dev.parthd.android.chat.ChatStatus
 import dev.parthd.android.ui.theme.FactoryTheme
 import dev.parthd.protocol.MissionFeature
 import dev.parthd.protocol.MissionProgressEntry
+import dev.parthd.protocol.MissionSettings
 import dev.parthd.protocol.MissionSnapshot
 import dev.parthd.protocol.MissionState
+import dev.parthd.protocol.ModelInfo
+import dev.parthd.protocol.SessionSettings
 import dev.parthd.protocol.WorkerState
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -289,5 +294,66 @@ class MissionScreensTest {
         compose.onNode(isSelectable() and hasText("Paused")).performClick()
         compose.onNodeWithText("No paused missions").assertIsDisplayed()
         assertEquals(listOf("o1"), opened)
+    }
+
+    @Test
+    fun missionOverviewPaneRendersRoleModelsAndProgressLogIncludingEmptyCopy() {
+        var snapshot by mutableStateOf(
+            MissionSnapshot(
+                state = MissionState.Running,
+                features = listOf(MissionFeature("f1", "Auth flow", "m1", "completed")),
+                progressLog = listOf(MissionProgressEntry.MissionAccepted("2025-06-01T10:00:00Z", "x")),
+            ),
+        )
+        val models = listOf(
+            ModelInfo("m1", "Claude Opus", "Opus", supportedReasoningEfforts = listOf("low", "high")),
+            ModelInfo("m2", "GPT-5", "GPT-5", supportedReasoningEfforts = listOf("medium")),
+        )
+        val settings = SessionSettings(
+            modelId = "m1",
+            reasoningEffort = "high",
+            missionSettings = MissionSettings(
+                workerModel = "m2",
+                workerReasoningEffort = "medium",
+                validationWorkerModel = "m1",
+                validationWorkerReasoningEffort = "low",
+            ),
+        )
+        compose.setContent {
+            FactoryTheme {
+                Box(Modifier.size(400.dp, 800.dp)) {
+                    MissionContent(
+                        orchestratorId = "o1",
+                        title = "Checkout",
+                        mission = snapshot,
+                        listed = null,
+                        status = ChatStatus.Ready,
+                        nowMs = 0,
+                        tab = MissionTab.Mission,
+                        onTab = {},
+                        waitOf = { null },
+                        onBack = {},
+                        onRetry = {},
+                        onPause = {},
+                        onResume = { true },
+                        onOpenWorker = {},
+                        chat = {},
+                        models = models,
+                        sessionSettings = settings,
+                    )
+                }
+            }
+        }
+        val list = compose.onNode(hasScrollToNodeAction())
+        compose.onNodeWithText("Orchestrator").assertIsDisplayed()
+        compose.onNodeWithText("Worker").assertIsDisplayed()
+        list.performScrollToNode(hasText("Validator"))
+        compose.onNodeWithText("Validator").assertIsDisplayed()
+        list.performScrollToNode(hasText("Mission accepted"))
+        compose.onNodeWithText("Mission accepted").assertIsDisplayed()
+
+        snapshot = snapshot.copy(progressLog = emptyList())
+        list.performScrollToNode(hasText("No progress entries yet"))
+        compose.onNodeWithText("No progress entries yet").assertIsDisplayed()
     }
 }

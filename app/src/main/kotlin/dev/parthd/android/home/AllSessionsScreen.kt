@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -509,20 +510,71 @@ fun AllSessionsScreen(
                                         Empty(stringResource(if (cloudOnlySet.isEmpty()) R.string.all_sessions_no_matches else R.string.all_sessions_no_matches_partial, search.query))
                                     }
                                 }
-                                itemsIndexed(shownMatches, key = { _, it -> "${it.machineId} ${it.sessionId}" }) { index, match ->
-                                    val title = match.title ?: stringResource(R.string.all_sessions_untitled)
-                                    val listedSession = listedByKey[match.machineId to match.sessionId]
-                                    SearchMatchRow(
-                                        match = match,
-                                        query = search.query,
-                                        title = title,
-                                        projectName = listedSession?.cwd?.let(::lastSegment),
-                                        machineName = names[match.machineId] ?: match.machineId,
-                                        atMillis = matchTime(match, listedSession),
-                                        nowSeconds = now,
-                                        highlighted = index == 0,
-                                        onClick = { onOpen(match.machineId, match.sessionId, title) },
-                                    )
+                                val topMatchKey = shownMatches.firstOrNull()?.let { it.machineId to it.sessionId }
+                                when (groupBy) {
+                                    SessionGroupBy.None -> {
+                                        itemsIndexed(shownMatches, key = { _, it -> "${it.machineId} ${it.sessionId}" }) { index, match ->
+                                            val title = match.title ?: stringResource(R.string.all_sessions_untitled)
+                                            val listedSession = listedByKey[match.machineId to match.sessionId]
+                                            SearchMatchRow(
+                                                match = match,
+                                                query = search.query,
+                                                title = title,
+                                                projectName = listedSession?.cwd?.let(::lastSegment),
+                                                machineName = names[match.machineId] ?: match.machineId,
+                                                atMillis = matchTime(match, listedSession),
+                                                nowSeconds = now,
+                                                highlighted = index == 0,
+                                                onClick = { onOpen(match.machineId, match.sessionId, title) },
+                                            )
+                                        }
+                                    }
+                                    SessionGroupBy.Project -> {
+                                        val grouped = shownMatches.groupBy { listedByKey[it.machineId to it.sessionId]?.cwd?.let(::lastSegment) ?: "" }
+                                        grouped.forEach { (projectName, groupMatches) ->
+                                            item(key = "match-group-project-$projectName") {
+                                                GroupSubheader(projectName.ifEmpty { stringResource(R.string.home_no_folder) })
+                                            }
+                                            items(groupMatches, key = { "${it.machineId} ${it.sessionId}" }) { match ->
+                                                val title = match.title ?: stringResource(R.string.all_sessions_untitled)
+                                                val listedSession = listedByKey[match.machineId to match.sessionId]
+                                                SearchMatchRow(
+                                                    match = match,
+                                                    query = search.query,
+                                                    title = title,
+                                                    projectName = null,
+                                                    machineName = names[match.machineId] ?: match.machineId,
+                                                    atMillis = matchTime(match, listedSession),
+                                                    nowSeconds = now,
+                                                    highlighted = (match.machineId to match.sessionId) == topMatchKey,
+                                                    onClick = { onOpen(match.machineId, match.sessionId, title) },
+                                                )
+                                            }
+                                        }
+                                    }
+                                    SessionGroupBy.Computer -> {
+                                        val grouped = shownMatches.groupBy { names[it.machineId] ?: it.machineId }
+                                        grouped.forEach { (machineName, groupMatches) ->
+                                            item(key = "match-group-computer-$machineName") {
+                                                GroupSubheader(machineName)
+                                            }
+                                            items(groupMatches, key = { "${it.machineId} ${it.sessionId}" }) { match ->
+                                                val title = match.title ?: stringResource(R.string.all_sessions_untitled)
+                                                val listedSession = listedByKey[match.machineId to match.sessionId]
+                                                SearchMatchRow(
+                                                    match = match,
+                                                    query = search.query,
+                                                    title = title,
+                                                    projectName = listedSession?.cwd?.let(::lastSegment),
+                                                    machineName = null,
+                                                    atMillis = matchTime(match, listedSession),
+                                                    nowSeconds = now,
+                                                    highlighted = (match.machineId to match.sessionId) == topMatchKey,
+                                                    onClick = { onOpen(match.machineId, match.sessionId, title) },
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 if (shownMatches.isNotEmpty() || lookBack != LookBackWindow.All || activityFilter.isNotEmpty()) {
                                     item(key = "search-all-history") {
@@ -923,7 +975,7 @@ private fun SearchMatchRow(
     query: String,
     title: String,
     projectName: String?,
-    machineName: String,
+    machineName: String?,
     atMillis: Long?,
     nowSeconds: Long,
     highlighted: Boolean,
@@ -935,7 +987,7 @@ private fun SearchMatchRow(
         val age = relativeAge(nowSeconds, it / 1000)
         if (age == "now") age else stringResource(R.string.search_relative_ago, age)
     }
-    val meta = listOfNotNull(projectName, machineName.takeIf { it.isNotBlank() }, ageText).joinToString(" · ")
+    val meta = listOfNotNull(projectName, machineName?.takeIf { it.isNotBlank() }, ageText).joinToString(" · ")
     val cardModifier = if (highlighted) {
         Modifier
             .fillMaxWidth()
@@ -1245,7 +1297,7 @@ internal fun SessionFiltersSheet(
                     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp).height(1.dp).background(colors.borderOuter))
                     AgeBucket.entries.forEach { bucket ->
                         val picked = bucket in activityFilter
-                        FilterChoiceRow(label = bucketLabel(bucket), selected = picked) {
+                        FilterChoiceRow(label = bucketLabel(bucket), selected = picked, multiSelect = true) {
                             onActivity(if (picked) activityFilter - bucket else activityFilter + bucket)
                         }
                     }
@@ -1382,13 +1434,18 @@ private fun FilterSubHeader(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-private fun FilterChoiceRow(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun FilterChoiceRow(label: String, selected: Boolean, multiSelect: Boolean = false, onClick: () -> Unit) {
     val colors = FactoryTheme.colors
+    val rowModifier = if (multiSelect) {
+        Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
+    } else {
+        Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
-            .clickable(role = Role.RadioButton, onClick = onClick)
+            .then(rowModifier)
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

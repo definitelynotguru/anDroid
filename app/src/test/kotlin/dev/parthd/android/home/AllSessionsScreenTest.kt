@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
@@ -796,5 +797,29 @@ class AllSessionsScreenTest {
         show(search = results)
         compose.onNodeWithText("cachyos", substring = true).assertIsDisplayed()
         compose.onNodeWithText("aevum", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun filterChoiceRowsExposeSelectionSemanticsAndGroupByAppliesToSearchResults() {
+        val results = SearchState.Results(
+            query = "token",
+            matches = listOf(
+                SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>")),
+                SearchMatch("aevum", "s2", "Deploy", 200_000, snippetOf("another <mark>token</mark>")),
+            ),
+            asked = setOf("cachyos", "aevum"),
+        )
+        show(search = results)
+        openFilters()
+        compose.onNodeWithText("Group by").performClick()
+        compose.onNode(androidx.compose.ui.test.isSelectable() and hasText("None")).assertIsSelected()
+        compose.onNode(androidx.compose.ui.test.isSelectable() and hasText("Computer")).performClick()
+        compose.onNodeWithText("Group by").performClick()
+        compose.onNode(androidx.compose.ui.test.isSelectable() and hasText("Computer")).assertIsSelected()
+        compose.onNodeWithContentDescription("Back").performClick()
+        closeFilters()
+
+        compose.onNodeWithText("CACHYOS").assertIsDisplayed()
+        compose.onNodeWithText("AEVUM").assertIsDisplayed()
     }
 }

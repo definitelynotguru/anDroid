@@ -144,6 +144,8 @@ fun ChatScreen(
     onRewound: ((Rewound) -> Unit)? = null,
     /** What the session lists say of a rewind here. A rewind already running still lands through [onRewound] when this turns Off. */
     rewindGate: RewindGate = RewindGate.On,
+    /** When embedded in a host that owns the Changes tab (such as MissionScreen), routes Session Details' Changes row there. */
+    onOpenChanges: (() -> Unit)? = null,
 ) {
     key(controller.machineId, controller.sessionId) {
         ChatScreenBody(
@@ -158,6 +160,7 @@ fun ChatScreen(
             onSpecHandoff = onSpecHandoff,
             onRewound = onRewound,
             rewindGate = rewindGate,
+            onOpenChanges = onOpenChanges,
         )
     }
 }
@@ -231,6 +234,7 @@ private fun ChatScreenBody(
     onSpecHandoff: ((SpecHandoff) -> Unit)?,
     onRewound: ((Rewound) -> Unit)?,
     rewindGate: RewindGate,
+    onOpenChanges: (() -> Unit)?,
 ) {
     val colors = FactoryTheme.colors
     val context = LocalContext.current
@@ -1038,7 +1042,7 @@ private fun ChatScreenBody(
                     onOpenChanges = {
                         changesScope.value = null
                         dismissSession()
-                        panel.open(PanelTab.Changes)
+                        if (onOpenChanges != null) onOpenChanges() else panel.open(PanelTab.Changes)
                     },
                 )
                 null -> Unit
@@ -1363,6 +1367,13 @@ internal fun UnreachableComputerCard(
     modifier: Modifier = Modifier,
     metadata: String? = null,
     lastSeenAge: String? = null,
+    headline: String = stringResource(R.string.cant_reach_title),
+    body: String? = if (!machineName.isNullOrBlank()) {
+        stringResource(R.string.cant_reach_body_machine, machineName)
+    } else {
+        stringResource(R.string.cant_reach_body_generic)
+    },
+    browseOfflineLabel: String = stringResource(R.string.cant_reach_browse_offline),
     onRetry: (() -> Unit)? = null,
     onConnectionSettings: (() -> Unit)? = null,
     onBrowseOffline: (() -> Unit)? = null,
@@ -1398,7 +1409,7 @@ internal fun UnreachableComputerCard(
             }
             Spacer(Modifier.height(18.dp))
             BasicText(
-                text = stringResource(R.string.cant_reach_title),
+                text = headline,
                 style = FactoryTheme.type.title.copy(
                     fontSize = 20.sp,
                     lineHeight = 26.sp,
@@ -1407,20 +1418,18 @@ internal fun UnreachableComputerCard(
                     textAlign = TextAlign.Center,
                 ),
             )
-            Spacer(Modifier.height(8.dp))
-            BasicText(
-                text = if (!machineName.isNullOrBlank()) {
-                    stringResource(R.string.cant_reach_body_machine, machineName)
-                } else {
-                    stringResource(R.string.cant_reach_body_generic)
-                },
-                style = FactoryTheme.type.ui.copy(
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    color = colors.textSecondary,
-                    textAlign = TextAlign.Center,
-                ),
-            )
+            if (!body.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    text = body,
+                    style = FactoryTheme.type.ui.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center,
+                    ),
+                )
+            }
             if (metaLine.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 BasicText(
@@ -1492,7 +1501,7 @@ internal fun UnreachableComputerCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     BasicText(
-                        text = stringResource(R.string.cant_reach_browse_offline),
+                        text = browseOfflineLabel,
                         style = FactoryTheme.type.ui.copy(
                             fontSize = 14.sp,
                             color = colors.textSecondary,

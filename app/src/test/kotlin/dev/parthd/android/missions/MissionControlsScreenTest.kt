@@ -6,7 +6,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
@@ -21,7 +25,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import java.util.concurrent.CountDownLatch
+import kotlin.time.Duration.Companion.milliseconds
 import androidx.compose.ui.unit.dp
 import dev.parthd.android.chat.ApprovalsBroker
 import dev.parthd.android.chat.ChatController
@@ -440,6 +447,120 @@ class MissionControlsScreenTest {
         compose.onNodeWithText("Chat").performClick()
         compose.waitForIdle()
         chat.close()
+    }
+
+    @Test
+    fun leavingEditedFileInMissionFilesTabPromptsBeforeDiscardingAndEmptyProgressShowsDash() {
+        val daemon = ScriptedDaemon(
+            "[]",
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["README.md"],"totalFiles":1,"truncated":false}""",
+                "daemon.get_workspace_file_content" to """{"content":"hello\n","byteLength":6,"fingerprint":"fp1"}""",
+            ),
+        )
+        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val emptyMission = MissionRow(SESSION, "box", "Workstation", "Empty mission", MissionState.Running, "shop", 0, 0, 0, 0, elapsedMs = null)
+        var back: OnBackPressedDispatcher? = null
+        var backed = 0
+        compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            FactoryTheme { Box(Modifier.fillMaxSize()) { MissionScreen(chat, emptyMission, "Empty mission", { null }, { backed++ }, {}, controls) } }
+        }
+        compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
+
+        fun awaitCondition(label: String, check: () -> Boolean) {
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!check()) {
+                check(System.nanoTime() < deadline) { "timed out waiting for $label" }
+                compose.waitForIdle()
+                Thread.sleep(15)
+            }
+        }
+
+        // Mission with 0 features shows en dash instead of 0/0.
+        compose.onNodeWithText("–").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("0/0").fetchSemanticsNodes().size)
+
+        // Open README.md on the Files tab and make an unsaved edit.
+        compose.onNodeWithText("Files").performScrollTo().performClick()
+        awaitCondition("README.md row") { compose.onAllNodesWithText("README.md").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("README.md").performClick()
+        awaitCondition("Edit button") { compose.onAllNodesWithText("Edit").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Edit").performClick()
+        awaitCondition("Cancel button") { compose.onAllNodesWithText("Cancel").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput(" edited")
+        compose.waitForIdle()
+
+        // Tapping Cancel opens LeaveWithEditSheet instead of losing the edit.
+        compose.onNodeWithText("Cancel").performClick()
+        awaitCondition("Leave prompt after Cancel") { compose.onAllNodesWithText("Discard").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Discard").assertIsDisplayed()
+        // Dismiss prompt by staying in the editor.
+        compose.onAllNodesWithText("Cancel").onLast().performClick()
+        awaitCondition("Leave prompt dismissed") { compose.onAllNodesWithText("Discard").fetchSemanticsNodes().isEmpty() }
+        assertEquals(0, backed)
+
+        // System Back while editing on Files tab also prompts rather than popping MissionScreen.
+        compose.runOnUiThread { back?.onBackPressed() }
+        awaitCondition("Leave prompt after Back") { compose.onAllNodesWithText("Discard").fetchSemanticsNodes().isNotEmpty() }
+        compose.onAllNodesWithText("Cancel").onLast().performClick()
+        awaitCondition("Leave prompt dismissed again") { compose.onAllNodesWithText("Discard").fetchSemanticsNodes().isEmpty() }
+
+        // Header Back arrow prompts for leaving the mission, and Discard lets onBack run.
+        compose.onNodeWithContentDescription("Back").performClick()
+        awaitCondition("Leave session prompt") { compose.onAllNodesWithText("Save changes before leaving this session?").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, backed)
+        compose.onNodeWithText("Discard").performClick()
+        awaitCondition("onBack called after Discard") { backed == 1 }
+        chat.close()
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w412dp-h915dp")
+    fun embeddedMissionChatConnectionSettingsChangesRouteDrivesShowChanges() {
+        val diffJson = """{"success":true,"data":{"diff":"","unstagedDiff":"diff --git a/app/Queue.kt b/app/Queue.kt\n--- a/app/Queue.kt\n+++ a/app/Queue.kt\n@@ -1,1 +1,1 @@\n-old\n+new\n","branch":"feat/mission","baseBranch":"main","unstagedFiles":[{"path":"app/Queue.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""
+        val never = CountDownLatch(1)
+        val daemon = ScriptedDaemon("[]", gitDiff = diffJson)
+        daemon.deferUntil = { method, _ -> if (method == "daemon.load_session") never else null }
+        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val chat = ChatController(
+            "box",
+            SESSION,
+            connections,
+            syntheticCredentials,
+            ApprovalsBroker(),
+            scope,
+            loadTimeout = 150.milliseconds,
+        )
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Running, "shop", 1, 2, 0, 0, elapsedMs = null)
+        try {
+            compose.setContent { FactoryTheme { Box(Modifier.fillMaxSize()) { MissionScreen(chat, listed, "Checkout", { null }, {}, {}, controls) } } }
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("Connection settings").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Connection settings").performScrollTo().performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("SESSION ID").fetchSemanticsNodes().isNotEmpty() }
+            compose.waitForIdle()
+            compose.onNode(hasText("Changes") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+                .performScrollTo()
+                .performClick()
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (daemon.calls.none { it.first == "daemon.get_git_diff" && it.second["statsOnly"]?.jsonPrimitive?.content != "true" }) {
+                check(System.nanoTime() < deadline) { "no get_git_diff; calls=${daemon.calls.map { it.first }}, changes=${chat.changes.state.value}, status=${chat.status.value}" }
+                compose.waitForIdle()
+                Thread.sleep(15)
+            }
+            while (compose.onAllNodesWithText("Queue.kt", substring = true).fetchSemanticsNodes().isEmpty()) {
+                check(System.nanoTime() < deadline) { "no Queue.kt; changes=${chat.changes.state.value}" }
+                compose.waitForIdle()
+                Thread.sleep(15)
+            }
+            compose.onNodeWithText("Queue.kt", substring = true).assertIsDisplayed()
+        } finally {
+            never.countDown()
+            chat.close()
+        }
     }
 
     private companion object {

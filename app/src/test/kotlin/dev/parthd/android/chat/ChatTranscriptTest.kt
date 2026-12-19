@@ -26,6 +26,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -42,6 +43,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlin.time.Duration.Companion.milliseconds
+import java.util.concurrent.CountDownLatch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -271,6 +274,38 @@ class ChatTranscriptTest {
             compose.waitForIdle()
             check(daemon)
             controller.close()
+        }
+    }
+
+    @Test
+    fun unreachableLoadFailureShowsUnreachableCardWithoutBannerAndOpensSessionDetails() {
+        val broker = ApprovalsBroker()
+        val never = CountDownLatch(1)
+        DaemonHarness(broker).use { daemons ->
+            val daemon = ScriptedDaemon("[]")
+            daemon.deferUntil = { method, _ -> if (method == "daemon.load_session") never else null }
+            val controller = ChatController(
+                "box",
+                SESSION,
+                MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) })),
+                syntheticCredentials,
+                broker,
+                scope,
+                loadTimeout = 150.milliseconds,
+            )
+            try {
+                runBlocking { controller.status.await { it is ChatStatus.Failed } }
+                compose.setContent { FactoryTheme { ChatScreen(controller, "Title", onBack = {}) } }
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("Can't reach your computer").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("Can't reach your computer").assertIsDisplayed()
+                compose.onAllNodesWithText("Retry").assertCountEquals(1)
+                compose.onNodeWithText("Connection settings").performScrollTo().performClick()
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("SESSION ID").fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithText("SESSION ID").assertIsDisplayed()
+            } finally {
+                never.countDown()
+                controller.close()
+            }
         }
     }
 
