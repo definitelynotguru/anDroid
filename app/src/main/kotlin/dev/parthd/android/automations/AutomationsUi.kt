@@ -39,12 +39,14 @@ internal sealed interface AutomationItem {
     val title: String
     val triggerFilter: TriggerFilter
     val status: AutomationStatus
+    val lastRunFailed: Boolean get() = false
 
     data class Managed(val automation: Automation) : AutomationItem {
         override val key: String = "automation:${automation.id}"
         override val title: String = automation.name
         override val triggerFilter: TriggerFilter = triggerFilterFor(automation.triggerType)
-        override val status: AutomationStatus = automationStatusFor(automation.status, automation.lastRunStatus)
+        override val status: AutomationStatus = automationStatusFor(automation.status)
+        override val lastRunFailed: Boolean = isFailedRunStatus(automation.lastRunStatus)
     }
 
     data class Workflow(val workflow: CiWorkflow, val jobs: List<CiJob>) : AutomationItem {
@@ -73,8 +75,10 @@ internal fun AutomationLists.itemsFor(tab: AutomationsTab): List<AutomationItem>
 
 internal fun AutomationLists.countFor(tab: AutomationsTab): Int = itemsFor(tab).size
 
-internal fun AutomationItem.runsOnLabel(cloudLabel: String): String = when (this) {
-    is AutomationItem.Managed -> automation.computerName?.trim()?.takeIf { it.isNotEmpty() } ?: cloudLabel
+internal fun AutomationItem.runsOnLabel(cloudLabel: String, computerLabel: String): String = when (this) {
+    is AutomationItem.Managed -> automation.computerName?.trim()?.takeIf { it.isNotEmpty() }
+        ?: automation.computerId?.trim()?.takeIf { it.isNotEmpty() }?.let { computerLabel }
+        ?: cloudLabel
     is AutomationItem.Workflow -> workflow.repoFullName.trim().ifEmpty { cloudLabel }
 }
 
@@ -83,6 +87,7 @@ internal fun AutomationItem.matches(
     trigger: TriggerFilter,
     status: StatusFilter,
     cloudLabel: String,
+    computerLabel: String,
 ): Boolean {
     if (trigger != TriggerFilter.All && triggerFilter != trigger) return false
     if (!matchesStatus(status)) return false
@@ -96,7 +101,7 @@ internal fun AutomationItem.matches(
             triggerSearchKeyword(triggerFilter),
             automation.schedule,
             automation.schedule?.let(::formatSchedule),
-            runsOnLabel(cloudLabel),
+            runsOnLabel(cloudLabel, computerLabel),
             automation.model,
         )
         is AutomationItem.Workflow -> listOfNotNull(
@@ -138,16 +143,15 @@ internal fun triggerFilterFor(triggerType: String): TriggerFilter = when (trigge
     else -> TriggerFilter.Automation
 }
 
-internal fun automationStatusFor(status: String?, lastRunStatus: String? = null): AutomationStatus =
+internal fun automationStatusFor(status: String?): AutomationStatus =
     when (status?.trim()?.lowercase()) {
         "paused", "disabled" -> AutomationStatus.Paused
         "degraded", "failed", "error" -> AutomationStatus.Degraded
-        else -> if (lastRunStatus?.trim()?.lowercase() in FAILURE_STATUSES) {
-            AutomationStatus.Degraded
-        } else {
-            AutomationStatus.Active
-        }
+        else -> AutomationStatus.Active
     }
+
+internal fun isFailedRunStatus(lastRunStatus: String?): Boolean =
+    lastRunStatus?.trim()?.lowercase() in FAILURE_STATUSES
 
 internal fun formatEventName(event: String): String =
     event.trim().replace('_', ' ')
@@ -195,23 +199,29 @@ private fun trustedHttpsUrl(url: String?, host: String, pathPattern: Regex): Str
     if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
     val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
     val rawPath = uri.rawPath.orEmpty()
-    val hasTraversal = rawPath.split('/').any { it == ".." || it.equals("%2e%2e", ignoreCase = true) }
+    val decodedPath = uri.path.orEmpty()
+    val hasUnsafePath = rawPath.contains('\\') ||
+        decodedPath.contains('\\') ||
+        ENCODED_TRAVERSAL_CHARS.containsMatchIn(rawPath) ||
+        rawPath.split('/').any { it == "." || it == ".." } ||
+        decodedPath.split('/').any { it == "." || it == ".." }
     val ok = uri.scheme?.equals("https", ignoreCase = true) == true &&
         uri.rawUserInfo == null &&
         uri.port == -1 &&
         uri.host?.lowercase() == host &&
-        !hasTraversal &&
+        !hasUnsafePath &&
         pathPattern.matches(rawPath)
     return if (ok) uri.toString() else null
 }
 
 internal fun automationWebUrl(id: String): String {
     val safeId = id.trim()
-    if (safeId.isEmpty() || !SAFE_PATH_SEGMENT.matches(safeId)) return AUTOMATIONS_WEB_URL
+    if (safeId.isEmpty() || safeId == "." || safeId == ".." || !SAFE_PATH_SEGMENT.matches(safeId)) return AUTOMATIONS_WEB_URL
     return "$AUTOMATIONS_WEB_URL/$safeId"
 }
 
 private val FAILURE_STATUSES = setOf("failed", "error", "degraded")
+private val ENCODED_TRAVERSAL_CHARS = Regex("%(?:2e|2f|5c)", RegexOption.IGNORE_CASE)
 private val WHITESPACE = Regex("\\s+")
 private val SAFE_PATH_SEGMENT = Regex("[A-Za-z0-9._-]+")
 private val GITHUB_WORKFLOW_PATH = Regex("^/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(?:blob|tree|actions)/.+$")

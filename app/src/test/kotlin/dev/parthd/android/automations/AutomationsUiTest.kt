@@ -93,10 +93,21 @@ class AutomationsUiTest {
     }
 
     @Test
-    fun runsOnLabelFallsBackToCloudAndUsesRepoForWorkflows() {
-        assertEquals("build-runner", AutomationItem.Managed(privateSchedule).runsOnLabel("Cloud"))
-        assertEquals("Cloud", AutomationItem.Managed(privateGithub).runsOnLabel("Cloud"))
-        assertEquals("example-org/example-repo", AutomationItem.Workflow(workflow, emptyList()).runsOnLabel("Cloud"))
+    fun runsOnLabelUsesComputerFallbackWhenComputerIdPresentAndRepoForWorkflows() {
+        val computerIdOnly = privateGithub.copy(id = "a4", computerId = "comp-42", computerName = null)
+        val blankComputerName = privateGithub.copy(id = "a5", computerId = "comp-42", computerName = "   ")
+        val blankComputerId = privateGithub.copy(id = "a6", computerId = "   ", computerName = null)
+
+        assertEquals("build-runner", AutomationItem.Managed(privateSchedule).runsOnLabel("Cloud", "Computer"))
+        assertEquals("Computer", AutomationItem.Managed(computerIdOnly).runsOnLabel("Cloud", "Computer"))
+        assertEquals("Computer", AutomationItem.Managed(blankComputerName).runsOnLabel("Cloud", "Computer"))
+        assertEquals("Cloud", AutomationItem.Managed(blankComputerId).runsOnLabel("Cloud", "Computer"))
+        assertEquals("Cloud", AutomationItem.Managed(privateGithub).runsOnLabel("Cloud", "Computer"))
+        assertEquals("example-org/example-repo", AutomationItem.Workflow(workflow, emptyList()).runsOnLabel("Cloud", "Computer"))
+
+        val computerItem = AutomationItem.Managed(computerIdOnly)
+        assertTrue(computerItem.matches("computer", TriggerFilter.All, StatusFilter.All, "Cloud", "Computer"))
+        assertFalse(computerItem.matches("cloud", TriggerFilter.All, StatusFilter.All, "Cloud", "Computer"))
     }
 
     @Test
@@ -122,17 +133,25 @@ class AutomationsUiTest {
         assertEquals(TriggerFilter.Automation, triggerFilterFor("custom"))
 
         assertEquals(AutomationStatus.Paused, automationStatusFor("disabled"))
-        assertEquals(AutomationStatus.Paused, automationStatusFor("paused", lastRunStatus = "failed"))
+        assertEquals(AutomationStatus.Paused, automationStatusFor("paused"))
+        assertEquals(AutomationStatus.Degraded, automationStatusFor("degraded"))
+        assertEquals(AutomationStatus.Degraded, automationStatusFor("failed"))
         assertEquals(AutomationStatus.Degraded, automationStatusFor("error"))
-        assertEquals(AutomationStatus.Degraded, automationStatusFor("active", lastRunStatus = "failed"))
         assertEquals(AutomationStatus.Active, automationStatusFor(null))
-        assertEquals(AutomationStatus.Active, automationStatusFor("active", lastRunStatus = "success"))
+        assertEquals(AutomationStatus.Active, automationStatusFor("active"))
 
+        // An active automation whose last run failed stays Active while still flagging lastRunFailed separately.
         val failedRunItem = AutomationItem.Managed(sharedSlack)
-        assertEquals(AutomationStatus.Degraded, failedRunItem.status)
-        assertTrue(failedRunItem.matches("", TriggerFilter.Slack, StatusFilter.Degraded, "Cloud"))
-        assertFalse(failedRunItem.matches("", TriggerFilter.Slack, StatusFilter.Active, "Cloud"))
-        assertFalse(failedRunItem.matches("", TriggerFilter.Webhook, StatusFilter.All, "Cloud"))
+        assertEquals(AutomationStatus.Active, failedRunItem.status)
+        assertTrue(failedRunItem.lastRunFailed)
+        assertTrue(failedRunItem.matches("", TriggerFilter.Slack, StatusFilter.Active, "Cloud", "Computer"))
+        assertFalse(failedRunItem.matches("", TriggerFilter.Slack, StatusFilter.Degraded, "Cloud", "Computer"))
+        assertFalse(failedRunItem.matches("", TriggerFilter.Webhook, StatusFilter.All, "Cloud", "Computer"))
+
+        val degradedItem = AutomationItem.Managed(sharedSlack.copy(status = "degraded"))
+        assertEquals(AutomationStatus.Degraded, degradedItem.status)
+        assertTrue(degradedItem.matches("", TriggerFilter.Slack, StatusFilter.Degraded, "Cloud", "Computer"))
+        assertFalse(degradedItem.matches("", TriggerFilter.Slack, StatusFilter.Active, "Cloud", "Computer"))
     }
 
     @Test
@@ -141,18 +160,18 @@ class AutomationsUiTest {
         val pausedItem = AutomationItem.Managed(privateGithub)
         val wfItem = AutomationItem.Workflow(workflow, listOf(failedJob))
 
-        assertTrue(scheduleItem.matches("nightly", TriggerFilter.Schedule, StatusFilter.Active, "Cloud"))
-        assertTrue(scheduleItem.matches("02:00", TriggerFilter.All, StatusFilter.All, "Cloud"))
-        assertTrue(scheduleItem.matches("build-runner", TriggerFilter.All, StatusFilter.All, "Cloud"))
-        assertFalse(scheduleItem.matches("nightly", TriggerFilter.GitHub, StatusFilter.All, "Cloud"))
-        assertFalse(scheduleItem.matches("nightly", TriggerFilter.All, StatusFilter.Paused, "Cloud"))
+        assertTrue(scheduleItem.matches("nightly", TriggerFilter.Schedule, StatusFilter.Active, "Cloud", "Computer"))
+        assertTrue(scheduleItem.matches("02:00", TriggerFilter.All, StatusFilter.All, "Cloud", "Computer"))
+        assertTrue(scheduleItem.matches("build-runner", TriggerFilter.All, StatusFilter.All, "Cloud", "Computer"))
+        assertFalse(scheduleItem.matches("nightly", TriggerFilter.GitHub, StatusFilter.All, "Cloud", "Computer"))
+        assertFalse(scheduleItem.matches("nightly", TriggerFilter.All, StatusFilter.Paused, "Cloud", "Computer"))
 
-        assertTrue(pausedItem.matches("cloud", TriggerFilter.GitHub, StatusFilter.Paused, "Cloud"))
-        assertFalse(pausedItem.matches("cloud", TriggerFilter.GitHub, StatusFilter.Active, "Cloud"))
+        assertTrue(pausedItem.matches("cloud", TriggerFilter.GitHub, StatusFilter.Paused, "Cloud", "Computer"))
+        assertFalse(pausedItem.matches("cloud", TriggerFilter.GitHub, StatusFilter.Active, "Cloud", "Computer"))
 
-        assertTrue(wfItem.matches("pull request target", TriggerFilter.GitHub, StatusFilter.Active, "Cloud"))
-        assertFalse(wfItem.matches("pull request target", TriggerFilter.GitHub, StatusFilter.Degraded, "Cloud"))
-        assertTrue(wfItem.matches("example-author", TriggerFilter.All, StatusFilter.All, "Cloud"))
+        assertTrue(wfItem.matches("pull request target", TriggerFilter.GitHub, StatusFilter.Active, "Cloud", "Computer"))
+        assertFalse(wfItem.matches("pull request target", TriggerFilter.GitHub, StatusFilter.Degraded, "Cloud", "Computer"))
+        assertTrue(wfItem.matches("example-author", TriggerFilter.All, StatusFilter.All, "Cloud", "Computer"))
     }
 
     @Test
@@ -171,6 +190,15 @@ class AutomationsUiTest {
         assertNull(trustedGithubWorkflowUrl("javascript:alert(1)"))
         assertNull(trustedGithubWorkflowUrl("https://github.com:8443/org/repo/blob/main/ci.yml"))
         assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/../../evil"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/./evil"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/.%2e/evil"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/%2e./evil"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/%2e%2e/evil"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/%2E%2E/evil"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/a%2fb.yml"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/a%2Fb.yml"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/a%5cb.yml"))
+        assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/blob/main/a%5Cb.yml"))
         assertNull(trustedGithubWorkflowUrl("https://github.com/org/repo/pull/1"))
         assertNull(trustedGithubWorkflowUrl(null))
 
@@ -183,13 +211,23 @@ class AutomationsUiTest {
         assertNull(trustedGithubPrUrl("http://github.com/org/repo/pull/12"))
         assertNull(trustedGithubPrUrl("https://github.com/org/repo/issues/12"))
         assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12/../../evil"))
+        assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12/.%2e/evil"))
+        assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12/%2e./evil"))
+        assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12/%2e%2e/evil"))
+        assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12/%2f/evil"))
+        assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12/%5c/evil"))
         assertNull(trustedGithubPrUrl("https://github.com/org/repo/pull/12 with space"))
 
         assertEquals("https://app.factory.ai/automations/a1", trustedFactoryWebUrl("https://app.factory.ai/automations/a1"))
+        assertNull(trustedFactoryWebUrl("https://app.factory.ai/automations/."))
+        assertNull(trustedFactoryWebUrl("https://app.factory.ai/automations/.."))
+        assertNull(trustedFactoryWebUrl("https://app.factory.ai/automations/.%2e"))
         assertNull(trustedFactoryWebUrl("https://app.factory.ai@evil.example/automations/a1"))
         assertNull(trustedFactoryWebUrl("https://evil.example/automations/a1"))
 
         assertEquals("https://app.factory.ai/automations/auto_1-2.3", automationWebUrl("auto_1-2.3"))
+        assertEquals("https://app.factory.ai/automations", automationWebUrl("."))
+        assertEquals("https://app.factory.ai/automations", automationWebUrl(".."))
         assertEquals("https://app.factory.ai/automations", automationWebUrl("../escape"))
         assertEquals("https://app.factory.ai/automations", automationWebUrl("  "))
     }

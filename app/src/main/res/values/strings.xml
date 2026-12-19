@@ -841,6 +841,7 @@
     <string name="automations_column_title">Title</string>
     <string name="automations_column_runs_on">Runs on</string>
     <string name="automations_runs_on_cloud">Cloud</string>
+    <string name="automations_runs_on_computer">Computer</string>
     <string name="automations_untitled">Untitled automation</string>
     <string name="automations_loading">Loading automations</string>
     <string name="automations_failed">Couldn\'t load automations</string>
@@ -858,6 +859,7 @@
     <string name="automations_status_active">Active</string>
     <string name="automations_status_paused">Paused</string>
     <string name="automations_status_degraded">Degraded</string>
+    <string name="automations_last_run_failed">Last run failed</string>
     <string name="automations_privacy_private">Private</string>
     <string name="automations_privacy_shared">Shared with organization</string>
     <string name="automations_detail_section">Details</string>

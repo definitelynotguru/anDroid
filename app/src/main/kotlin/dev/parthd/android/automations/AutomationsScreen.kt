@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -55,7 +56,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +91,7 @@ internal const val AUTOMATIONS_TAB_PRIVATE_TAG = "automations tab private"
 internal const val AUTOMATIONS_TAB_SHARED_TAG = "automations tab shared"
 internal const val AUTOMATIONS_SEARCH_TAG = "automations search"
 internal const val AUTOMATIONS_FILTER_TAG = "automations filter"
+internal const val AUTOMATIONS_LIST_TAG = "automations list"
 internal const val AUTOMATIONS_DETAIL_SHEET_TAG = "automations detail sheet"
 internal const val AUTOMATIONS_FILTER_SHEET_TAG = "automations filter sheet"
 
@@ -125,6 +129,7 @@ internal fun AutomationsScreen(
 
     val loaded = (state as? CloudState.Loaded)?.value
     val cloudLabel = stringResource(R.string.automations_runs_on_cloud)
+    val computerLabel = stringResource(R.string.automations_runs_on_computer)
     val privateItems = loaded?.itemsFor(AutomationsTab.Private).orEmpty()
     val sharedItems = loaded?.itemsFor(AutomationsTab.Shared).orEmpty()
     val allItems = privateItems + sharedItems
@@ -137,7 +142,7 @@ internal fun AutomationsScreen(
     val tabItems = if (activeTab == AutomationsTab.Private) privateItems else sharedItems
     val query = searchState.text.toString()
     val hasActiveFilter = triggerFilter != TriggerFilter.All || statusFilter != StatusFilter.All
-    val filteredItems = tabItems.filter { it.matches(query, triggerFilter, statusFilter, cloudLabel) }
+    val filteredItems = tabItems.filter { it.matches(query, triggerFilter, statusFilter, cloudLabel, computerLabel) }
 
     val parentFocus = LocalSurfaceFocus.current
     val covered = parentFocus.covered || filterSheetOpen || selectedItem != null
@@ -153,6 +158,7 @@ internal fun AutomationsScreen(
                 Modifier
                     .fillMaxSize()
                     .background(colors.page)
+                    .then(if (covered) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
                     .onFocusChanged { contentFocused = it.hasFocus }
                     .focusProperties { onEnter = { if (covered) cancelFocusChange() } }
                     .focusGroup()
@@ -199,9 +205,16 @@ internal fun AutomationsScreen(
                             )
                         }
                         ColumnHeaderRow()
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(activeTab, query, triggerFilter, statusFilter) {
+                            if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                                listState.scrollToItem(0)
+                            }
+                        }
                         PullToRefresh(refreshing, onRefresh, Modifier.fillMaxWidth().weight(1f)) {
                             LazyColumn(
-                                Modifier.fillMaxWidth().weight(1f),
+                                modifier = Modifier.fillMaxWidth().weight(1f).testTag(AUTOMATIONS_LIST_TAG),
+                                state = listState,
                                 contentPadding = PaddingValues(bottom = 16.dp),
                             ) {
                                 if (filteredItems.isEmpty()) {
@@ -222,6 +235,7 @@ internal fun AutomationsScreen(
                                         AutomationRow(
                                             item = item,
                                             cloudLabel = cloudLabel,
+                                            computerLabel = computerLabel,
                                             onClick = { selectedKey = item.key },
                                         )
                                     }
@@ -247,6 +261,7 @@ internal fun AutomationsScreen(
         AutomationDetailSheet(
             item = selectedItem,
             cloudLabel = cloudLabel,
+            computerLabel = computerLabel,
             nowMs = now,
             onOpenWeb = onOpenWeb,
             onDismiss = { selectedKey = null },
@@ -413,6 +428,7 @@ private fun SearchAndFilterRow(
             modifier = Modifier
                 .weight(1f)
                 .focusProperties { canFocus = !covered }
+                .semantics { contentDescription = placeholder }
                 .testTag(AUTOMATIONS_SEARCH_TAG),
             textStyle = FactoryTheme.type.ui.copy(color = colors.textPrimary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
@@ -439,6 +455,7 @@ private fun SearchAndFilterRow(
                         if (searchState.text.isEmpty()) {
                             BasicText(
                                 placeholder,
+                                Modifier.clearAndSetSemantics {},
                                 style = FactoryTheme.type.ui.copy(color = colors.textTertiary),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -516,7 +533,7 @@ private fun ActiveFilterBar(
         )
         Box(
             Modifier
-                .heightIn(min = 36.dp)
+                .heightIn(min = 44.dp)
                 .clickable(role = Role.Button, onClick = onClear)
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center,
@@ -549,11 +566,12 @@ private fun ColumnHeaderRow() {
 private fun AutomationRow(
     item: AutomationItem,
     cloudLabel: String,
+    computerLabel: String,
     onClick: () -> Unit,
 ) {
     val colors = FactoryTheme.colors
     val subtitle = rowSubtitle(item)
-    val runsOn = item.runsOnLabel(cloudLabel)
+    val runsOn = item.runsOnLabel(cloudLabel, computerLabel)
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
@@ -617,7 +635,13 @@ private fun AutomationRow(
                         style = FactoryTheme.type.label.copy(color = colors.warningText, textAlign = TextAlign.End),
                         maxLines = 1,
                     )
-                    AutomationStatus.Active -> Unit
+                    AutomationStatus.Active -> if (item.lastRunFailed) {
+                        BasicText(
+                            stringResource(R.string.automations_last_run_failed),
+                            style = FactoryTheme.type.label.copy(color = colors.errorText, textAlign = TextAlign.End),
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -822,6 +846,7 @@ private fun FilterOptionRow(
 private fun AutomationDetailSheet(
     item: AutomationItem?,
     cloudLabel: String,
+    computerLabel: String,
     nowMs: Long,
     onOpenWeb: ((String) -> Unit)?,
     onDismiss: () -> Unit,
@@ -838,7 +863,7 @@ private fun AutomationDetailSheet(
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                 ) {
                     when (current) {
-                        is AutomationItem.Managed -> ManagedDetailContent(current, cloudLabel, onOpenWeb)
+                        is AutomationItem.Managed -> ManagedDetailContent(current, cloudLabel, computerLabel, onOpenWeb)
                         is AutomationItem.Workflow -> WorkflowDetailContent(current, nowMs, onOpenWeb)
                     }
                 }
@@ -851,6 +876,7 @@ private fun AutomationDetailSheet(
 private fun ColumnScope.ManagedDetailContent(
     item: AutomationItem.Managed,
     cloudLabel: String,
+    computerLabel: String,
     onOpenWeb: ((String) -> Unit)?,
 ) {
     val colors = FactoryTheme.colors
@@ -911,7 +937,7 @@ private fun ColumnScope.ManagedDetailContent(
         rows = listOfNotNull(
             stringResource(R.string.automations_detail_trigger) to triggerRowLabel(automation.triggerType),
             scheduleValue?.let { stringResource(R.string.automations_detail_schedule) to it },
-            stringResource(R.string.automations_detail_runs_on) to item.runsOnLabel(cloudLabel),
+            stringResource(R.string.automations_detail_runs_on) to item.runsOnLabel(cloudLabel, computerLabel),
             modelValue?.let { stringResource(R.string.automations_detail_model) to it },
             automation.runCount?.let { stringResource(R.string.automations_detail_run_count) to it.toString() },
             lastRunValue?.let { stringResource(R.string.automations_detail_last_run) to it },
@@ -1050,7 +1076,7 @@ private fun CiJobCard(job: CiJob, nowMs: Long, onOpenWeb: ((String) -> Unit)?) {
         if (prUrl != null && onOpenWeb != null) {
             Row(
                 Modifier
-                    .heightIn(min = 36.dp)
+                    .heightIn(min = 44.dp)
                     .clickable(role = Role.Button) { onOpenWeb(prUrl) },
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
