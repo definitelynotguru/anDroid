@@ -125,6 +125,7 @@ class R9ScreenshotTest {
             onBack = {},
             onOpen = { _, _, _ -> },
             clock = { now * 1000 },
+            onNavigateTarget = {},
         )
     }
 
@@ -238,7 +239,7 @@ class R9ScreenshotTest {
         )
         val draft = rememberTextFieldState()
         Column(Modifier.fillMaxSize()) {
-            StatusBanner(ChatStatus.Connecting, onRetry = {})
+            StatusBanner(ChatStatus.Connecting, onRetry = {}, onReconnect = {})
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 Transcript(items, showWorking = false, workingState = "idle")
             }

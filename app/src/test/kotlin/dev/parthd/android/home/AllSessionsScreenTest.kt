@@ -6,7 +6,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -676,5 +678,123 @@ class AllSessionsScreenTest {
             scope.cancel()
             daemons.close()
         }
+    }
+
+    @Test
+    fun pagesAndSettingsTabsOnlyShowWhenNavigationCallbackIsProvided() {
+        show()
+        assertEquals(0, compose.onAllNodesWithText("Pages").fetchSemanticsNodes().size)
+        assertEquals(0, compose.onAllNodesWithText("Settings").fetchSemanticsNodes().size)
+        compose.onNodeWithText("Actions").assertIsDisplayed()
+    }
+
+    @Test
+    fun tappingAPagesRowInvokesOnNavigateTarget() {
+        val navigated = mutableListOf<SearchTarget>()
+        compose.setContent {
+            FactoryTheme {
+                AllSessionsScreen(
+                    sessions = loaded,
+                    machines = machines,
+                    search = SearchState.Idle,
+                    onSearch = { _, _ -> },
+                    onRetry = {},
+                    onBack = {},
+                    onOpen = { _, _, _ -> },
+                    onNavigateTarget = { navigated += it },
+                )
+            }
+        }
+        compose.onNodeWithText("Pages").performClick()
+        compose.onNodeWithText("Mission Control").performClick()
+        assertEquals(listOf(SearchTarget.Missions), navigated)
+    }
+
+    @Test
+    fun lookBackWindowFiltersByAgeResetsWithActivityBucketsAndClearFiltersRestoresAll() {
+        val nowMs = 1_760_980_000_000L
+        val sevenDaysMs = 7L * 86_400_000L
+        val aged = listOf(
+            SessionSummary("exact-7d", "cachyos", "Exact boundary", SessionStatus.Idle, "/repo", (nowMs - sevenDaysMs) / 1000),
+            SessionSummary("older-7d", "cachyos", "Older than 7d", SessionStatus.Idle, "/repo", (nowMs - sevenDaysMs) / 1000 - 1),
+            SessionSummary("recent", "cachyos", "Fresh session", SessionStatus.Working, "/repo", nowMs / 1000 - 60),
+        )
+        assertEquals(
+            listOf("recent", "exact-7d"),
+            filterSessions(aged, null, null, emptySet(), nowMs, LookBackWindow.SevenDays).map { it.id },
+        )
+
+        show(sessions = SessionsState.Loaded(groupProjects(aged, emptyMap())), clock = { nowMs })
+        compose.onNodeWithText("7d").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Fresh session").assertIsDisplayed()
+        assertEquals(0, compose.onAllNodesWithText("Older than 7d").fetchSemanticsNodes().size)
+
+        // Picking an activity bucket resets lookBack to All.
+        toggleActivityBucket("Over 30 days ago")
+        assertEquals(0, compose.onAllNodesWithText("Fresh session").fetchSemanticsNodes().size)
+
+        // Picking a look-back window clears the activity bucket.
+        compose.onNodeWithText("7d").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Fresh session").assertIsDisplayed()
+
+        // Clear filters restores all sessions including the older one.
+        openFilters()
+        compose.onNodeWithText("Clear filters").performClick()
+        closeFilters()
+        compose.onNodeWithText("Older than 7d").assertIsDisplayed()
+    }
+
+    @Test
+    fun sortByTitleAndGroupByProjectOrderAndGroupSessions() {
+        val nowMs = 1_760_980_000_000L
+        val unsorted = listOf(
+            SessionSummary("s-zeta", "cachyos", "Zeta task", SessionStatus.Idle, "/work/alpha", 300),
+            SessionSummary("s-alpha", "cachyos", "Alpha task", SessionStatus.Idle, "/work/beta", 100),
+            SessionSummary("s-mid", "aevum", "Middle task", SessionStatus.Working, "/work/alpha", 200),
+        )
+        assertEquals(
+            listOf("s-alpha", "s-mid", "s-zeta"),
+            filterSessions(unsorted, null, null, sortBy = SessionSortBy.Title).map { it.id },
+        )
+        val unsortedMatches = listOf(
+            SearchMatch("cachyos", "s-zeta", "Zeta task", 300_000, snippetOf("hit")),
+            SearchMatch("cachyos", "s-alpha", "Alpha task", 100_000, snippetOf("hit")),
+        )
+        assertEquals(
+            listOf("s-alpha", "s-zeta"),
+            filterMatches(unsortedMatches, unsorted, null, emptySet(), nowMs, sortBy = SessionSortBy.Title).map { it.sessionId },
+        )
+
+        show(sessions = SessionsState.Loaded(groupProjects(unsorted, emptyMap())), clock = { nowMs })
+        openFilters()
+        compose.onNodeWithText("Group by").performClick()
+        compose.onNodeWithText("Project").performClick()
+        compose.onNodeWithText("Sort by").performClick()
+        compose.onNodeWithText("Title").performClick()
+        closeFilters()
+
+        compose.onNodeWithText("BETA").assertIsDisplayed()
+        compose.onNodeWithText("ALPHA").assertIsDisplayed()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Zeta task"))
+        val middleY = compose.onNodeWithText("Middle task").fetchSemanticsNode().boundsInRoot.top
+        val zetaY = compose.onNodeWithText("Zeta task").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("Middle task should sort before Zeta task within ALPHA", middleY < zetaY)
+    }
+
+    @Test
+    fun searchMatchRowAlwaysShowsMachineNameWithOrWithoutSnippet() {
+        val results = SearchState.Results(
+            query = "token",
+            matches = listOf(
+                SearchMatch("cachyos", "s1", "Fix CI", 300_000, snippetOf("matching <mark>token</mark>")),
+                SearchMatch("aevum", "s2", "Deploy", 200_000, snippet = null),
+            ),
+            asked = setOf("cachyos", "aevum"),
+        )
+        show(search = results)
+        compose.onNodeWithText("cachyos", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("aevum", substring = true).assertIsDisplayed()
     }
 }

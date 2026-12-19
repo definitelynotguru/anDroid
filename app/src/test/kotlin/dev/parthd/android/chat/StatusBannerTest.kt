@@ -29,7 +29,7 @@ class StatusBannerTest {
 
     private fun show(initial: ChatStatus) {
         status = initial
-        compose.setContent { FactoryTheme { StatusBanner(status) {} } }
+        compose.setContent { FactoryTheme { StatusBanner(status, onRetry = {}) } }
         compose.mainClock.advanceTimeByFrame()
     }
 
@@ -99,14 +99,30 @@ class StatusBannerTest {
     }
 
     @Test
-    fun connectingOffersRetryNow() {
-        var retried = 0
+    fun connectingOffersRetryNowOnlyWhenReconnectIsWired() {
+        show(ChatStatus.Connecting)
+        assertShown(CONNECTING)
+        assertMissing("Retry now")
+    }
+
+    @Test
+    fun connectingInvokesOnReconnectWhenProvided() {
+        var reconnected = 0
         status = ChatStatus.Connecting
-        compose.setContent { FactoryTheme { StatusBanner(status) { retried++ } } }
+        compose.setContent { FactoryTheme { StatusBanner(status, onRetry = {}, onReconnect = { reconnected++ }) } }
         compose.mainClock.advanceTimeByFrame()
         assertShown(CONNECTING)
         compose.onNodeWithText("Retry now").performClick()
-        assertEquals(1, retried)
+        assertEquals(1, reconnected)
+    }
+
+    @Test
+    fun failedStatusDefaultsToNonUnreachableSoDaemonRefusalsKeepBanner() {
+        val gone = ChatStatus.Failed("Session not found", gone = true)
+        assertEquals(false, gone.unreachable)
+        show(gone)
+        assertShown("Could not load the session. Session not found")
+        assertShown("Retry")
     }
 
     private companion object {

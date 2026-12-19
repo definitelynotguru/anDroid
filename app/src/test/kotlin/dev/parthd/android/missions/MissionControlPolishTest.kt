@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -135,7 +136,7 @@ class MissionControlPolishTest {
     @Test
     fun anotherFilterStartsAtTheNewestMission() {
         openMissionControl()
-        compose.onNodeWithText("Running").performClick()
+        compose.onNode(isSelectable() and hasText("Running")).performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Mission 01").assertIsDisplayed()
     }

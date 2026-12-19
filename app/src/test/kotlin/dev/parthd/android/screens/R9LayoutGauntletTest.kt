@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -104,6 +106,7 @@ class R9LayoutGauntletTest {
                 onBack = {},
                 onOpen = { _, _, _ -> },
                 clock = { now * 1000 },
+                onNavigateTarget = {},
             )
         }) {
             val topBar = listOf(
@@ -181,9 +184,9 @@ class R9LayoutGauntletTest {
             )
             assertNoRowOverlap(headerRow)
             val pills = listOf(
-                control("All pill", compose.onNodeWithText("All"), minWidth = 28.dp, minHeight = 32.dp),
-                control("Running pill", compose.onNodeWithText("Running"), minWidth = 40.dp, minHeight = 32.dp),
-                control("Paused pill", compose.onNodeWithText("Paused"), minWidth = 36.dp, minHeight = 32.dp),
+                control("All pill", compose.onNode(isSelectable() and hasText("All")), minWidth = 28.dp, minHeight = 32.dp),
+                control("Running pill", compose.onNode(isSelectable() and hasText("Running")), minWidth = 40.dp, minHeight = 32.dp),
+                control("Paused pill", compose.onNode(isSelectable() and hasText("Paused")), minWidth = 36.dp, minHeight = 32.dp),
             )
             assertNoRowOverlap(pills)
             control("First mission row", compose.onNodeWithText("Pocket Ledger Demo Build"), minWidth = 60.dp, minHeight = 16.dp, scrollTo = true)
@@ -267,7 +270,7 @@ class R9LayoutGauntletTest {
         compose.runLayoutGauntlet(content = {
             val draft = rememberTextFieldState()
             Column(Modifier.fillMaxSize()) {
-                StatusBanner(ChatStatus.Connecting, onRetry = {})
+                StatusBanner(ChatStatus.Connecting, onRetry = {}, onReconnect = {})
                 Box(Modifier.fillMaxWidth().weight(1f)) {
                     Transcript(items, showWorking = false, workingState = "idle")
                 }

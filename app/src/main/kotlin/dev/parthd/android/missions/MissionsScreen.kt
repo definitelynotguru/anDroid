@@ -269,13 +269,23 @@ private fun MissionListRow(row: MissionRow, nowSeconds: Long, onClick: () -> Uni
                     maxLines = 1,
                 )
             }
-            if (location.isNotEmpty()) {
-                BasicText(
-                    text = location,
-                    style = FactoryTheme.type.mono.copy(fontSize = 12.sp, color = colors.textTertiary),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            val hasState = stateLabel(row.state) != null
+            if (location.isNotEmpty() || hasState) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (hasState) StateChip(row.state)
+                    if (location.isNotEmpty()) {
+                        BasicText(
+                            text = location,
+                            modifier = Modifier.weight(1f),
+                            style = FactoryTheme.type.mono.copy(fontSize = 12.sp, color = colors.textTertiary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SegmentedFeatureProgress(row.completedFeatures, row.totalFeatures, Modifier.weight(1f))

@@ -1,6 +1,9 @@
 package dev.parthd.android.missions
 
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
@@ -385,6 +388,57 @@ class MissionControlsScreenTest {
         assertEquals(0, compose.onAllNodesWithText("Loading mission settings", useUnmergedTree = true).fetchSemanticsNodes().size)
         assertEquals(0, compose.onAllNodesWithText("Skip scrutiny", useUnmergedTree = true).fetchSemanticsNodes().size)
         assertEquals(0, daemon.sent(UPDATE).size)
+        chat.close()
+    }
+
+    @Test
+    fun changesAndFilesTabsDriveControllersShowPaneContentAndOpenGitActionSheet() {
+        val diffJson = """{"success":true,"data":{"diff":"","unstagedDiff":"diff --git a/app/Queue.kt b/app/Queue.kt\n--- a/app/Queue.kt\n+++ b/app/Queue.kt\n@@ -1,1 +1,1 @@\n-old\n+new\n","branch":"feat/mission","baseBranch":"main","unstagedFiles":[{"path":"app/Queue.kt","additions":1,"deletions":1,"status":"modified"}],"unstagedTotalAdditions":1,"unstagedTotalDeletions":1}}"""
+        val daemon = ScriptedDaemon(
+            "[]",
+            gitDiff = diffJson,
+            answers = mapOf(
+                "daemon.list_files" to """{"files":["README.md","app/Queue.kt"],"totalFiles":2,"truncated":false}""",
+            ),
+        )
+        val connections = MutableStateFlow(mapOf("box" to runBlocking { daemons.connect(daemon) }))
+        val chat = ChatController("box", SESSION, connections, syntheticCredentials, ApprovalsBroker(), scope)
+        val controls = MissionControls("box", SESSION, connections, scope)
+        val listed = MissionRow(SESSION, "box", "Workstation", "Checkout", MissionState.Running, "shop", 1, 2, 0, 0, elapsedMs = null)
+        var back: OnBackPressedDispatcher? = null
+        compose.setContent {
+            back = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            FactoryTheme { Box(Modifier.fillMaxSize()) { MissionScreen(chat, listed, "Checkout", { null }, {}, {}, controls) } }
+        }
+        compose.waitUntil(5_000) { chat.status.value == ChatStatus.Ready }
+
+        fun awaitCondition(label: String, check: () -> Boolean) {
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!check()) {
+                check(System.nanoTime() < deadline) { "timed out waiting for $label" }
+                compose.waitForIdle()
+                Thread.sleep(15)
+            }
+        }
+
+        compose.onNodeWithText("Changes").performClick()
+        awaitCondition("full daemon.get_git_diff") {
+            daemon.calls.any { it.first == "daemon.get_git_diff" && it.second["statsOnly"]?.jsonPrimitive?.content != "true" }
+        }
+        awaitCondition("Queue.kt diff") { compose.onAllNodesWithText("Queue.kt", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Select Git action").performClick()
+        awaitCondition("SELECT GIT ACTION sheet") { compose.onAllNodesWithText("SELECT GIT ACTION").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("SELECT GIT ACTION").assertIsDisplayed()
+        compose.runOnUiThread { back?.onBackPressed() }
+        awaitCondition("SELECT GIT ACTION dismissed") { compose.onAllNodesWithText("SELECT GIT ACTION").fetchSemanticsNodes().isEmpty() }
+
+        compose.onNodeWithText("Files").performScrollTo().performClick()
+        awaitCondition("daemon.list_files") { daemon.calls.any { it.first == "daemon.list_files" } }
+        awaitCondition("README.md row") { compose.onAllNodesWithText("README.md").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("README.md").assertIsDisplayed()
+
+        compose.onNodeWithText("Chat").performClick()
+        compose.waitForIdle()
         chat.close()
     }
 

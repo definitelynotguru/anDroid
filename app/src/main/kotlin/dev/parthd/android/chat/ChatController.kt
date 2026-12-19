@@ -113,8 +113,8 @@ sealed interface ChatStatus {
 
     data object Ready : ChatStatus
 
-    /** [gone] when the machine has no such session, so loading it again cannot work. */
-    data class Failed(val message: String, val gone: Boolean = false) : ChatStatus
+    /** [gone] when the machine has no such session; [unreachable] when the failure is a connection or transport drop rather than a daemon refusal. */
+    data class Failed(val message: String, val gone: Boolean = false, val unreachable: Boolean = false) : ChatStatus
 }
 
 /**
@@ -1268,13 +1268,14 @@ class ChatController internal constructor(
         } catch (e: Exception) {
             debug.record(Category.Sessions, "load_session failed", data = buildJsonObject { put("message", describe(e)) }, error = e)
             val gone = e is DaemonError && e.code == DaemonError.ENTITY_NOT_FOUND
+            val unreachable = e !is DaemonError && e.message != "You are signed out."
             val handle = synchronized(settingsLock) {
                 stretch.runWhileActive(onEnd = { clearIfPublished(stretch) }) {
                     if (connections.value[machineId] !== stretch || !coroutineContext.isActive) {
                         throw CancellationException("connection left ready stretch")
                     }
                     synchronized(statusLock) {
-                        setDesiredStatusLocked(stretch, active = false, ChatStatus.Failed(describe(e), gone))
+                        setDesiredStatusLocked(stretch, active = false, ChatStatus.Failed(describe(e), gone, unreachable))
                     }
                 }
             } ?: throw CancellationException("connection left ready stretch")

@@ -69,6 +69,7 @@ import dev.parthd.android.chat.Forked
 import dev.parthd.android.chat.StatusBanner
 import dev.parthd.android.chat.changes.ChangesPane
 import dev.parthd.android.chat.changes.GitAction
+import dev.parthd.android.chat.changes.GitActionSheet
 import dev.parthd.android.chat.changes.requestUrl
 import dev.parthd.android.chat.files.FilesPane
 import dev.parthd.android.chat.files.GitMarks
@@ -139,6 +140,10 @@ private fun MissionScreenBody(
     val taskId = (activity?.taskId ?: 0).coerceAtLeast(0)
     val files = remember(controller, taskId) { controller.filesFor(taskId) }
     var tab by rememberSaveable { mutableStateOf(MissionTab.Chat) }
+    var gitActionsOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(tab) {
+        if (tab != MissionTab.Changes) gitActionsOpen = false
+    }
     LifecycleStartEffect(tab, files) {
         controller.showChanges(tab == MissionTab.Changes)
         files.show(tab == MissionTab.Files)
@@ -170,45 +175,58 @@ private fun MissionScreenBody(
             controller.runGitAction(action)
         }
     }
-    MissionContent(
-        orchestratorId = controller.sessionId,
-        // The listed row and the fallback are decoded already; decoding them again would turn "&amp;amp;" into "&".
-        title = state.mission?.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: listed?.takeUnless { it.untitled }?.title
-            ?: state.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: fallbackTitle ?: listed?.title,
-        mission = state.mission,
-        listed = listed,
-        status = status,
-        nowMs = now,
-        tab = tab,
-        onTab = { tab = it },
-        waitOf = waitOf,
-        onBack = onBack,
-        onRetry = controller::retry,
-        onPause = controller::stop,
-        onResume = { onRefused -> controller.resume(MISSION_RESUME_TEXT, onRefused) },
-        onOpenWorker = onOpenWorker,
-        chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true, onOpenSession = onOpenSession) },
-        missingFolder = missingFolder,
-        controls = controls,
-        models = models,
-        sessionSettings = state.settings,
-        usagePercent = usagePercent,
-        changes = {
-            ChangesPane(
-                state = changes,
-                working = state.working || status != ChatStatus.Ready,
-                onRefresh = { controller.changes.refresh(manual = true) },
-                onCommit = controller.changes::commit,
-                onAction = onGitAction,
-                onOpenMenu = {},
-                modifier = Modifier.fillMaxSize(),
-            )
-        },
-        files = {
-            val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
-            FilesPane(files, marks, Modifier.fillMaxSize())
-        },
-    )
+    val outerFocus = LocalSurfaceFocus.current
+    val gitSheetVisible = gitActionsOpen && tab == MissionTab.Changes
+    Box(Modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalSurfaceFocus provides outerFocus.copy(covered = outerFocus.covered || gitSheetVisible)) {
+        MissionContent(
+            orchestratorId = controller.sessionId,
+            // The listed row and the fallback are decoded already; decoding them again would turn "&amp;amp;" into "&".
+            title = state.mission?.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: listed?.takeUnless { it.untitled }?.title
+                ?: state.title?.let(::decodeEntities)?.takeIf { it.isNotBlank() } ?: fallbackTitle ?: listed?.title,
+            mission = state.mission,
+            listed = listed,
+            status = status,
+            nowMs = now,
+            tab = tab,
+            onTab = { tab = it },
+            waitOf = waitOf,
+            onBack = onBack,
+            onRetry = controller::retry,
+            onPause = controller::stop,
+            onResume = { onRefused -> controller.resume(MISSION_RESUME_TEXT, onRefused) },
+            onOpenWorker = onOpenWorker,
+            chat = { ChatScreen(controller, fallbackTitle, onBack, embedded = true, onOpenSession = onOpenSession) },
+            missingFolder = missingFolder,
+            controls = controls,
+            models = models,
+            sessionSettings = state.settings,
+            usagePercent = usagePercent,
+            changes = {
+                ChangesPane(
+                    state = changes,
+                    working = state.working || status != ChatStatus.Ready,
+                    onRefresh = { controller.changes.refresh(manual = true) },
+                    onCommit = controller.changes::commit,
+                    onAction = onGitAction,
+                    onOpenMenu = { gitActionsOpen = true },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            },
+            files = {
+                val marks = remember(changes.diff) { changes.diff?.let { GitMarks(it.unstagedFiles) } ?: GitMarks.None }
+                FilesPane(files, marks, Modifier.fillMaxSize())
+            },
+        )
+        }
+        GitActionSheet(
+            visible = gitSheetVisible,
+            state = changes,
+            working = state.working || status != ChatStatus.Ready,
+            onAction = onGitAction,
+            onDismiss = { gitActionsOpen = false },
+        )
+    }
 }
 
 @Composable

@@ -457,13 +457,16 @@ private fun ChatScreenBody(
     val changes by controller.changes.state.collectAsStateWithLifecycle()
     val uriHandler = LocalUriHandler.current
     // A rotation stops and disposes the screen and then restores the same panel, so it keeps Changes shown.
-    LifecycleStartEffect(panel.shown, files) {
-        controller.showChanges(panel.shown == PanelTab.Changes)
-        files.show(panel.shown == PanelTab.Files)
-        onStopOrDispose {
-            if (activity?.isChangingConfigurations != true) {
-                controller.showChanges(false)
-                files.show(false)
+    // Embedded mission chat delegates Changes and Files visibility to MissionScreen.
+    if (!embedded) {
+        LifecycleStartEffect(panel.shown, files) {
+            controller.showChanges(panel.shown == PanelTab.Changes)
+            files.show(panel.shown == PanelTab.Files)
+            onStopOrDispose {
+                if (activity?.isChangingConfigurations != true) {
+                    controller.showChanges(false)
+                    files.show(false)
+                }
             }
         }
     }
@@ -511,16 +514,16 @@ private fun ChatScreenBody(
                 )
             }
             val transcript = state.transcript
-            val showUnreachableCard = status is ChatStatus.Failed && transcript.isEmpty()
-            if (!showUnreachableCard) {
+            val unreachableFailure = (status as? ChatStatus.Failed)?.takeIf { it.unreachable && transcript.isEmpty() }
+            if (unreachableFailure == null) {
                 StatusBanner(status, onRetry = controller::retry)
             }
             Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 // state trails status by a dispatch; settings arrive with load_session, so they mark it loaded.
                 // A popup grows the composer up into this box, so the line would peek out above it.
                 val popupOpen = draft.selection.collapsed && composerToken(draft.text, draft.selection.start) != null
-                if (showUnreachableCard) {
-                    val failed = status as ChatStatus.Failed
+                if (unreachableFailure != null) {
+                    val failed = unreachableFailure
                     UnreachableComputerCard(
                         machineName = machineName,
                         metadata = stringResource(R.string.chat_load_failed, failed.message),
@@ -1253,7 +1256,7 @@ private fun TopBar(
 internal enum class SessionSheet { Menu, Rename, Fork, Archive, Details }
 
 @Composable
-internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
+internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit, onReconnect: (() -> Unit)? = null) {
     val colors = FactoryTheme.colors
     when (status) {
         ChatStatus.Ready -> {}
@@ -1287,22 +1290,24 @@ internal fun StatusBanner(status: ChatStatus, onRetry: () -> Unit) {
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .clickable(role = Role.Button, onClick = onRetry)
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BasicText(
-                                text = stringResource(R.string.chat_retry_now),
-                                style = FactoryTheme.type.ui.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.warningText,
-                                ),
-                                maxLines = 1,
-                            )
+                        if (onReconnect != null) {
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 36.dp)
+                                    .clickable(role = Role.Button, onClick = onReconnect)
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                BasicText(
+                                    text = stringResource(R.string.chat_retry_now),
+                                    style = FactoryTheme.type.ui.copy(
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.warningText,
+                                    ),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                     Box(Modifier.fillMaxWidth().height(1.dp).background(colors.warningFill.copy(alpha = 0.28f)))

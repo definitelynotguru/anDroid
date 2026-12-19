@@ -381,4 +381,14 @@ class MissionsTest {
         assertTrue(isValidator(feature("x", "pending", skill = "user-testing-validator")))
         assertFalse(isValidator(null))
     }
+    @Test
+    fun shortPathAndMissionTimestampFormatRealValuesAndKeepSafeDefaults() {
+        assertEquals("~/proj", shortPath("/home/dev/proj"))
+        assertEquals("~", shortPath("/Users/dev/"))
+        assertEquals("/homework/y", shortPath("/homework/y"))
+        assertEquals("""C:\Users\dev\p""", shortPath("""C:\Users\dev\p"""))
+        assertEquals("", missionTimestamp(0))
+        val formatted = missionTimestamp(1_700_000_000L)
+        assertTrue("unexpected missionTimestamp format: $formatted", Regex("""^\d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2}$""").matches(formatted))
+    }
 }

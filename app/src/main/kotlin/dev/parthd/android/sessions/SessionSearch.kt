@@ -456,8 +456,7 @@ class SessionSearch(
     private fun match(machineId: String, session: SessionSearchResult): SearchMatch {
         val spoken = session.hits.filter { it.kind == MESSAGE_TEXT && it.messageRole in SPOKEN }
         val matchCount = spoken
-            .sumOf { hit -> hit.snippets.count { it.isNotBlank() }.coerceAtLeast(1) }
-            .coerceAtLeast(session.hits.size)
+            .sumOf { hit -> hit.snippets.count { it.isNotBlank() } }
             .coerceAtLeast(1)
         return SearchMatch(
             machineId = machineId,

@@ -317,8 +317,17 @@ fun AllSessionsScreen(
         onClearFilters = clearFilters,
         onSearchAllHistory = expandAllHistory,
     )
-    val matchedPages = remember(localItems, queryText) { matchLocal(localItems, SearchScope.Pages, queryText) }
-    val matchedSettings = remember(localItems, queryText) { matchLocal(localItems, SearchScope.Settings, queryText) }
+    val hasTargetNav = onNavigateTarget != null
+    val visibleScopes = remember(hasTargetNav) {
+        if (hasTargetNav) SearchScope.entries else listOf(SearchScope.All, SearchScope.Sessions, SearchScope.Actions)
+    }
+    val effectiveScope = if (scope in visibleScopes) scope else SearchScope.All
+    val matchedPages = remember(localItems, queryText, hasTargetNav) {
+        if (hasTargetNav) matchLocal(localItems, SearchScope.Pages, queryText) else emptyList()
+    }
+    val matchedSettings = remember(localItems, queryText, hasTargetNav) {
+        if (hasTargetNav) matchLocal(localItems, SearchScope.Settings, queryText) else emptyList()
+    }
     val matchedActions = remember(localItems, queryText) { matchLocal(localItems, SearchScope.Actions, queryText) }
 
     val idleSessions = remember(known, machineFilter, projectFilter, statusFilter, activityFilter, lookBack, filterNow, sortBy) {
@@ -363,7 +372,8 @@ fun AllSessionsScreen(
                     onCancel = onBack,
                 )
                 SearchScopeTabs(
-                    selected = scope,
+                    scopes = visibleScopes,
+                    selected = effectiveScope,
                     allCount = allCount.takeIf { queryText.isNotEmpty() || searchResults != null },
                     sessionsCount = sessionCount.takeIf { queryText.isNotEmpty() || searchResults != null },
                     pagesCount = matchedPages.size.takeIf { queryText.isNotEmpty() && matchedPages.isNotEmpty() },
@@ -371,7 +381,7 @@ fun AllSessionsScreen(
                     actionsCount = matchedActions.size.takeIf { queryText.isNotEmpty() && matchedActions.isNotEmpty() },
                     onSelect = { scope = it },
                 )
-                val list = key(scope, machineFilter, projectFilter, statusFilter, activityFilter, lookBack, groupBy, sortBy) {
+                val list = key(effectiveScope, machineFilter, projectFilter, statusFilter, activityFilter, lookBack, groupBy, sortBy) {
                     rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
                 }
                 LazyColumn(
@@ -379,7 +389,7 @@ fun AllSessionsScreen(
                     state = list,
                     contentPadding = PaddingValues(bottom = 12.dp),
                 ) {
-                    if (scope == SearchScope.All || scope == SearchScope.Sessions) {
+                    if (effectiveScope == SearchScope.All || effectiveScope == SearchScope.Sessions) {
                         item(key = "sessions-header") {
                             SearchSectionHeader(
                                 label = if (searchResults != null) {
@@ -502,12 +512,12 @@ fun AllSessionsScreen(
                                 itemsIndexed(shownMatches, key = { _, it -> "${it.machineId} ${it.sessionId}" }) { index, match ->
                                     val title = match.title ?: stringResource(R.string.all_sessions_untitled)
                                     val listedSession = listedByKey[match.machineId to match.sessionId]
-                                    val contextLabel = listedSession?.cwd?.let(::lastSegment) ?: names[match.machineId]
                                     SearchMatchRow(
                                         match = match,
                                         query = search.query,
                                         title = title,
-                                        contextLabel = contextLabel,
+                                        projectName = listedSession?.cwd?.let(::lastSegment),
+                                        machineName = names[match.machineId] ?: match.machineId,
                                         atMillis = matchTime(match, listedSession),
                                         nowSeconds = now,
                                         highlighted = index == 0,
@@ -523,7 +533,7 @@ fun AllSessionsScreen(
                         }
                     }
 
-                    val showPages = scope == SearchScope.Pages || (scope == SearchScope.All && queryText.isNotEmpty() && matchedPages.isNotEmpty())
+                    val showPages = onNavigateTarget != null && (effectiveScope == SearchScope.Pages || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedPages.isNotEmpty()))
                     if (showPages) {
                         item(key = "pages-header") {
                             SearchSectionHeader(label = stringResource(R.string.search_section_pages), showFilterAction = false, filterActive = false, onOpenFilters = {})
@@ -533,14 +543,14 @@ fun AllSessionsScreen(
                         } else {
                             items(matchedPages, key = { it.id }) { item ->
                                 LocalTargetRow(item, queryText) {
-                                    item.target?.let { target -> onNavigateTarget?.invoke(target) }
+                                    item.target?.let(onNavigateTarget)
                                     item.onLocalAction?.invoke()
                                 }
                             }
                         }
                     }
 
-                    val showSettings = scope == SearchScope.Settings || (scope == SearchScope.All && queryText.isNotEmpty() && matchedSettings.isNotEmpty())
+                    val showSettings = onNavigateTarget != null && (effectiveScope == SearchScope.Settings || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedSettings.isNotEmpty()))
                     if (showSettings) {
                         item(key = "settings-header") {
                             SearchSectionHeader(label = stringResource(R.string.search_section_settings), showFilterAction = false, filterActive = false, onOpenFilters = {})
@@ -550,14 +560,14 @@ fun AllSessionsScreen(
                         } else {
                             items(matchedSettings, key = { it.id }) { item ->
                                 LocalTargetRow(item, queryText) {
-                                    item.target?.let { target -> onNavigateTarget?.invoke(target) }
+                                    item.target?.let(onNavigateTarget)
                                     item.onLocalAction?.invoke()
                                 }
                             }
                         }
                     }
 
-                    val showActions = scope == SearchScope.Actions || (scope == SearchScope.All && queryText.isNotEmpty() && matchedActions.isNotEmpty())
+                    val showActions = effectiveScope == SearchScope.Actions || (effectiveScope == SearchScope.All && queryText.isNotEmpty() && matchedActions.isNotEmpty())
                     if (showActions) {
                         item(key = "actions-header") {
                             SearchSectionHeader(label = stringResource(R.string.search_section_actions), showFilterAction = false, filterActive = false, onOpenFilters = {})
@@ -693,6 +703,7 @@ private fun SearchTopBar(
 
 @Composable
 private fun SearchScopeTabs(
+    scopes: List<SearchScope>,
     selected: SearchScope,
     allCount: Int?,
     sessionsCount: Int?,
@@ -710,7 +721,7 @@ private fun SearchScopeTabs(
             .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        SearchScope.entries.forEach { tab ->
+        scopes.forEach { tab ->
             val active = tab == selected
             val count = when (tab) {
                 SearchScope.All -> allCount
@@ -911,7 +922,8 @@ private fun SearchMatchRow(
     match: SearchMatch,
     query: String,
     title: String,
-    contextLabel: String?,
+    projectName: String?,
+    machineName: String,
     atMillis: Long?,
     nowSeconds: Long,
     highlighted: Boolean,
@@ -923,7 +935,7 @@ private fun SearchMatchRow(
         val age = relativeAge(nowSeconds, it / 1000)
         if (age == "now") age else stringResource(R.string.search_relative_ago, age)
     }
-    val meta = listOfNotNull(contextLabel?.takeIf { match.snippet == null }, ageText).joinToString(" · ")
+    val meta = listOfNotNull(projectName, machineName.takeIf { it.isNotBlank() }, ageText).joinToString(" · ")
     val cardModifier = if (highlighted) {
         Modifier
             .fillMaxWidth()

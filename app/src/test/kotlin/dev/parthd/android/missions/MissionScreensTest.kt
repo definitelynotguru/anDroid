@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -280,11 +282,11 @@ class MissionScreensTest {
 
         state = MissionsState.Loaded(rows)
         compose.onNodeWithText("Search").assertIsDisplayed()
-        listOf("All", "Running", "Paused", "Completed").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
-        compose.onNodeWithText("Running").performClick()
+        listOf("All", "Running", "Paused", "Completed").forEach { compose.onNode(isSelectable() and hasText(it)).assertIsDisplayed() }
+        compose.onNode(isSelectable() and hasText("Running")).performClick()
         assertEquals(0, compose.onAllNodesWithText("Search").fetchSemanticsNodes().size)
         compose.onNodeWithText("Checkout").performClick()
-        compose.onNodeWithText("Paused").performClick()
+        compose.onNode(isSelectable() and hasText("Paused")).performClick()
         compose.onNodeWithText("No paused missions").assertIsDisplayed()
         assertEquals(listOf("o1"), opened)
     }
