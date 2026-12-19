@@ -1,6 +1,10 @@
 package dev.parthd.android
 
 import android.app.Activity
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
@@ -38,13 +42,16 @@ internal val TabletopMinHalfHeight = 220.dp
 /**
  * Classifies [displayFeatures] for a window [windowHeightPx] pixels tall. Only a half-opened
  * horizontal [FoldingFeature] whose hinge lies strictly inside the window and leaves at least
- * [minHalfPx] pixels on both sides produces [FoldPosture.Tabletop]; book posture, flat posture,
- * off-center hinges, and degenerate or out-of-bounds hinges fall back to [FoldPosture.Flat].
+ * [minHalfPx] usable pixels on both sides after subtracting [topInsetPx] and [bottomInsetPx]
+ * produces [FoldPosture.Tabletop]; book posture, flat posture, off-center hinges, and degenerate
+ * or out-of-bounds hinges fall back to [FoldPosture.Flat].
  */
 internal fun tabletopPostureOf(
     displayFeatures: List<DisplayFeature>,
     windowHeightPx: Int,
     minHalfPx: Int = 0,
+    topInsetPx: Int = 0,
+    bottomInsetPx: Int = 0,
 ): FoldPosture {
     if (windowHeightPx <= 0) return FoldPosture.Flat
     val feature = displayFeatures
@@ -57,7 +64,9 @@ internal fun tabletopPostureOf(
     if (bounds.right <= bounds.left) return FoldPosture.Flat
     if (bounds.top <= 0 || bounds.bottom < bounds.top || bounds.bottom >= windowHeightPx) return FoldPosture.Flat
     val requiredHalfPx = minHalfPx.coerceAtLeast(0)
-    if (bounds.top < requiredHalfPx || windowHeightPx - bounds.bottom < requiredHalfPx) return FoldPosture.Flat
+    val usableTopPx = bounds.top - topInsetPx.coerceAtLeast(0)
+    val usableBottomPx = windowHeightPx - bounds.bottom - bottomInsetPx.coerceAtLeast(0)
+    if (usableTopPx < requiredHalfPx || usableBottomPx < requiredHalfPx) return FoldPosture.Flat
     return FoldPosture.Tabletop(hingeTopPx = bounds.top, hingeBottomPx = bounds.bottom)
 }
 
@@ -70,8 +79,19 @@ internal fun rememberFoldPosture(
     },
 ): FoldPosture {
     val windowHeightPx = LocalWindowInfo.current.containerSize.height
-    val minHalfPx = with(LocalDensity.current) { TabletopMinHalfHeight.roundToPx() }
+    val density = LocalDensity.current
+    val minHalfPx = with(density) { TabletopMinHalfHeight.roundToPx() }
+    // Union systemBars and displayCutout directly instead of safeDrawing.exclude(ime), which zeroes bottom insets when IME overlaps the nav bar.
+    val systemInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val topInsetPx = systemInsets.getTop(density)
+    val bottomInsetPx = systemInsets.getBottom(density)
     val featuresFlow = remember(activity, displayFeatures) { displayFeatures(activity) }
     val features by featuresFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-    return tabletopPostureOf(features, windowHeightPx, minHalfPx = minHalfPx)
+    return tabletopPostureOf(
+        features,
+        windowHeightPx,
+        minHalfPx = minHalfPx,
+        topInsetPx = topInsetPx,
+        bottomInsetPx = bottomInsetPx,
+    )
 }

@@ -863,6 +863,7 @@ private fun ChatScreenBody(
                 compacting = compaction == Compaction.Running,
                 hasPendingPrompt = pendingPermission || pendingQuestion,
                 hasQueued = state.queued.isNotEmpty(),
+                hasAttachments = attached.items.isNotEmpty() || attached.skipped != null,
                 ready = ready,
                 onStop = controller::stop,
                 plan = activePlan,

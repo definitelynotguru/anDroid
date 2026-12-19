@@ -1191,6 +1191,65 @@ class TabletopChatTest {
         compose.onNodeWithText("Committing and pushing changes", substring = true).assertIsDisplayed()
     }
 
+    @Test
+    fun tabletopAttachmentWithSlashMenuKeepsComposerInputAndSendUsable() {
+        val commands = (1..8).joinToString(",", "[", "]") {
+            """{"name":"cmd-$it","description":"Custom command $it"}"""
+        }
+        val (_, chat) = openChat(
+            extraAnswers = mapOf(
+                "daemon.list_commands" to """{"commands":$commands}""",
+            ),
+        )
+        val jpeg = java.io.ByteArrayOutputStream().apply {
+            android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, this)
+        }.toByteArray()
+        chat.attach(listOf(PickedFile("shot.jpg", "image/jpeg", jpeg.size.toLong()) { jpeg }))
+        runBlocking {
+            chat.draft.await { it.items.size == 1 && it.pending == 0 }
+            chat.commands.await { !it.isNullOrEmpty() }
+        }
+
+        compose.setContent {
+            val density = LocalDensity.current
+            val posture = with(density) {
+                FoldPosture.Tabletop(hingeTopPx = 316.dp.roundToPx(), hingeBottomPx = 357.dp.roundToPx())
+            }
+            FactoryTheme(dark = true) {
+                CompositionLocalProvider(LocalFoldPosture provides posture) {
+                    Box(Modifier.size(841.dp, 673.dp)) {
+                        ChatScreen(chat, "Fix queued discard on Stop", onBack = {})
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val inputNode = compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        inputNode.performTextInput("/")
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("/compress").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+
+        val density = compose.density.density
+        val bottomPane = compose.onNodeWithTag(TABLETOP_BOTTOM_PANE_TAG).fetchSemanticsNode().boundsInRoot
+        val inputBounds = inputNode.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val sendBounds = compose.onNodeWithContentDescription("Send").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("1 attached").assertIsDisplayed()
+        assertTrue(
+            "Composer input must not be squeezed out by attachment + slash menu: ${inputBounds.height / density}dp",
+            inputBounds.height / density >= 36f,
+        )
+        assertTrue(
+            "Send button must remain usable with attachment + slash menu: ${sendBounds.height / density}dp",
+            sendBounds.height / density >= 36f,
+        )
+        assertTrue(
+            "Send button must remain inside bottom pane (${sendBounds.bottom} <= ${bottomPane.bottom})",
+            sendBounds.bottom <= bottomPane.bottom + 1f,
+        )
+    }
+
     private companion object {
         val MESSAGES = (0 until 30).joinToString(",", "[", "]") { """{"id":"u$it","role":"user","content":[{"type":"text","text":"Message $it"}]}""" }
         const val DIFF = """{"success":true,"data":{"diff":"","branch":"fix-queued-discard","baseBranch":"main","unstagedFiles":[{"path":"app/ChatController.kt","additions":41,"deletions":9,"status":"modified"}],"unstagedTotalAdditions":41,"unstagedTotalDeletions":9}}"""

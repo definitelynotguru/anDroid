@@ -191,6 +191,106 @@ class FoldPostureTest {
         assertEquals(FoldPosture.Flat, livePosture)
     }
 
+    @Test
+    fun nonImeInsetsAreSubtractedFromMinimumHalfHeightCheck() {
+        val minHalfPx = 220 * 3
+        val navInsetPx = 48 * 3
+        val statusInsetPx = 24 * 3
+
+        // 220dp bottom half minus 48dp navigation bar inset = 172dp < 220dp -> Flat.
+        val tightBottom = fakeFold(Rect(0, 220 * 3, 841 * 3, 240 * 3))
+        assertEquals(
+            FoldPosture.Flat,
+            tabletopPostureOf(
+                listOf(tightBottom),
+                windowHeightPx = 460 * 3,
+                minHalfPx = minHalfPx,
+                bottomInsetPx = navInsetPx,
+            ),
+        )
+
+        // 220dp top half minus 48dp top inset = 172dp < 220dp -> Flat.
+        assertEquals(
+            FoldPosture.Flat,
+            tabletopPostureOf(
+                listOf(tightBottom),
+                windowHeightPx = 460 * 3,
+                minHalfPx = minHalfPx,
+                topInsetPx = navInsetPx,
+            ),
+        )
+
+        // 316dp halves minus 24dp status / 48dp nav bar = 292dp / 268dp >= 220dp -> Tabletop.
+        val foldHalves = fakeFold(Rect(0, 316 * 3, 841 * 3, 357 * 3))
+        assertEquals(
+            FoldPosture.Tabletop(hingeTopPx = 316 * 3, hingeBottomPx = 357 * 3),
+            tabletopPostureOf(
+                listOf(foldHalves),
+                windowHeightPx = 673 * 3,
+                minHalfPx = minHalfPx,
+                topInsetPx = statusInsetPx,
+                bottomInsetPx = navInsetPx,
+            ),
+        )
+    }
+
+    @Test
+    fun rememberFoldPostureSubtractsSystemBarInsetsButIgnoresIme() {
+        val features = MutableStateFlow<List<DisplayFeature>>(emptyList())
+        var livePosture: FoldPosture? = null
+        var containerHeightPx = 0
+        var navInsetPx = 0
+        var imeInsetPx = 0
+        var tightBottomPx = 0
+        var comfortableHalfPx = 0
+
+        compose.setContent {
+            val density = LocalDensity.current
+            containerHeightPx = LocalWindowInfo.current.containerSize.height
+            with(density) {
+                navInsetPx = 48.dp.roundToPx()
+                imeInsetPx = 300.dp.roundToPx()
+                tightBottomPx = 220.dp.roundToPx()
+                comfortableHalfPx = 316.dp.roundToPx()
+            }
+            livePosture = rememberFoldPosture(compose.activity, displayFeatures = { features })
+        }
+        compose.waitForIdle()
+
+        compose.runOnUiThread {
+            val insets = androidx.core.view.WindowInsetsCompat.Builder()
+                .setInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.navigationBars(),
+                    androidx.core.graphics.Insets.of(0, 0, 0, navInsetPx),
+                )
+                .setVisible(androidx.core.view.WindowInsetsCompat.Type.navigationBars(), true)
+                .setInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.ime(),
+                    androidx.core.graphics.Insets.of(0, 0, 0, imeInsetPx),
+                )
+                .setVisible(androidx.core.view.WindowInsetsCompat.Type.ime(), true)
+                .build()
+            val content = compose.activity.findViewById<android.view.View>(android.R.id.content)
+            androidx.core.view.ViewCompat.dispatchApplyWindowInsets(content, insets)
+        }
+        compose.waitForIdle()
+
+        // 220dp bottom half with a 48dp nav bar inset falls back to Flat.
+        val tightHingeBottom = containerHeightPx - tightBottomPx
+        features.value = listOf(fakeFold(Rect(0, tightHingeBottom - 20, 1000, tightHingeBottom)))
+        compose.waitForIdle()
+        assertEquals(FoldPosture.Flat, livePosture)
+
+        // 316dp bottom half with a 48dp nav bar inset and a 300dp IME still enters Tabletop.
+        val roomHingeBottom = containerHeightPx - comfortableHalfPx
+        features.value = listOf(fakeFold(Rect(0, roomHingeBottom - 20, 1000, roomHingeBottom)))
+        compose.waitForIdle()
+        assertEquals(
+            FoldPosture.Tabletop(hingeTopPx = roomHingeBottom - 20, hingeBottomPx = roomHingeBottom),
+            livePosture,
+        )
+    }
+
     private fun fakeFold(
         bounds: Rect,
         orientation: FoldingFeature.Orientation = FoldingFeature.Orientation.HORIZONTAL,

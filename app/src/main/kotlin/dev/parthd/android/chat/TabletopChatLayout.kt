@@ -104,6 +104,8 @@ private val TabletopDeckMaxWidth = 680.dp
 private val TabletopMinImeDeckHeight = 160.dp
 private val TabletopMinIdleComposerHeight = 96.dp
 private val TabletopMinComposerHeight = 116.dp
+private val TabletopAttachmentStripHeight = 88.dp
+private val TabletopMaxMinComposerHeight = 204.dp
 private val TabletopMinPromptHeight = 172.dp
 private val TabletopMinSingleRowTitle = 140.dp
 private val TabletopMinSingleRowPlan = 120.dp
@@ -132,6 +134,7 @@ internal fun TabletopChatLayout(
     compacting: Boolean,
     hasPendingPrompt: Boolean,
     hasQueued: Boolean,
+    hasAttachments: Boolean = false,
     ready: Boolean,
     onStop: () -> Unit,
     plan: List<PlanStep>?,
@@ -230,8 +233,10 @@ internal fun TabletopChatLayout(
                     val showQuickStrip = !hasPendingPrompt && (working || plan != null || hasChanges)
                     val minComposerHeight = when {
                         hasPendingPrompt -> TabletopMinPromptHeight
-                        hasQueued -> TabletopMinComposerHeight
-                        else -> TabletopMinIdleComposerHeight
+                        else -> {
+                            val base = if (hasQueued) TabletopMinComposerHeight else TabletopMinIdleComposerHeight
+                            if (hasAttachments) minOf(base + TabletopAttachmentStripHeight, TabletopMaxMinComposerHeight) else base
+                        }
                     }
                     Box(
                         Modifier
